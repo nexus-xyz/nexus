@@ -6,6 +6,7 @@ use crate::harness::{
 use nexus_agents::Antigravity;
 
 mod grok;
+mod levels;
 
 fn antigravity(start: &Start) -> Driver {
     Driver::new(start, ACP_PROFILE)
@@ -1019,7 +1020,7 @@ fn picked_model_and_level_are_set_as_the_conversation_opens() {
     assert_eq!(set(&level[0]), (json!("thought_level"), json!("xhigh")));
     let taken = acp.read(&json!({ "jsonrpc": "2.0", "id": level[0]["id"], "result": {} }).to_string());
     assert_eq!(methods(&taken), ["session/prompt"]);
-    // Back to Default: agy's first model, and then the level a new conversation opened at.
+    // An empty model reply leaves the opening default available.
     let back = sent(&acp.say(Say::Model {
         request: "default".into(),
         model: None,
@@ -1112,16 +1113,18 @@ fn settings_apply_as_the_conversation_opens_and_after() {
             error: None
         }]
     );
-    // Extra high is agy's xhigh, which agy offers for the models it lists at it.
-    let asked = sent(&acp.say(Say::Effort {
-        request: "x".into(),
-        effort: Some(Effort::Xhigh),
-    }))
-    .pop()
-    .unwrap_or_default();
     assert_eq!(
-        (&asked["params"]["configId"], &asked["params"]["value"]),
-        (&json!("thought_level"), &json!("xhigh"))
+        acp.say(Say::Effort {
+            request: "xhigh".into(),
+            effort: Some(Effort::Xhigh),
+        }),
+        [Out::Ack {
+            request_id: "xhigh".into(),
+            error: Some(
+                "The current model does not offer xhigh. Select Default or one of these thinking levels: low, medium, high."
+                    .into()
+            ),
+        }]
     );
     assert!(matches!(
         &acp.say(Say::Effort {

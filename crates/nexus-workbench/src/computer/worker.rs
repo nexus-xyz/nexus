@@ -191,9 +191,19 @@ impl Api {
         let identity = backend.identity().clone();
         let decisions = wb.store().phone_pairing_outbox(&identity.scope, &identity.user);
         if let Ok(decisions) = decisions {
+            // The first failure is kept for the Devices page, and logged when it changes.
+            let mut failure = None;
             for decision in decisions {
-                let _ = self.publish_phone_pairing(backend.as_ref(), decision).await;
+                let cancelled = decision.state == "cancelled";
+                if let Err(error) = self.publish_phone_pairing(backend.as_ref(), decision).await {
+                    failure.get_or_insert(crate::session_sync::control::PairingFailure {
+                        identity: identity.clone(),
+                        error,
+                        cancelled,
+                    });
+                }
             }
+            wb.note_pairing_send(&identity, failure);
         }
         // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
         let pending = wb.store().computer_pending(&identity.scope, &identity.user);
@@ -274,7 +284,18 @@ impl Api {
                     message: "Connect this device in the other computer's Nexus settings first.".into(),
                 }
             } else {
-                self.execute_computer(&backend, &info, request.clone()).await
+                // The request opened with its sender's verified signature.
+                wb.note_control_use(&identity, &target.sender, None);
+                let outcome = self.execute_computer(&backend, &info, request.clone()).await;
+                // A session it started names its sender too. The store's guard is let go before it is taken again.
+                let created = match &outcome {
+                    Outcome::Created { thread_id, .. } => wb.store().control_by_sync(&identity, thread_id),
+                    _ => Ok(None),
+                };
+                if let Ok(Some(created)) = created {
+                    wb.note_control_use(&identity, &target.sender, Some(&created.local));
+                }
+                outcome
             };
             let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
                 continue;

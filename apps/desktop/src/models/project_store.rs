@@ -22,9 +22,9 @@ pub enum Role {
     Admin,
 }
 
-/// Whether a project's setup is verified. The sidebar reads none of it until the project page (M6).
+/// Whether a project's setup is verified (`GET /v1/projects/{id}/setup`'s `status`): the sidebar's chip and the
+/// project page's Setup tab (`project_parts.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum SetupStatus {
     Unknown,
     Verifying,

@@ -1169,6 +1169,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     let p = json!("no-such-project");
     let calls = [
         ("wb_computer_list", json!({})),
+        ("wb_computer_remove_from_list", json!({ "computerId": "computer" })),
         ("wb_computer_info", json!({})),
         ("wb_computer_name_set", json!({ "name": "Test computer" })),
         (
@@ -1204,6 +1205,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
+        ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
         ("wb_agent_models", json!({})),

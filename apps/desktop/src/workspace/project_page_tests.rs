@@ -1,0 +1,674 @@
+//! The project page against a scripted Backend, drawn: each tab's load, empty, error and offline states; an admin's
+//! and a member's view; adding, changing and removing members; adding, replacing and deleting secrets; each setup
+//! state; the four chips; a 403 rolled back; an answer for another account dropped.
+#[path = "project_writes_harness.rs"]
+mod harness;
+#[path = "team_sessions/test_backend.rs"]
+mod test_backend;
+
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+
+use super::Workspace;
+use super::project_page::{Dialog, ProjectPage, Tab};
+use crate::gateway::Verb;
+use crate::models::project_create::{Candidate, MemberRole, Subject};
+use crate::models::project_parts_parse::{MemberRow, Setup};
+use crate::models::project_store::SetupStatus;
+use crate::projects_mode::Mode;
+use harness::*;
+use nexus_client::projects::{ORG_SECRETS, members, secret, secrets, setup, setup_check, setup_versions};
+
+fn people() -> Value {
+    json!({"members": [
+        {"userId": "p1", "name": "Alice Admin", "email": "alice@acme.test", "role": "owner"},
+        {"userId": "bob", "name": "Bob Ortiz", "email": "bob@acme.test", "role": "member"},
+        {"userId": "carol", "name": "Carol Chen", "email": "carol@acme.test", "role": "member"},
+        {"userId": "dana", "name": "Dana Kim", "email": "dana@acme.test", "role": "member"}
+    ]})
+}
+
+fn teams() -> Value {
+    json!({"teams": [{"id": "t1", "slug": "platform", "name": "platform", "members": 2}]})
+}
+
+fn member_rows() -> Value {
+    json!({"data": [
+        {"subjectKind": "user", "subjectId": "bob", "role": "admin"},
+        {"subjectKind": "user", "subjectId": "carol", "role": "member"}
+    ]})
+}
+
+fn carol() -> MemberRow {
+    MemberRow {
+        subject: Subject::Person,
+        id: "carol".into(),
+        role: MemberRole::Member,
+        team_slug: None,
+    }
+}
+
+/// Gateway mode for `org` with `list` read (the person is p1).
+fn gateway_with(
+    workspace: &Entity<Workspace>,
+    backend: &BackendFixture,
+    org: &str,
+    list: Value,
+    cx: &mut VisualTestContext,
+) {
+    crate::projects_mode::save(&scope(org, "p1"), Mode::Gateway).unwrap();
+    read(workspace, account(org, "p1"), cx);
+    answer(backend, PROBE_PATH, Ok(list), cx);
+}
+
+fn open(workspace: &Entity<Workspace>, row: &str, tab: Tab, cx: &mut VisualTestContext) -> Entity<ProjectPage> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_project_page(row, tab, window, cx)
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        workspace.org_scope.project_ui.page().expect("the page").clone()
+    })
+}
+
+fn names(backend: &BackendFixture, cx: &mut VisualTestContext) {
+    answer(backend, ORG_MEMBERS, Ok(people()), cx);
+    answer(backend, TEAMS, Ok(teams()), cx);
+}
+
+/// Answer the pending DELETE of `path`.
+fn delete(backend: &BackendFixture, path: &str, value: nexus_client::Result<Value>, cx: &mut VisualTestContext) {
+    let pending = backend.take_verb(Verb::Delete, path);
+    let _ = pending.answer.send(value);
+    cx.run_until_parked();
+}
+
+fn setup_answer(status: &str, version: Option<u64>) -> Value {
+    json!({"projectId": "web", "status": status, "currentVersion": version, "verifiedVersion": 4,
+        "verifiedCommit": "3f9c2a1abcdef", "failedStep": "pnpm db:migrate",
+        "script": "corepack enable\npnpm install\npnpm db:migrate"})
+}
+
+fn versions() -> Value {
+    json!({"data": [{"version": 4, "createdBy": "p1", "createdAt": "2026-11-30T10:00:00Z"},
+                    {"version": 5, "createdBy": "p1", "createdAt": "2026-12-01T10:00:00Z"}]})
+}
+
+#[gpui_kit::test]
+fn members_load_when_the_tab_opens_and_name_each_row(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    assert!(waits(&backend, &members("web")), "Members reads its rows");
+    assert!(!waits(&backend, &secrets("web")), "Secrets waits until opened");
+    assert!(!waits(&backend, &setup_versions("web")), "Setup waits until opened");
+    assert!(drawn(cx, "project-page"));
+    assert!(drawn(cx, "project-page-loading"), "skeleton rows while it loads");
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    assert!(!drawn(cx, "project-page-loading"));
+    // Alice owns Acme: an admin with no row, first. Then Bob and Carol, each with a role control for an admin.
+    assert!(drawn(cx, "project-member-role-1") && drawn(cx, "project-member-role-2"));
+    assert!(
+        !drawn(cx, "project-member-role-0"),
+        "an organization admin has no control"
+    );
+    assert!(drawn(cx, "project-members-add"));
+    // Esc closes the page.
+    page.update_in(cx, |page, window, cx| page.escape(window, cx));
+    cx.run_until_parked();
+    assert!(!drawn(cx, "project-page"));
+}
+
+#[gpui_kit::test]
+fn an_organization_admin_with_a_row_gets_a_tag_and_no_control(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    // Alice owns Acme and created the project, so she has an admin row too.
+    let rows = json!({"data": [
+        {"subjectKind": "user", "subjectId": "p1", "role": "admin"},
+        {"subjectKind": "user", "subjectId": "carol", "role": "member"}
+    ]});
+    answer(&backend, &members("web"), Ok(rows), cx);
+    assert!(
+        !drawn(cx, "project-member-role-0"),
+        "Acme's owner is removed in Acme's Members"
+    );
+    assert!(drawn(cx, "project-member-role-1"), "Carol has a control");
+}
+
+#[gpui_kit::test]
+fn a_local_page_closes_when_projects_come_on(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    workspace.update(cx, |workspace, _| workspace.projects = vec![folder("web", None)]);
+    read(&workspace, account("acme", "p1"), cx);
+    answer(&backend, PROBE_PATH, refused(404, "not_found"), cx);
+    open(&workspace, "web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page-unavailable"));
+    workspace.update(cx, |workspace, cx| workspace.projects_refresh(cx));
+    cx.run_until_parked();
+    answer(&backend, PROBE_PATH, Ok(seeded()), cx);
+    assert!(!drawn(cx, "project-page"), "the Local page's line no longer holds");
+    let open = workspace.read_with(cx, |workspace, _| workspace.org_scope.project_ui.page().is_some());
+    assert!(!open);
+}
+
+#[gpui_kit::test]
+fn members_fail_alone_and_retry(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    answer(&backend, &members("web"), refused(500, "internal"), cx);
+    assert!(drawn(cx, "project-members-error"));
+    page.update(cx, |page, cx| page.retry(cx));
+    cx.run_until_parked();
+    answer(&backend, &members("web"), offline(), cx);
+    assert!(
+        drawn(cx, "project-members-error"),
+        "offline, it still says it didn't load"
+    );
+    let offline = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .org_scope
+            .projects_mode
+            .read(cx)
+            .page("web")
+            .unwrap()
+            .members
+            .offline
+    });
+    assert!(offline);
+}
+
+#[gpui_kit::test]
+fn a_member_reads_the_list_and_is_told_whom_to_ask(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "web", "name": "Web App", "role": "member", "ownerKind": "org"}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    assert!(drawn(cx, "project-members-ask"));
+    assert!(!drawn(cx, "project-members-add"), "no Add for a member");
+    assert!(!drawn(cx, "project-member-role-1"), "no role menus for a member");
+}
+
+#[gpui_kit::test]
+fn a_personal_project_has_no_members_to_read(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [{"id": "me", "name": "Scratch", "role": "admin", "ownerKind": "person"}]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    open(&workspace, "gw:me", Tab::Members, cx);
+    assert!(!waits(&backend, &members("me")));
+    assert!(drawn(cx, "project-members-personal"));
+}
+
+#[gpui_kit::test]
+fn add_change_and_remove_wait_for_the_gateway(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    // Add Dana and the platform team as members: one keyed PUT each, one at a time.
+    page.update_in(cx, |page, window, cx| page.open_picker(window, cx));
+    assert!(drawn(cx, "project-picker"));
+    let dana = Candidate {
+        subject: Subject::Person,
+        id: "dana".into(),
+        name: "Dana Kim".into(),
+        detail: String::new(),
+        org_admin: false,
+    };
+    let team = Candidate {
+        subject: Subject::Team,
+        id: "t1".into(),
+        name: "platform".into(),
+        detail: String::new(),
+        org_admin: false,
+    };
+    page.update(cx, |page, cx| {
+        page.toggle_pick(dana, cx);
+        page.toggle_pick(team, cx);
+        page.add_picked(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        project_writes(&backend),
+        vec![member("web", "user", "dana")],
+        "one at a time"
+    );
+    let first = write(&backend, &member("web", "user", "dana"), Ok(json!({})), cx);
+    assert_eq!(first.body, Some(json!({"role": "member"})));
+    assert!(first.key.is_some(), "each write carries an idempotency key");
+    let second = write(&backend, &member("web", "team", "t1"), Ok(json!({})), cx);
+    assert_ne!(first.key, second.key);
+    assert!(waits(&backend, &members("web")), "the list is read again after");
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    // Change Carol to admin: the row shows the save, and nothing else changes before the answer.
+    page.update(cx, |page, cx| {
+        page.change_member(carol(), Some(MemberRole::Admin), "Carol Chen".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "project-member-saving"));
+    let change = write(&backend, &member("web", "user", "carol"), Ok(json!({})), cx);
+    assert_eq!(change.body, Some(json!({"role": "admin"})));
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    // Remove Carol, after the confirm.
+    page.update(cx, |page, cx| {
+        page.open_dialog(
+            Dialog::Remove {
+                row: carol(),
+                name: "Carol Chen".into(),
+            },
+            cx,
+        )
+    });
+    assert!(drawn(cx, "project-dialog"));
+    page.update(cx, |page, cx| {
+        page.change_member(carol(), None, "Carol Chen".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(!drawn(cx, "project-dialog"));
+    delete(&backend, &member("web", "user", "carol"), Ok(json!({})), cx);
+    assert!(waits(&backend, &members("web")));
+}
+
+#[gpui_kit::test]
+fn one_failed_add_keeps_its_key_for_retry(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    let dana = Candidate {
+        subject: Subject::Person,
+        id: "dana".into(),
+        name: "Dana Kim".into(),
+        detail: String::new(),
+        org_admin: false,
+    };
+    let team = Candidate {
+        subject: Subject::Team,
+        id: "t1".into(),
+        name: "platform".into(),
+        detail: String::new(),
+        org_admin: false,
+    };
+    page.update_in(cx, |page, window, cx| {
+        page.open_picker(window, cx);
+        page.toggle_pick(dana, cx);
+        page.toggle_pick(team, cx);
+        page.add_picked(cx);
+    });
+    cx.run_until_parked();
+    let failed = write(
+        &backend,
+        &member("web", "user", "dana"),
+        refused(409, "unknown_member"),
+        cx,
+    );
+    write(&backend, &member("web", "team", "t1"), Ok(json!({})), cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    assert!(drawn(cx, "project-members-failed-add"));
+    page.update(cx, |page, cx| page.retry_adds(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        project_writes(&backend),
+        vec![member("web", "user", "dana")],
+        "Retry sends only Dana's"
+    );
+    let retried = write(&backend, &member("web", "user", "dana"), Ok(json!({})), cx);
+    assert_eq!(retried.key, failed.key, "with her first key");
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    assert!(!drawn(cx, "project-members-failed-add"));
+}
+
+#[gpui_kit::test]
+fn a_403_rolls_back_with_one_line_and_the_controls_go(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    page.update(cx, |page, cx| {
+        page.change_member(carol(), None, "Carol Chen".into(), cx)
+    });
+    cx.run_until_parked();
+    delete(&backend, &member("web", "user", "carol"), refused(403, "forbidden"), cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    assert!(drawn(cx, "project-members-refused"));
+    assert!(!drawn(cx, "project-member-role-2"), "the controls go");
+    assert!(!drawn(cx, "project-members-add"));
+    assert!(page.read_with(cx, |page, cx| !page.admin(cx)));
+}
+
+#[gpui_kit::test]
+fn an_answer_for_another_account_is_dropped(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Members, cx);
+    assert!(waits(&backend, &members("web")));
+    // Another organization: the read for Acme's project is dropped with everything of Acme's.
+    read(&workspace, account("globex", "p1"), cx);
+    assert!(
+        !waits(&backend, &members("web")),
+        "the old read is dropped, so its answer changes nothing"
+    );
+    let page = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.projects_mode.read(cx).page("web").is_some()
+    });
+    assert!(!page, "nothing of Acme's project shows for Globex");
+}
+
+#[gpui_kit::test]
+fn secrets_list_add_replace_and_delete(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    // The chips' first reads answer, so a change reads the status again.
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    answer(&backend, &setup("pay"), Ok(setup_answer("ok", Some(4))), cx);
+    let page = open(&workspace, "gw:web", Tab::Secrets, cx);
+    names(&backend, cx);
+    answer(
+        &backend,
+        ORG_SECRETS,
+        Ok(json!({"data": [{"name": "A"}, {"name": "B"}]})),
+        cx,
+    );
+    answer(
+        &backend,
+        &secrets("web"),
+        Ok(json!({"data": [
+            {"name": "REDIS_URL", "updatedBy": "bob", "updatedAt": "2026-11-28T10:00:00Z"},
+            {"name": "DATABASE_URL", "updatedBy": "p1", "updatedAt": "2026-12-01T10:00:00Z"}
+        ]})),
+        cx,
+    );
+    assert!(drawn(cx, "project-secret-0") && drawn(cx, "project-secret-more-0"));
+    // Add: the value goes into the call and the field is cleared at once.
+    page.update_in(cx, |page, window, cx| page.add_secret(window, cx));
+    page.update_in(cx, |page, window, cx| {
+        if let Some(Dialog::AddSecret { name, value }) = &page.dialog {
+            name.update(cx, |state, cx| state.set_value("SENTRY_DSN", window, cx));
+            value.update(cx, |state, cx| state.set_value("s3cret", window, cx));
+        }
+        page.save_secret(window, cx);
+    });
+    cx.run_until_parked();
+    let value_left = page.read_with(cx, |page, cx| match &page.dialog {
+        Some(Dialog::AddSecret { value, .. }) => value.read(cx).value().to_string(),
+        _ => "closed".into(),
+    });
+    assert_eq!(value_left, "");
+    let saved = write(&backend, &secret("web", "SENTRY_DSN"), Ok(json!({})), cx);
+    assert_eq!(saved.body, Some(json!({"value": "s3cret"})));
+    assert!(saved.key.is_some());
+    assert!(!drawn(cx, "project-dialog"), "a saved secret closes its dialog");
+    assert!(waits(&backend, &secrets("web")), "the list is read again");
+    assert!(waits(&backend, &setup("web")), "and the project's status");
+    answer(
+        &backend,
+        &secrets("web"),
+        Ok(json!({"data": [{"name": "REDIS_URL"}]})),
+        cx,
+    );
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    // Replace keeps the name.
+    page.update_in(cx, |page, window, cx| {
+        page.replace_secret("REDIS_URL".into(), window, cx);
+        if let Some(Dialog::Replace { value, .. }) = &page.dialog {
+            value.update(cx, |state, cx| state.set_value("redis://new", window, cx));
+        }
+        page.save_secret(window, cx);
+    });
+    cx.run_until_parked();
+    write(&backend, &secret("web", "REDIS_URL"), Ok(json!({})), cx);
+    answer(
+        &backend,
+        &secrets("web"),
+        Ok(json!({"data": [{"name": "REDIS_URL"}]})),
+        cx,
+    );
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    // Delete, after the confirm.
+    page.update(cx, |page, cx| page.delete_secret("REDIS_URL".into(), cx));
+    cx.run_until_parked();
+    delete(&backend, &secret("web", "REDIS_URL"), Ok(json!({})), cx);
+    assert!(waits(&backend, &secrets("web")));
+}
+
+#[gpui_kit::test]
+fn a_failed_secret_save_keeps_the_dialog_and_not_the_value(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Secrets, cx);
+    answer(&backend, &secrets("web"), Ok(json!({"data": []})), cx);
+    assert!(drawn(cx, "project-secrets-empty"));
+    page.update_in(cx, |page, window, cx| {
+        page.add_secret(window, cx);
+        if let Some(Dialog::AddSecret { name, value }) = &page.dialog {
+            name.update(cx, |state, cx| state.set_value("SENTRY_DSN", window, cx));
+            value.update(cx, |state, cx| state.set_value("s3cret", window, cx));
+        }
+        page.save_secret(window, cx);
+    });
+    cx.run_until_parked();
+    write(&backend, &secret("web", "SENTRY_DSN"), offline(), cx);
+    assert!(drawn(cx, "project-dialog"), "the dialog stays");
+    assert!(drawn(cx, "project-secret-failed"));
+    let value = page.read_with(cx, |page, cx| match &page.dialog {
+        Some(Dialog::AddSecret { value, .. }) => value.read(cx).value().to_string(),
+        _ => "closed".into(),
+    });
+    assert_eq!(value, "", "Nexus didn't keep the value");
+    assert!(
+        !waits(&backend, &secrets("web")),
+        "nothing changed, so nothing is read again"
+    );
+}
+
+#[gpui_kit::test]
+fn secrets_fail_to_load_alone(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Secrets, cx);
+    answer(&backend, &secrets("web"), offline(), cx);
+    assert!(drawn(cx, "project-secrets-error"));
+    assert!(!waits(&backend, &members("web")));
+}
+
+#[gpui_kit::test]
+fn each_setup_state_draws(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    assert!(drawn(cx, "project-page-loading"));
+    let cases: [(Value, &str); 5] = [
+        (json!({"status": "unknown"}), "project-setup-none"),
+        (setup_answer("verifying", Some(5)), "project-setup-status"),
+        (setup_answer("ok", Some(4)), "project-setup-status"),
+        (setup_answer("failed", Some(5)), "project-setup-failed"),
+        (setup_answer("unknown", Some(5)), "project-setup-status"),
+    ];
+    for (ix, (value, selector)) in cases.into_iter().enumerate() {
+        if ix > 0 {
+            page.update(cx, |page, cx| page.retry(cx));
+            cx.run_until_parked();
+        }
+        answer(&backend, &setup("web"), Ok(value), cx);
+        answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+        assert!(drawn(cx, selector), "case {ix} draws {selector}");
+    }
+    assert!(drawn(cx, "project-setup-versions"));
+    // An error, alone.
+    page.update(cx, |page, cx| page.retry(cx));
+    cx.run_until_parked();
+    answer(&backend, &setup("web"), refused(500, "internal"), cx);
+    answer(&backend, &setup_versions("web"), refused(500, "internal"), cx);
+    assert!(drawn(cx, "project-setup-status"), "what it showed stays");
+}
+
+#[gpui_kit::test]
+fn a_new_setup_version_starts_a_check_and_the_status_follows(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    let page = open(&workspace, "gw:web", Tab::Setup, cx);
+    answer(&backend, &setup("web"), Ok(setup_answer("ok", Some(4))), cx);
+    answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+    page.update_in(cx, |page, window, cx| page.edit_setup("pnpm i".into(), window, cx));
+    assert!(drawn(cx, "project-setup-editor"));
+    page.update(cx, |page, cx| page.save_setup(Some("pnpm i\npnpm test".into()), cx));
+    cx.run_until_parked();
+    let saved = write(
+        &backend,
+        &setup_versions("web"),
+        Ok(setup_answer("verifying", Some(5))),
+        cx,
+    );
+    assert_eq!(saved.body, Some(json!({"script": "pnpm i\npnpm test"})));
+    let status = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.projects_mode.read(cx).setup_status("web")
+    });
+    assert_eq!(status, Some(SetupStatus::Verifying));
+    assert!(waits(&backend, &setup("web")), "the status is read again");
+    // Check again.
+    answer(&backend, &setup("web"), Ok(setup_answer("verifying", Some(5))), cx);
+    answer(&backend, &setup_versions("web"), Ok(versions()), cx);
+    page.update(cx, |page, cx| page.save_setup(None, cx));
+    cx.run_until_parked();
+    assert!(backend.waits(Verb::Post, &setup_check("web")));
+}
+
+#[gpui_kit::test]
+fn writes_are_off_offline_and_nothing_is_queued(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    let page = open(&workspace, "gw:web", Tab::Members, cx);
+    names(&backend, cx);
+    answer(&backend, &members("web"), Ok(member_rows()), cx);
+    // The list's next read cannot reach the Gateway.
+    workspace.update(cx, |workspace, cx| workspace.projects_refresh(cx));
+    cx.run_until_parked();
+    answer(&backend, PROBE_PATH, offline(), cx);
+    assert!(drawn(cx, "project-page-offline"));
+    page.update(cx, |page, cx| {
+        page.change_member(carol(), Some(MemberRole::Admin), "Carol Chen".into(), cx);
+        page.save_setup(None, cx);
+        page.delete_secret("X".into(), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        project_writes(&backend).is_empty(),
+        "no write is sent or queued offline"
+    );
+}
+
+#[gpui_kit::test]
+fn the_four_chips_show_and_a_folded_project_keeps_failed(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    let list = json!({"data": [
+        {"id": "web", "name": "Web App", "role": "admin"},
+        {"id": "pay", "name": "Payments API", "role": "admin"},
+        {"id": "docs", "name": "Docs", "role": "admin"},
+        {"id": "checkout", "name": "Checkout", "role": "admin"}
+    ]});
+    gateway_with(&workspace, &backend, "acme", list, cx);
+    assert!(!drawn(cx, "project-status-ready"), "no chip before its status is read");
+    for (id, status) in [
+        ("web", "ok"),
+        ("pay", "unknown"),
+        ("docs", "verifying"),
+        ("checkout", "failed"),
+    ] {
+        answer(
+            &backend,
+            &setup(id),
+            Ok(json!({"status": status, "currentVersion": 5, "failedStep": "pnpm db:migrate"})),
+            cx,
+        );
+    }
+    for selector in [
+        "project-status-ready",
+        "project-status-needs-setup",
+        "project-status-verifying",
+        "project-status-failed",
+    ] {
+        assert!(drawn(cx, selector), "{selector} draws");
+    }
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, cx| sidebar.fold_project("gw:checkout", true, cx))
+    });
+    assert!(
+        drawn(cx, "project-status-failed"),
+        "the chip sits on the head, so folding keeps it"
+    );
+    // A click on a chip opens the page on Setup.
+    let link = workspace.update(cx, |workspace, cx| {
+        workspace.project_link("gw:checkout", cx).expect("a link")
+    });
+    cx.update(|window, cx| (link.open)(Tab::Setup, window, cx));
+    cx.run_until_parked();
+    let tab = workspace.read_with(cx, |workspace, cx| {
+        workspace.org_scope.project_ui.page().map(|page| page.read(cx).tab)
+    });
+    assert_eq!(tab, Some(Tab::Setup));
+    let tip = super::projects_mode::chip_tip(&Setup {
+        status: Some(SetupStatus::Failed),
+        current_version: Some(5),
+        verified_version: Some(4),
+        failed_step: Some("pnpm db:migrate".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        tip.as_ref(),
+        "Setup version 5 failed at pnpm db:migrate. Cloud sessions use version 4. Click to open Setup."
+    );
+}
+
+#[gpui_kit::test]
+fn local_mode_shows_the_page_with_no_project_call_and_no_write(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    workspace.update(cx, |workspace, _| {
+        workspace.projects = vec![folder("web", Some("git@github.com:acme/web.git"))]
+    });
+    read(&workspace, account("acme", "p1"), cx);
+    answer(&backend, PROBE_PATH, refused(404, "not_found"), cx);
+    let from = backend.sent().len();
+    let page = open(&workspace, "web", Tab::Members, cx);
+    assert!(drawn(cx, "project-page-unavailable"));
+    names(&backend, cx);
+    assert!(
+        drawn(cx, "project-org-person-0"),
+        "the organization's people, read-only"
+    );
+    for tab in [Tab::Setup, Tab::Secrets, Tab::Members] {
+        page.update(cx, |page, cx| page.open_tab(tab, cx));
+        assert!(drawn(cx, "project-page-unavailable"));
+    }
+    page.update_in(cx, |page, window, cx| {
+        page.change_member(carol(), None, "Carol Chen".into(), cx);
+        page.save_setup(Some("x".into()), cx);
+        page.delete_secret("X".into(), cx);
+        page.save_secret(window, cx);
+    });
+    cx.run_until_parked();
+    let project_calls = backend
+        .sent()
+        .iter()
+        .filter(|(_, path)| path.starts_with(PROBE_PATH))
+        .count();
+    assert_eq!(project_calls, 1, "only the probe: no /v1/projects call from the page");
+    assert!(project_writes(&backend).is_empty());
+    // From the page's opening on: nothing but reads of the organization's lists.
+    for (verb, path) in &backend.sent()[from..] {
+        assert!(!path.starts_with(PROBE_PATH), "the page sent {verb:?} {path}");
+        assert_eq!(*verb, Verb::Get, "the page sent a write: {verb:?} {path}");
+    }
+}

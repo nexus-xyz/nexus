@@ -320,7 +320,7 @@ impl Workspace {
             self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
         }
         // Not `reset_chat`: its stop at the blank chat would drop the Settings views just built or kept.
-        self.clear_chat();
+        self.clear_chat(cx);
         self.close_workbench_for_settings();
         self.set_view(View::Settings(section));
         self.settings.shell.last_section = Some(section);

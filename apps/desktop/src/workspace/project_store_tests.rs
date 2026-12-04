@@ -227,12 +227,13 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
             .any(|pending| pending.path.starts_with(&one("")))
     );
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
-    // The menu draws with its writes greyed and the reason.
+    // The menu still opens the project page, which says what it cannot load offline.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "projects:off"));
+    assert!(drawn(cx, "project-members"));
+    assert!(!drawn(cx, "projects:off"), "no note: the rows open the page");
     // It tries again (`refresh_after`, soon offline), and the line goes when the Gateway answers.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(seeded()), cx);
@@ -259,12 +260,12 @@ fn an_offline_start_with_no_account_read_draws_the_last_account_s_list(cx: &mut 
     answer(&backend, offline(), cx);
     assert!(drawn(cx, "projects-offline"));
     assert!(drawn(cx, "project-gw:web"));
-    // Its menu greys the Gateway's parts with the reason, with no account read.
+    // Its menu has the Gateway's parts, with no account read; they open the page.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "projects:off"));
+    assert!(drawn(cx, "project-members"));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.overlay.close_project_menu();
         cx.notify();

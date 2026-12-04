@@ -9,6 +9,7 @@
 //! The cloud machines run only while this build owns the store ([`start`]): they write
 //! settings.json. While the Nexus app runs, it runs them, and they are listed here as it saved them.
 
+pub mod project_start;
 pub mod setup_line;
 pub mod waiting;
 pub mod words;
@@ -160,6 +161,9 @@ pub struct CloudStart {
     pub new: NewSession,
     pub waiting: Waiting,
     pub cloning: CloneProgress,
+    /// A start from a Gateway project (`project_start.rs`): Gateway starts it with every repository of the project.
+    /// None: a start from `repo` alone, as before.
+    pub project: Option<project_start::ProjectRun>,
 }
 
 impl CloudStart {
@@ -168,9 +172,21 @@ impl CloudStart {
         Some(self.repo.as_str()).filter(|repo| !repo.trim().is_empty())
     }
 
-    /// The session's id, which names its machine at Gateway too.
+    /// The session's id: a repository start's names its machine at Gateway too. A project start's is the one Gateway
+    /// gave it on its machine, once known.
     pub fn session_id(&self) -> String {
-        format!("t_{}", self.request_id)
+        self.project
+            .as_ref()
+            .and_then(project_start::ProjectRun::thread)
+            .unwrap_or_else(|| format!("t_{}", self.request_id))
+    }
+
+    /// The `sessionId` its machine carries at Gateway: a project start's Gateway session (`cs_…`), once it answered.
+    pub fn machine_session(&self) -> String {
+        match &self.project {
+            Some(run) => run.session().unwrap_or_else(|| self.session_id()),
+            None => self.session_id(),
+        }
     }
 }
 
@@ -297,6 +313,9 @@ pub async fn start_session(
     settings: &(dyn Fn() -> Settings + Sync),
     start: &CloudStart,
 ) -> Result<String, String> {
+    if let Some(run) = &start.project {
+        return project_start::start(machines, cloud, settings, start, run).await;
+    }
     let id = start.session_id();
     let mut clock = StartClock::new(&id);
     let title = words::session_title(&start.new.text);
@@ -733,9 +752,21 @@ pub enum Ended {
 /// Ends a cloud session (archive or delete) by deleting its machine: unless `force`,
 /// a machine holding commits that are on no remote stays. A deleted one leaves this computer's list at once.
 pub async fn end_session(machines: &Machines, cloud: &Cloud, machine: &str, force: bool) -> Result<Ended, String> {
+    // A session Gateway started from a project (`cs_…`) ends there too, so it is not left starting.
+    let project_session = machines
+        .cloud()
+        .into_iter()
+        .find(|view| view.id == machine)
+        .and_then(|view| view.info.session_id)
+        .filter(|session| session.starts_with("cs_"));
     let unpushed = cloud.delete(machine, force).await?;
     if !unpushed.is_empty() {
         return Ok(Ended::Unpushed(unpushed));
+    }
+    if let Some(session) = project_session
+        && let Err(error) = cloud.stop_project_session(&session).await
+    {
+        eprintln!("nexus-desktop-gpui: cloud: stop {session}: {error}");
     }
     machines.forget(machine);
     Ok(Ended::Gone)

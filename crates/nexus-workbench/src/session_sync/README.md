@@ -121,8 +121,9 @@ missing copies. A phone approved here reads the directory at once, so its sessio
 The idle wave, two threads every 15 seconds, stays the backstop.
 
 Approving a phone through a connection code turns Remote control on, in the same transaction as the invitation
-(`control_approved_in`). It records the phone's grant and scopes nothing: every trusted device the switch allowed before
-still may. A later off by the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
+(`control_approved_in`), in the pairing preview too. It records the phone's grant and scopes nothing: every trusted
+device the switch allowed before still may, and a scope the person chose (`set_granted_control`) stays. A later off by
+the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
 
 `code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
 The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.
@@ -131,8 +132,20 @@ directory's refusal, an unreachable Gateway or Gateway's status and code, or tha
 Remote control off. A change in the outcome is logged with the backend's fixed text. A presence that goes out clears it.
 It lists the person's other trusted devices whose signed commands this computer opens, as the last verified directory
 read named them (`Settings::controllers`, `Backend::controllers`): whether each was connected here with a connection
-code, and whether it can control this computer now. No command's sender or time is kept, so nothing says when one was
-last used.
+code, whether it can control this computer now, and when it was last used here (`Controller::last_used`).
+
+Who controls this computer is local. When a verified command passes its checks, just before it runs, the runner keeps
+its sender and the time: the device's last use (`code_control_devices`, the 64 most recent per account) and the
+thread's last sender (`code_control_thread_senders`, one row per thread, dropped after 30 days). A request to the
+computer (`computer/worker.rs`) that passes its checks counts as the device's use too, and a session it starts names
+its sender. A rejected or refused command counts for nothing, and no content is kept. `controlled_from(thread)`
+(`wb_control_recent`) gives the thread's sender for 10 minutes, with its name from the last verified directory read
+(`Backend::device_name`): the desktop's session bar says "Controlled from iPhone · 2 min ago". Each store keeps its own
+runners' record: a `nexus claude` run's commands are in the CLI's session log, not the desktop's store.
+`control_records.rs` reads the others' files, read only and bounded. `nexus devices list` and `nexus devices phone list`
+read all three for their "Last used here" column. The desktop and its service read the CLI's two
+(`Config::control_records`), for the same account, so Settings › Devices' "Last used" is the latest across all three.
+The session bar needs no CLI file: the desktop lists only its own sessions, never a `nexus claude` run's thread.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
 The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
 
@@ -196,8 +209,9 @@ The phone starts only in the folders the person added with `nexus devices folder
 the person opened. Remote control is the CLI's Phone control switch, copied into the service's store at each pass
 (`set_granted_control`). Under approvals it stays scoped to granted devices: `nexus devices phone` makes the desktop's
 signed invitation (`Api::phone_invitation_begin`) as a QR code, and approving the phone's request by its code grants it
-(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone list` and `revoke` read and
-remove the grants. It runs on `Workbench::attach`, which recovers nothing, beside a running service.
+(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone revoke` removes a grant.
+`nexus devices phone list` shows every trusted device but this computer, each with its grant, its "Last used here" from
+every runner's record and its "Last seen" from Gateway's presence. It runs on `Workbench::attach`, which recovers nothing, beside a running service.
 The CLI's own runs keep their rule: under approvals, any trusted device while Phone control is on.
 Under Gateway's trust any of the person's trusted devices may control the service, as the desktop.
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`

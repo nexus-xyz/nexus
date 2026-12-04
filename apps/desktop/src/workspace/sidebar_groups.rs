@@ -152,6 +152,7 @@ impl Workspace {
         let (pin_id, pinned) = (id.clone(), lead.pinned);
         let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
         let actions = super::gateway_rows::MenuActions {
+            new_section: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.new_section(None, window, cx))),
             pin: Box::new(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.pin_gateway_project(&pin_id, !pinned, cx)),
             ),
@@ -165,7 +166,7 @@ impl Workspace {
             })),
         };
         let offline = self.projects_offline(cx);
-        let cloud = super::projects_mode::cloud_parts(self.project_cloud(cx), offline, palette);
+        let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
         super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
     }
 
@@ -816,6 +817,11 @@ impl Workspace {
                 palette.icon,
             ))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
+            // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
+            .children(super::projects_mode::status_slot(
+                self.project_link(&project.id, cx),
+                palette,
+            ))
             .when(!chats.is_empty(), |row| {
                 let selector = format!("project-count-{}", project.id);
                 row.child(

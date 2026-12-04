@@ -18,7 +18,6 @@ pub mod agent_errands;
 pub mod agent_memory;
 pub mod agent_memory_import;
 pub mod agent_privacy;
-pub mod agent_proactivity;
 pub mod agent_projects;
 pub mod agent_remembered;
 pub mod agent_thread;

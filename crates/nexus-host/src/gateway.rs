@@ -492,6 +492,11 @@ impl Host for HeadlessHost {
             }
         })
     }
+    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        Some(Arc::new(sessions))
+    }
     /// The app's own switch ([`crate::local::set_antigravity_sandbox`]): on, agy runs with `--sandbox` here too.
     fn antigravity_sandbox(&self) -> bool {
         crate::local::antigravity_sandbox()
@@ -1230,6 +1235,78 @@ mod tests {
             host.launch(saved).await.err().as_deref(),
             Some(nexus_workbench::provider::saved_provider_refusal(false).as_str())
         );
+    }
+
+    /// A cloud child starts on Gateway with this host's sign-in, and a host that is not signed in has no cloud.
+    #[tokio::test]
+    async fn the_signed_in_host_starts_cloud_sessions_on_its_gateway() {
+        use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        nexus_client::install_tls();
+        let signed_out = HeadlessHost::new(
+            None,
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            false,
+            LocalProvidersOptIn::Disabled,
+        );
+        assert!(signed_out.cloud_sessions().is_none());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"idempotencyKey\"") {
+                let n = stream.read(&mut chunk).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let body = json!({ "id": "cs_1", "state": "starting" }).to_string();
+            let answer = format!(
+                "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.expect("write");
+            String::from_utf8_lossy(&request).to_string()
+        });
+        let credentials = crate::files::Credentials {
+            gateway: format!("http://{addr}"),
+            token: "nx_test".into(),
+            org: Some("acme".into()),
+            label: "test".into(),
+        };
+        let host = HeadlessHost::new(
+            Some(&credentials),
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            false,
+            LocalProvidersOptIn::Disabled,
+        );
+        let sessions = host
+            .cloud_sessions()
+            .expect("a signed-in host has Gateway's session routes");
+        let session = sessions
+            .start(CloudStart {
+                repo: Some("acme/web".into()),
+                agent: "claude".into(),
+                model: None,
+                prompt: "Fix it".into(),
+                title: "Fix".into(),
+                idempotency_key: "k1".into(),
+                started_by: StartedBy::session("sess_1"),
+            })
+            .await
+            .expect("started");
+        assert_eq!(session.id, "cs_1");
+        let request = server.await.expect("server").to_lowercase();
+        assert!(request.starts_with("post /v1/sessions "), "{request}");
+        assert!(request.contains("authorization: bearer nx_test"), "{request}");
     }
 
     /// A session of another organization never starts on this host's sign-in: refused before Gateway is asked.

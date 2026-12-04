@@ -1,6 +1,8 @@
 //! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. When
 //! Gateway vouches for the person's devices (`DeviceTrust::Gateway`), it is on until the person turns it off here.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -169,6 +171,10 @@ pub struct Settings {
     /// published. None while the phone sees it on, and before it publishes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<String>,
+    /// Why this computer couldn't send its last decision on a phone's pairing to that phone. It retries; None once a
+    /// send goes out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<String>,
     /// The person's other trusted devices whose commands this computer opens, as its last directory read named them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Controller>,
@@ -185,10 +191,85 @@ pub struct Controller {
     /// Whether it can control this computer now: Remote control is on and lets it, and nothing stands in the way.
     #[serde(default)]
     pub allowed: bool,
+    /// When this computer last ran something it sent (a command, or a request such as starting a session), in Unix
+    /// milliseconds by this computer's clock. None: never, as far as this computer kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<i64>,
+}
+
+/// How long after a device's command ran here its session says it was controlled from that device.
+pub const CONTROLLED_RECENTLY_MS: i64 = 10 * 60 * 1000;
+
+/// The device whose command this computer last ran in a session, while that was recent ([`CONTROLLED_RECENTLY_MS`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlledFrom {
+    pub device_id: String,
+    /// Its name in Gateway's device list, as the last directory read gave it. None when the read named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// When the command ran, in Unix milliseconds by this computer's clock.
+    pub at: i64,
+}
+
+impl ControlledFrom {
+    /// "Controlled from iPhone · 2 min ago" at `now`, or None once it is no longer recent.
+    pub fn line(&self, now: i64) -> Option<String> {
+        if now.saturating_sub(self.at) >= CONTROLLED_RECENTLY_MS {
+            return None;
+        }
+        let name = self.name.as_deref().unwrap_or("another device");
+        Some(format!("Controlled from {name} · {}", ago(self.at, now)))
+    }
+}
+
+/// "just now", "2 min ago", "3 h ago", "4 days ago": how long before `now` a moment `at` was, rounded down.
+pub fn ago(at: i64, now: i64) -> String {
+    let minutes = now.saturating_sub(at).max(0) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        1440..2880 => "1 day ago".into(),
+        _ => format!("{} days ago", minutes / 1440),
+    }
 }
 
 /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
 pub(crate) type Presence = (super::Identity, std::result::Result<bool, String>);
+
+/// A decision on a phone's pairing this computer failed to send, for whom: why, and whether it cancelled the pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PairingFailure {
+    pub identity: super::Identity,
+    pub error: String,
+    pub cancelled: bool,
+}
+
+impl PairingFailure {
+    /// The line on the Devices page, beside the presence's.
+    fn line(&self) -> String {
+        let reason = if self.error == super::gateway::UNREACHABLE || self.error == crate::computer::TIMED_OUT {
+            "Nexus Gateway can't be reached".to_string()
+        } else {
+            let plain = super::explain(&self.error);
+            plain.trim_end_matches('.').to_string()
+        };
+        let decision = if self.cancelled { "cancellation" } else { "approval" };
+        format!("Couldn't send the {decision} to your phone: {reason}. It will retry.")
+    }
+}
+
+/// The log line for a pass's sends of pairing decisions, from the failure kept `before` to this pass's: only a change
+/// says something.
+pub(crate) fn pairing_send_change(before: Option<&PairingFailure>, now: Option<&PairingFailure>) -> Option<String> {
+    match (before, now) {
+        (Some(old), Some(new)) if old.error == new.error => None,
+        (_, Some(new)) => Some(format!("a phone pairing decision was not sent: {}", new.error)),
+        (Some(_), None) => Some("no phone pairing decision waits to be sent now".into()),
+        (None, None) => None,
+    }
+}
 
 /// The words for each reason, on the Devices page beside the Remote control switch.
 const SYNC_OFF: &str = "Remote control needs session sync, which is off on this computer.";
@@ -259,6 +340,9 @@ impl Workbench {
         let presence = current
             .as_ref()
             .and_then(|backend| self.presence_note(backend.as_ref(), enabled));
+        let pairing = current
+            .as_ref()
+            .and_then(|backend| self.pairing_note(backend.identity()));
         let controllers = current
             .as_ref()
             .map(|backend| self.controllers(backend.as_ref(), enabled))
@@ -268,6 +352,7 @@ impl Workbench {
             enabled,
             reason,
             presence,
+            pairing,
             controllers,
         })
     }
@@ -277,6 +362,7 @@ impl Workbench {
         let identity = backend.identity();
         let trust = backend.device_trust();
         let granted = self.store().control_grants(identity).unwrap_or_default();
+        let used = self.control_last_used(identity);
         // Commands wait while this device's trust does not verify, or content stays on the computer.
         let open = enabled
             && backend.control_hindrance().is_none()
@@ -291,9 +377,52 @@ impl Workbench {
                         .store()
                         .control_allows_in(identity, trust, &device_id)
                         .unwrap_or(false),
+                last_used: used.get(&device_id).copied(),
                 device_id,
             })
             .collect()
+    }
+
+    /// When each device last had something run on this computer for `identity`: the latest across this store and the
+    /// other runners' records ([`crate::Config::control_records`]), which are read only.
+    fn control_last_used(&self, identity: &super::Identity) -> HashMap<String, i64> {
+        let mut used = self.store().control_last_used(identity).unwrap_or_default();
+        let others = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .control_records
+            .clone();
+        super::control_records::latest(&mut used, super::control_records::last_used(&others, Some(identity)));
+        used
+    }
+
+    /// Keeps that `device_id`, a sender this computer verified, had something run here now: a command in `local` (a
+    /// workbench thread), or with none a request to this computer. A failure is logged and changes nothing else.
+    pub(crate) fn note_control_use(&self, identity: &super::Identity, device_id: &str, local: Option<&str>) {
+        if let Err(error) = self.store().control_used(identity, device_id, local, crate::now_ms()) {
+            eprintln!("nexus-workbench: phone control: who sent a command was not recorded: {error}");
+        }
+    }
+
+    /// The device whose command this computer last ran in `local`, a workbench thread, while that was recent, for the
+    /// account signed in now. None for a thread no device controlled lately.
+    pub fn controlled_from(&self, local: &str) -> Option<ControlledFrom> {
+        let backend = self.control_backend()?;
+        let (device_id, at) = self
+            .store()
+            .control_thread_sender(backend.identity(), local)
+            .ok()
+            .flatten()?;
+        if crate::now_ms().saturating_sub(at) >= CONTROLLED_RECENTLY_MS {
+            return None;
+        }
+        Some(ControlledFrom {
+            name: backend.device_name(&device_id),
+            device_id,
+            at,
+        })
     }
 
     /// The content policy Phone control last read for `backend`'s account.
@@ -322,6 +451,34 @@ impl Workbench {
             _ => {}
         }
         *last = Some((identity.clone(), outcome));
+    }
+
+    /// Keeps the outcome of this pass's sends of the decisions on phones' pairing for `identity`: the first failure, or
+    /// none when every send went out. The pass runs every 2 s, so only a change is logged; the words are the backend's
+    /// fixed texts, with no content.
+    pub(crate) fn note_pairing_send(&self, identity: &super::Identity, failure: Option<PairingFailure>) {
+        let mut last = self.inner.pairing_send.lock().unwrap_or_else(|p| p.into_inner());
+        let before = last.as_ref().filter(|old| &old.identity == identity).cloned();
+        if let Some(line) = pairing_send_change(before.as_ref(), failure.as_ref()) {
+            eprintln!("nexus-workbench: {line}");
+        }
+        match failure {
+            Some(failure) => *last = Some(failure),
+            // A pass for another account leaves that account's failure alone.
+            None if before.is_some() => *last = None,
+            None => {}
+        }
+    }
+
+    /// Why the last decision on a phone's pairing for `identity` did not reach the phone, while it retries.
+    fn pairing_note(&self, identity: &super::Identity) -> Option<String> {
+        self.inner
+            .pairing_send
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|failure| &failure.identity == identity)
+            .map(PairingFailure::line)
     }
 
     /// What the last presence means for the person's phone. Nothing while the phone sees this computer on.
@@ -489,5 +646,49 @@ impl Performer for Desktop<'_> {
     }
     fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.0.perform_control(local, waited, action))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONTROLLED_RECENTLY_MS, ControlledFrom, ago};
+
+    #[test]
+    fn says_how_long_ago_in_minutes_hours_then_days() {
+        let now = 10 * 24 * 60 * 60 * 1000;
+        assert_eq!(ago(now - 5_000, now), "just now");
+        assert_eq!(ago(now + 5_000, now), "just now", "a moment ahead of this clock");
+        assert_eq!(ago(now - 150_000, now), "2 min ago");
+        assert_eq!(ago(now - 3 * 60 * 60_000 - 1, now), "3 h ago");
+        assert_eq!(ago(now - 30 * 60 * 60_000, now), "1 day ago");
+        assert_eq!(ago(now - 4 * 24 * 60 * 60_000, now), "4 days ago");
+    }
+
+    #[test]
+    fn a_session_says_who_controlled_it_only_while_that_is_recent() {
+        let from = |name: Option<&str>| ControlledFrom {
+            device_id: "dev_phone".into(),
+            name: name.map(String::from),
+            at: 1_000_000,
+        };
+        let phone = from(Some("iPhone"));
+        assert_eq!(
+            phone.line(1_000_000).as_deref(),
+            Some("Controlled from iPhone · just now")
+        );
+        assert_eq!(
+            phone.line(1_000_000 + 2 * 60_000 + 1).as_deref(),
+            Some("Controlled from iPhone · 2 min ago")
+        );
+        assert_eq!(
+            phone.line(1_000_000 + CONTROLLED_RECENTLY_MS),
+            None,
+            "ten minutes on it says nothing"
+        );
+        assert_eq!(
+            from(None).line(1_000_000).as_deref(),
+            Some("Controlled from another device · just now"),
+            "a device the directory named no name for"
+        );
     }
 }

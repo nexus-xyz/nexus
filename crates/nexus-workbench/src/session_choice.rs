@@ -308,6 +308,33 @@ impl Workbench {
         Ok(())
     }
 
+    /// The MCP start tool: a cloud subsession starts in Gateway, with no session-start card (the agent chose the cloud,
+    /// or the project's Runs on default did). A local one goes through [`Workbench::request_session_start`].
+    pub(crate) async fn request_placed_start(
+        &self,
+        parent: &str,
+        child: StartChild,
+        placement: crate::linked::cloud::Placement,
+        grant: &str,
+        identity: Option<String>,
+    ) -> std::result::Result<Value, OrchError> {
+        match self.place_child(parent, &placement)? {
+            crate::linked::cloud::ChildTransport::Local => {
+                self.request_session_start(parent, child, grant, identity).await
+            }
+            transport => {
+                if !self.holds_grant(parent, grant) {
+                    return Err(cancelled());
+                }
+                let started = self.start_child_on(parent, child, transport).await?;
+                Ok(
+                    json!({"choice":"new", "session_id": started.id(), "location": "cloud", "status": "starting",
+                           "next": "End your turn now: its result arrives when you call wait_sessions."}),
+                )
+            }
+        }
+    }
+
     /// Used by the authenticated MCP start tool. The original start_child admission checks still apply after consent.
     pub(crate) async fn request_session_start(
         &self,

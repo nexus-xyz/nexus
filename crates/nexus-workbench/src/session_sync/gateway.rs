@@ -76,6 +76,8 @@ struct Holders {
     ids: BTreeSet<String>,
     /// The ones other than this device that may send it commands ([`Backend::controllers`]).
     controllers: Vec<String>,
+    /// Their names in Gateway's device list ([`Backend::device_name`]).
+    names: std::collections::HashMap<String, String>,
 }
 
 /// How long a verified directory names this device for a call that names only this device.
@@ -305,7 +307,29 @@ impl GatewayBackend {
             hindrance(error, listed_here)
         });
         self.note_holders(verified.as_ref().ok());
+        self.note_names(&answer);
         Ok(verified?)
+    }
+
+    /// Keeps the names Gateway's device list gives the controllers the last verified read named. A name is only a
+    /// label: which device sent a command is its verified signature's.
+    fn note_names(&self, answer: &Value) {
+        let mut seen = self.holders.lock().unwrap_or_else(|p| p.into_inner());
+        let named = answer.get("devices").and_then(Value::as_array).into_iter().flatten();
+        let names = named
+            .filter_map(|device| {
+                let id = device.get("id").and_then(Value::as_str)?;
+                let name = device
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())?;
+                seen.controllers
+                    .iter()
+                    .any(|controller| controller == id)
+                    .then(|| (id.to_string(), name.to_string()))
+            })
+            .collect();
+        seen.names = names;
     }
 
     /// Keeps the holders a verified directory named, or none when it refused this device. A holder not named before,
@@ -647,6 +671,15 @@ impl Backend for GatewayBackend {
             .unwrap_or_else(|p| p.into_inner())
             .controllers
             .clone()
+    }
+
+    fn device_name(&self, device_id: &str) -> Option<String> {
+        self.holders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .names
+            .get(device_id)
+            .cloned()
     }
 
     fn lacking_copies(&self, threads: &[String]) -> Vec<String> {

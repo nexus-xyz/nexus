@@ -138,6 +138,20 @@ impl Store {
         }
         Ok(())
     }
+    /// This computer's id and name. Before it has an identity: no id, and its host name.
+    pub(crate) fn computer_identity(&self) -> Result<(Option<String>, String)> {
+        let row: Option<(String, String)> = self
+            .db
+            .query_row("select computer_id,name from computer_identity where id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(match row {
+            Some((id, name)) => (Some(id), name),
+            None => (None, default_name()),
+        })
+    }
     pub(crate) fn computer_name(&self, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > 160 || name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -260,14 +274,11 @@ impl Store {
             )
             .map_err(sql)?
             == 1;
-        // Approving a phone is the person's consent to control from it: Remote control turns on with the approval.
+        // Approving a phone is the person's consent to control from it: Remote control turns on with the approval. In
+        // both flows it takes control from no other trusted device; a restriction the person set stays.
         if changed && after.state == "connected" {
             let device = after.accepted.as_deref().ok_or("No device was approved.")?;
-            if after.signed_decisions {
-                crate::store::code_control::control_grant_in(&tx, scope, owner, device)?;
-            } else {
-                crate::store::code_control::control_approved_in(&tx, scope, owner, device)?;
-            }
+            crate::store::code_control::control_approved_in(&tx, scope, owner, device)?;
         }
         if changed && (after.state == "connected" || (after.signed_decisions && after.state == "cancelled")) {
             tx.execute(

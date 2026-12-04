@@ -33,3 +33,17 @@ fn apply(action: DoubleClick, position: Point<Pixels>, window: &mut Window) {
         DoubleClick::Nothing => {}
     }
 }
+
+/// The width GPUI Kit's window buttons (minimize, maximize, close) take at the right end of the title bar: three
+/// buttons a bar's height wide on Windows, and on Linux when the app draws its own frame. macOS has none there, and on
+/// Linux the window manager draws them when it decorates the window.
+pub fn window_controls_width(window: &Window) -> f32 {
+    let drawn = if cfg!(target_os = "windows") {
+        true
+    } else if cfg!(target_os = "linux") {
+        matches!(window.window_decorations(), Decorations::Client { .. })
+    } else {
+        false
+    };
+    if drawn { 3. * 34. } else { 0. }
+}

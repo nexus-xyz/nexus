@@ -64,6 +64,63 @@ fn the_devices_page_says_why_the_phone_cant_see_this_computer() {
 }
 
 #[test]
+fn the_devices_page_says_a_pairing_decision_did_not_reach_the_phone_until_one_goes_out() {
+    use crate::session_sync::control::{PairingFailure, pairing_send_change};
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    let me = f.backend.identity.clone();
+    let pairing = || f.wb.code_control().expect("settings").pairing;
+    let failure = |error: &str, cancelled: bool| PairingFailure {
+        identity: me.clone(),
+        error: error.into(),
+        cancelled,
+    };
+    assert_eq!(pairing(), None, "nothing sent yet");
+
+    f.wb.note_pairing_send(
+        &me,
+        Some(failure(
+            "session sync: Gateway refused the call (503 unavailable)",
+            false,
+        )),
+    );
+    assert_eq!(
+        pairing().as_deref(),
+        Some("Couldn't send the approval to your phone: Gateway refused the call (503 unavailable). It will retry.")
+    );
+    f.wb.note_pairing_send(&me, Some(failure(super::super::gateway::UNREACHABLE, false)));
+    assert_eq!(
+        pairing().as_deref(),
+        Some("Couldn't send the approval to your phone: Nexus Gateway can't be reached. It will retry.")
+    );
+    f.wb.note_pairing_send(&me, Some(failure(crate::computer::TIMED_OUT, true)));
+    assert_eq!(
+        pairing().as_deref(),
+        Some("Couldn't send the cancellation to your phone: Nexus Gateway can't be reached. It will retry.")
+    );
+
+    // Another account's pass says nothing about this one.
+    let other = Identity {
+        scope: me.scope.clone(),
+        user: "user-b".into(),
+    };
+    f.wb.note_pairing_send(&other, None);
+    assert!(pairing().is_some());
+
+    // A pass that sends clears it.
+    f.wb.note_pairing_send(&me, None);
+    assert_eq!(pairing(), None);
+
+    // Logged only on a change: the pass runs every 2 s.
+    let refused = failure("pairing relay unavailable", false);
+    assert!(pairing_send_change(None, Some(&refused)).is_some_and(|line| line.contains("pairing relay unavailable")));
+    assert_eq!(pairing_send_change(Some(&refused), Some(&refused.clone())), None);
+    assert!(pairing_send_change(Some(&refused), Some(&failure("other", false))).is_some());
+    assert!(pairing_send_change(Some(&refused), None).is_some());
+    assert_eq!(pairing_send_change(None, None), None);
+}
+
+#[test]
 fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
     use crate::session_sync::control::Controller;
     let f = Fixture::new();
@@ -77,6 +134,7 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
         device_id: id.into(),
         connected_here,
         allowed,
+        last_used: None,
     };
     // Remote control off: listed, and neither can control this computer.
     assert_eq!(

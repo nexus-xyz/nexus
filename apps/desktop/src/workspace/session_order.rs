@@ -32,6 +32,24 @@ pub(super) fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: 
     (order != listed).then(|| order.into_iter().map(str::to_string).collect())
 }
 
+/// `order`, a list's new order, with each session `before` named and `order` does not put back after the one it
+/// followed in `before` (or on top). `moved_all` orders only the rows on screen; this keeps the place of a session the
+/// project lent to a section (or put aside), so it comes back there.
+pub(super) fn keep_missing(before: &[String], mut order: Vec<String>) -> Vec<String> {
+    for (at, id) in before.iter().enumerate() {
+        if order.contains(id) {
+            continue;
+        }
+        let to = before[..at]
+            .iter()
+            .rev()
+            .find_map(|prev| order.iter().position(|one| one == prev))
+            .map_or(0, |found| found + 1);
+        order.insert(to, id.clone());
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +129,21 @@ mod tests {
             "where they are already"
         );
         assert_eq!(moved_all(&listed, &["a", "c"], "c", true), None, "on one of them");
+    }
+
+    #[test]
+    fn a_reorder_keeps_the_place_of_a_session_off_screen() {
+        let strings = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        // "b" is in a section: the project shows a, c, d, and "d" is dragged to the top.
+        let before = strings(&["a", "b", "c", "d"]);
+        let shown = moved(&["a", "c", "d"], "d", "a", false).unwrap();
+        assert_eq!(keep_missing(&before, shown), ["d", "a", "b", "c"]);
+        // The first ones missing stay on top, in their order.
+        assert_eq!(
+            keep_missing(&strings(&["x", "y", "a"]), strings(&["a"])),
+            ["x", "y", "a"]
+        );
+        assert_eq!(keep_missing(&[], strings(&["a"])), ["a"]);
     }
 
     #[test]

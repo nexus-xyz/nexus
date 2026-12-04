@@ -73,7 +73,7 @@ impl Workspace {
         if !matches!(self.view, View::Models) {
             self.visit(Place::Models);
         }
-        self.reset_chat();
+        self.reset_chat(cx);
         self.set_view(View::Models);
         self.title = "Models".into();
         // The catalog comes with the model list; the Providers tab also reads the providers.

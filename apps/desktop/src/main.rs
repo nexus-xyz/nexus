@@ -2,6 +2,10 @@
 
 // A shipped Windows build opens no console window beside the app's own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+// Tests write the store as a running session does.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
 mod agent;

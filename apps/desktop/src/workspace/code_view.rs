@@ -157,6 +157,8 @@ pub(super) struct CodeView {
     pub forking: Option<i64>,
     /// The message under the pointer, the person's or a linked session's: its actions show.
     pub(super) hovered_message: Option<i64>,
+    /// The row of a batch of subsession results under the pointer (the message's seq, the child): its Open fades in.
+    pub(super) hovered_result: Option<(i64, usize)>,
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
@@ -268,6 +270,7 @@ impl CodeView {
             copied: None,
             forking: None,
             hovered_message: None,
+            hovered_result: None,
             hovered_turn: None,
             message_actions: Default::default(),
             copied_reset: None,
@@ -804,7 +807,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.note = Some(error.into()),
+                        Err(error) => this.composer.set_note(Some(error.into()), cx),
                     }
                     cx.notify();
                 })
@@ -823,7 +826,7 @@ impl Workspace {
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.composer.attaching > 0 {
+        if self.composer.state(cx).attaching > 0 {
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -833,7 +836,9 @@ impl Workspace {
         }
         // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
         if self.uploading() {
-            self.composer.note = Some("Files are still sending. Wait, or cancel them.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Files are still sending. Wait, or cancel them.".into())
+            });
             cx.notify();
             return;
         }
@@ -845,7 +850,9 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer.note = Some("Resolve the session setup item above before sending.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("Resolve the session setup item above before sending.".into())
+                });
             }
             cx.notify();
             return;
@@ -854,7 +861,9 @@ impl Workspace {
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             if self.code_form.starting.is_some() {
-                self.composer.note = Some("The last session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The last session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
@@ -864,11 +873,11 @@ impl Workspace {
                     .diff_comments
                     .remove(super::diff_comments::NEW_CODE_DRAFT);
                 self.save_diff_comments();
-                self.composer.note = None;
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.composer
                     .text
                     .update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer.empty = true;
+                self.composer.edit(cx, |composer, _| composer.empty = true);
                 self.draft_submitted(submitted, window, cx);
             }
             cx.notify();
@@ -877,21 +886,23 @@ impl Workspace {
         // A cloud session still starting: the message waits behind the first (`cloud_view.rs`).
         if self.starting_cloud().is_some() {
             if self.starting_cloud().is_some_and(|start| start.waiting.is_full()) {
-                self.composer.note = Some(super::cloud_view::waiting_full_note().into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some(super::cloud_view::waiting_full_note().into())
+                });
                 cx.notify();
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt);
+            self.send_while_starting(prompt, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
             }
-            self.composer.note = None;
+            self.composer.edit(cx, |composer, _| composer.note = None);
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value("", window, cx));
-            self.composer.empty = true;
+            self.composer.edit(cx, |composer, _| composer.empty = true);
             self.draft_submitted(submitted, window, cx);
             cx.notify();
             return;
@@ -907,20 +918,24 @@ impl Workspace {
             None => self.runner.is_some(),
         };
         if !runs {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         }
         if matches!(self.auth, super::Auth::SignedIn)
             && self.code_session().is_some_and(|session| session.saved_provider)
         {
-            self.composer.note = Some("Sign out to continue on this provider".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Sign out to continue on this provider".into())
+            });
             cx.notify();
             return;
         }
         let new = match &self.view {
             View::Code(view) if view.pending.is_some() => {
-                self.composer.note = Some("The session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
@@ -942,19 +957,25 @@ impl Workspace {
             }
             View::NewCode => {
                 if self.code_form.starting.is_some() {
-                    self.composer.note = Some("The last session is still starting.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("The last session is still starting.".into())
+                    });
                     cx.notify();
                     return;
                 }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
-                    self.composer.note = Some(super::place_links::NO_PROJECT.into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some(super::place_links::NO_PROJECT.into())
+                    });
                     cx.notify();
                     return;
                 };
                 if self.code_form.review.on && self.code_form.review.number.is_none() {
-                    self.composer.note = Some("Choose the pull request to review, under Review a pull request.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("Choose the pull request to review, under Review a pull request.".into())
+                    });
                     cx.notify();
                     return;
                 }
@@ -971,11 +992,11 @@ impl Workspace {
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer.empty = true;
+        self.composer.edit(cx, |composer, _| composer.empty = true);
         self.draft_submitted(submitted, window, cx);
         cx.notify();
     }
@@ -1008,7 +1029,7 @@ impl Workspace {
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
-        self.reset_chat();
+        self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.title = title.into();
         self.set_view(View::Code(view));
@@ -1092,6 +1113,13 @@ impl Workspace {
                 private: false,
                 pushed_at: None,
             });
+            // A project start goes back to its project, as the person had it.
+            if let Some(run) = &start.project {
+                self.cloud_ui.project = self
+                    .gateway_view(cx)
+                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                self.cloud_ui.run_picked = true;
+            }
         } else {
             self.code_form.project = Some(pending.new.project_id);
         }
@@ -1102,7 +1130,8 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -1443,10 +1472,25 @@ impl Workspace {
             Some(seq) => ("fold-row", seq as u64),
             None => ("fold-row-syn", ix as u64),
         };
+        // Every row of a turn, a closed fold's header row among them, shows the turn's hover footer.
+        let turn = turn_of(&view.blocks, ix);
+        let track_turn = |row: Stateful<Div>, cx: &mut Context<Self>| {
+            row.when_some(turn, |row, seq| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if let View::Code(view) = &mut this.view {
+                        if *hovered {
+                            view.hovered_turn = Some((ix, seq));
+                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
+                            view.hovered_turn = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+            })
+        };
         if place.hidden && moving.is_none() {
-            return div()
-                .id(row_id)
-                .w_full()
+            // A closed fold draws its header ("Used 7 tools") here, as the lead of its first hidden row.
+            return track_turn(div().id(row_id).w_full(), cx)
                 .children(lead)
                 .child(crate::motion::reveal(fold_id, false, None))
                 .into_any_element();
@@ -1645,28 +1689,13 @@ impl Workspace {
         let item = if rail { make_column().child(item) } else { item };
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
-        let turn = turn_of(&view.blocks, ix);
         let body = item.children(media);
         let body = if in_fold {
             crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
         } else {
             body.into_any_element()
         };
-        div()
-            .id(row_id)
-            .w_full()
-            .when_some(turn, |row, seq| {
-                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if let View::Code(view) = &mut this.view {
-                        if *hovered {
-                            view.hovered_turn = Some((ix, seq));
-                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
-                            view.hovered_turn = None;
-                        }
-                        cx.notify();
-                    }
-                }))
-            })
+        track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
             .children(lead)
             .child(body)
@@ -1975,7 +2004,8 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
     }
 
@@ -2088,7 +2118,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &images),
                         );
-                        this.composer.note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -2468,7 +2498,7 @@ impl Workspace {
         let id = view.id.clone();
         match self.runs(&id) {
             Some(runs) => runs.send(id, message, Default::default(), true),
-            None => self.composer.note = Some(self.read_only_note()),
+            None => self.composer.set_note(Some(self.read_only_note()), cx),
         }
         cx.notify();
     }
@@ -2630,7 +2660,9 @@ impl Workspace {
             return;
         }
         if self.code_form.starting.is_some() {
-            self.composer.note = Some("The last session is still starting.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("The last session is still starting.".into())
+            });
             cx.notify();
             return;
         }
@@ -2753,7 +2785,7 @@ impl Workspace {
                 .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
             let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette)
+                self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());
@@ -3190,10 +3222,9 @@ struct TurnFooter {
     answer: Option<String>,
 }
 
-/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 /// The turn a row belongs to: the seq of the turn's end at or after it, before the next message. None for a message,
 /// or for a turn still running, which has no footer yet.
-fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
+pub(super) fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     blocks.get(ix..)?.iter().find_map(|block| match block {
         Block::User { .. } => Some(None),
         Block::Turn { seq, .. } => Some(Some(*seq)),
@@ -3201,6 +3232,7 @@ fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     })?
 }
 
+/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 pub(super) fn turn_answer(blocks: &[Block], end: usize) -> Option<String> {
     let start = blocks[..end.min(blocks.len())]
         .iter()

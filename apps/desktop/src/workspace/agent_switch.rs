@@ -26,7 +26,7 @@ pub(super) struct PendingSwitch {
 impl Workspace {
     pub(super) fn request_agent_switch(&mut self, row: LaunchRow, effort: Option<Effort>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
-        if session.agent == row.agent || !self.launch_rows().contains(&row) {
+        if session.agent == row.agent || !self.launch_rows(cx).contains(&row) {
             return;
         }
         let Some(runs) = self.runs(&session.id) else { return };

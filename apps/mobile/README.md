@@ -59,10 +59,6 @@ TestFlight ("TestFlight" below).
   ambient session, so the silent switch mutes it. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
   module shows no voice button.
-- **Proactivity** (Assistant A10): Account › Assistant › Proactivity sets how often Nexus writes first.
-  One dial: Quiet, Balanced or Hands-on, each with what it sends and about how often. Quiet hours hold everything but
-  the urgent, from one typed time to another in the phone's time zone. Each change saves at once
-  (`src/proactivity-words.ts`). An agent API with proactivity off says so on the page.
 - **Errands** (Assistant A12): a build with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on` shows the errands that
   need you and those that run in a strip on top of the Assistant. When any errand waits on you, the chat says
   "2 errands need you" with a row per errand. A tap opens the errand as its own thread (
@@ -112,8 +108,8 @@ TestFlight ("TestFlight" below).
   Try these sends an idea to the Assistant. Connect more says what each account unlocks and opens its page.
   Autonomy shows the approval tiers with your spend line. Teach it about you adds a note and opens Memory. What's
   new has a dot until this phone shows it (`src/discover-words.ts`; the ideas and the ladder are the kit's).
-- **The morning brief** (Assistant A1): today's thread starts with the brief from `GET /agent/brief/today`,
-  with "Why am I seeing this?", Fewer like this and Turn off. It is off while a conversation from History is open
+- **The morning brief** (Assistant A1): today's thread starts with the brief from `GET /agent/brief/today`.
+  It is off while a conversation from History is open
   (`src/brief-bubble.tsx`).
 - **Managed configuration**: device management may pin the organization, with the key `org` (a slug or an
   id). After sign-in, the app switches to it; if the switch fails, it stays in the person's own.
@@ -164,7 +160,8 @@ TestFlight ("TestFlight" below).
   points to Settings › Devices on that computer, which says why. When the computer rejects a command, the session
   says why in fixed words. A Gateway without command support asks for an update. Control and delivery
   are checked only while this screen is open and the app is active. The composer opens when this phone holds the
-  session's current key. The unsent message is saved per session, encrypted to this phone's key, and is removed
+  session's current key. While the device that approved this phone is not confirmed here, a locked session names it
+  and offers the same Confirm action as the session list. The unsent message is saved per session, encrypted to this phone's key, and is removed
   when the computer confirms the send. The live stream reconnects when the app returns to the foreground.
   - Scan the desktop's connection QR under **Settings → Devices**. Choose **Approve phone** on the computer.
     This phone keeps its existing key in the Keychain or Android Keystore (`src/device-key.ts`), creating one only when absent. Manual pairing shows a 16-character
@@ -321,38 +318,46 @@ patch or delete it.
 
 ## Releases
 
-`.github/workflows/mobile-release.yml` builds Nexus's release builds from a `mobile-v*` tag, in the `mobile-release`
-environment, with Nexus's signing keys and store accounts. A run by hand with `rehearsal` builds an unsigned Android
+`.github/workflows/mobile-release.yml` builds Nexus's release builds, in the `mobile-release` environment, with
+Nexus's signing keys and store accounts. Every run starts by hand. A run with `dry_run` on builds an unsigned Android
 release and publishes nothing. Pull requests build an unsigned debug APK (`.github/workflows/mobile.yml`).
 
-### Release on request
+### Release
 
-A person with write access can ask for a release. No admin pushes the tag.
+Anyone with write access releases. Nothing waits for an approval.
 
 1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
 2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
-3. The run makes the tag `mobile-v<VERSION>` on that commit of `main`, and starts the release on the tag.
-4. That second run builds and uploads. The `mobile-release` environment has no reviewer, so nothing waits.
+3. The run makes the tag `mobile-v<VERSION>` on its commit of `main`, then builds and uploads in the same run.
 
-With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published.
+With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published. A
+rehearsal runs on any branch. A release runs only on `main`.
 
-The run refuses a version whose tag exists. A version is released once, so raise `VERSION` for the next one.
-When a release fails after its tag exists, run the workflow by hand on the tag, with `dry_run` off.
-The run refuses that too when the tag has a GitHub release, which the last job of a release makes.
+A version is released once, so raise `VERSION` for the next one. The run refuses a version whose tag is at another
+commit, or whose tag has a GitHub release, which the last job of a release makes.
+
+When a release fails:
+
+1. Use "Re-run failed jobs" on the failed run. It repeats only the failed jobs, at the same commit, with no new tag.
+2. If the run stopped on a missing secret or variable, it made no tag. Set it, then start a new release.
+3. A new run at the same commit also releases, while `main` is still at that commit. It uploads to Play and builds on
+   EAS again, even when only the GitHub release failed. So re-run first.
+4. Once `main` has moved on, a new run refuses the version, and the ruleset keeps its tag. Re-run the failed jobs, or
+   raise `VERSION` and release the next version.
+
+Releases and rehearsals queue apart. A rehearsal never replaces a pending release.
+
+No run starts on a tag push. The `mobile-release` environment takes only the branch `main` and has no reviewer. So
+a release always runs `main`'s copy of the workflow, and a changed copy at a tag never reads the signing keys.
 
 The ruleset "mobile release tags" covers `refs/tags/mobile-v*`. It restricts updates and deletions and blocks force
-pushes. It has no creation rule, so the run's token can create the tag, and so can any person with write access.
-Repository admins can bypass the ruleset.
-
-The `mobile-release` environment takes only `mobile-v*` tags and has no reviewer. Anyone with write access
-releases, by request or by tag. The `plan` job refuses a tag that is not on `main` or that does not match `VERSION`.
-The first run's summary names who asked.
+pushes. It has no creation rule, so the run's token can create the tag. Repository admins can bypass the ruleset.
 
 ### Release notice
 
 Each release posts one notice in Slack, from the last step of the Play upload job.
-It names who asked, who approved if anyone did, the version and the track, where each build went, and the run.
-A request passes who asked to the release run, in the `requested_by` input.
+It names who started the run, who approved if anyone did, the version and the track, where each build went, and
+the run.
 
 The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
 of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
@@ -461,7 +466,7 @@ What the App Store build declares, and what it shows in each storefront:
 - What's new in Discover lists only lines about what the phone has for everyone (`PHONE_NEWS`,
   `src/discover-words.ts`). Assistant settings shows no "Not available yet" placeholder.
 - A server switch that turns a feature off says so on its page, instead of drawing an empty account (Passwords and
-  payments, Proactivity, Privacy).
+  payments, Privacy).
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.

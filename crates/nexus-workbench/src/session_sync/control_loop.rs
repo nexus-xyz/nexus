@@ -466,6 +466,8 @@ impl Workbench {
         let now = backend.control_now();
         let completed = match run {
             Ok(target) => {
+                // Before it runs, so the session names its sender while a long send works. The sender verified.
+                self.note_control_use(identity, &command.sender_device_id, Some(&target.local));
                 // The error's words can come from the agent: they stay out of the log and the session.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)

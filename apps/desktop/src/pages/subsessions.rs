@@ -7,6 +7,8 @@ use gpui_kit::*;
 
 use nexus_desktop_core::settings::{OrchestrationLimits, Settings};
 use nexus_workbench::WatchNoticeLimit;
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::harness::harness;
 use nexus_workbench::session_choice::Preference;
 
 use super::desktop_app::{read_only_note, save_settings};
@@ -417,6 +419,43 @@ impl SubsessionsPage {
         });
         ui::setting_row(label, detail, toggle, palette)
     }
+
+    /// One switch per agent: whether agents may start, schedule or hand off to sessions of it.
+    fn agent_switches(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let agents = self.settings.subsessions().agents;
+        let locked = self.locked();
+        let rows = SessionAgent::ALL.map(|agent| {
+            let on = agents.allows(agent);
+            let label = harness(agent).label();
+            let toggle = ui::switch(
+                SharedString::from(format!("subsessions-agent-{}", agent.as_str())),
+                on,
+                locked,
+                palette,
+            )
+            .when(!locked, |toggle| {
+                toggle.on_click(cx.listener(move |this, _, window, cx| {
+                    this.save(
+                        move |settings| settings.set_subsession_agent(agent, !on),
+                        window.window_handle(),
+                        cx,
+                    )
+                }))
+            });
+            let mut detail = format!("Let agents start {label} sessions.");
+            if agent == SessionAgent::Antigravity {
+                detail += " Off by default.";
+            }
+            Some(ui::setting_row(label, detail, toggle, palette).into_any_element())
+        });
+        v_flex()
+            .child(ui::group_head(
+                "Agents for subsessions, schedules and handoffs",
+                palette,
+            ))
+            .child(ui::group(rows, palette))
+            .into_any_element()
+    }
 }
 
 impl Render for SubsessionsPage {
@@ -481,6 +520,11 @@ impl Render for SubsessionsPage {
                 open,
                 Some(dependent),
             )))
+            .child(crate::motion::reveal(
+                "subsessions-agents",
+                open,
+                Some(self.agent_switches(palette, cx)),
+            ))
             .child(crate::motion::reveal(
                 "subsessions-hand-off",
                 open,

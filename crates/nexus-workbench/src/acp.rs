@@ -14,6 +14,9 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+mod levels;
+use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
+
 #[cfg(feature = "grok")]
 mod plan_poll;
 
@@ -171,6 +174,11 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
+    /// A level request. None applies the opening setting and holds the first prompt.
+    Level {
+        request: Option<String>,
+        model_revision: u64,
+    },
     /// A mode request, with the native `acp_mode` and the sequence number for its answer.
     /// `request` is None for the opening mode.
     Mode {
@@ -183,11 +191,18 @@ enum Asked {
     Model {
         request: Option<String>,
         model: String,
+        config_update: Option<Value>,
     },
-    /// A thinking level: the workbench's request, or none as the session opens.
-    Level {
-        request: Option<String>,
-    },
+}
+
+impl Asked {
+    fn model(request: Option<String>, model: &str) -> Self {
+        Self::Model {
+            request,
+            model: model.to_string(),
+            config_update: None,
+        }
+    }
 }
 
 /// An approval the agent waits on.
@@ -255,10 +270,11 @@ pub struct Driver {
     model_values: Vec<String>,
     required_launch_model: bool,
     effort: Option<Effort>,
-    /// What "Default" is, for a change back to it: the agent's first model (the picker's Default row names it), and the
-    /// thinking level a new conversation opened at. None until the agent said.
+    /// The agent's first model (the picker's Default row names it).
     default_model: Option<String>,
-    default_level: Option<String>,
+    levels: LevelState,
+    /// The latest accepted model request. Older replies cannot replace its settings.
+    last_model_reply: u64,
     version: Option<String>,
     /// The conversation, once the agent opened it.
     session: Option<String>,
@@ -272,7 +288,7 @@ pub struct Driver {
     opening_mode_failed: bool,
     reported_opening_mode: Option<PermissionMode>,
     /// Thinking levels that wait for a model change the agent has not answered ([`Driver::set_level`]).
-    held_levels: Vec<(Asked, String)>,
+    held_levels: Vec<HeldLevel>,
     /// The agent's echo of the person's message under way, until its next update.
     echo: Option<String>,
     /// The last prompt while its read receipt is pending. The first action can serve as the receipt.
@@ -326,7 +342,8 @@ impl Driver {
             required_launch_model: false,
             effort: start.effort,
             default_model: None,
-            default_level: None,
+            levels: LevelState::default(),
+            last_model_reply: 0,
             version: None,
             session: None,
             loading: false,
@@ -492,39 +509,6 @@ impl Driver {
         Some(self.request(asked, "session/set_config_option", params))
     }
 
-    /// A thinking level waits for the model change, so the new model supplies its valid levels.
-    /// `request` is none as the conversation opens, and the workbench's request when the level changes.
-    fn set_level(&mut self, request: Option<String>, level: &str) -> Vec<Out> {
-        let asked = Asked::Level { request };
-        if self.changing_model() {
-            self.held_levels.push((asked, level.to_string()));
-            return Vec::new();
-        }
-        let Some(levels) = &self.profile.levels else {
-            return Vec::new();
-        };
-        self.set_option(asked, levels.option, level).into_iter().collect()
-    }
-
-    fn changing_model(&self) -> bool {
-        self.asked.values().any(|asked| matches!(asked, Asked::Model { .. }))
-    }
-
-    /// The levels that waited, once no model change is under way.
-    fn release_levels(&mut self) -> Vec<Out> {
-        if self.changing_model() {
-            return Vec::new();
-        }
-        let Some(levels) = &self.profile.levels else {
-            return Vec::new();
-        };
-        let option = levels.option;
-        std::mem::take(&mut self.held_levels)
-            .into_iter()
-            .filter_map(|(asked, level)| self.set_option(asked, option, &level))
-            .collect()
-    }
-
     /// The conversation is open: report it, apply the session's settings, and send the turn that waited for it.
     fn opened(&mut self, result: &Value) -> Vec<Out> {
         self.loading = false;
@@ -535,29 +519,20 @@ impl Driver {
             .unwrap_or(&self.native_id)
             .to_string();
         self.session = Some(session.clone());
-        let option = |id: &str| {
-            result
-                .get("configOptions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .find(|option| option.get("id").and_then(Value::as_str) == Some(id))
-        };
-        let current = |id: &str| {
-            option(id)
-                .and_then(|option| option.get("currentValue"))
-                .and_then(Value::as_str)
+        let current = |id| {
+            option(result, id)
+                .and_then(|option| field(option, "currentValue"))
                 .map(String::from)
         };
         self.model = current("model");
-        let model_options = option("model").and_then(|option| option.get("options"));
+        let model_options = option(result, "model").and_then(|option| option.get("options"));
         self.model_values = model_options
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|choice| choice.get("value").and_then(Value::as_str).map(String::from))
+            .filter_map(|choice| field(choice, "value").map(String::from))
             .collect();
-        self.default_model = option("model")
+        self.default_model = option(result, "model")
             .and_then(|option| option.pointer("/options/0/value"))
             .and_then(Value::as_str)
             .map(String::from);
@@ -565,12 +540,12 @@ impl Driver {
         if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
             self.default_model = self.model.clone();
         }
-        // A loaded conversation keeps its own level, which is not the default.
-        if !self.resume
-            && let Some(levels) = &self.profile.levels
-        {
-            self.default_level = current(levels.option);
-        }
+        let level_source = if self.resume {
+            DefaultSource::Preserve
+        } else {
+            DefaultSource::Model
+        };
+        self.refresh_levels(result, level_source);
         self.auto_offered = self
             .profile
             .auto
@@ -615,10 +590,7 @@ impl Driver {
             .map(|model| self.model_value(&model))
             .filter(|model| self.model.as_ref() != Some(model))
         {
-            let asked = Asked::Model {
-                request: None,
-                model: model.clone(),
-            };
+            let asked = Asked::model(None, &model);
             settings.extend(self.set_option(asked, "model", &model));
         }
         if let Some(modes) = self.profile.modes
@@ -628,16 +600,7 @@ impl Driver {
         {
             settings.extend(self.set_mode(self.mode, None));
         }
-        if let Some(effort) = self.effort {
-            match self.thought_level(effort) {
-                Some(level) => settings.extend(self.set_level(None, level)),
-                None => out.push(Out::Event(WbEvent::Notice {
-                    text: format!("{} This session uses its default.", self.unsupported_level()),
-                })),
-            }
-        }
-        // A level that waits for the model still holds the first turn.
-        self.settling = settings.len() + self.held_levels.len();
+        self.settling = settings.len();
         out.extend(settings);
         if self.reverted {
             out.push(Out::Event(WbEvent::Notice {
@@ -646,6 +609,22 @@ impl Driver {
                     self.profile.name
                 ),
             }));
+        }
+        let pick = match self.effort {
+            Some(effort) => match self.thought_level(effort) {
+                Some(value) => Some(LevelPick::Explicit(value)),
+                None => {
+                    out.push(Out::Event(WbEvent::Notice {
+                        text: format!("{} This session uses its default.", self.unsupported_level()),
+                    }));
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(pick) = pick {
+            self.settling += 1;
+            out.extend(self.set_level(None, pick));
         }
         out.extend(self.send_deferred());
         out
@@ -979,33 +958,75 @@ impl Driver {
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
             (Asked::Prompt, error) => self.end_turn(Some(&result), error),
-            (Asked::Model { request, model }, error) => {
-                let mut out = Vec::new();
-                match (request, error) {
-                    (Some(request_id), error) => {
-                        if error.is_none() {
-                            self.model = Some(model);
-                        }
-                        out.push(Out::Ack { request_id, error });
+            (
+                Asked::Level {
+                    request,
+                    model_revision,
+                },
+                error,
+            ) => {
+                let result = match error {
+                    None => {
+                        self.level_taken(model_revision, &result);
+                        Ok(())
                     }
-                    (None, None) => {
-                        self.model = Some(model);
-                        out.extend(self.settled());
+                    Some(error) => {
+                        // Other failures, such as authentication, keep the agent's own message.
+                        let invalid = code == Some(INVALID_PARAMS);
+                        let error = if invalid {
+                            self.unsupported_level().to_string()
+                        } else {
+                            error
+                        };
+                        Err(if request.is_none() {
+                            let suffix = if invalid { " This session uses its default." } else { "" };
+                            format!(
+                                "{} did not take this session's thinking level: {error}{suffix}",
+                                self.profile.name
+                            )
+                        } else {
+                            error
+                        })
                     }
+                };
+                self.level_answered(request, result)
+            }
+            (
+                Asked::Model {
+                    request,
+                    model,
+                    config_update,
+                },
+                error,
+            ) => {
+                let outcome = if error.is_none() {
+                    self.model_taken(id, model, &result, config_update);
+                    ModelOutcome::Taken
+                } else {
+                    ModelOutcome::Refused
+                };
+                let mut out = match (request, error) {
+                    (Some(request_id), error) => vec![Out::Ack { request_id, error }],
+                    (None, None) => self.settled(),
                     (None, Some(_)) if self.required_launch_model => {
                         self.session = None;
                         self.deferred = None;
                         self.waiting.clear();
-                        return Driver::fail("OpenCode could not select this session's saved server model.".into());
+                        self.held_levels.clear();
+                        return Driver::fail(format!(
+                            "{} could not select this session's saved server model.",
+                            self.profile.name
+                        ));
                     }
                     (None, Some(error)) => {
-                        out.push(Out::Event(WbEvent::Notice {
+                        let mut out = vec![Out::Event(WbEvent::Notice {
                             text: format!("{} did not take this session's model: {error}", self.profile.name),
-                        }));
+                        })];
                         out.extend(self.settled());
+                        out
                     }
-                }
-                out.extend(self.release_levels());
+                };
+                out.extend(self.release_levels(id, outcome));
                 out
             }
             (
@@ -1116,33 +1137,6 @@ impl Driver {
                     out.extend(self.send_deferred());
                 }
                 out
-            }
-            (Asked::Level { request }, error) => {
-                // Only a rejected parameter is "this level is not one the model lists". Any other
-                // error, including auth and an older CLI, keeps its own message.
-                let invalid = code == Some(INVALID_PARAMS);
-                let error = if invalid {
-                    error.map(|_| self.unsupported_level().to_string())
-                } else {
-                    error
-                };
-                match request {
-                    Some(request_id) => vec![Out::Ack { request_id, error }],
-                    None => {
-                        let mut out = Vec::new();
-                        if let Some(error) = error {
-                            let suffix = if invalid { " This session uses its default." } else { "" };
-                            out.push(Out::Event(WbEvent::Notice {
-                                text: format!(
-                                    "{} did not take this session's thinking level: {error}{suffix}",
-                                    self.profile.name
-                                ),
-                            }));
-                        }
-                        out.extend(self.settled());
-                        out
-                    }
-                }
             }
         }
     }
@@ -1709,10 +1703,7 @@ impl Protocol for Driver {
                     .filter(|model| self.model.as_ref() != Some(model))
                 {
                     Some(model) => {
-                        let asked = Asked::Model {
-                            request: Some(request.clone()),
-                            model: model.clone(),
-                        };
+                        let asked = Asked::model(Some(request.clone()), &model);
                         self.set_option(asked, "model", &model)
                             .map(|out| vec![out])
                             .unwrap_or_else(|| ack(request))
@@ -1725,10 +1716,7 @@ impl Protocol for Driver {
                 model: Some(model),
             } => {
                 let model = self.model_value(&model);
-                let asked = Asked::Model {
-                    request: Some(request.clone()),
-                    model: model.clone(),
-                };
+                let asked = Asked::model(Some(request.clone()), &model);
                 match self.set_option(asked, "model", &model) {
                     Some(out) => vec![out],
                     // Asked for as the conversation opens.
@@ -1738,32 +1726,23 @@ impl Protocol for Driver {
                     }
                 }
             }
-            Say::Effort { request, effort: None } => {
-                self.effort = None;
-                match self.default_level.clone().filter(|_| self.session.is_some()) {
-                    Some(level) => self.set_level(Some(request), &level),
-                    None => ack(request),
+            Say::Effort { request, effort } => {
+                let pick = match effort {
+                    None => LevelPick::Default,
+                    Some(effort) => match self.thought_level(effort) {
+                        Some(value) => LevelPick::Explicit(value),
+                        None => return self.level_answered(Some(request), Err(self.unsupported_level().into())),
+                    },
+                };
+                if self.session.is_none() {
+                    self.effort = effort;
+                    ack(request)
+                } else {
+                    self.set_level(Some(request), pick)
                 }
             }
             // Only "off" reaches here: fast mode is Claude Code's.
             Say::Fast { request, .. } => ack(request),
-            Say::Effort {
-                request,
-                effort: Some(effort),
-            } => match self.thought_level(effort) {
-                Some(level) => {
-                    self.effort = Some(effort);
-                    match self.session {
-                        Some(_) => self.set_level(Some(request), level),
-                        // Asked for as the conversation opens.
-                        None => ack(request),
-                    }
-                }
-                None => vec![Out::Ack {
-                    request_id: request,
-                    error: Some(self.unsupported_level().into()),
-                }],
-            },
             Say::Allow {
                 request_id, remember, ..
             } => match self.asking.remove(&request_id) {
@@ -1821,12 +1800,20 @@ impl Protocol for Driver {
                 json!({ "jsonrpc": "2.0", "id": rpc, "error": { "code": NO_SUCH_METHOD, "message": format!("Nexus does not offer this to {}.", self.profile.name) } })
                     .to_string(),
             )],
-            // A load replays the conversation the session's log already holds.
-            (Some("session/update"), None) if self.loading => Vec::new(),
-            (Some("session/update"), None) => message
-                .pointer("/params/update")
-                .map(|update| self.update(update))
-                .unwrap_or_default(),
+            (Some("session/update"), None) => {
+                let Some(update) = message.pointer("/params/update") else {
+                    return Vec::new();
+                };
+                if field(update, "sessionUpdate") == Some("config_option_update") {
+                    self.config_updated(update);
+                    return Vec::new();
+                }
+                // A load replays the conversation the session's log already holds.
+                if self.loading {
+                    return Vec::new();
+                }
+                self.update(update)
+            }
             (Some(_), None) => Vec::new(),
             (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
             (None, None) => Vec::new(),

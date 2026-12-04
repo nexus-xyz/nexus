@@ -168,6 +168,7 @@ pub struct UpdateArgs {
 /// The commands [`Api::call`] answers, as contract.ts names them.
 pub const COMMANDS: &[&str] = &[
     "wb_computer_list",
+    "wb_computer_remove_from_list",
     "wb_computer_request",
     "wb_computer_request_get",
     "wb_synced_thread_page",
@@ -187,6 +188,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
     "wb_project_clone",
@@ -733,6 +735,15 @@ impl Api {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
         match name {
             "wb_computer_list" => json(self.computer_list().await),
+            "wb_computer_remove_from_list" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    computer_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.computer_remove_from_list(a.computer_id).await)
+            }
             "wb_computer_request" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -860,6 +871,15 @@ impl Api {
                 }
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
+            }
+            "wb_control_recent" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    thread_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(Ok(self.control_recent(a.thread_id).await))
             }
             "wb_agent_models" => json(self.agent_models().await),
             "wb_overview" => json(self.overview().await),
@@ -2379,6 +2399,15 @@ impl Api {
     pub async fn code_control(&self) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.code_control()).await
+    }
+
+    /// The device whose command this computer last ran in the session, while that was recent.
+    pub async fn control_recent(&self, thread_id: String) -> Option<crate::session_sync::control::ControlledFrom> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.controlled_from(&thread_id)))
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {

@@ -73,6 +73,8 @@ pub struct ProjectStore {
     folders: HashMap<String, Option<SharedString>>,
     /// New project's and Import's writes, the import offer's read and what they show (`project_writes.rs`).
     pub(super) ops: super::project_writes::Writes,
+    /// The project page's members, secrets and setup, and each project's setup status (`project_parts.rs`).
+    pub(super) parts: super::project_parts::Parts,
 }
 
 impl ProjectStore {
@@ -201,6 +203,10 @@ impl ProjectsMode {
             return;
         }
         cx.emit(ProjectsEvent::Listed);
+        // The list carries no setup status: each project's chip reads its own (`project_parts.rs`).
+        if matches!(answer, Some(Ok(_))) {
+            self.read_statuses(cx);
+        }
         let timer = cx.background_executor().timer(refresh_after(self.store.offline));
         self.store.next = Some(cx.spawn(async move |this, cx| {
             timer.await;

@@ -90,7 +90,6 @@ export default function MainLayout() {
         <Stack.Screen name="policy" options={{ title: "Policy" }} />
         <Stack.Screen name="budgets" options={{ title: "Budgets" }} />
         {/* How often Nexus writes first (A10), from Account › Assistant. */}
-        <Stack.Screen name="proactivity" options={{ title: "Proactivity", ...grouped }} />
         <Stack.Screen name="integrations" options={{ title: "Integrations" }} />
         <Stack.Screen name="computers" options={{ title: "Computers", ...grouped }} />
         <Stack.Screen name="computers/connect" options={{ title: "", animation: reduceMotion ? "none" : "default" }} />

@@ -71,9 +71,6 @@ file_watch = { package = "notify", version = "8", default-features = false, feat
 bytes = "=1.12.1"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-# This computer's IANA time zone, for the Assistant's quiet hours (`src/pages/assistant_views/proactivity.rs`). Already in
-# the tree through chrono's clock.
-iana-time-zone = "=0.1.65"
 # Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
 # CLI's pin.
 qrcodegen = "=1.8.0"
@@ -148,6 +145,8 @@ tempfile = "=3.27.0"
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
+# A second writer that holds the store's write lock, as a running session does (`services/local_store_tests.rs`).
+rusqlite = "0.41.1"
 
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
