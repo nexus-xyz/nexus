@@ -271,6 +271,7 @@ pub fn fixed_keys() -> Vec<(String, Key)> {
         ("Stash the draft".to_string(), Key::mod_key("s")),
         ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
         ("New terminal".to_string(), Key::at("`", "Backquote").shift().ctrl()),
+        ("Comment on the open page".to_string(), Key::at("c", "KeyC").alt()),
     ]
 }
 

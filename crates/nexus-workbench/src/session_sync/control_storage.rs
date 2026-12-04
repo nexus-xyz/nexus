@@ -196,11 +196,11 @@ impl Store {
     }
 
     /// Whether Remote control is on here under `trust`. Under approvals, the stored switch: off until the person turns
-    /// it on. Under Gateway's trust, on unless the person turned it off on this computer.
+    /// it on. Under Gateway's trust, the person's own choice on this computer: off until the person turns it on.
     pub(crate) fn control_enabled_in(&self, identity: &Identity, trust: DeviceTrust) -> Result<bool> {
         match trust {
             DeviceTrust::Approvals => self.control_enabled(identity),
-            DeviceTrust::Gateway => Ok(self.control_choice(identity)?.unwrap_or(true)),
+            DeviceTrust::Gateway => Ok(self.control_choice(identity)?.unwrap_or(false)),
         }
     }
 
@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn under_gateway_trust_a_lease_is_no_choice_and_only_the_person_turns_it_off() {
+    fn under_gateway_trust_remote_control_is_off_until_the_person_turns_it_on() {
         let store = Store::in_memory().expect("store");
         let who = identity("gw|org");
         let target = Target {
@@ -561,10 +561,13 @@ mod tests {
         };
         let enabled = |trust| store.control_enabled_in(&who, trust).expect("enabled");
         assert!(!enabled(DeviceTrust::Approvals));
-        assert!(enabled(DeviceTrust::Gateway));
-        // A lease writes the switch off: that is no choice of the person's.
+        assert!(!enabled(DeviceTrust::Gateway), "Gateway's trust alone turns nothing on");
+        // A lease writes the switch off: that is no choice of the person's, and it stays off.
         store.control_leased(&target).expect("leased");
         assert!(!enabled(DeviceTrust::Approvals));
+        assert!(!enabled(DeviceTrust::Gateway));
+        store.set_control_enabled(&who, true).expect("on");
+        assert!(enabled(DeviceTrust::Approvals));
         assert!(enabled(DeviceTrust::Gateway));
         store.set_control_enabled(&who, false).expect("off");
         assert!(!enabled(DeviceTrust::Approvals));
@@ -793,8 +796,8 @@ mod tests {
             );
             assert!(!enabled(off, DeviceTrust::Approvals), "{off}");
         }
-        // A computer with no row at all was never touched: Gateway's default.
-        assert!(enabled("never", DeviceTrust::Gateway) && !enabled("never", DeviceTrust::Approvals));
+        // A computer with no row at all was never touched: off until the person turns it on.
+        assert!(!enabled("never", DeviceTrust::Gateway) && !enabled("never", DeviceTrust::Approvals));
         drop(store);
         // Opening it again changes no choice, and a new one sticks.
         let store = Store::open(&path).expect("reopened");
@@ -806,7 +809,7 @@ mod tests {
                 .control_enabled_in(&identity(scope), DeviceTrust::Gateway)
                 .expect("enabled")
         };
-        assert!(enabled("leased") && !enabled("off") && enabled("never"));
+        assert!(enabled("leased") && !enabled("off") && !enabled("never"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

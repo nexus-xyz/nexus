@@ -1,10 +1,32 @@
-import { CoreError, type CloudMachine, type Session } from "@nexus/kit";
-import { cloudSessionTitle } from "@nexus/kit/cloud-session-helpers";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
 export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
 
-export function cloudError(error: unknown): string {
+export const CLOUD_OFF = "This Gateway does not have Cloud sessions enabled.";
+export const NOT_IN_ORG = "This session isn't in this organization.";
+
+/**
+ * Gateway's message for a route it does not have: the router's fallback, and every sessions route while the sessions
+ * API is off. A missing session says "no such session", and a missing machine "no such cloud machine".
+ */
+const NO_ROUTE = "no such endpoint";
+
+/**
+ * Whether Gateway does not hold this one session or machine for the caller: a 404 on its own route that is not the
+ * missing-route 404. Gateway answers the same for another person's, another organization's and a deleted one.
+ */
+export function sessionMissing(error: unknown): boolean {
+  return error instanceof CoreError && error.status === 404 && error.message !== NO_ROUTE;
+}
+
+/**
+ * An error of a cloud call in the person's words. `about` is what the call read: `list` (the sessions list, a new
+ * session's choices), where a 404 means the routes are off; or `session` (one session, its machine or its history),
+ * where a 404 means it is not in this organization, unless the route itself is missing.
+ */
+export function cloudError(error: unknown, about: "list" | "session" = "list"): string {
   if (error instanceof CoreError) {
     if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required") return "Connect your GitHub account to show you can read this repository.";
     if (error.code === "connection_expired") return "Reconnect your GitHub account, then try again.";
@@ -15,7 +37,7 @@ export function cloudError(error: unknown): string {
     if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
     if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
     if (error.code === "budget_exceeded") return LIMIT_REACHED;
-    if (error.status === 404) return "This Gateway does not have Cloud sessions enabled.";
+    if (error.status === 404) return about === "session" && sessionMissing(error) ? NOT_IN_ORG : CLOUD_OFF;
   }
   // Any other words that send the person to pay become a fact (`shown-error.ts`).
   return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";
@@ -147,6 +169,44 @@ export function turnOpen(events: readonly { kind: string }[]): boolean {
  */
 export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">): "gateway" | "host" {
   return action === "send" && row.sessionId ? "gateway" : "host";
+}
+
+/**
+ * Whether a cloud session rests: stopped or failed, or its machine asleep or gone. Nothing new comes until a message
+ * wakes it, so its screen reads it less often.
+ */
+export function cloudResting(session: Pick<Session, "state"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
+  if (machine && MACHINE_DOWN.has(machine.state)) return true;
+  return !!session && session.state !== "running" && session.state !== "starting";
+}
+
+/**
+ * Where the next read of a thread's history starts: after the last event held, when the held page is that thread's.
+ * Undefined: read its latest page.
+ */
+export function historyAfter(held: CloudHistoryEventPage | undefined, machineId: string, threadId: string): number | undefined {
+  if (!held?.enabled || held.machineId !== machineId || held.threadId !== threadId) return undefined;
+  return held.events.at(-1)?.seq;
+}
+
+/**
+ * The history a session's screen shows once `next` came: the held events and the new ones, one of each `seq`.
+ * `earlier` is a page before the held events ("Show earlier events"). A page of another thread, or one that leaves a
+ * gap after the held events, takes their place. A page with nothing new keeps the held one, so nothing renders again.
+ */
+export function nextHistory(held: CloudHistoryEventPage | undefined, next: CloudHistoryEventPage, earlier = false): CloudHistoryEventPage | undefined {
+  const sameThread = held?.machineId === next.machineId && held.threadId === next.threadId;
+  if (earlier && (!sameThread || !held.enabled)) return held;
+  if (!next.enabled || !sameThread || !held.events.length) return next;
+  if (next.firstSeq === null && !earlier) return next;
+  if (!next.events.length && next.firstSeq === held.firstSeq && next.lastSeq === held.lastSeq) return held;
+  const first = next.events[0]?.seq;
+  const last = held.events.at(-1)?.seq;
+  if (!earlier && first !== undefined && last !== undefined && first > last + 1) return next;
+  return {
+    ...(earlier ? held : next),
+    events: mergeCloudHistoryEvents(held.events, next.events).filter((event) => next.firstSeq === null || event.seq >= next.firstSeq),
+  };
 }
 
 /** A cloud row with its mark, read from its latest event. */

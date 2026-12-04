@@ -259,7 +259,10 @@ fn a_waiting_session_in_a_folded_project_unfolds_it_and_opens(cx: &mut TestAppCo
     let cue = shown(&workspace, cx).expect("the cue shows for the folded project");
     assert_eq!(cue.edge, Edge::Bottom);
     assert_eq!(cue.target.session, "s79");
-    assert_eq!(cue.target.folded.as_deref(), Some("p"));
+    assert_eq!(
+        cue.target.folded,
+        Some(crate::workspace::session_drop::Place::Project("p".into()))
+    );
 
     press(cx);
     assert!(
@@ -276,6 +279,44 @@ fn a_waiting_session_in_a_folded_project_unfolds_it_and_opens(cx: &mut TestAppCo
         "and its session opens"
     );
     assert_eq!(shown(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_waiting_session_in_a_folded_section_unfolds_it_and_opens(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, false);
+    let week = workspace.update(cx, |workspace, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("s79", Some(&week));
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, cx| sidebar.fold_section(&week, true, cx));
+        cx.notify();
+        week
+    });
+    settle(cx);
+    let cue = shown(&workspace, cx).expect("the cue shows for the folded section");
+    assert_eq!(cue.target.session, "s79");
+    assert_eq!(cue.target.project.as_ref(), "Release week");
+    assert_eq!(
+        cue.target.folded,
+        Some(crate::workspace::session_drop::Place::Section(week.clone()))
+    );
+
+    press(cx);
+    assert!(
+        workspace.read_with(cx, |workspace, cx| !workspace
+            .sidebar
+            .state(cx)
+            .folded_sections
+            .contains(&week)),
+        "the section unfolds"
+    );
+    assert_eq!(
+        open_session(&workspace, cx).as_deref(),
+        Some("s79"),
+        "and its session opens"
+    );
 }
 
 #[gpui_kit::test]

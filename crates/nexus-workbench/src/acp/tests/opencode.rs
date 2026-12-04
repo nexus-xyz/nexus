@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::*;
 
 const UNSUPPORTED: &str = "OpenCode takes only the reasoning levels its model lists.";

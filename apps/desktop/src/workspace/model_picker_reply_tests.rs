@@ -100,7 +100,12 @@ fn a_linked_model_refusal_is_shown_after_a_permission_cycle(cx: &mut TestAppCont
         open(workspace, window, cx, &updates, Some("high"), Some("parent"));
         set_org(workspace);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
-        workspace.cycle_open_session_mode(SessionAgent::Codex, PermissionMode::Auto, true, cx);
+        workspace.cycle_open_session_mode(
+            SessionAgent::Codex,
+            PermissionMode::Auto,
+            Some(PermissionMode::Auto),
+            cx,
+        );
     });
     let (model, model_reply) = updates.take();
     let (mode, _mode_reply) = updates.take();

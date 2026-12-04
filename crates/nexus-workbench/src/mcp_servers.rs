@@ -212,6 +212,7 @@ pub struct AppServers {
     pub browser: bool,
     /// The toolsets granted to the app's loopback server in this ACP session.
     pub session_tools: Option<crate::orchestra::Toolsets>,
+    pub tool_access: crate::orchestra::AppToolAccess,
 }
 
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).

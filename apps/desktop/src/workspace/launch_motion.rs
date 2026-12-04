@@ -124,7 +124,7 @@ fn launching(view: &View, empty_chat: bool) -> bool {
 impl Workspace {
     /// Start the clock on the click, before the launch view is replaced. Existing conversations never get a flight.
     pub(super) fn begin_launch_motion(&mut self, cx: &Context<Self>) {
-        let launch = launching(&self.view, self.entries.is_empty());
+        let launch = launching(&self.view, self.open_chat.entries().is_empty());
         self.launch_motion.flight = None;
         if !launch || cx.reduce_motion() {
             return;
@@ -187,7 +187,7 @@ impl Workspace {
 
     pub(super) fn move_launch_composer(&self, element: impl IntoElement, _cx: &Context<Self>) -> AnyElement {
         let element = div().w_full().child(element);
-        if launching(&self.view, self.entries.is_empty()) {
+        if launching(&self.view, self.open_chat.entries().is_empty()) {
             return measured(element, self.launch_motion.origin.clone()).into_any_element();
         }
         match self.launch_motion.flight {

@@ -5,11 +5,13 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+mod caller_trust;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 mod list_projects;
+pub mod local_child;
 pub mod messages;
 mod reports;
 pub mod results;
@@ -21,6 +23,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
     WbEvent,
@@ -182,6 +185,8 @@ pub enum OrchCode {
     Off,
     /// The session is in Plan only.
     PlanMode,
+    Sandboxed,
+    RestartRequired,
     DepthLimit,
     /// Too many active children of this parent, or active linked sessions in all.
     ChildrenLimit,
@@ -335,39 +340,27 @@ pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     }
 }
 
-/// The modes `agent` offers at or below `ceiling`, lowest risk first.
-fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
-    let mut modes: Vec<PermissionMode> = harness(agent)
-        .offered_modes()
-        .iter()
-        .copied()
-        .filter(|mode| mode.rank() <= ceiling.rank())
-        .collect();
-    modes.sort_by_key(|mode| mode.rank());
-    modes
-}
-
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
 /// running it in the agent's own default could be looser. None when it offers `mode`.
 pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: PermissionMode) -> Option<String> {
-    if harness(agent).offered_modes().contains(&mode) {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
         return None;
     }
-    let label = harness(agent).label();
+    let label = behavior.label();
     let within = modes_within(agent, ceiling);
-    Some(if within.is_empty() {
-        format!(
+    if within.is_empty() {
+        return Some(format!(
             "{label} has no permission mode at or below {}, so it can't run under this session.",
             mode_label(ceiling)
+        ));
+    }
+    Some(auto_mode_refusal(behavior, mode, &within).unwrap_or_else(|| {
+        mode_choices(
+            &format!("{label} can't run in {}.", mode_label(mode)),
+            within.into_iter(),
         )
-    } else {
-        let names: Vec<&str> = within.iter().map(|mode| mode.as_str()).collect();
-        format!(
-            "{label} can't run in {}. The modes it offers here: permission_mode {}.",
-            mode_label(mode),
-            names.join(" or ")
-        )
-    })
+    }))
 }
 
 /// Why another agent than `caller`'s is refused when the person turned off "Enable cross-agent subsessions": the
@@ -502,7 +495,8 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), or in Plan only (`plan_mode`); a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
+    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
     /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
     /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
@@ -642,6 +636,7 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
+        self.caller_trusted(parent)?;
         // The parent and every session above it, nearest first: a child runs under all of them.
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
@@ -809,6 +804,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: Some(link.thread_id),
                 source_thread_id: None,
                 side_chat: false,
@@ -1212,11 +1208,24 @@ impl Workbench {
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
     }
 
+    /// Checks the effective mode before an agent changes a session or a schedule.
+    pub(crate) fn check_plan_mutation(&self, caller: &ThreadRecord, action: &str) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(caller);
+        let mode = self
+            .mode_ceiling(&self.ancestors(caller)?)
+            .map_or(mode, |ceiling| mode.lower(ceiling));
+        if mode == PermissionMode::Plan {
+            return refuse(OrchCode::PlanMode, format!("A session in Plan only can't {action}."));
+        }
+        Ok(mode)
+    }
+
     /// Refuses `mode` for a linked session above any of its ancestors'.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
-        crate::driver::check_mode(record.summary.agent, mode)?;
-        let Some(ceiling) = self.mode_ceiling(&self.ancestors(&record)?) else {
+        let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
+        driver::check_mode(record.summary.agent, mode, ceiling)?;
+        let Some(ceiling) = ceiling else {
             return Ok(());
         };
         if mode.rank() > ceiling.rank() {
@@ -1307,8 +1316,8 @@ impl Workbench {
                     Some(&within) => {
                         let agent = harness(child.summary.agent);
                         // End only this process so its parent can resume it and its children can keep running.
-                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
-                            && let Some(live) = self.live(id)
+                        if let Some(live) = self.live(id)
+                            && agent.mode_change_requires_restart(live.started_mode, within)
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,
@@ -1556,6 +1565,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Cursor, Auto), [Plan, AcceptEdits]);
             assert_eq!(modes_within(SessionAgent::Cursor, Default), [Plan]);
             assert_eq!(
+                mode_refusal(SessionAgent::Cursor, Auto, Auto).as_deref(),
+                Some(
+                    "Cursor has no Auto mode: use Agent or Plan. The modes it offers here: permission_mode plan or acceptEdits."
+                )
+            );
+            assert_eq!(
                 mode_refusal(SessionAgent::Cursor, Default, Auto).as_deref(),
                 Some("Cursor can't run in Ask first. The modes it offers here: permission_mode plan or acceptEdits.")
             );
@@ -1565,9 +1580,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
             assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
             assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
-            assert!(
-                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions)
-                    .is_some_and(|refusal| refusal.starts_with("OpenCode can't run in Auto."))
+            assert_eq!(
+                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
+                Some(
+                    "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+                     The modes it offers here: permission_mode plan or default or acceptEdits."
+                )
             );
         }
         for agent in [

@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use super::keystore::{Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
-use super::{Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL};
+use super::{
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
+    THREAD_GONE,
+};
 use crate::Result;
 
 mod computer;

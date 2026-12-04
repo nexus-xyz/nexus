@@ -308,9 +308,9 @@ impl Workbench {
     /// [`ChildTransport::Gateway`], Gateway starts a cloud session with the parent as its `startedBy`, and this
     /// computer keeps its row. Its id is Gateway's (`cs_…`).
     ///
-    /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `plan_mode`), bad
-    /// input (`bad_input`), a host with no cloud sessions or a parent with no Nexus session yet (`failed`). Gateway
-    /// refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
+    /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `project_untrusted`,
+    /// `plan_mode`), bad input (`bad_input`), a host with no cloud sessions or a parent with no Nexus session yet
+    /// (`failed`). Gateway refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
     pub async fn start_child_on(
         &self,
         parent_id: &str,
@@ -377,7 +377,8 @@ impl Workbench {
         Ok(row)
     }
 
-    /// The parent's own checks before any start: its orchestration is on and it is not in Plan only.
+    /// The parent's own checks before any start: its orchestration is on, it runs under no limited launch and it is
+    /// not in Plan only.
     fn cloud_parent_checks(&self, parent: &ThreadRecord) -> Result<(), OrchError> {
         if !parent.summary.orchestration {
             return refuse(
@@ -385,6 +386,7 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
+        self.caller_trusted(parent)?;
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
         let mode = self.mode_ceiling(&chain).unwrap_or(parent.summary.permission_mode);

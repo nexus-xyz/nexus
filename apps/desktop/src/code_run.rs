@@ -2404,6 +2404,11 @@ impl Host for GpuiHost {
         let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
+    /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
+        Some(Arc::new(children))
+    }
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
@@ -2643,6 +2648,7 @@ impl Host for GpuiHost {
                 model,
                 team,
                 access,
+                agent_token,
                 mut args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -2801,7 +2807,8 @@ impl Host for GpuiHost {
                 eligible,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: if request.model.is_some() && !opencode {
@@ -4362,7 +4369,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    // Quarantine owner: GitHub goerll. Expires 2026-12-11.
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/47354305223/job/145114626617 (Windows)
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Flaky: on Windows CI the first worktree was not made within 10 s; passes on Linux and macOS"
+    )]
     fn new_sessions_start_from_main_unless_a_base_is_picked() {
         let scope = format!("{GATEWAY}|org-main-base");
         let (data, project) = store_with_a_repository("main-base");
@@ -4384,7 +4397,11 @@ mod tests {
         .expect("the store opens")
         .expect("free, so taken");
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
-        assert!(wait_for(Duration::from_secs(10), || branches(&runner).len() == 1));
+        assert!(
+            wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
+            "no worktree yet: {:?}",
+            sessions_held(&runner)
+        );
         let first = sessions_held(&runner).pop().unwrap().worktree.unwrap();
         assert_eq!(first.base, "origin/main");
         assert!(!Path::new(&first.path).join("feature.txt").exists());

@@ -54,12 +54,11 @@ pub(super) fn spring(target: &Target, folded: impl Fn(&Place) -> bool) -> Option
 }
 
 impl Sidebar {
-    /// Whether `place` is folded now: a project folded by hand, or a group closed.
+    /// Whether `place` is folded now: a project or section folded by hand, or a group closed.
     fn folded(&self, place: &Place) -> bool {
         match place {
             Place::Project(lead) => self.folded_projects.contains(lead),
-            // A section never folds.
-            Place::Section(_) => false,
+            Place::Section(id) => self.folded_sections.contains(id),
             Place::Aside(group) => !self.open_aside.contains(group),
             Place::Archived => !self.archived_open,
         }
@@ -105,7 +104,13 @@ impl Sidebar {
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
-            Place::Section(_) => {}
+            Place::Section(id) => {
+                self.folded_sections.remove(id);
+                self.section_fold_motion
+                    .entry(id.clone())
+                    .or_insert_with(|| super::folder_motion::Transition::settled(0.))
+                    .retarget(1., motion::UI_LONG);
+            }
             Place::Aside(group) => {
                 self.open_aside.insert(*group);
                 self.aside_fold_motion

@@ -12,10 +12,11 @@ use nexus_workbench::harness::harness;
 use nexus_workbench::session_choice::Preference;
 
 use super::desktop_app::{read_only_note, save_settings};
-use super::{DeviceCtx, palette, ui};
+use super::{Ctx, DeviceCtx, palette, ui};
 use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
+mod default_computer;
 mod limits;
 mod watch_notice;
 use limits::Limit;
@@ -25,9 +26,11 @@ use watch_notice::WatchNoticeInput;
 #[path = "subsessions_tests.rs"]
 mod tests;
 
-pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
         let mut page = SubsessionsPage::new(window, cx);
+        // Signed in: the computer that runs local subsessions, which Gateway keeps.
+        page.default_computer = account.map(|account| cx.new(|cx| default_computer::DefaultComputer::new(account, cx)));
         page._subscriptions
             .push(cx.observe_global_in::<Changed>(window, |this, window, cx| {
                 if this.device.is_some() && !this.saving {
@@ -78,6 +81,7 @@ struct SubsessionsPage {
     overrides: Option<Result<u32, String>>,
     checking_overrides: bool,
     service_restart_needed: bool,
+    default_computer: Option<Entity<default_computer::DefaultComputer>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,6 +142,7 @@ impl SubsessionsPage {
             overrides: None,
             checking_overrides: false,
             service_restart_needed: false,
+            default_computer: None,
             _subscriptions: subscriptions,
         }
     }
@@ -529,6 +534,11 @@ impl Render for SubsessionsPage {
                 "subsessions-hand-off",
                 open,
                 Some(self.hand_off(palette, cx)),
+            ))
+            .child(crate::motion::reveal(
+                "subsessions-default-computer",
+                open && self.default_computer.is_some(),
+                self.default_computer.clone().map(|view| view.into_any_element()),
             ))
             .child(crate::motion::reveal(
                 "subsessions-limit-groups",

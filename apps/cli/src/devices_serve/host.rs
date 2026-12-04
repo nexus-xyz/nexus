@@ -269,6 +269,7 @@ impl Host for ServeHost {
                 model,
                 team,
                 access,
+                agent_token,
                 args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -300,7 +301,8 @@ impl Host for ServeHost {
                 false,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: launch_model,

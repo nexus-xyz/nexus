@@ -154,6 +154,7 @@ async fn a_child_outside_the_root_checks_its_own_project_too() {
     assert_eq!(code, OrchCode::ProjectUntrusted);
     assert_eq!(own["refusal"], json!({"code": code, "message": message}));
 
+    s.workbench.set_claude_trust(&other.id, true).expect("trust again");
     s.workbench.set_subsessions(Subsessions {
         cross_project_on: false,
         ..Subsessions::default()

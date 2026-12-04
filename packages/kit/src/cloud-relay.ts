@@ -46,7 +46,10 @@ export interface RelayHostHello {
 }
 
 export interface CloudRelay {
-  /** One call; rejects with the host's error text, a closed stream or a timeout. */
+  /**
+   * One call; rejects with the host's error text, a closed stream or a timeout. A timeout also ends the stream: it may
+   * be half open after a network change, with no close coming, so the caller opens a new one.
+   */
   call(name: string, args: Record<string, unknown>): Promise<unknown>;
   /** Whether the stream still takes calls. */
   open(): boolean;
@@ -64,7 +67,7 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 
 /**
  * Says hello on `socket` and resolves once the host answered it. `onEvent` gets each pushed event; `onClose` hears the
- * stream end after the hello, so the caller opens a new one for its next call.
+ * stream end after the hello (it closed, or a call timed out), so the caller opens a new one for its next call.
  */
 export function openCloudRelay(
   socket: RelaySocket,
@@ -82,6 +85,13 @@ export function openCloudRelay(
       pending.delete(id);
     }
   };
+  // The stream ends on this side: the calls in flight fail, and the caller hears it once.
+  const drop = () => {
+    if (ended) return;
+    fail(new RelayError("The session's machine is not connected.", "closed"));
+    if (socket.readyState !== CLOSED) socket.close();
+    options.onClose?.();
+  };
   const relay: CloudRelay = {
     call(name, args) {
       if (ended || socket.readyState !== OPEN) return Promise.reject(new RelayError("The session's machine is not connected.", "closed"));
@@ -90,6 +100,7 @@ export function openCloudRelay(
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(new RelayError("The session's machine did not answer in time.", "timeout"));
+          drop();
         }, callMs);
         pending.set(id, { resolve, reject, timer });
         try {
@@ -133,10 +144,7 @@ export function openCloudRelay(
     };
     socket.onclose = () => {
       if (!greeted) refuse(new RelayError("Couldn't reach the session's machine.", "refused"));
-      else if (!ended) {
-        fail(new RelayError("The session's machine is not connected.", "closed"));
-        options.onClose?.();
-      }
+      else drop();
     };
     socket.onmessage = (event: never) => {
       const message = parse((event as { data?: unknown }).data);

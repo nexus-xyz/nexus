@@ -66,6 +66,25 @@ async fn the_shell_has_a_terminal_of_the_size_asked_and_resized() {
 }
 
 #[tokio::test]
+async fn a_resize_holds_when_the_shell_writes_the_old_size_back() {
+    let shells = shells(Limits::default());
+    let id = open(&shells, None);
+    shells.resize(&id, 120, 30).unwrap_or_else(|e| panic!("{e}"));
+    // As bash's line editor does at each new line: it read the size before the resize, and writes that back after.
+    shells
+        .input(&id, b"stty rows 24 cols 80; echo \"wr\"\"ote\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (text, _) = read_until(&shells, &id, |text, _| text.contains("wrote\r\n")).await;
+    let after = text.len();
+    shells
+        .input(&id, b"echo \"si\"\"ze:$(stty size)\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (text, _) = read_until(&shells, &id, |text, _| text[after.min(text.len())..].contains("size:")).await;
+    assert!(text.contains("size:30 120"), "{text:?}");
+    let _ = shells.close(&id);
+}
+
+#[tokio::test]
 async fn a_command_ends_with_its_exit_code_and_all_its_output() {
     let shells = shells(Limits::default());
     let id = open(&shells, Some("printf 'last words'; exit 7"));

@@ -46,6 +46,9 @@ mod linked_reports;
 #[path = "linked/cloud/storage.rs"]
 mod cloud_children;
 
+#[path = "linked/local_child/storage.rs"]
+mod local_children;
+
 pub use crate::page::EventsPage;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -745,6 +748,7 @@ impl Store {
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
         db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
         cloud_children::migrate(&db)?;
+        db.execute_batch(local_children::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -1470,6 +1474,7 @@ impl Store {
                 account: row.get(20)?,
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: row.get(24)?,
                 source_thread_id: row.get(33)?,
                 side_chat: row.get(39)?,
@@ -2213,6 +2218,7 @@ mod tests {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: None,
                 source_thread_id: None,
                 side_chat: false,

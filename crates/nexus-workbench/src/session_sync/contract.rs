@@ -27,6 +27,8 @@ pub enum ContentPolicy {
 pub const KEY_ROTATED: &str = "session sync: the thread's content key rotated";
 /// One person's synced threads in the organization hold Gateway's limit (413 `session_store_full`).
 pub const STORE_FULL: &str = "session sync: synced sessions are full in this organization; delete some";
+/// Gateway no longer has the thread (410 `thread_deleted`, 404 `thread_not_found`). Its phone control ends.
+pub const THREAD_GONE: &str = "session sync: Gateway no longer has the thread";
 
 /// How Gateway vouches for the person's devices: `GET /v1/devices`'s `trust`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

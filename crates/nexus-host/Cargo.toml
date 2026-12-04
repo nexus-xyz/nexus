@@ -47,6 +47,9 @@ nix = { version = "=0.31.3", default-features = false, features = ["fs", "hostna
 # Session sync (src/session_sync.rs): the device key file is base64url, and its text is wiped after use.
 base64 = "=0.22.1"
 zeroize = "=1.9.1"
+# Cloud history (src/cloud_history/shrink.rs): a screenshot over Gateway's per-event cap is drawn smaller as a JPEG.
+# The desktop app's version, so the lockfile gains no crate.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 

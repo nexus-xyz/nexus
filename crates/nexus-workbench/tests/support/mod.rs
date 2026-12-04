@@ -33,6 +33,8 @@ pub const TOP_PRICE: f64 = 0.001;
 #[derive(Default)]
 pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
+    /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
+    pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
@@ -51,6 +53,7 @@ pub struct TestHost {
     pub nexus: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
+    pub antigravity_program: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
     pub opencode_allow_mcp_reads: AtomicBool,
@@ -76,6 +79,9 @@ impl Host for TestHost {
 
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity
@@ -129,6 +135,12 @@ impl Host for TestHost {
             request.agent,
             self.nexus.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         ) {
+            (SessionAgent::Antigravity, _) => self
+                .antigravity_program
+                .lock()
+                .expect("Antigravity fixture")
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(program)),
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };
@@ -258,9 +270,7 @@ pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
-    setup_with_workbench(name, limits, repository, config, |store, host, config| {
-        Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
-    })
+    setup_with_workbench(name, limits, repository, config, open)
 }
 
 pub fn setup_with_workbench(
@@ -269,6 +279,17 @@ pub fn setup_with_workbench(
     repository: bool,
     config: impl FnOnce(Config) -> Config,
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+) -> Setup {
+    build(name, limits, repository, config, open, true)
+}
+
+fn build(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+    trusted: bool,
 ) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -296,12 +317,27 @@ pub fn setup_with_workbench(
         .add_project(&repo)
         .map(|p| p.id)
         .unwrap_or_else(|e| panic!("{e}"));
+    // The person trusts the project, so its sessions may start and schedule others; [`setup_unanswered`] does not.
+    if trusted {
+        workbench
+            .set_claude_trust(&project, true)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// [`setup`] over a project the person was never asked about.
+pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
+    build(name, limits, true, |config| config, open, false)
+}
+
+fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
+    Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub fn new_root(project: &str, text: &str) -> NewThread {

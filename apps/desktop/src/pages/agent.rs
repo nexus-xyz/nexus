@@ -168,7 +168,7 @@ pub struct AgentPage {
     /// The Assistant's name: the person's choice, Nexus by default. The header, the thread's own lines and
     /// the notification use it; "Nexus" stays where it names the product.
     name: SharedString,
-    /// The person is looking at this page (`Workspace::sync_assistant`): a reply counts as seen.
+    /// The person is looking at this page (`Workspace::tell_assistant_viewing`): a reply counts as seen.
     viewing: bool,
     /// Nexus's replies since the person last looked.
     unread: u32,

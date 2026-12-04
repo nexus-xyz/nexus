@@ -15,6 +15,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
+mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -22,7 +23,7 @@ pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
-pub(crate) mod opencode_launch;
+mod opencode_launch;
 mod opencode_mcp;
 
 #[cfg(feature = "opencode")]
@@ -123,14 +124,14 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
         disallow_native_shell: bool,
     },
     CodexOverride,
-    AcpHttp,
+    AcpHttp(&'static crate::acp::AppHttp),
     NotOffered,
 }
 
@@ -322,8 +323,10 @@ pub trait Harness: Sync {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
     /// The Nexus modes the agent supports.
     fn offered_modes(&self) -> &'static [PermissionMode];
-    /// True when this change requires a restart regardless of the agent's launch mode.
-    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+    /// The message to show when this agent does not offer Auto.
+    fn no_auto_reason(&self) -> Option<&'static str>;
+    /// True when the running agent needs a new start to use `next` given its launch mode.
+    fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
         false
     }
     /// The mode a new desktop Code session uses when the person has no saved choice.

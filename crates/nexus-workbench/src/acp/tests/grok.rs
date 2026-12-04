@@ -1,6 +1,7 @@
 use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
+mod app_http;
 mod mcp;
 
 fn start_session(spec: Start) -> (Driver, Value) {
@@ -63,7 +64,8 @@ fn auto_sets_the_opening_flag_and_only_new_sessions_get_tool_rules() {
         for mode in [Default, Plan, Auto] {
             let (_, request) = open(mode, resume);
             let meta = &request["params"]["_meta"];
-            assert_eq!(meta.get("autoMode"), (mode == Auto).then_some(&Value::Bool(true)));
+            assert_eq!(meta["autoMode"], mode == Auto);
+            assert_eq!(meta["yoloMode"], false);
             assert_eq!(meta.get("rules").is_some(), !resume);
         }
     }

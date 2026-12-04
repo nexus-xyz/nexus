@@ -349,13 +349,10 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
-      # The toolchain of desktop.yml, which tests the app. The vendored GPUI does not compile on 1.94
-      # (`std::hint::cold_path`), so the app builds with what its checks build with. The host builds on 1.94.
+      # The toolchain in the candidate's rust-toolchain.toml, which desktop.yml tests the app with.
       - name: Install Rust
         shell: bash
-        run: |
-          rustup toolchain install 1.97 --profile minimal --no-self-update
-          rustup default 1.97
+        run: rustup toolchain install --no-self-update
       # Nexus's app icons, from the private nexus-xyz/nexus-brand, in `apps/desktop/assets/icons/`, which the packaging
       # scripts prefer over the neutral stand-ins in `assets/held/`. A publishing run stops without them.
       - name: Check the brand key
@@ -445,11 +442,9 @@ jobs:
           persist-credentials: false
       - name: Install Rust, zig and cargo-zigbuild
         run: |
-          rustup toolchain install 1.94 --profile minimal --no-self-update \
-            --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
-          rustup default 1.94
-          # Wins over rust-toolchain.toml (1.97), so the host keeps building on 1.94.
-          echo "RUSTUP_TOOLCHAIN=1.94" >> "$GITHUB_ENV"
+          # The toolchain in the candidate's rust-toolchain.toml, which crates.yml tests the host's crates with.
+          rustup toolchain install --no-self-update
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           python3 -m pip install --quiet ziglang==0.15.2 cargo-zigbuild==0.24.0
       - name: Build, check and compress
         run: |

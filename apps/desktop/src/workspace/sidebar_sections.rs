@@ -1,9 +1,10 @@
 //! The sections the person made, drawn over the projects (Claude's "New section", canon
 //! `interfaces.sessions.sidebar.custom-sections`): each a plain head, as Pinned's and Recents' (`sidebar::group_head`),
-//! with the sessions moved into it under it, from any project. Their rows are the projects' rows. A section does not
-//! fold; past five rows it shows "Show N more", and a row that needs the person or runs always shows, as in a project.
-//! Which rows go where is `session_sections.rs`; the sections themselves are kept with the sidebar's order
-//! (`project_groups.rs`).
+//! with the sessions moved into it under it, from any project. Their rows are the projects' rows. A click on its head
+//! folds it and opens it again, as a project's does (`Sidebar::fold_section`, `folded_sections`): its rows fold over
+//! `motion::UI_LONG`, and its head then shows the loudest state behind it. Past five rows it shows "Show N more", and a
+//! row that needs the person or runs always shows, as in a project. Which rows go where is `session_sections.rs`; the
+//! sections themselves are kept with the sidebar's order (`project_groups.rs`).
 
 use std::rc::Rc;
 
@@ -21,11 +22,11 @@ use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
+use super::sidebar::{HEAD_GAP, ROW, ROW_TEXT, SESSION_INDENT, Sidebar, SidebarEvent, group_head_frame, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
-/// The section head's ⋯, one small button wide (board H3).
-const ACTION: f32 = 22.;
+/// The section head's + and ⋯, two small buttons and the gap between them wide, as a project head's (board H3).
+const ACTIONS: f32 = 46.;
 /// The section menu's width, as the board draws it.
 const MENU_WIDTH: f32 = 240.;
 use super::{View, Workspace};
@@ -33,7 +34,7 @@ use crate::code::{CodeSession, Status};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
-use crate::project_groups::{Section, section_key};
+use crate::project_groups::{DEFAULT_SECTION, Section, section_key};
 
 /// A section's name being edited in its head. `new`: the section was just made, so Esc takes it away again while it
 /// is empty.
@@ -42,6 +43,33 @@ pub(super) struct SectionRenaming {
     pub new: bool,
     pub input: Entity<InputState>,
     pub _subscription: Subscription,
+}
+
+impl Sidebar {
+    /// Fold section `id` (`folded`) or unfold it, as `fold_project` does a project: its rows fold over
+    /// `motion::UI_LONG`. Its head's click, a drag resting on it (`session_drag_edge.rs`) and the edge cue
+    /// (`sidebar_edge_cue.rs`) fold it here.
+    pub(super) fn fold_section(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
+        // The next action on the sidebar clears a refused write's line.
+        cx.emit(SidebarEvent::ClearProjectErrors);
+        let changed = if folded {
+            self.folded_sections.insert(id.to_string())
+        } else {
+            self.folded_sections.remove(id)
+        };
+        if !changed {
+            return;
+        }
+        if folded {
+            self.section_show_all.remove(id);
+        }
+        let open = !folded;
+        self.section_fold_motion
+            .entry(id.to_string())
+            .or_insert_with(|| Transition::settled(if open { 0. } else { 1. }))
+            .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
+        cx.notify();
+    }
 }
 
 impl Workspace {
@@ -154,6 +182,81 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The "+" on a section's head: New session, as a project's "+" opens it. A section spans projects, so it opens on the
+    /// project of the section's top session when that one answers, else on the one New session opens on; the person
+    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`).
+    pub(super) fn new_session_in_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_section_menu();
+        self.finish_section_rename(false, cx);
+        match self.section_lead_project(id) {
+            Some(project) => self.open_new_code_in(project, window, cx),
+            None => self.start_new_session(window, cx),
+        }
+        self.groups.section_pending = Some(id.to_string());
+        cx.notify();
+    }
+
+    /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
+    /// a server that answers.
+    pub(super) fn section_lead_project(&self, id: &str) -> Option<String> {
+        let mut sessions: Vec<&CodeSession> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived && !session.settled)
+            .filter(|session| {
+                self.groups
+                    .groups
+                    .section_of(&session.id)
+                    .is_some_and(|section| section.id == id)
+            })
+            .collect();
+        // Newest first, as a list shows the sessions its order does not name yet.
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.acted_at));
+        let order = self.groups.groups.session_order(&section_key(id));
+        let top = super::session_order::arrange(sessions, order).into_iter().next()?;
+        let project = self
+            .projects
+            .iter()
+            .find(|project| project.id == top.project_id && !project.empty_workspace)?;
+        // As a project's "+" picks a copy that answers (`sidebar.rs`).
+        let connected =
+            |status: &nexus_remote::machine::Status| matches!(status, nexus_remote::machine::Status::Connected { .. });
+        let answers = project.machine.as_deref().is_none_or(|machine| {
+            self.servers
+                .iter()
+                .any(|server| server.id == machine && connected(&server.status))
+                || self
+                    .cloud_machines
+                    .iter()
+                    .any(|cloud| cloud.id == machine && connected(&cloud.status))
+        });
+        answers.then(|| project.id.clone())
+    }
+
+    /// A Code session `draft` starts from New session: one a section's "+" opened goes in that section once it is
+    /// made (`file_section_start`). One with no project goes in none, as a section lists only projects' sessions.
+    pub(super) fn hold_section_start(&mut self, draft: &str) {
+        if let Some(section) = self.groups.section_pending.take()
+            && !self.code_form.plain
+        {
+            self.groups.section_starts.insert(draft.to_string(), section);
+        }
+    }
+
+    /// Code session `draft` was made as `id`: one started from a section's "+" goes in it, on top of its unpinned
+    /// rows, as a session its order does not name yet shows (`session_order::arrange`). A section deleted meanwhile
+    /// takes nothing.
+    pub(super) fn file_section_start(&mut self, draft: &str, id: &str) {
+        let Some(section) = self.groups.section_starts.remove(draft) else {
+            return;
+        };
+        if self.groups.groups.sections().iter().any(|one| one.id == section) {
+            self.groups.groups.file_in_section(id, Some(&section));
+            self.save_groups();
+        }
+    }
+
     /// Move up or Move down in a section's menu: one place among the sections.
     pub(super) fn move_section(&mut self, id: &str, up: bool, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
@@ -172,17 +275,37 @@ impl Workspace {
         cx.notify();
         let removed = removed?;
         self.save_groups();
+        // Its fold goes with it; Undo folds it again.
+        let folded = self.sidebar.edit(cx, |sidebar, _| {
+            sidebar.section_fold_motion.remove(id);
+            sidebar.section_show_all.remove(id);
+            sidebar.section_hover_motion.remove(id);
+            sidebar.folded_sections.remove(id)
+        });
         let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
         Some(self.show_notice(
             text,
-            Some(("Undo", NoticeDo::RestoreSection(removed))),
+            Some(("Undo", NoticeDo::RestoreSection(removed, folded))),
             nexus_desktop_core::notice::UNDO,
             cx,
         ))
     }
 
-    /// Undo on a deleted section's notice: it comes back in its place, with its sessions in their order.
-    pub(super) fn restore_section(&mut self, removed: crate::project_groups::RemovedSection, cx: &mut Context<Self>) {
+    /// Undo on a deleted section's notice: it comes back in its place, with its sessions in their order, and folded
+    /// if it was.
+    pub(super) fn restore_section(
+        &mut self,
+        removed: crate::project_groups::RemovedSection,
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if folded {
+            let id = removed.section.id.clone();
+            self.sidebar.edit(cx, move |sidebar, cx| {
+                sidebar.folded_sections.insert(id);
+                cx.notify();
+            });
+        }
         self.groups.groups.restore_section(removed);
         self.save_groups();
         cx.notify();
@@ -259,29 +382,50 @@ impl Workspace {
                             .child(rename)
                             .child(up)
                             .child(down)
-                            .child(menu_divider(palette))
-                            .child(delete),
+                            // The default section holds the sessions with no folder: it stays.
+                            .when(id != DEFAULT_SECTION, |menu| {
+                                menu.child(menu_divider(palette)).child(delete)
+                            }),
                     ),
             )
             .with_priority(1),
         )
     }
-    /// The sections, top first, each with its rows. A search shows only the sections it found sessions in.
+    /// The sections, top first, each with its rows. A search shows only the sections it found sessions in. The default
+    /// section (`project_groups::DEFAULT_SECTION`) also lists `chats`, the chats in no project, and, as Recents did,
+    /// shows only when it has rows or a failed read of the chats to say.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
         &self,
         sb: &Sidebar,
         filed: Vec<Filed<'_>>,
+        chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let mut chats = Some(chats);
+        let chats_failed =
+            self.sessions_error.is_some() && self.sessions.is_empty() && self.account_gateway().is_some();
         filed
             .into_iter()
-            .filter(|filed| !filtering || !filed.sessions.is_empty())
-            .map(|filed| self.render_section(sb, filed, filtering, now_ms, palette, window, cx))
+            .filter_map(|filed| {
+                let default = filed.section.id == DEFAULT_SECTION;
+                let chats = if default {
+                    chats.take().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let empty = filed.sessions.is_empty() && chats.is_empty();
+                let hide = if default {
+                    empty && !chats_failed
+                } else {
+                    filtering && empty
+                };
+                (!hide).then(|| self.render_section(sb, filed, chats, filtering, now_ms, palette, window, cx))
+            })
             .collect()
     }
 
@@ -290,6 +434,7 @@ impl Workspace {
         &self,
         sb: &Sidebar,
         filed: Filed<'_>,
+        chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
         now_ms: i64,
         palette: Palette,
@@ -312,11 +457,25 @@ impl Workspace {
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
         let gliding = sb.hold.moving(&key, moment);
+        // A search folds nothing, as in a project.
+        let folded = !filtering && sb.folded_sections.contains(&section.id);
+        let expansion = if filtering {
+            Transition::settled(1.)
+        } else {
+            sb.section_fold_motion
+                .get(&section.id)
+                .copied()
+                .unwrap_or_else(|| Transition::settled(if folded { 0. } else { 1. }))
+        };
+        // A folded section hides its rows' marks: its head shows the loudest, so work and a wait stay in sight.
+        let hidden_state = folded
+            .then(|| super::sidebar::loudest(active.iter().map(|session| self.session_mark(session, cx))))
+            .flatten();
         // The order on screen, for a drop that moves one of them; a search's partial list moves none.
         let listed: Option<Rc<[String]>> =
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
-        let rows = super::sidebar_marks::in_place_while(gliding, || {
+        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
             let crews = super::session_tree::in_crew(&tree);
             let at: Vec<(&str, usize)> = tree
                 .iter()
@@ -331,6 +490,7 @@ impl Workspace {
                 .iter()
                 .zip(crews)
                 .zip(&families)
+                .filter(|_| expansion.visible())
                 .map(|(((session, depth), crew), (top, last))| {
                     let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
@@ -352,6 +512,36 @@ impl Workspace {
                 .collect();
             super::session_tree::nest(rows, palette)
         });
+        // The default section's chats, newest first under its sessions, as Recents listed them: five unless the list is
+        // expanded or searched, and the open one always.
+        let (chat_rows, hidden_chats) = self.section_chat_rows(sb, chats, filtering || expanded, now_ms, palette, cx);
+        let chat_count = chat_rows.len();
+        let hidden = hidden + hidden_chats;
+        let chat_rows = expansion.visible().then_some(chat_rows).unwrap_or_default();
+        // The chats that didn't read say so, with the retry, where Recents said it.
+        let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
+            .then(|| self.sessions_error.clone().filter(|_| self.sessions.is_empty()))
+            .flatten()
+            .map(|error| {
+                // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+                div()
+                    .id("sessions-retry")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.5))
+                    .text_color(palette.destructive)
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(account) = this.account_gateway() {
+                            account.list_sessions();
+                        }
+                        cx.notify();
+                    }))
+                    .child(tr("Couldn't load your sessions. Try again"))
+            });
         let show_more = (hidden > 0).then(|| {
             let id = section.id.clone();
             show_more_link(format!("section-show-more-{id}"), palette)
@@ -362,7 +552,7 @@ impl Workspace {
                 .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
         });
         // An empty section says how to fill it, in one quiet line (board M2).
-        let empty = active.is_empty().then(|| {
+        let empty = (active.is_empty() && chat_count == 0 && chats_failed.is_none()).then(|| {
             div()
                 .px(px(8.))
                 .pt(px(4.))
@@ -372,28 +562,58 @@ impl Workspace {
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
         let target = || Target::Section(section.id.clone());
-        let head = self.render_section_head(sb, section, palette, cx);
-        // The head takes a dropped session, and so does the foot under the rows, as a project's do.
-        let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
-        let foot = v_flex().flex_none().children(show_more).children(empty);
-        let foot = self.drop_zone(
-            sb,
-            foot.into_any_element(),
-            format!("section-foot-{}", section.id),
-            target(),
-            palette,
-            cx,
+        let head = self.render_section_head(sb, section, hidden_state, palette, cx);
+        // The head and foot take a drop. Only the head stays a target once the section folds.
+        let head = self.drop_target(sb, head, format!("section-head-{}", section.id), target());
+        let foot = expansion.visible().then(|| {
+            let foot = v_flex().flex_none().children(show_more).children(empty);
+            self.drop_target(
+                sb,
+                foot.into_any_element(),
+                format!("section-foot-{}", section.id),
+                target(),
+            )
+        });
+        // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
+        // count, with "Show N more" under them, or the empty line.
+        let rows_height = sb.row_exits.height(
+            tree.iter()
+                .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+        ) - sb.hold.shortfall(&key, moment);
+        let empty_line = active.is_empty() && chat_count == 0;
+        let height = rows_height + ROW * chat_count as f32 + if empty_line || hidden > 0 { ROW } else { 0. };
+        let contents = v_flex()
+            .flex_none()
+            .children(rows)
+            .children(chat_rows)
+            .children(chats_failed)
+            .children(foot);
+        let sessions = expansion.draw(
+            div().flex_none().child(contents),
+            format!("section-sessions-{}", section.id),
+            move |frame, value| {
+                // At rest open, the rows take the height they need: the empty line may wrap.
+                frame
+                    .when(value < 1., |frame| frame.h(px(height * value)).overflow_hidden())
+                    .opacity(value)
+            },
         );
-        v_flex().child(head).children(rows).child(foot).into_any_element()
+        let body = v_flex().child(head).child(sessions).into_any_element();
+        let lit = self.drop_lit(sb, body, &place, section.id.clone(), palette, cx);
+        div().mt(px(HEAD_GAP)).child(lit).into_any_element()
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
     /// (board M2). A section just made arrives over `motion::arrive`. On hover its ⋯ slides in, one button wide, as a
-    /// project head's actions do (board H3); ⋯ or a right-click opens its menu.
+    /// project head's actions do (board H3); ⋯ or a right-click opens its menu. A click elsewhere on it folds the
+    /// section or opens it, as a project head's does; folded, it shows `hidden_state`, the loudest state of its rows.
     fn render_section_head(
         &self,
         sb: &Sidebar,
         section: &Section,
+        hidden_state: Option<Status>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -444,27 +664,62 @@ impl Workspace {
                 move |this, _, cx| this.toggle_section_menu(&id, cx)
             },
         );
-        // While its menu is open, ⋯ stays out, as a project's actions do.
+        let tip: SharedString = tr("New session in {section}")
+            .replace("{section}", &section.name)
+            .into();
+        let new = small_button(SharedString::from(format!("section-new-{id}")), Lucide::Plus, palette)
+            .debug_selector({
+                let id = id.clone();
+                move || format!("section-new-{id}")
+            })
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_session_in_section(&id, window, cx);
+                }
+            }));
+        // While its menu is open, + and ⋯ stay out, as a project's actions do.
         let reveal = if menu_open {
             Transition::settled(1.)
         } else {
             sb.section_hover_motion.get(&id).copied().unwrap_or_default()
         };
         let actions = reveal.draw(
-            div().flex_none().overflow_hidden().child(more),
+            h_flex()
+                .flex_none()
+                .overflow_hidden()
+                .items_center()
+                .gap(px(2.))
+                .child(new)
+                .child(more),
             format!("section-actions-{id}"),
             move |frame, value| {
-                // The row gap closes with it, so a name runs to the edge while ⋯ is away.
-                frame.w(px(ACTION * value)).ml(px(-8. * (1. - value))).opacity(value)
+                // The row gap closes with them, so a name runs to the edge while they are away.
+                frame.w(px(ACTIONS * value)).ml(px(-8. * (1. - value))).opacity(value)
             },
         );
+        let renamed = renaming.is_some();
         let head = group_head_frame(palette)
+            // The section keeps the frame's gap over it, outside its drop light (`render_section`).
+            .mt_0()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .relative()
             .gap(px(8.))
             .rounded(px(crate::tokens::radius::CONTROL))
+            .when(!renamed, |head| head.cursor_pointer())
             .hover(|style| style.bg(palette.hover))
+            // A click folds it or opens it, as a project head's does; not while its name is edited in it.
+            .when(!renamed, |head| {
+                let id = id.clone();
+                head.on_click(sb.on(move |sb, _, _, cx| {
+                    cx.emit(SidebarEvent::ProjectHeadClicked);
+                    let folded = sb.folded_sections.contains(&id);
+                    sb.fold_section(&id, !folded, cx);
+                }))
+            })
             .on_hover({
                 let id = id.clone();
                 sb.on(move |sb, hovered: &bool, _, cx| {
@@ -483,7 +738,22 @@ impl Workspace {
                     cx.notify();
                 })
             })
+            // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there. This
+            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(4.))
+                    .w(px(ACTIONS))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
             .child(name)
+            .when_some(hidden_state, |head, state| {
+                let mark = format!("{}{}", super::sidebar_edge_cue::SECTION_MARK, section.id);
+                head.child(super::sidebar::status_mark(&mark, state, palette))
+            })
             .child(actions)
             .when(menu_open, |head| {
                 head.child(self.render_section_menu(section, palette, cx))
@@ -495,6 +765,37 @@ impl Workspace {
             }
             _ => head.into_any_element(),
         }
+    }
+
+    /// The rows of the chats `chats` in a section, newest first, and how many more wait under "Show N more": all of them
+    /// with `all`, else five and the open one.
+    fn section_chat_rows(
+        &self,
+        sb: &Sidebar,
+        mut chats: Vec<&crate::model::SessionSummary>,
+        all: bool,
+        now_ms: i64,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, usize) {
+        // Stable: chats keep their own order among equal times.
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
+        let open = |chat: &crate::model::SessionSummary| {
+            matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
+        };
+        let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
+        let (shown, hidden) = super::sessions_list::limited(&keep, all);
+        let rows = chats
+            .into_iter()
+            .zip(shown)
+            .filter(|(_, shown)| *shown)
+            .map(|(chat, _)| {
+                let row = self.render_chat_row(sb, chat, false, now_ms, palette, cx);
+                let open = super::sidebar_filter::Open::Chat(chat.id.clone());
+                self.filter_cursor_mark(sb, row, &open, palette)
+            })
+            .collect();
+        (rows, hidden)
     }
 
     /// Which top rows of a list (a project's or a section's) show, and how many hide under "Show N more": five, each

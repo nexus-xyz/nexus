@@ -351,6 +351,11 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    /// Gateway's routes for the local children this computer runs ([`linked::local_child`]). None, the default: this
+    /// host runs none.
+    fn local_children(&self) -> Option<Arc<dyn linked::local_child::LocalChildren>> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false
@@ -824,6 +829,7 @@ struct LiveState {
     initialized: bool,
     /// The OpenCode opt-in at launch, when Nexus added the built-in server.
     opencode_mcp_reads: Option<bool>,
+    agy_auto_offered: Option<bool>,
     /// A name the store accepted while the agent was busy: `/rename` goes out once it is next idle, with the name
     /// stored then ([`Workbench::forward_due_name`]).
     name_due: bool,
@@ -1013,8 +1019,8 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
-    /// Antigravity's launch arguments as this run started ([`harness::antigravity::args`]); empty for the other agents.
-    antigravity_args: Vec<String>,
+    started_mode: PermissionMode,
+    antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
     /// The session's scope (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
     /// and delta needs no store query.
@@ -1153,7 +1159,7 @@ struct Inner {
     first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
-    agy_auto: Mutex<Option<bool>>,
+    agy_auto: Mutex<HashMap<Option<String>, bool>>,
 }
 
 /// Protect session preparation, setup scripts, and messages before they register a live agent.
@@ -1908,7 +1914,7 @@ impl Workbench {
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
-                agy_auto: Mutex::new(None),
+                agy_auto: Mutex::default(),
             }),
         };
         // A shared-terminal command that starts or ends changes what its session left running: show it again.
@@ -2662,24 +2668,44 @@ impl Workbench {
             && state.stop.is_none()
     }
 
-    /// Whether agy offers its `auto` mode, as its last run said.
-    fn agy_auto(&self) -> Option<bool> {
-        *self.inner.agy_auto.lock().unwrap_or_else(|p| p.into_inner())
+    /// Whether agy offers Auto for this account, as its last run reported.
+    fn agy_auto(&self, account: &Option<String>) -> Option<bool> {
+        self.inner
+            .agy_auto
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(account)
+            .copied()
     }
 
-    /// Antigravity's launch arguments changed since this agy started: its Sandbox switch, its permission mode, or
-    /// whether agy offers `auto`, which a run tells only once it runs. The next message, sent between turns, starts agy
-    /// again with the new arguments on the same conversation, as a move to another account does. A message sent while
-    /// a turn runs still goes to the agy running it.
+    fn antigravity_launch_needed(
+        &self,
+        mode: PermissionMode,
+        auto: Option<bool>,
+    ) -> harness::antigravity::LaunchSettings {
+        harness::antigravity::LaunchSettings::new(mode, self.inner.host.antigravity_sandbox(), auto)
+    }
+
+    fn antigravity_tool_status(&self, live: &Live, mode: PermissionMode) -> Option<harness::antigravity::ToolStatus> {
+        let launch = live.antigravity_launch?;
+        let auto = live.state().agy_auto_offered;
+        let expected = self.antigravity_launch_needed(mode, auto);
+        Some(launch.tool_status(expected))
+    }
+
+    fn crew_launch_refusal(&self, thread: &str) -> Option<linked::OrchError> {
+        let live = self.live(thread)?;
+        live.antigravity_launch?;
+        let mode = self.record(thread).ok()?.summary.permission_mode;
+        self.antigravity_tool_status(&live, mode)?.crew_refusal()
+    }
+
+    /// A change to agy's launch settings takes effect on the next turn after the current run goes idle.
     fn antigravity_args_changed(&self, summary: &ThreadSummary, live: &Live) -> bool {
-        live.agent == SessionAgent::Antigravity
-            && Self::between_turns(live)
-            && live.antigravity_args
-                != harness::antigravity::args(
-                    summary.permission_mode,
-                    self.inner.host.antigravity_sandbox(),
-                    self.agy_auto(),
-                )
+        live.antigravity_launch.is_some_and(|launch| {
+            Self::between_turns(live)
+                && launch != self.antigravity_launch_needed(summary.permission_mode, live.state().agy_auto_offered)
+        })
     }
 
     /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
@@ -3052,7 +3078,7 @@ impl Workbench {
             return Err("Write a first message for the agent.".into());
         }
         check_images(&new.images)?;
-        driver::check_mode(new.agent, new.permission_mode)?;
+        driver::check_mode(new.agent, new.permission_mode, None)?;
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }
@@ -3101,6 +3127,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
                 source_thread_id: None,
                 side_chat: false,
@@ -3563,6 +3590,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 // A fork is the person's own session, whatever its source was; it remembers that source only to send
                 // its result back.
                 parent_thread_id: None,
@@ -5053,14 +5081,13 @@ impl Workbench {
             name: record.summary.name.as_deref(),
         };
         let agent = record.summary.agent;
-        let sandbox = agent == SessionAgent::Antigravity && self.inner.host.antigravity_sandbox();
-        let mut args = driver::args(agent, &run, sandbox, self.agy_auto());
+        let is_agy = agent == SessionAgent::Antigravity;
+        let sandbox = is_agy && self.inner.host.antigravity_sandbox();
+        let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
+        let mut args = driver::args(agent, &run, sandbox, agy_auto_offered);
         args.extend(trust.args);
-        let antigravity_args = if agent == SessionAgent::Antigravity {
-            args.clone()
-        } else {
-            Vec::new()
-        };
+        let antigravity_launch =
+            is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let protocol = driver::protocol(agent, &run);
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
@@ -5077,7 +5104,8 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
-            antigravity_args,
+            started_mode: run.mode,
+            antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
             scope: record.scope.clone(),
             protocol: Mutex::new(protocol),
@@ -5097,6 +5125,7 @@ impl Workbench {
                 local_run: None,
                 initialized: false,
                 opencode_mcp_reads: None,
+                agy_auto_offered,
                 name_due: false,
                 stop: None,
                 last_activity: Instant::now(),
@@ -5774,6 +5803,7 @@ impl Workbench {
             live.state().last_activity = Instant::now();
         }
         match out {
+            Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
                     self.change(thread_id, |record| {
@@ -6391,7 +6421,21 @@ impl Workbench {
                 live.state().cursor = Some(at);
             }
             Out::AutoOffered(offered) => {
-                *self.inner.agy_auto.lock().unwrap_or_else(|p| p.into_inner()) = Some(offered);
+                let summary = self.record(thread_id)?.summary;
+                self.inner
+                    .agy_auto
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(summary.account, offered);
+                let mut state = live.state();
+                state.agy_auto_offered = Some(offered);
+                if !offered
+                    && summary.permission_mode == PermissionMode::Auto
+                    && let Some(grant) = state.grant.as_mut()
+                {
+                    grant.toolsets.terminal = false;
+                    grant.toolsets.crew = false;
+                }
             }
             Out::Taken { texts } => {
                 let read = read_back(&mut live.state().unread, &texts);
@@ -7398,7 +7442,7 @@ impl Workbench {
                 })?
             {
                 // A mode the running driver must refuse gives its descendants the same ceiling.
-                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                if harness::harness(live.agent).mode_change_requires_restart(live.started_mode, mode) {
                     lowered = None;
                 }
                 patch.permission_mode = None;

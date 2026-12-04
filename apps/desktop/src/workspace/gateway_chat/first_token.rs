@@ -32,7 +32,8 @@ impl Workspace {
         matches!(self.view, super::super::View::Chat)
             && self.chat_turns.asking.is_some()
             && self
-                .entries
+                .open_chat
+                .entries()
                 .last()
                 .is_some_and(|entry| entry.streaming && entry.streamed.is_empty())
     }

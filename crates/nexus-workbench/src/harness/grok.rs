@@ -11,7 +11,7 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
+use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values, session_servers};
@@ -32,6 +32,35 @@ pub(crate) fn stdio_args() -> Vec<String> {
     vec!["agent".into(), "--no-leader".into(), "stdio".into()]
 }
 
+static APP_HTTP: AppHttp = AppHttp {
+    prepare: |_, spawn| {
+        Box::pin(async {
+            let mut probe = super::acp_http::probe_spawn(spawn);
+            nexus_local_agents::grok::subscription_env(&mut probe.env);
+            super::acp_http::check_http(&probe)
+                .await
+                .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
+        })
+    },
+    tool_access: |_| crate::orchestra::AppToolAccess::Full,
+    shell: "run_terminal_command",
+    shell_aliases: &["run_terminal_cmd"],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: false,
+    discovery_notification: Some(app_discovery),
+};
+
+fn app_discovery(method: &str, params: &Value) -> Option<AppDiscovery> {
+    if method != "_x.ai/mcp/server_status" || params["name"] != crate::orchestra::SERVER {
+        return None;
+    }
+    match params["status"].as_str() {
+        Some("ready") => Some(AppDiscovery::Ready),
+        Some("unavailable") => Some(AppDiscovery::Unavailable),
+        _ => None,
+    }
+}
+
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
     sign_in: None,
@@ -40,11 +69,19 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
-    meta: |mode, open| {
-        let mut meta = json!({});
+    app_http: Some(&APP_HTTP),
+    meta: |mode, open, servers| {
+        let tools = servers.session_tools;
+        let mut meta = json!({"yoloMode": false});
         // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
         if let SessionOpen::New = open {
-            meta["rules"] = json!(mcp::instructions(Grok.instructions().text()));
+            let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::ServerQualified, tools);
+            if tools.is_some_and(|tools| tools.terminal) {
+                use std::fmt::Write;
+                let server = crate::orchestra::SERVER;
+                let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
+            }
+            meta["rules"] = json!(mcp::instructions(text));
         }
         if let Some((key, enabled)) = auto_setting(mode) {
             meta[key] = json!(enabled);
@@ -61,7 +98,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         requested: |mode, _| mode_id(mode),
         at_start: mode_requires_restart,
         opening_notice: |mode| {
-            auto_setting(mode).map(|_| {
+            (mode == PermissionMode::Auto).then_some({
                 "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first. \
                  To enable it, set `enabled = true` under `[auto_mode]` in `~/.grok/config.toml`."
             })
@@ -95,11 +132,11 @@ fn mode_id(mode: PermissionMode) -> Option<&'static str> {
 
 /// Grok reads this flag when it opens a session. Changing the base mode cannot turn Auto-review on or off.
 fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
-    (mode == PermissionMode::Auto).then_some(("autoMode", true))
+    mode_id(mode).map(|_| ("autoMode", mode == PermissionMode::Auto))
 }
 
 fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
-    auto_setting(started) != auto_setting(mode)
+    (started == PermissionMode::Auto) != (mode == PermissionMode::Auto)
 }
 
 impl Harness for Grok {
@@ -196,14 +233,33 @@ impl Harness for Grok {
         false
     }
 
-    fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(
-            mode_id(mode)
-                .map(|id| ("modeId", id.to_owned()))
-                .into_iter()
-                .chain(auto_setting(mode).map(|(key, value)| (key, value.to_string())))
-                .collect(),
-        )
+    fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
+        let Some(id) = mode_id(mode) else {
+            return ModeSettings(Vec::new());
+        };
+        let mut settings = vec![("modeId", id.to_owned()), ("yoloMode", "false".into())];
+        settings.extend(auto_setting(mode).map(|(key, value)| (key, value.to_string())));
+        if let Some(tools) = run.app_tools {
+            let permission = if mode == PermissionMode::Auto {
+                "Grok Auto-review"
+            } else {
+                "ask"
+            };
+            settings.push(("nexus_app", permission.into()));
+            if tools.terminal {
+                let commands = match mode {
+                    PermissionMode::Plan => "blocked",
+                    PermissionMode::Auto => "Grok Auto-review",
+                    _ => "Grok and the Terminal tab ask",
+                };
+                settings.push(("Terminal commands", commands.into()));
+            }
+        }
+        ModeSettings(settings)
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
@@ -214,8 +270,8 @@ impl Harness for Grok {
         PermissionMode::Default
     }
 
-    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
-        mode_requires_restart(current, next)
+    fn mode_change_requires_restart(&self, started: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(started, next)
     }
 
     fn reads_plan_usage(&self) -> bool {
@@ -286,7 +342,7 @@ impl Harness for Grok {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {

@@ -1179,6 +1179,10 @@ fn every_agent_tree_field_is_in_the_contract() {
         "ThreadSummary.capabilities"
     );
     assert!(
+        interface("ThreadSummary").contains("startedMode"),
+        "ThreadSummary.startedMode"
+    );
+    assert!(
         interface("ThreadSummary").contains("atDepthLimit"),
         "ThreadSummary.atDepthLimit"
     );

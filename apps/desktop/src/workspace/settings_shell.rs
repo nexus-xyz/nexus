@@ -322,7 +322,7 @@ impl Workspace {
         // Not `reset_chat`: its stop at the blank chat would drop the Settings views just built or kept.
         self.clear_chat(cx);
         self.close_workbench_for_settings();
-        self.set_view(View::Settings(section));
+        self.set_view(View::Settings(section), cx);
         self.settings.shell.last_section = Some(section);
         self.title = "Settings".into();
         self.settings.shell.fold_motion = std::mem::take(&mut self.settings.shell.row_clicked);

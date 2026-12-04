@@ -17,10 +17,11 @@ use super::{
     LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
     PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{AppHttp, AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{AppServers, McpServer, Values};
+use crate::orchestra::{AppToolAccess, Toolsets};
 use crate::plans;
 
 /// Shown once on a new session or mode switch to Auto or Full access when agy does not offer ACP `auto`: agy's cloud
@@ -39,6 +40,32 @@ fn full_access_follows_account_policy(mode: PermissionMode, auto_offered: Option
 
 /// The sign-in agy offers for a personal Google account.
 const SIGN_IN: &str = "oauth-personal";
+const SANDBOX_FLAG: &str = "--sandbox";
+const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
+
+static APP_HTTP: AppHttp = AppHttp {
+    prepare: |_, spawn| {
+        Box::pin(async {
+            let probe = super::acp_http::probe_spawn(spawn);
+            super::acp_http::check_http(&probe)
+                .await
+                .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
+        })
+    },
+    // agy accepts authenticated HTTP servers without advertising the ACP capability.
+    supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
+    tool_access: |spawn| {
+        if spawn.args.iter().any(|arg| arg == SANDBOX_FLAG) {
+            AppToolAccess::ReportOnly
+        } else {
+            AppToolAccess::Full
+        }
+    },
+    shell: "run_command",
+    shell_disabled_at_launch: false,
+    discovery_notification: None,
+    shell_aliases: &[],
+};
 
 /// How long agy stays silent, with no tool call running and no approval open, before a turn it started itself counts
 /// as ended: agy says nothing when such a turn ends ([`Protocol::quiet`]).
@@ -60,16 +87,109 @@ fn thought_level(effort: Effort) -> Option<&'static str> {
 /// said. Auto without agy's `auto` also passes `--sandbox`, so `proceed-in-sandbox` has a sandbox to run in. agy reads
 /// them as it starts, for that run. The conversation's id goes in `session/load`, not on the command line.
 pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<String> {
+    let launch = LaunchSettings::new(mode, sandbox, auto);
     let mut args = Vec::new();
-    if sandboxed(mode, sandbox, auto) {
-        args.push("--sandbox".to_string());
+    if launch.sandbox {
+        args.push(SANDBOX_FLAG.to_string());
     }
-    if let Some(permission) = tool_permission(mode, auto) {
+    if let Some(permission) = launch.permission {
         args.push("--settings".to_string());
         args.push(json!({ "toolPermission": permission }).to_string());
     }
     args.push("acp".to_string());
     args
+}
+
+/// Settings agy reads once, before ACP opens the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaunchSettings {
+    sandbox: bool,
+    permission: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolStatus {
+    Available,
+    Sandboxed,
+    RestartRequired,
+}
+
+impl ToolStatus {
+    fn describe(self, offered: bool) -> &'static str {
+        match self {
+            Self::Sandboxed => "unavailable in the sandbox",
+            Self::RestartRequired => "unavailable until Antigravity restarts",
+            Self::Available if offered => "offered",
+            Self::Available => "unavailable",
+        }
+    }
+
+    pub(crate) fn crew_refusal(self) -> Option<crate::linked::OrchError> {
+        use crate::linked::{OrchCode, OrchError};
+        let (code, message) = match self {
+            Self::Sandboxed => (
+                OrchCode::Sandboxed,
+                "This Antigravity run is sandboxed, so it cannot start or manage subsessions. Turn off the Sandbox switch if it is on. Select a mode that runs outside the sandbox, then send a message.",
+            ),
+            Self::RestartRequired => (
+                OrchCode::RestartRequired,
+                "Antigravity needs a restart before it can start or manage subsessions. Send a message after this turn to apply its current settings.",
+            ),
+            Self::Available => return None,
+        };
+        Some(OrchError::new(code, message))
+    }
+}
+
+impl LaunchSettings {
+    pub(crate) fn new(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Self {
+        Self {
+            sandbox: sandboxed(mode, sandbox, auto),
+            permission: tool_permission(mode, auto),
+        }
+    }
+
+    pub(crate) fn tool_status(self, expected: Self) -> ToolStatus {
+        if self.sandbox {
+            ToolStatus::Sandboxed
+        } else if self != expected {
+            ToolStatus::RestartRequired
+        } else {
+            ToolStatus::Available
+        }
+    }
+
+    pub(crate) fn mode_settings(
+        self,
+        mode: PermissionMode,
+        auto: Option<bool>,
+        tools: Option<Toolsets>,
+        expected: Self,
+    ) -> ModeSettings {
+        let mode_id = acp_mode_id(mode, auto);
+        let mut settings = vec![("modeId", mode_id.into())];
+        if let Some(permission) = self.permission {
+            settings.push(("toolPermission", permission.into()));
+        }
+        if self.sandbox {
+            settings.push((SANDBOX_FLAG, "on".into()));
+        }
+        if tools.is_some() {
+            settings.push(("nexus_app tools", self.permission.unwrap_or(mode_id).into()));
+        }
+        let status = self.tool_status(expected);
+        if tools.is_some() || status != ToolStatus::Available {
+            settings.push((
+                "Terminal tools",
+                status.describe(tools.is_some_and(|tools| tools.terminal)).into(),
+            ));
+            settings.push((
+                "Subsession tools",
+                status.describe(tools.is_some_and(|tools| tools.crew)).into(),
+            ));
+        }
+        ModeSettings(settings)
+    }
 }
 
 /// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card;
@@ -81,11 +201,17 @@ const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you n
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
-pub(crate) fn instructions() -> String {
-    Antigravity
-        .instructions()
-        .text()
-        .replace(PAGE_CARD_LINE, PAGE_LINK_LINE)
+fn instructions(servers: &AppServers) -> String {
+    let tools = servers.session_tools;
+    let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::Bare, tools)
+        .replace(PAGE_CARD_LINE, PAGE_LINK_LINE);
+    if servers.tool_access == AppToolAccess::ReportOnly {
+        text = text.replacen(&format!("{}\n\n", crate::driver::SESSIONS_GUIDANCE), "", 1);
+        text.push_str("\n\nThis Antigravity run uses its sandbox. It cannot start or manage subsessions or use the shared Terminal. Tell the person when a request needs those tools.");
+    } else if tools.is_some_and(|tools| tools.terminal) {
+        text.push_str("\n\nPrefer terminal_run to run_command for shell commands.");
+    }
+    text
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
@@ -96,7 +222,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
-    meta: |_, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    app_http: Some(&APP_HTTP),
+    meta: |_, _, tools| json!({ "antigravity": { "systemPrompt": { "append": instructions(tools) } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -297,17 +424,13 @@ impl Harness for Antigravity {
         false
     }
 
-    /// The flags follow what agy's last run said of `auto` ([`RunFacts`]); the ACP mode follows the running session's
-    /// answer. Both read `run.auto_offered` here.
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
-        let mut settings = vec![("modeId", acp_mode_id(mode, run.auto_offered).to_string())];
-        if let Some(permission) = tool_permission(mode, run.auto_offered) {
-            settings.push(("toolPermission", permission.to_string()));
-        }
-        if sandboxed(mode, run.sandbox, run.auto_offered) {
-            settings.push(("--sandbox", "on".to_string()));
-        }
-        ModeSettings(settings)
+        let launch = LaunchSettings::new(mode, run.sandbox, run.auto_offered);
+        launch.mode_settings(mode, run.auto_offered, run.app_tools, launch)
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
@@ -388,7 +511,7 @@ impl Harness for Antigravity {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {

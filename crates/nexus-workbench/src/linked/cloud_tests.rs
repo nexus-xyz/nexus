@@ -170,6 +170,7 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
     };
     let workbench = Workbench::new(Store::in_memory().expect("store"), Arc::new(host), config).expect("workbench");
     let project = workbench.add_project(&dir).expect("project");
+    workbench.set_claude_trust(&project.id, true).expect("trusted");
     let summary: ThreadSummary = serde_json::from_value(json!({
         "id": "t_parent", "projectId": project.id, "title": "Lead", "agent": "claude", "model": null,
         "permissionMode": mode, "via": "nexus", "status": "idle", "costUsd": 0.0,
@@ -246,6 +247,11 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
     assert_eq!((started.depth, started.agent), (1, SessionAgent::Codex));
     assert_eq!(
         s.workbench.cloud_children("t_parent").expect("children"),
+        vec![started.clone()]
+    );
+    // The app's reader lists it too, to file it under its parent.
+    assert_eq!(
+        s.workbench.store().reader().cloud_children().expect("read"),
         vec![started.clone()]
     );
     // No local session: the child is only Gateway's.

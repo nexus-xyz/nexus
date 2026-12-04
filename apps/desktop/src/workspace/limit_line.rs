@@ -220,7 +220,8 @@ impl Workspace {
 
     /// The last chat answer was refused for a budget or a limit.
     fn chat_waits_for_limit(&self) -> bool {
-        self.entries
+        self.open_chat
+            .entries()
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| limit_stop::stop_of(error).is_some())

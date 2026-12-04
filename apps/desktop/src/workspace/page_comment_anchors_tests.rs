@@ -83,8 +83,8 @@ fn pins_are_numbered_by_age_and_carry_no_text() {
     assert_eq!(
         message,
         json!({"nexusDesign": 1, "type": "pins", "active": "d", "pins": [
-            {"board": "L1", "x": 1, "y": 2, "id": "a", "n": 1, "exact": false},
-            {"board": "L2", "x": 5, "y": 6, "layer": "Hero", "id": "d", "n": 3, "exact": true},
+            {"board": "L1", "x": 1, "y": 2, "id": "a", "n": 1, "exact": false, "avatars": ["SO"]},
+            {"board": "L2", "x": 5, "y": 6, "layer": "Hero", "id": "d", "n": 3, "exact": true, "avatars": ["SO"]},
             {"board": "L3", "x": 7, "y": 8, "id": "new", "n": 0, "exact": true},
         ]})
     );
@@ -105,8 +105,31 @@ fn a_doc_marks_its_open_quotes() {
     let marks = quote_marks(&threads(&[quoted, resolved, comment("c")]));
     assert_eq!(
         marks,
-        json!([{"id": "a", "quote": "p99 rose", "prefix": "The ", "suffix": ""}])
+        json!([{"id": "a", "quote": "p99 rose", "prefix": "The ", "suffix": "", "avatars": ["SO"]}])
     );
+}
+
+#[test]
+fn a_pin_shows_who_wrote_in_its_thread_once_each() {
+    let mut root = comment("a");
+    root.author = Some("Ana Lima".into());
+    let reply = |id: &str, author: &str, nexus: bool| {
+        let mut reply = comment(id);
+        reply.thread_id = Some("a".into());
+        reply.author = Some(author.into());
+        reply.chat_session_id = nexus.then(|| "ses_1".into());
+        reply
+    };
+    let all = threads(&[
+        root,
+        reply("b", "Bo Chen", false),
+        reply("c", "Ana Lima", false),
+        reply("d", "Ana Lima", true),
+        reply("e", "Cy Diaz", false),
+        reply("f", "Di Eve", false),
+    ]);
+    // Nexus's reply is `N*`; a fourth face is left out.
+    assert_eq!(avatars(&all[0]), ["AL", "BC", "N*"]);
 }
 
 #[test]

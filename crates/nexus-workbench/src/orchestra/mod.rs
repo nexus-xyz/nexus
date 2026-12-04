@@ -8,6 +8,7 @@
 
 pub mod grant;
 pub mod http;
+pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 mod list_projects;
 pub mod tools;
 
@@ -69,12 +70,43 @@ impl Default for Timing {
     }
 }
 
-/// The linked-session tool names as the agent knows them, for Claude Code's `--allowedTools`.
+/// The linked-session tool names as the agent knows them, for Claude Code's `--allowedTools`: all but
+/// [`tools::ASKS`].
 pub fn allowed_tools() -> Vec<String> {
     tools::NAMES
         .iter()
+        .filter(|name| !tools::ASKS.contains(name))
         .map(|name| format!("mcp__{SERVER}__{name}"))
         .collect()
+}
+
+/// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
+fn codex_asks() -> String {
+    let tools: Vec<_> = tools::ASKS
+        .iter()
+        .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
+        .collect();
+    format!("tools={{{}}}", tools.join(","))
+}
+
+/// The app toolsets an agent can use under its launch settings.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum AppToolAccess {
+    #[default]
+    Full,
+    ReportOnly,
+}
+
+impl AppToolAccess {
+    fn restrict(self, tools: Toolsets) -> Toolsets {
+        match self {
+            Self::Full => tools,
+            Self::ReportOnly => Toolsets {
+                report: tools.report,
+                ..Toolsets::default()
+            },
+        }
+    }
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -95,6 +127,7 @@ pub(crate) fn definitions(
 
 /// Adds the app server to an agent's launch config. The token stays in the environment.
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
+/// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
     inject_tools(spawn, harness(agent).app_tools(), grant, port)
 }
@@ -147,9 +180,10 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
         AppTools::CodexOverride => {
             let server = format!(
                 "mcp_servers.{SERVER}={{url={},bearer_token_env_var={},tool_timeout_sec={timeout},\
-                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}",
+                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\",{}}}",
                 Value::from(url),
                 Value::from(TOKEN_VAR),
+                codex_asks(),
             );
             let at = spawn
                 .args
@@ -165,7 +199,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             None
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
-        AppTools::AcpHttp => Some(json!({
+        AppTools::AcpHttp(_) => Some(json!({
             "type": "http",
             "name": SERVER,
             "url": url,
@@ -320,10 +354,18 @@ impl Workbench {
         if !tools.offered() {
             return;
         }
-        let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
-        let report = summary.parent_thread_id.is_some();
-        let terminal = self.config().terminal;
-        if !crew && !report && !terminal {
+        let access = match tools {
+            AppTools::AcpHttp(profile) => (profile.tool_access)(spawn),
+            _ => AppToolAccess::Full,
+        };
+        mcp.app_servers.tool_access = access;
+        let toolsets = access.restrict(Toolsets {
+            crew: summary.orchestration && summary.depth < self.config().orchestration.depth(),
+            report: summary.parent_thread_id.is_some(),
+            terminal: self.config().terminal,
+            ..Toolsets::default()
+        });
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal {
             return;
         }
         let notice = |text: String| {
@@ -348,27 +390,18 @@ impl Workbench {
                 return;
             }
         }
-        if tools == AppTools::AcpHttp {
-            use crate::harness::opencode_launch;
-            let config = spawn.clone();
-            let roots = self.inner.host.opencode_config_roots(&spawn.env);
-            let checked = tokio::task::spawn_blocking(move || opencode_launch::check_app_config(&config, &roots))
-                .await
-                .unwrap_or_else(|_| {
-                    Err("Nexus skipped its app tools because it could not check the OpenCode config.".into())
-                });
-            if let Err(text) = checked {
-                notice(text);
-                return;
-            }
-            let Some(probe) = opencode_launch::check_http(spawn).await else {
-                notice(opencode_launch::HTTP_UNCHECKED.into());
-                return;
+        if let AppTools::AcpHttp(profile) = tools {
+            let probe = match (profile.prepare)(self.inner.host.as_ref(), spawn).await {
+                Ok(probe) => probe,
+                Err(text) => {
+                    notice(text);
+                    return;
+                }
             };
-            let supported = probe.supported;
+            let supported = (profile.supports)(probe.supported, probe.version.as_deref());
             live.protocol().app_http_capability(probe);
             if !supported {
-                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+                notice(crate::acp::app_http_unavailable(harness(summary.agent).label()));
                 return;
             }
         }
@@ -385,9 +418,7 @@ impl Workbench {
                 // Stopped meanwhile: the run ends before its agent reads anything.
                 return;
             };
-            grant.toolsets.crew = crew;
-            grant.toolsets.report = report;
-            grant.toolsets.terminal = terminal;
+            grant.toolsets = toolsets;
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
@@ -452,6 +483,53 @@ mod tests {
         grant
     }
 
+    /// Whether a tool writes what outlasts the crew. A new tool fails here until it is sorted.
+    fn lasting(name: &str) -> bool {
+        match name {
+            tools::SCHEDULE | tools::UNSCHEDULE => true,
+            tools::START
+            | tools::MESSAGE
+            | tools::WAIT
+            | tools::LIST
+            | tools::LIST_PROJECTS
+            | tools::STOP
+            | tools::HANDOFF
+            | tools::ARCHIVE
+            | tools::SUBSCRIBE
+            | tools::SCHEDULES => false,
+            _ => panic!("{name}: say whether it writes what outlasts the crew"),
+        }
+    }
+
+    #[test]
+    fn neither_agent_runs_a_tool_that_writes_lasting_state_without_the_person() {
+        let grant = grant();
+        let allowed = allowed_tools();
+        let mut claude = spawn(&["-p"], &[]);
+        inject(&mut claude, SessionAgent::Claude, &grant, 1);
+        let claude_allowed = claude
+            .args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--allowedTools="))
+            .expect("Claude Code's allowance");
+        let mut codex = spawn(&["app-server"], &[]);
+        inject(&mut codex, SessionAgent::Codex, &grant, 1);
+        let codex_server = &codex.args[1];
+        for tool in tools::list(crate::linked::SubsessionAgents::all()) {
+            let name = tool["name"].as_str().expect("a name");
+            let full = format!("mcp__{SERVER}__{name}");
+            let pre_allowed = claude_allowed.split(',').any(|each| each == full);
+            assert_eq!(pre_allowed, allowed.contains(&full), "{name}");
+            let codex_asks = codex_server.contains(&format!("{name}={{approval_mode=\"prompt\"}}"));
+            if lasting(name) {
+                assert!(!pre_allowed && codex_asks, "{name} runs without the person");
+                assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
+            } else {
+                assert!(pre_allowed && !codex_asks, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn claude_gets_a_second_config_the_tools_and_the_token_only_in_its_environment() {
         let grant = grant();
@@ -472,7 +550,7 @@ mod tests {
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
-                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__cancel_schedule"
+                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__list_schedules"
                     .to_string(),
             ]
         );
@@ -501,7 +579,8 @@ mod tests {
                 format!(
                     "mcp_servers.nexus_app={{url=\"http://127.0.0.1:4123/mcp/{id}\",bearer_token_env_var=\
                      \"NEXUS_APP_MCP_TOKEN\",tool_timeout_sec=660,startup_timeout_sec=10,\
-                     default_tools_approval_mode=\"approve\"}}"
+                     default_tools_approval_mode=\"approve\",tools={{schedule_session={{approval_mode=\"prompt\"}},\
+                     cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 ),
                 "app-server".to_string(),
             ]
@@ -517,6 +596,27 @@ mod tests {
         assert_eq!(bare.env["NO_PROXY"], "127.0.0.1");
         assert_eq!(bare.env["no_proxy"], "127.0.0.1");
         assert_eq!(bare.args.last().map(String::as_str), Some("app-server"));
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_gets_the_http_server_and_keeps_the_token_out_of_the_spawn() {
+        let grant = grant();
+        let mut grok = spawn(&["agent", "--no-leader", "stdio"], &[("NO_PROXY", "corp.test")]);
+        let server = inject(&mut grok, SessionAgent::Grok, &grant, 4123).expect("ACP HTTP entry");
+        assert_eq!(
+            server,
+            json!({
+                "type": "http",
+                "name": SERVER,
+                "url": format!("http://127.0.0.1:4123/mcp/{}", grant.agent_id),
+                "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+            })
+        );
+        assert_eq!(grok.args, ["agent", "--no-leader", "stdio"]);
+        assert!(!grok.env.values().any(|value| value.contains(&grant.token)));
+        assert_eq!(grok.env["NO_PROXY"], "corp.test,127.0.0.1");
+        assert_eq!(grok.env["no_proxy"], "corp.test,127.0.0.1");
     }
 
     #[test]

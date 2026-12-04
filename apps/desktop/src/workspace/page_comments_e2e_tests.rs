@@ -145,7 +145,7 @@ fn a_comment_click_survives_the_workbench_slide(cx: &mut TestAppContext) {
     draw(cx);
 
     let slide_end = cx.debug_bounds("side-pane").expect("the pane is sliding").right();
-    let send = cx.debug_bounds("page-comment-send").expect("the field has Comment");
+    let send = cx.debug_bounds("page-comments-send").expect("the field has Comment");
     cx.simulate_mouse_down(send.center(), MouseButton::Left, Modifiers::none());
     assert!(posted(&backend).is_empty());
 
@@ -153,7 +153,7 @@ fn a_comment_click_survives_the_workbench_slide(cx: &mut TestAppContext) {
     draw(cx);
     let settled = cx.debug_bounds("side-pane").expect("the pane settled");
     assert!(settled.right() < slide_end, "the drawer slides left as it settles");
-    let send_at_rest = cx.debug_bounds("page-comment-send").expect("Comment stays visible");
+    let send_at_rest = cx.debug_bounds("page-comments-send").expect("Comment stays visible");
     assert!(send_at_rest.contains(&send.center()));
     cx.simulate_mouse_up(send.center(), MouseButton::Left, Modifiers::none());
     draw(cx);

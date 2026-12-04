@@ -222,7 +222,7 @@ impl CloneForm {
     }
 
     /// Put a folder picked with the system's picker in the Into field.
-    fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
@@ -295,13 +295,6 @@ impl Workspace {
         let runner = self.runner.clone();
         if let Some(form) = self.clones.form().cloned() {
             form.update(cx, |form, cx| form.start(runner.as_ref(), read_only, cx));
-        }
-    }
-
-    /// Put a folder picked with the system's picker in the form's Into field.
-    pub(super) fn choose_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = self.clones.form().cloned() {
-            form.update(cx, |form, cx| form.choose_parent(window, cx));
         }
     }
 

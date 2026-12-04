@@ -1,48 +1,44 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CoreClient, type Session } from "@nexus/kit";
-import { mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState } from "react-native";
-import { cloudError, cloudRows, type CloudRow } from "./cloud-sessions";
+import { cloudError, cloudResting, cloudRows, historyAfter, nextHistory, sessionMissing, type CloudRow } from "./cloud-sessions";
 
 const PAGE_SIZE = 100;
 const POLL_MS = 5_000;
+/** How often a session at rest is read: stopped, failed or asleep, only a message wakes it. */
+const REST_POLL_MS = 30_000;
 
 /**
- * One cloud session, read again every 5 seconds while its screen is in front and the app is active. `id` is a session
- * Gateway started (`cs_…`), or a desktop session's machine (`cm_…`) with its thread (`thread`, else the machine's
- * session). `row` is what the list says of it: where it runs, and whether its machine is up.
+ * One cloud session, read again every 5 seconds while its screen is in front and the app is active, and every 30 while
+ * it rests. After the first read, a read asks only for the events after the last one held. `id` is a session Gateway
+ * started (`cs_…`), or a desktop session's machine (`cm_…`) with its thread (`thread`, else the machine's session).
+ * `row` is what the list says of it: where it runs, and whether its machine is up.
  */
 export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const [session, setSession] = useState<Session>();
   const [machine, setMachine] = useState<CloudMachine>();
   const [error, setError] = useState("");
+  // Gateway does not hold this session in the signed-in organization: a push or a switch brought it from another one.
+  const [missing, setMissing] = useState(false);
   const [page, setPage] = useState<CloudHistoryEventPage>();
   const [historyError, setHistoryError] = useState("");
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const refreshNow = useRef<() => void>(() => undefined);
+  // The page shown, for the next read's `after`. Set with the page, so a read right after another sees it.
+  const held = useRef<CloudHistoryEventPage | undefined>(undefined);
   // A push names a machine and its thread. When Gateway started that session, it is read as the session (`cs_…`), so a
   // message goes through Gateway's route; `owner` is looked for once.
   const owner = useRef<string | null | undefined>(id.startsWith("cs_") ? id : undefined);
   const [ownerId, setOwnerId] = useState<string | null | undefined>(owner.current);
   const byMachine = !ownerId;
 
-  const updateHistory = (next: CloudHistoryEventPage, earlier = false) => {
-    setPage((held) => {
-      const sameThread = held?.machineId === next.machineId && held.threadId === next.threadId;
-      if (earlier && (!sameThread || !held.enabled)) return held;
-      if (!next.enabled || !sameThread || !held.events.length) return next;
-      if (next.firstSeq === null && !earlier) return next;
-      const first = next.events[0]?.seq;
-      const last = held.events.at(-1)?.seq;
-      if (!earlier && first !== undefined && last !== undefined && first > last + 1) return next;
-      return {
-        ...(earlier ? held : next),
-        events: mergeCloudHistoryEvents(held.events, next.events).filter((event) => next.firstSeq === null || event.seq >= next.firstSeq),
-      };
-    });
+  const showHistory = (next: CloudHistoryEventPage | undefined) => {
+    held.current = next;
+    setPage(next);
   };
+  const updateHistory = (next: CloudHistoryEventPage, earlier = false) => showHistory(nextHistory(held.current, next, earlier));
 
   /** The machine's thread: the one named, else the machine's session, else its most recent thread with history. */
   const threadOf = async (found: CloudMachine, signal: AbortSignal) => {
@@ -52,45 +48,57 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     return threads[0]?.threadId ?? null;
   };
 
-  const read = useCallback(async (signal: AbortSignal) => {
+  /** Reads the session and its new events. Resolves whether the session rests. */
+  const read = useCallback(async (signal: AbortSignal): Promise<boolean> => {
+    let resting = false;
     try {
       let machineId: string | null;
       let threadId: string | null;
       if (owner.current === undefined) {
         const sessions = await core.cloudSessions(signal).then(({ sessions }) => sessions, () => []);
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         owner.current = sessions.find((session) => session.machine?.id === id && (!thread || session.threadId === thread))?.id ?? null;
         setOwnerId(owner.current);
       }
       if (!owner.current) {
         const found = await core.cloudMachine(id, signal);
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         setMachine(found);
+        resting = cloudResting(undefined, found);
         machineId = found.id;
         threadId = await threadOf(found, signal);
       } else {
         const found = await core.cloudSession(owner.current, signal);
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         setSession(found);
+        resting = cloudResting(found, found.machine);
         machineId = found.machine?.id ?? null;
         threadId = found.threadId;
       }
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       setError("");
-      if (!machineId || !threadId) { setPage(undefined); return; }
+      setMissing(false);
+      if (!machineId || !threadId) { showHistory(undefined); return resting; }
       try {
-        const latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
+        const after = historyAfter(held.current, machineId, threadId);
+        let latest = await core.cloudHistoryEvents(machineId, threadId, after === undefined ? { limit: PAGE_SIZE } : { after, limit: PAGE_SIZE }, signal);
+        // More came than one page holds: the latest page takes the held events' place.
+        if (!signal.aborted && after !== undefined && latest.lastSeq !== null && (latest.events.at(-1)?.seq ?? after) !== latest.lastSeq) {
+          latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
+        }
         if (!signal.aborted) { updateHistory(latest); setHistoryError(""); }
       } catch (error) {
-        if (signal.aborted) return;
-        if (error instanceof CoreError && (error.status === 403 || error.status === 404)) setPage(undefined);
-        setHistoryError(cloudError(error));
+        if (signal.aborted) return false;
+        if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
+        setHistoryError(cloudError(error, "session"));
       }
     } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof CoreError && (error.status === 403 || error.status === 404)) { setSession(undefined); setMachine(undefined); setPage(undefined); }
-      setError(cloudError(error));
+      if (signal.aborted) return false;
+      if (error instanceof CoreError && (error.status === 403 || error.status === 404)) { setSession(undefined); setMachine(undefined); showHistory(undefined); }
+      setMissing(sessionMissing(error));
+      setError(cloudError(error, "session"));
     }
+    return resting;
   }, [core, id, thread]);
 
   const refresh = useCallback(() => refreshNow.current(), []);
@@ -100,14 +108,19 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     request.current = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let running = false;
+    let again = false;
     const poll = async () => {
-      if (running || controller.signal.aborted || AppState.currentState !== "active") return;
+      if (controller.signal.aborted || AppState.currentState !== "active") return;
+      // A refresh asked for during a read (after Send, Allow or Stop) runs right after it.
+      if (running) { again = true; return; }
       clearTimeout(timer);
       running = true;
-      try { await read(controller.signal); }
+      let resting = false;
+      try { resting = await read(controller.signal); }
       finally {
         running = false;
-        if (!controller.signal.aborted && AppState.currentState === "active") timer = setTimeout(() => void poll(), POLL_MS);
+        if (again) { again = false; void poll(); }
+        else if (!controller.signal.aborted && AppState.currentState === "active") timer = setTimeout(() => void poll(), resting ? REST_POLL_MS : POLL_MS);
       }
     };
     refreshNow.current = () => { void poll(); };
@@ -130,8 +143,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       if (!signal.aborted) { updateHistory(older, true); setHistoryError(""); }
     } catch (error) {
       if (!signal.aborted) {
-        if (error instanceof CoreError && (error.status === 403 || error.status === 404)) setPage(undefined);
-        setHistoryError(cloudError(error));
+        if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
+        setHistoryError(cloudError(error, "session"));
       }
     } finally { setLoadingEarlier(false); }
   };
@@ -140,5 +153,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, page, historyError, more, loadingEarlier, loadEarlier, refresh };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh };
 }

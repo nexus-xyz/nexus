@@ -15,6 +15,8 @@ use crate::{Result, Workbench};
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often this computer reads the local children Gateway queued for it.
+const LOCAL_CHILDREN_INTERVAL: Duration = Duration::from_secs(10);
 /// A live command stream open this long was healthy when it ended: it is reopened without a growing wait.
 const WATCH_HEALTHY: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,6 +67,8 @@ pub enum FailureKind {
     /// This device has an approver the person has not confirmed on this computer. Nothing syncs until they confirm it
     /// (Settings › Devices, or `nexus devices pair`).
     ApproverUnconfirmed,
+    /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
+    ThreadGone,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +142,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .map_err(|error| match error.as_str() {
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
+            THREAD_GONE => FailureKind::ThreadGone,
             trust::APPROVER_UNCONFIRMED => FailureKind::ApproverUnconfirmed,
             _ => FailureKind::Unavailable,
         })
@@ -398,6 +403,19 @@ impl Workbench {
                 self.control_desktop_commands_once().await;
             }
         };
+        // Local children Gateway queued for this computer, read on a poll of their own: the live stream runs only
+        // while phone control is on here ([`crate::linked::local_child`]).
+        let local_children = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(LOCAL_CHILDREN_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.local_children_once().await;
+            }
+        };
         // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
         let leases = async {
             if !control {
@@ -418,6 +436,7 @@ impl Workbench {
             _ = uploads => {},
             _ = leases => {},
             _ = controls => {},
+            _ = local_children => {},
             () = self.watch_control(wake.clone()) => {},
         }
     }

@@ -351,7 +351,8 @@ impl SideChat {
         }
         let agent = self.summary.agent;
         let configured = agent.permission_settings().is_some();
-        let offered = nexus_workbench::harness::harness(agent).offered_modes();
+        let behavior = nexus_workbench::harness::harness(agent);
+        let offered = behavior.offered_modes();
         menu.child(menu_label("Permissions", p))
             .children(
                 MODES
@@ -359,8 +360,13 @@ impl SideChat {
                     .filter(|(mode, ..)| !configured || offered.contains(mode))
                     .map(|&(mode, ..)| {
                         let (label, hint) = code_dock::permission_copy(agent, mode);
+                        let id = SharedString::from(format!("side-mode-{}", mode.as_str()));
+                        if let Some(reason) = code_dock::unavailable_mode_hint(agent, mode) {
+                            return code_dock::menu_row_still(id, label.into(), Some(reason.into()), false, p)
+                                .text_color(p.muted);
+                        }
                         menu_row(
-                            SharedString::from(format!("side-mode-{}", mode.as_str())),
+                            id,
                             label.into(),
                             Some(hint.into()),
                             self.summary.permission_mode == mode,

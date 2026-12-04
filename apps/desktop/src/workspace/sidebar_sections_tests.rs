@@ -115,6 +115,47 @@ fn a_section_sits_over_the_projects_and_its_sessions_leave_their_project(cx: &mu
 }
 
 #[gpui_kit::test]
+fn a_pinned_session_leads_its_section_with_or_without_a_dragged_order(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let mut pinned = session("three", "desktop");
+    pinned.pinned = true;
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("gateway", vec![session("one", "gateway"), session("two", "gateway")]),
+            project("desktop", vec![pinned]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        for id in ["one", "two", "three"] {
+            groups.file_in_section(id, Some(&week));
+        }
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // Moved in from the menu or the head: no order yet, and the pin still leads, though its project comes later.
+    assert!(top(cx, "code-three-title") < top(cx, "code-one-title"));
+    assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
+    // A drop among its rows keeps an order that puts it last: the pin still leads.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let order = ["two", "one", "three"].map(String::from).to_vec();
+        let key = crate::project_groups::section_key(&week);
+        workspace.groups.groups.set_session_order(&key, order);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Once the rows have glided to their places (`sidebar_hold.rs`).
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
+    assert!(top(cx, "code-two-title") < top(cx, "code-one-title"));
+}
+
+#[gpui_kit::test]
 fn a_section_shows_five_rows_then_show_more(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let ids: Vec<String> = (0..7).map(|at| format!("s{at}")).collect();
@@ -213,6 +254,8 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
                 .groups
                 .sections()
                 .iter()
+                // The person's own: the default section is always under them.
+                .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
                 .map(|section| section.name.clone())
                 .collect::<Vec<_>>()
         })
@@ -299,6 +342,7 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
                 .groups
                 .sections()
                 .iter()
+                .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
                 .map(|section| section.id.clone())
                 .collect::<Vec<_>>()
         })
@@ -355,6 +399,264 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
         top(cx, "code-one-title") < top(cx, "project-gateway"),
         "in its section again"
     );
+}
+
+#[gpui_kit::test]
+fn a_section_head_has_a_plus_beside_its_more(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("one", Some(&week));
+        // With its menu open the head's actions stay out, as on hover.
+        workspace.toggle_section_menu(&week, cx);
+        week
+    });
+    cx.run_until_parked();
+    let new = cx
+        .debug_bounds(format!("section-new-{week}").leak())
+        .expect("+ is on the head");
+    let more = cx
+        .debug_bounds(format!("section-more-{week}").leak())
+        .expect("⋯ is on the head");
+    assert!(new.origin.x < more.origin.x, "+ is before ⋯, as on a project's head");
+    assert_eq!(new.origin.y, more.origin.y);
+}
+
+#[gpui_kit::test]
+fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("gateway", vec![session("one", "gateway")]),
+            project("desktop", vec![session("three", "desktop")]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        groups.file_in_section("one", Some(&week));
+        groups.file_in_section("three", Some(&week));
+        groups.set_session_order(
+            &crate::project_groups::section_key(&week),
+            vec!["three".into(), "one".into()],
+        );
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // + opens New session on the project of the section's top session, meant for the section.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx);
+        assert!(matches!(workspace.view, crate::workspace::View::NewCode));
+        assert_eq!(workspace.code_form.project.as_deref(), Some("desktop"));
+        assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
+        // The person sends: the start holds the section until the session is made, wherever they go meanwhile.
+        workspace.hold_section_start("draft-section");
+        workspace.set_view(crate::workspace::View::Chat, cx);
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-section".into(),
+                id: "fresh".into(),
+            }],
+            window,
+            cx,
+        );
+        assert_eq!(
+            workspace
+                .groups
+                .groups
+                .section_of("fresh")
+                .map(|section| section.id.clone()),
+            Some(week.clone())
+        );
+        assert!(workspace.groups.section_starts.is_empty());
+    });
+    cx.run_until_parked();
+    // The store lists the new session in its project.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![
+            project("gateway", vec![session("fresh", "gateway"), session("one", "gateway")]),
+            project("desktop", vec![session("three", "desktop")]),
+        ];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Once its row has glided in (`sidebar_hold.rs`).
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let head = format!("section-{week}").leak();
+    assert!(top(cx, "code-fresh-title") > top(cx, head));
+    assert!(
+        top(cx, "code-fresh-title") < top(cx, "code-three-title"),
+        "a new session shows on top of the section"
+    );
+    // Opened from a section's + and left before sending: the next session goes to its project.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.set_view(crate::workspace::View::Chat, cx);
+        assert_eq!(workspace.groups.section_pending, None);
+        workspace.hold_section_start("draft-left");
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-left".into(),
+                id: "loose".into(),
+            }],
+            window,
+            cx,
+        );
+        assert!(workspace.groups.groups.section_of("loose").is_none());
+        // And New session from elsewhere drops the section too.
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.start_new_session(window, cx);
+        assert_eq!(workspace.groups.section_pending, None);
+    });
+}
+
+/// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no
+/// animation frames, so the views are told to draw again.
+fn settle_fold(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    std::thread::sleep(crate::motion::UI_LONG * 2);
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn folded(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.sidebar.state(cx).folded_sections.contains(id)
+    })
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_section_head_folds_it_and_another_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let ids: Vec<String> = (0..7).map(|at| format!("s{at}")).collect();
+    let sessions = || ids.iter().map(|id| session(id, "gateway")).collect::<Vec<_>>();
+    let (workspace, cx) = fixture(cx, vec![project("gateway", sessions())]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        for id in &ids {
+            groups.file_in_section(id, Some(&week));
+        }
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    let head = format!("section-{week}").leak();
+    let more = format!("section-show-more-{week}").leak();
+    let foot = format!("session-drop-zone-section-foot-{week}").leak();
+    let head_target = format!("session-drop-zone-section-head-{week}").leak();
+    let light = format!("session-drop-lit-{week}").leak();
+    assert!(cx.debug_bounds("code-s0-title").is_some());
+    assert!(cx.debug_bounds(more).is_some());
+
+    click(cx, head);
+    assert!(folded(&workspace, cx, &week), "the click folds it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("code-s0-title").is_none(), "its rows fold away");
+    assert!(cx.debug_bounds(more).is_none(), "and Show N more with them");
+    assert!(cx.debug_bounds(head).is_some(), "its head stays");
+    assert!(
+        cx.debug_bounds(foot).is_none(),
+        "the folded section has no foot drop target"
+    );
+    let head_bounds = cx.debug_bounds(head_target).expect("the head takes drops when folded");
+    let light_bounds = cx.debug_bounds(light).expect("the folded section keeps its drop light");
+    assert_eq!(light_bounds.top(), head_bounds.top(), "the light begins at the head");
+    assert_eq!(
+        light_bounds.bottom(),
+        head_bounds.bottom(),
+        "the light ends at the head"
+    );
+    assert!(top(cx, head) < top(cx, "project-gateway"));
+
+    // It stays folded as a project does: while the window lives, across the store's next list.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![project("gateway", sessions())];
+        cx.notify();
+    });
+    settle_fold(&workspace, cx);
+    assert!(folded(&workspace, cx, &week));
+    assert!(cx.debug_bounds("code-s0-title").is_none());
+
+    click(cx, head);
+    assert!(!folded(&workspace, cx, &week), "another click opens it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("code-s0-title").is_some(), "its rows are back");
+    assert!(
+        cx.debug_bounds(foot).is_some(),
+        "the open section has a foot drop target"
+    );
+    assert!(cx.debug_bounds(more).is_some());
+
+    // Deleted folded, Undo brings it back folded.
+    click(cx, head);
+    let notice = workspace.update_in(cx, |workspace, _, cx| workspace.delete_section(&week, cx));
+    assert!(!folded(&workspace, cx, &week), "its fold goes with it");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_notice_action(notice.expect("a notice with Undo"), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(folded(&workspace, cx, &week), "Undo folds it again");
+}
+
+#[gpui_kit::test]
+fn the_heads_more_and_plus_do_not_fold_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("one", Some(&week));
+        // The pointer is on the head: + and ⋯ are out.
+        workspace.sidebar.edit(cx, |sidebar, cx| {
+            sidebar
+                .section_hover_motion
+                .insert(week.clone(), super::super::folder_motion::Transition::settled(1.));
+            cx.notify();
+        });
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    click(cx, format!("section-more-{week}").leak());
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.overlay.section_menu().is_some()),
+        "⋯ opens the menu"
+    );
+    assert!(!folded(&workspace, cx, &week), "and does not fold the section");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.overlay.close_section_menu();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, format!("section-new-{week}").leak());
+    assert!(
+        workspace.read_with(cx, |workspace, _| matches!(
+            workspace.view,
+            crate::workspace::View::NewCode
+        )),
+        "+ opens New session"
+    );
+    assert!(!folded(&workspace, cx, &week), "and does not fold the section");
 }
 
 #[gpui_kit::test]

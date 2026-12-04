@@ -5828,6 +5828,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "image",
  "nexus-agent-memory",
  "nexus-client",
  "nexus-desktop-core",

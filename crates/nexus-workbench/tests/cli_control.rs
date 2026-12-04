@@ -14,7 +14,7 @@ use nexus_workbench::cli_log::CliRun;
 use nexus_workbench::event::{Agent, Decision, Via, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command};
 use nexus_workbench::session_sync::control_loop::{POLICY_GRACE, Performer, ThreadControl, set_cli_control};
-use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
+use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy, THREAD_GONE};
 use nexus_workbench::store::Store;
 use support::*;
 
@@ -33,6 +33,10 @@ struct Inbox {
     thread_reads: Mutex<Vec<String>>,
     /// None: the policy read fails, as a Gateway timeout or 5xx does.
     policy: Mutex<Option<ContentPolicy>>,
+    /// Each content policy read.
+    policy_reads: AtomicUsize,
+    /// Some: Gateway refuses every lease with this error.
+    lease_error: Mutex<Option<&'static str>>,
     /// Each open live command stream's wake-up.
     streams: Mutex<Vec<Arc<tokio::sync::Notify>>>,
     /// Each attempt to open the live command stream.
@@ -67,6 +71,8 @@ impl Inbox {
             reads: AtomicUsize::new(0),
             thread_reads: Mutex::default(),
             policy: Mutex::new(Some(ContentPolicy::UserOnly)),
+            policy_reads: AtomicUsize::new(0),
+            lease_error: Mutex::default(),
             streams: Mutex::default(),
             stream_opens: AtomicUsize::new(0),
             no_stream: AtomicBool::new(false),
@@ -117,6 +123,7 @@ impl Backend for Inbox {
     }
     fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
         let policy = *self.policy.lock().expect("policy");
+        self.policy_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             let content = policy.ok_or("settings unavailable")?;
             Ok(Policy { content })
@@ -142,11 +149,13 @@ impl Backend for Inbox {
     }
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         self.leases.lock().expect("leases").push((thread.into(), enabled));
-        Box::pin(async { Ok(()) })
+        let error = *self.lease_error.lock().expect("lease error");
+        Box::pin(async move { error.map_or(Ok(()), |error| Err(error.into())) })
     }
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         self.ends.lock().expect("ends").push(thread.into());
-        Box::pin(async { Ok(()) })
+        let error = *self.lease_error.lock().expect("lease error");
+        Box::pin(async move { error.map_or(Ok(()), |error| Err(error.into())) })
     }
     /// As Gateway lists the device inbox: the oldest 20.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
@@ -485,9 +494,113 @@ async fn a_brief_policy_read_failure_keeps_the_lease_on() {
     set_policy(Some(ContentPolicy::UserOnly));
     s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    // The runs on this computer share one policy read per pass (2 seconds): the change applies at the next pass.
     set_policy(Some(ContentPolicy::NeverLeaves));
+    tokio::time::advance(Duration::from_secs(2)).await;
     s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync, false)));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// The runs on one computer share one content policy read per pass, instead of one read each.
+#[tokio::test]
+async fn runs_share_one_policy_read_per_pass() {
+    let s = setup("cli-control-policy-shared", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local_a, _) = cli_thread(&s, &backend, "conversation-a").await;
+    let (local_b, _) = cli_thread(&s, &backend, "conversation-b").await;
+    let agent = Recorder::ready();
+    let (run_a, run_b) = (ThreadControl::new(&local_a), ThreadControl::new(&local_b));
+    phone_control(&s, &backend, true);
+    tokio::time::pause();
+    // Uploading the threads read the policy too.
+    let start = backend.policy_reads.load(Ordering::SeqCst);
+    let reads = || backend.policy_reads.load(Ordering::SeqCst) - start;
+    tokio::time::advance(Duration::from_secs(2)).await;
+
+    s.workbench.control_thread_lease_once(&run_a, &agent).await;
+    s.workbench.control_thread_lease_once(&run_b, &agent).await;
+    assert!(run_a.enabled() && run_b.enabled());
+    assert_eq!(reads(), 1);
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    s.workbench.control_thread_lease_once(&run_a, &agent).await;
+    s.workbench.control_thread_lease_once(&run_b, &agent).await;
+    assert_eq!(reads(), 2, "read again at the next pass");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A refused lease is not sent again every pass: the wait doubles with each refusal in a row, up to 32 seconds, and a
+/// lease Gateway takes resets it.
+#[tokio::test]
+async fn a_refused_lease_waits_longer_before_each_retry() {
+    let s = setup("cli-control-lease-retry", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, _) = cli_thread(&s, &backend, "conversation").await;
+    let agent = Recorder::ready();
+    let run = ThreadControl::new(&local);
+    phone_control(&s, &backend, true);
+    let leases = || backend.leases.lock().expect("leases").len();
+    tokio::time::pause();
+
+    *backend.lease_error.lock().expect("lease error") =
+        Some("session sync: Gateway refused the call (429 rate_limited)");
+    s.workbench.control_thread_lease_once(&run, &agent).await;
+    assert_eq!(leases(), 1);
+    assert!(!run.enabled());
+    // Each wait: 2, 4, 8, 16, 32, then 32 seconds again. A pass just before the wait ends sends nothing.
+    for wait in [2, 4, 8, 16, 32, 32] {
+        let before = leases();
+        tokio::time::advance(Duration::from_secs(wait) - Duration::from_millis(100)).await;
+        s.workbench.control_thread_lease_once(&run, &agent).await;
+        assert_eq!(leases(), before, "still waiting after {wait}s");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        s.workbench.control_thread_lease_once(&run, &agent).await;
+        assert_eq!(leases(), before + 1, "sent again after {wait}s");
+    }
+
+    *backend.lease_error.lock().expect("lease error") = None;
+    tokio::time::advance(Duration::from_secs(32)).await;
+    s.workbench.control_thread_lease_once(&run, &agent).await;
+    assert!(run.enabled());
+    // Taken: the next refusal waits 2 seconds again.
+    *backend.lease_error.lock().expect("lease error") = Some("session sync: Gateway refused the call (503)");
+    tokio::time::advance(Duration::from_secs(15)).await;
+    s.workbench.control_thread_lease_once(&run, &agent).await;
+    let before = leases();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    s.workbench.control_thread_lease_once(&run, &agent).await;
+    assert_eq!(leases(), before + 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A thread Gateway no longer has (410 `thread_deleted`) ends the run's phone control: its lease is never sent again.
+#[tokio::test]
+async fn a_thread_gateway_deleted_ends_its_lease_for_good() {
+    let s = setup("cli-control-thread-gone", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, _) = cli_thread(&s, &backend, "conversation").await;
+    let agent = Recorder::ready();
+    let run = ThreadControl::new(&local);
+    phone_control(&s, &backend, true);
+    tokio::time::pause();
+
+    *backend.lease_error.lock().expect("lease error") = Some(THREAD_GONE);
+    s.workbench.control_thread_lease_once(&run, &agent).await;
+    assert!(run.ended() && !run.enabled());
+    let leases = backend.leases.lock().expect("leases").len();
+    for _ in 0..5 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        s.workbench.control_thread_once(&run, &agent).await;
+    }
+    assert_eq!(backend.leases.lock().expect("leases").len(), leases, "no lease follows");
+    assert!(backend.ends().is_empty(), "nor a last lease");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

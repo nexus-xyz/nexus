@@ -19,6 +19,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
+pub mod cloud_children;
 #[cfg(test)]
 mod overview_tests;
 mod subagents;
@@ -165,6 +166,7 @@ pub struct CodeSession {
     /// None: the agent's default model.
     pub model: Option<String>,
     pub mode: PermissionMode,
+    pub started_mode: Option<PermissionMode>,
     /// None: the model's default effort.
     pub effort: Option<Effort>,
     /// Fast mode, as saved.
@@ -318,6 +320,7 @@ impl CodeSession {
             agent: thread.agent,
             model: thread.model.clone(),
             mode: thread.permission_mode,
+            started_mode: thread.started_mode,
             effort: thread.effort,
             fast: thread.fast,
             pinned: thread.pinned,
@@ -909,6 +912,11 @@ impl CodeReader {
             .map(|projects| group(projects, active, None))
             .map_err(|error| error.to_string());
         (projects, Ok(archived))
+    }
+
+    /// The cloud children this computer's sessions started ([`cloud_children::adopt`] files them).
+    pub fn cloud_children(&self) -> Vec<nexus_workbench::linked::cloud::CloudChild> {
+        self.store().cloud_children().unwrap_or_default()
     }
 
     #[cfg(test)]

@@ -306,13 +306,19 @@ pub(super) fn near_bottom(scroll: &ScrollHandle) -> bool {
 impl Workspace {
     /// Copy a message's text as it is now: the question, or the answer so far.
     pub(super) fn copy_entry(&mut self, id: usize, cx: &mut Context<Self>) {
-        if let Some(text) = self.entries.iter().find(|entry| entry.id == id).map(Entry::copy_text) {
+        if let Some(text) = self
+            .open_chat
+            .entries()
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(Entry::copy_text)
+        {
             self.copy(id, text, cx);
         }
     }
 
     pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.entries.is_empty() && !self.chat_open.loading;
+        let empty = self.open_chat.entries().is_empty() && !self.chat_open.loading;
         if self.find.open && empty {
             self.find.open = false;
         }
@@ -327,7 +333,7 @@ impl Workspace {
             (open.entry, hasher.finish())
         });
         self.chat_list
-            .sync_open(&self.entries, open, self.chat_open.loading, &self.notice);
+            .sync_open(self.open_chat.entries(), open, self.chat_open.loading, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
@@ -423,9 +429,9 @@ impl Workspace {
     fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
-        let item = match self.entries.get(ix) {
+        let item = match self.open_chat.entries().get(ix) {
             Some(entry) => {
-                let last = ix + 1 == self.entries.len();
+                let last = ix + 1 == self.open_chat.entries().len();
                 column.pt(top).child(self.render_entry(entry, last, palette, cx))
             }
             None => {
@@ -872,7 +878,7 @@ impl Workspace {
             element
         };
         // A new chat's question and its answer's first line ride the start's clock (`launch_motion.rs`).
-        let launched = match self.entries.iter().position(|other| other.id == entry.id) {
+        let launched = match self.open_chat.entries().iter().position(|other| other.id == entry.id) {
             Some(0) => Some(super::launch_motion::Part::Message),
             Some(1) => Some(super::launch_motion::Part::Working),
             _ => None,
@@ -1177,7 +1183,9 @@ mod tests {
                 workspace.view = View::Chat;
                 let mut answer = Entry::answer(2, "", false, cx);
                 answer.error = Some(error.to_string().into());
-                workspace.entries = vec![Entry::user(1, "Why?".into()), answer];
+                workspace
+                    .open_chat
+                    .set_entries(vec![Entry::user(1, "Why?".into()), answer]);
                 cx.notify();
             });
             cx.run_until_parked();

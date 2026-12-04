@@ -56,10 +56,13 @@ impl Workbench {
             return Ok(());
         };
         let injected = live.state().grant.as_ref().is_some_and(|g| g.toolsets.terminal);
-        // An agent the app gives no tools runs every command in its own shell, by design: recorded, not a bypass.
+        // Some agents keep their native shell even when they receive the Terminal tools.
         let harness = harness(live.agent);
-        let app_tools = harness.app_tools();
-        let own_shell = !app_tools.offered() || app_tools == crate::harness::AppTools::AcpHttp && !injected;
+        let own_shell = match harness.app_tools() {
+            crate::harness::AppTools::NotOffered => true,
+            crate::harness::AppTools::AcpHttp(profile) => !injected || !profile.shell_disabled_at_launch,
+            _ => false,
+        };
         let code = if own_shell {
             "agent_own_shell".to_string()
         } else if !self.config().terminal {
@@ -76,7 +79,22 @@ impl Workbench {
                 .remove(&(thread.into(), command.into()))
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
+        let mode = self.record(thread)?.summary.permission_mode;
+        let status = self.antigravity_tool_status(live, mode);
         let reason = match code.as_str() {
+            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::Sandboxed) => {
+                format!(
+                    "{} launched with its sandbox. Nexus withholds Terminal tools.",
+                    harness.label()
+                )
+            }
+            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::RestartRequired) => {
+                format!(
+                    "{} runs this command in its own shell. Terminal tools need a restart.",
+                    harness.label()
+                )
+            }
+            "agent_own_shell" if injected => format!("{} ran this command in its own shell.", harness.label()),
             "agent_own_shell" => format!(
                 "{} has no shared terminal yet, so it runs commands in its own shell.",
                 harness.label()
@@ -89,7 +107,6 @@ impl Workbench {
             "terminal_spawn_failed" => "The shared executor confirmed that its process failed to start.".into(),
             _ => "The provider bypassed shared terminal routing; the cause is unknown.".into(),
         };
-        let mode = self.record(thread)?.summary.permission_mode;
         let now = crate::now_ms();
         let info = Info {
             id: uuid::Uuid::new_v4().to_string(),

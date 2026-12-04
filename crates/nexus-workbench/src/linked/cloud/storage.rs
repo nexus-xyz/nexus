@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Result, Store, sql};
+use super::{Reader, Result, Store, sql};
 use crate::event::SessionAgent;
 use crate::linked::cloud::CloudChild;
 
@@ -67,6 +67,22 @@ fn read(row: &rusqlite::Row) -> rusqlite::Result<Option<CloudChild>> {
         delivered_seq: row.get(9)?,
         delivered_end: row.get(10)?,
     }))
+}
+
+impl Reader {
+    /// Every cloud child this computer started, oldest first. The app files each one under its parent.
+    pub fn cloud_children(&self) -> Result<Vec<CloudChild>> {
+        self.with(|db| {
+            let mut statement = db
+                .prepare_cached(&format!(
+                    "select {READ_COLUMNS} from cloud_children order by created_at, id"
+                ))
+                .map_err(sql)?;
+            let rows = statement.query_map([], read).map_err(sql)?;
+            let rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+            Ok(rows.into_iter().flatten().collect())
+        })
+    }
 }
 
 impl Store {

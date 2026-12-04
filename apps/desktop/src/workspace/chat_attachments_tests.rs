@@ -293,9 +293,11 @@ fn saved_chat_restores_images_and_files_after_reopening(cx: &mut TestAppContext)
     let (workspace, cx) = fixture(cx, &server);
     for _ in 0..3 {
         open(&workspace, cx);
-        wait_for(&server, &workspace, cx, |this| !this.entries[0].attachments.is_empty());
+        wait_for(&server, &workspace, cx, |this| {
+            !this.open_chat.entries()[0].attachments.is_empty()
+        });
         workspace.read_with(cx, |this, _| {
-            let question = &this.entries[0];
+            let question = &this.open_chat.entries()[0];
             assert_eq!(question.attachments.images.len(), 1);
             assert_eq!(question.attachments.files.len(), 1);
             assert!(question.attachments.images[0].thumbnail.is_some());
@@ -303,7 +305,7 @@ fn saved_chat_restores_images_and_files_after_reopening(cx: &mut TestAppContext)
             assert_eq!(question.stored.attachments, chat().messages[0].stored.attachments);
         });
         workspace.update_in(cx, |this, _, cx| {
-            let files = &this.entries[0].attachments;
+            let files = &this.open_chat.entries()[0].attachments;
             let body = crate::attachments::chat_body("Read these", None, files);
             assert_eq!(
                 body["images"][0]["data"],
@@ -319,7 +321,7 @@ fn saved_chat_restores_images_and_files_after_reopening(cx: &mut TestAppContext)
             this.close_image(cx);
             // Opening another session discards its view; the next iteration must read Gateway again.
             this.current = Some("another chat".into());
-            this.entries.clear();
+            this.open_chat.clear_entries();
         });
     }
     let reads = server.reads.lock().unwrap();
@@ -352,13 +354,13 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
             this.chat_turns.asking.is_none(),
             "a pending read must not send a text-only retry"
         );
-        assert_eq!(this.entries.len(), 2);
+        assert_eq!(this.open_chat.entries().len(), 2);
     });
     wait_for(&server, &workspace, cx, |this| {
-        matches!(this.entries[0].attachment_load, Load::Failed(_))
+        matches!(this.open_chat.entries()[0].attachment_load, Load::Failed(_))
     });
     workspace.update_in(cx, |this, _, cx| {
-        let question = &this.entries[0];
+        let question = &this.open_chat.entries()[0];
         assert_eq!(question.attachments.images.len(), 1);
         assert!(question.attachments.files.is_empty());
         assert_eq!(question.stored.attachments.len(), 2);
@@ -374,7 +376,7 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
             this.chat_turns.asking.is_none(),
             "unavailable files must not be silently omitted"
         );
-        assert_eq!(this.entries.len(), 2);
+        assert_eq!(this.open_chat.entries().len(), 2);
     });
     server.fail_file.store(false, Ordering::SeqCst);
     // GPUI only records selector bounds when its dependency has debug assertions.
@@ -388,20 +390,24 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
         cx.simulate_click(retry.center(), gpui_kit::Modifiers::none());
     }
     #[cfg(not(debug_assertions))]
-    workspace.update_in(cx, |this, _, cx| this.reload_chat_attachments(this.entries[0].id, cx));
-    wait_for(&server, &workspace, cx, |this| this.entries[0].attachment_load.ready());
+    workspace.update_in(cx, |this, _, cx| {
+        this.reload_chat_attachments(this.open_chat.entries()[0].id, cx)
+    });
+    wait_for(&server, &workspace, cx, |this| {
+        this.open_chat.entries()[0].attachment_load.ready()
+    });
     workspace.update_in(cx, |this, _, cx| {
         assert_eq!(
-            this.entries[0].attachments.images.len(),
+            this.open_chat.entries()[0].attachments.images.len(),
             1,
             "retry must not duplicate images"
         );
-        assert_eq!(this.entries[0].attachments.files.len(), 1);
+        assert_eq!(this.open_chat.entries()[0].attachments.files.len(), 1);
         authority.assert_current(this);
         this.retry(cx);
         assert!(this.chat_turns.asking.is_some());
-        assert_eq!(this.entries[0].attachments.images.len(), 1);
-        assert_eq!(this.entries[0].attachments.files.len(), 1);
+        assert_eq!(this.open_chat.entries()[0].attachments.images.len(), 1);
+        assert_eq!(this.open_chat.entries()[0].attachments.files.len(), 1);
     });
     wait_for(&server, &workspace, cx, |_| {
         !server.messages.lock().expect("message requests").is_empty()
@@ -453,16 +459,21 @@ fn late_attachment_results_cannot_replace_a_reopened_chat_or_a_new_accounts_entr
     workspace.update_in(cx, |this, _, cx| {
         let mut old = super::Entry::from_message(1, chat().messages.remove(0), cx);
         delayed(&mut old, &epoch, cx);
-        this.entries = vec![super::Entry::from_message(2, chat().messages.remove(0), cx)];
+        this.open_chat
+            .set_entries(vec![super::Entry::from_message(2, chat().messages.remove(0), cx)]);
     });
     cx.run_until_parked();
-    workspace.read_with(cx, |this, _| assert!(this.entries[0].attachments.is_empty()));
+    workspace.read_with(cx, |this, _| {
+        assert!(this.open_chat.entries()[0].attachments.is_empty())
+    });
     workspace.update_in(cx, |this, _, cx| {
-        delayed(&mut this.entries[0], &epoch, cx);
+        delayed(&mut this.open_chat.entries_mut()[0], &epoch, cx);
         epoch.fetch_add(1, Ordering::SeqCst);
     });
     cx.run_until_parked();
-    workspace.read_with(cx, |this, _| assert!(this.entries[0].attachments.is_empty()));
+    workspace.read_with(cx, |this, _| {
+        assert!(this.open_chat.entries()[0].attachments.is_empty())
+    });
 }
 
 #[gpui_kit::test]
@@ -488,11 +499,13 @@ fn account_change_after_the_attachment_response_discards_decoded_bytes(cx: &mut 
             }),
         };
         start(&mut entry, vec![query], cx);
-        this.entries = vec![entry];
+        this.open_chat.set_entries(vec![entry]);
     });
     cx.run_until_parked();
     assert_eq!(epoch.load(Ordering::SeqCst), 1, "the response was read");
-    workspace.read_with(cx, |this, _| assert!(this.entries[0].attachments.is_empty()));
+    workspace.read_with(cx, |this, _| {
+        assert!(this.open_chat.entries()[0].attachments.is_empty())
+    });
 }
 
 #[gpui_kit::test]
@@ -504,16 +517,17 @@ fn attachment_results_follow_a_chat_that_keeps_running_after_navigation(cx: &mut
     workspace.update_in(cx, |this, _, cx| {
         let mut entry = super::Entry::from_message(1, chat().messages.remove(0), cx);
         delayed(&mut entry, &epoch, cx);
-        this.entries = vec![entry];
+        this.open_chat.set_entries(vec![entry]);
         this.current = Some("saved chat".into());
         this.chat_turns.asking = Some(1);
         assert!(this.detach_live_chat());
         this.current = Some("other chat".into());
-        this.entries = vec![super::Entry::user(2, "Other prompt".into())];
+        this.open_chat
+            .set_entries(vec![super::Entry::user(2, "Other prompt".into())]);
     });
     cx.run_until_parked();
     workspace.update_in(cx, |this, _, _| {
-        assert!(this.entries[0].attachments.is_empty());
+        assert!(this.open_chat.entries()[0].attachments.is_empty());
         let saved = this.chat_entry_mut(1).unwrap();
         assert_eq!(saved.attachments.images.len(), 1);
         assert_eq!(saved.attachments.files.len(), 1);

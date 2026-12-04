@@ -1,4 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::super::acp_http::HttpCache;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;

@@ -611,8 +611,8 @@ impl DevicesPage {
         )
     }
 
-    /// Gateway offers to vouch for every device the person signs in on, and this computer relied on approvals: it keeps
-    /// them until the person opts in here (`trust_pin.rs`).
+    /// Gateway offers to vouch for every device the person signs in on. This computer, a new one too, keeps approvals
+    /// until the person opts in here (`trust_pin.rs`).
     pub(super) fn render_trust_gateway(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.gateway_waits.as_ref()?;
         let p = palette(cx);
@@ -632,14 +632,14 @@ impl DevicesPage {
                             .child(
                                 ui::two_lines(
                                     "Gateway offers to trust your devices",
-                                    "Nexus Gateway now trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
+                                    "Nexus Gateway trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
                                     p,
                                 )
                                 .flex_1(),
                             ),
                     )
                     .child(actions_footer(
-                        "Then every device Gateway lists can read your synced sessions and control this computer.",
+                        "Then every device Gateway lists can read your synced sessions. Remote control stays off until you turn it on.",
                         h_flex().child(accept),
                         p,
                     )),

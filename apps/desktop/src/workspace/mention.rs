@@ -919,6 +919,7 @@ mod tests {
             limited: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,

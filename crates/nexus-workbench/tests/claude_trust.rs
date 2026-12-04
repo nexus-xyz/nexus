@@ -61,7 +61,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
 
 #[tokio::test]
 async fn project_settings_load_only_after_the_person_trusts_the_project() {
-    let s = setup("claude-trust", bounded());
+    let s = setup_unanswered("claude-trust", bounded());
     let repo = s.root.join("repo");
     std::fs::create_dir_all(repo.join(".claude")).expect("a folder");
     std::fs::write(

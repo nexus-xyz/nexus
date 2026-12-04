@@ -1,0 +1,140 @@
+// @vitest-environment happy-dom
+import { CoreError, type CloudHistoryEventPage, type CoreClient, type Session } from "@nexus/kit";
+import { act, createElement, useEffect } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+// A cloud session's screen reads only the events it does not hold yet, reads a resting session less often, and runs a
+// refresh asked for during a read (after Send, Allow or Stop) right after that read.
+
+vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) }));
+vi.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
+
+const { useCloudSession } = await import("./use-cloud-session");
+
+type Query = { after?: number; before?: number; limit?: number };
+
+/** A Gateway with one session and its stored events, which the test adds to. */
+function gateway(state: Session["state"] = "running") {
+  let stored: number[] = [];
+  let hold: Promise<void> | undefined;
+  const session = { id: "cs_1", repo: "acme/app", title: "Fix it", state, threadId: "t_1", updatedAt: "2026-12-01T00:00:00Z", machine: { id: "cm_1", state: "ready" } } as unknown as Session;
+  const core = {
+    cloudSession: vi.fn(async () => { await hold; return session; }),
+    cloudHistoryEvents: vi.fn(async (machineId: string, threadId: string, query: Query): Promise<CloudHistoryEventPage> => {
+      const limit = query.limit ?? 100;
+      const picked = query.after !== undefined
+        ? stored.filter((seq) => seq > query.after!).slice(0, limit)
+        : stored.filter((seq) => seq < (query.before ?? Infinity)).slice(-limit);
+      return {
+        machineId, threadId, enabled: true, firstSeq: stored[0] ?? null, lastSeq: stored.at(-1) ?? null,
+        events: picked.map((seq) => ({ seq, at: seq, body: null })),
+      };
+    }),
+  };
+  return {
+    core: core as unknown as CoreClient & typeof core,
+    add: (from: number, to: number) => { for (let seq = from; seq <= to; seq++) stored = [...stored, seq]; },
+    hold: () => { let open!: () => void; hold = new Promise((resolve) => { open = resolve; }); return () => act(async () => { hold = undefined; open(); }); },
+  };
+}
+
+let root: Root;
+let shown: ReturnType<typeof useCloudSession>;
+function Screen({ core }: { core: CoreClient }) {
+  shown = useCloudSession(core, "cs_1");
+  return null;
+}
+const render = (core: CoreClient) => act(async () => root.render(createElement(Screen, { core })));
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const queries = (core: { cloudHistoryEvents: { mock: { calls: unknown[][] } } }) => core.cloudHistoryEvents.mock.calls.map((call) => call[2]);
+const seqs = () => shown.page?.events.map((event) => event.seq);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it("reads the latest page first, then only the events after the last one held", async () => {
+  const { core, add } = gateway();
+  add(1, 3);
+  await render(core);
+  expect(seqs()).toEqual([1, 2, 3]);
+  add(4, 5);
+  await wait(5_000);
+  expect(queries(core)).toEqual([{ limit: 100 }, { after: 3, limit: 100 }]);
+  expect(seqs()).toEqual([1, 2, 3, 4, 5]);
+  // Nothing new: the shown page stays the same.
+  const page = shown.page;
+  await wait(5_000);
+  expect(queries(core).at(-1)).toEqual({ after: 5, limit: 100 });
+  expect(shown.page).toBe(page);
+});
+
+it("reads the latest page when more came than one page holds, and still shows earlier events", async () => {
+  const { core, add } = gateway();
+  add(1, 150);
+  await render(core);
+  expect(seqs()?.[0]).toBe(51);
+  expect(shown.more).toBe(true);
+  await act(async () => shown.loadEarlier());
+  expect(queries(core).at(-1)).toEqual({ before: 51, limit: 100 });
+  expect(seqs()).toHaveLength(150);
+  expect(shown.more).toBe(false);
+
+  add(151, 400);
+  await wait(5_000);
+  expect(queries(core).slice(-2)).toEqual([{ after: 150, limit: 100 }, { limit: 100 }]);
+  expect(seqs()?.[0]).toBe(301);
+  expect(seqs()?.at(-1)).toBe(400);
+});
+
+it("reads a session at rest every 30 seconds", async () => {
+  const { core, add } = gateway("stopped");
+  add(1, 2);
+  await render(core);
+  expect(core.cloudSession).toHaveBeenCalledTimes(1);
+  await wait(5_000);
+  expect(core.cloudSession).toHaveBeenCalledTimes(1);
+  await wait(25_000);
+  expect(core.cloudSession).toHaveBeenCalledTimes(2);
+});
+
+it("says a session Gateway does not hold here is not in this organization, and a missing route that cloud sessions are off", async () => {
+  const { core } = gateway();
+  core.cloudSession.mockRejectedValueOnce(new CoreError(404, "no such session", "not_found"));
+  await render(core);
+  expect(shown.row).toBeUndefined();
+  expect(shown.missing).toBe(true);
+  expect(shown.error).toBe("This session isn't in this organization.");
+
+  core.cloudSession.mockRejectedValueOnce(new CoreError(404, "no such endpoint", "not_found"));
+  await wait(5_000);
+  expect(shown.missing).toBe(false);
+  expect(shown.error).toBe("This Gateway does not have Cloud sessions enabled.");
+
+  // Found again (after a switch to its organization): the screen shows it.
+  await wait(5_000);
+  expect(shown.missing).toBe(false);
+  expect(shown.row?.sessionId).toBe("cs_1");
+});
+
+it("runs a refresh asked for during a read right after it", async () => {
+  const { core, add, hold } = gateway();
+  add(1, 2);
+  const release = hold();
+  await render(core);
+  expect(core.cloudSession).toHaveBeenCalledTimes(1);
+  add(3, 3);
+  await act(async () => shown.refresh());
+  expect(core.cloudSession).toHaveBeenCalledTimes(1);
+  await release();
+  expect(core.cloudSession).toHaveBeenCalledTimes(2);
+  expect(seqs()).toEqual([1, 2, 3]);
+});

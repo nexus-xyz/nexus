@@ -10,6 +10,7 @@ use nexus_client::base::sha256_hex;
 use serde_json::{Value, json};
 
 use nexus_client::agent_entries::{Agent, AgentEntry, Platform};
+use nexus_client::agent_routes;
 use nexus_client::agent_setup::{SetupOptions, agent_entry, payer_label, route_of, setup_steps};
 pub use nexus_client::agents::CODEX_KEY_ENV;
 use nexus_client::agents::{
@@ -962,6 +963,16 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         return Err(CliError::usage("Nexus Gateway did not return a session ID.", None).into());
     }
     let session_id = js_string(session.get("id"));
+    // The agent's own key for this session, so it never holds the sign-in's. An older Gateway mints none: the agent
+    // then runs on the sign-in's key, as before.
+    // Only Claude Code and Codex: they call only the routes the key reaches, their provider's API and the usage report.
+    let agent_key = (matches!(agent, Agent::Claude | Agent::Codex) && !session_id.is_empty())
+        .then(|| {
+            core.post(&agent_routes::agent_session_token(&session_id), json!({}))
+                .ok()
+        })
+        .flatten();
+    let agent_key = agent_routes::agent_session_key(agent_key.as_ref());
     // The person's skills: written once the session exists (their records name it) and before the agent starts. A failure
     // stops the launch and closes the session, as an agent that could not start does; `--no-skills` starts without them.
     let skills = if args.no_skills {
@@ -1030,7 +1041,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         LaunchOptions {
             route,
             core_url: &config.url,
-            api_key,
+            api_key: agent_key.as_deref().unwrap_or(api_key),
             session_id: &session_id,
             team: session_team.as_deref(),
             model: if named.is_some() { None } else { model.as_deref() },
