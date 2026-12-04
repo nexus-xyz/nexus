@@ -115,7 +115,8 @@ export function shownItem(item: Pick<NotificationItem, "sources">, cloud: boolea
 
 /**
  * Where Push goes. Gateway sends push to browsers only (Web Push); it has no sender for phones yet, so the phone says so
- * and asks for no notification permission when Push is turned on (App Review 5.6: no permission without a use).
+ * and asks for no notification permission, on a cloud session or when Push is turned on (`PHONE_PUSH`, `use-push.ts`;
+ * App Review 5.6: no permission without a use).
  */
 export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone doesn't get push yet: everything still reaches the Inbox.";
 

@@ -100,14 +100,21 @@ export async function askForPush(artifacts: Artifacts): Promise<boolean> {
 }
 
 /**
+ * Whether Gateway sends push to phones. Not yet: its sender is Web Push only, and it refuses an iOS or Android device.
+ * Until it sends, the app asks for no notifications: a permission with no use fails App Review (5.1.1). Turn this on
+ * with the phone sender, and change `PUSH_WHERE` (`inbox.ts`) with it.
+ */
+const PHONE_PUSH: boolean = false;
+
+/**
  * Asks once for notifications, where they make sense: on a cloud session, which keeps going while the phone is
- * locked. Allowed, this phone registers at once.
+ * locked. Allowed, this phone registers at once. Nothing while Gateway sends no push to phones (`PHONE_PUSH`).
  */
 export function usePushAsk() {
   const { artifacts } = useAuth();
   const asked = useStored<boolean>("choice", "push-asked");
   useEffect(() => {
-    if (!artifacts || asked.load()) return;
+    if (!PHONE_PUSH || !artifacts || asked.load()) return;
     asked.save(true);
     void askForPush(artifacts);
   }, [artifacts, asked]);
