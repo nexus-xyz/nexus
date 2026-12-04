@@ -360,12 +360,12 @@ impl Workspace {
             .iter()
             .map(|reference| account_gateway.text(reference.source_path()))
             .collect();
-        self.composer.attaching += 1;
+        self.composer.edit(cx, |composer, _| composer.attaching += 1);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sources = futures::future::join_all(reads).await;
             let _ = this.update(cx, |this, cx| {
-                this.composer.attaching -= 1;
+                this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let mut unread = Vec::new();
                 let files = refs
                     .into_iter()
@@ -394,7 +394,8 @@ impl Workspace {
                         unread.join(", ")
                     )
                 });
-                this.composer.note = problem.or(unread).map(Into::into);
+                this.composer
+                    .edit(cx, |composer, _| composer.note = problem.or(unread).map(Into::into));
                 cx.notify();
             });
         })

@@ -213,7 +213,7 @@ impl Workspace {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.code_form.toggle_favorite(&star_row);
-                                this.sync_model_rows();
+                                this.sync_model_rows(cx);
                                 cx.notify();
                             }))
                             .child(Icon::new(Lucide::Star).size(px(15.)).text_color(if starred {

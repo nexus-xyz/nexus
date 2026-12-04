@@ -123,8 +123,8 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
     });
     // `a_9` has no folder on this computer: the save refuses it, says so, and the accounts are read again.
     cx.run_until_parked();
-    workspace.update(cx, |workspace, _| {
-        assert!(workspace.composer.note.is_some());
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.composer.state(cx).note.is_some());
         assert!(workspace.plan_usage.is_none());
     });
 }

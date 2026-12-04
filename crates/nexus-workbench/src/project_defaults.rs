@@ -20,6 +20,14 @@ pub enum Workspace {
     Worktree,
 }
 
+/// Where a new session of the project runs: this computer or a cloud machine (the New session screen's "Runs on").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunsOn {
+    Local,
+    Cloud,
+}
+
 /// A project's defaults, in the shape the Nexus app keeps (`ProjectDefaults`). `model` goes with `agent`: a Claude
 /// model is no use to Codex, so it is kept only with an agent. None in `model` is the organization's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +41,9 @@ pub struct ProjectDefaults {
     pub mode: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Workspace>,
+    /// Absent: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<RunsOn>,
 }
 
 impl ProjectDefaults {
@@ -48,7 +59,7 @@ impl ProjectDefaults {
 
     /// Nothing set: every choice follows the remembered pick.
     pub fn is_empty(&self) -> bool {
-        self.agent.is_none() && self.mode.is_none() && self.workspace.is_none()
+        self.agent.is_none() && self.mode.is_none() && self.workspace.is_none() && self.runs_on.is_none()
     }
 
     /// The model `agent` starts on, and whether the remembered effort still goes with it: the project's model when
@@ -118,6 +129,10 @@ mod tests {
         assert_eq!(read.agent, Some(SessionAgent::Codex));
         assert_eq!(read.mode, Some(PermissionMode::AcceptEdits));
         assert_eq!(read.workspace, Some(Workspace::Worktree));
+        assert_eq!(read.runs_on, None);
+        let cloud: ProjectDefaults = serde_json::from_str(r#"{"runsOn":"cloud"}"#).expect("reads");
+        assert_eq!(cloud.runs_on, Some(RunsOn::Cloud));
+        assert!(!cloud.is_empty());
         assert_eq!(
             serde_json::to_string(&ProjectDefaults::default()).expect("writes"),
             "{}"

@@ -244,6 +244,41 @@ fn signature(draft: &attachments::Draft) -> Vec<(bool, u64)> {
         .chain(draft.files.iter().map(|a| (false, a.id)))
         .collect()
 }
+fn parked_signature(draft: &ParkedDraft) -> Vec<(bool, u64)> {
+    draft
+        .images
+        .iter()
+        .map(|a| (true, a.id))
+        .chain(draft.files.iter().map(|a| (false, a.id)))
+        .collect()
+}
+/// A draft carried to a place that has one parked (`carry_draft`): the carried text first, the parked one after it
+/// unless it is the same, and every file once.
+fn carried_onto(carried: ParkedDraft, parked: &ParkedDraft) -> ParkedDraft {
+    let text = match parked.text.trim() {
+        "" => carried.text,
+        _ if parked.text == carried.text => carried.text,
+        _ => format!("{}\n\n{}", carried.text, parked.text),
+    };
+    let mut images = carried.images;
+    for image in &parked.images {
+        if !images.iter().any(|kept| kept.id == image.id) {
+            images.push(image.clone());
+        }
+    }
+    let mut files = carried.files;
+    for file in &parked.files {
+        if !files.iter().any(|kept| kept.id == file.id) {
+            files.push(file.clone());
+        }
+    }
+    ParkedDraft {
+        text,
+        images,
+        files,
+        problem: None,
+    }
+}
 #[derive(Clone)]
 pub(super) struct DetachedDraft {
     owner: DraftOwner,
@@ -366,7 +401,8 @@ impl Workspace {
         self.draft.images = draft.images;
         self.draft.files = draft.files;
         self.draft_attachments = signature(&self.draft);
-        self.composer.empty = self.draft_text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = self.draft_text.trim().is_empty());
         if different {
             self.composer
                 .text
@@ -476,6 +512,74 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    /// Moves the visible draft with a change of place the app made, not the person (`cloud_default.rs`): a project's
+    /// default that flips, or a refused cloud start that comes back to this computer. The text and files follow the
+    /// session, and the place it left keeps nothing. A draft already parked at the new place stays, after it.
+    ///
+    /// The drafts store is the owner: the move is made there, and the composer shows the new place's draft from it.
+    pub(super) fn carry_draft(
+        &mut self,
+        change: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.draft_owner(cx) else {
+            return change(self, window, cx);
+        };
+        let carried = self.capture_draft(cx);
+        change(self, window, cx);
+        // Still the same place, or none: the composer keeps what it shows.
+        let Some(to) = self.draft_owner(cx).filter(|to| !to.same_key(&from)) else {
+            return;
+        };
+        ensure_scope(&to, true, cx);
+        // The place it left keeps nothing.
+        let left = self.draft_at.clone().filter(|previous| !previous.same_key(&to));
+        if let Some(previous) = left
+            && (!self.draft_text.is_empty() || !self.draft_attachments.is_empty())
+        {
+            ensure_scope(&previous, false, cx);
+            cx.update_global::<ComposerDrafts, _>(|global, _| {
+                if let Some(store) = global.scopes.get_mut(&previous.scope) {
+                    let emptied = model::merge_local(
+                        store.get(&previous.key),
+                        ParkedDraft::default(),
+                        &self.draft_text,
+                        &self.draft_attachments,
+                    );
+                    store.put(&previous.key, emptied, false);
+                }
+            });
+            schedule_save(false, cx);
+        }
+        request_load(&to, true, cx);
+        let (parked, revision) = cx
+            .global::<ComposerDrafts>()
+            .scopes
+            .get(&to.scope)
+            .map(|store| (store.get(&to.key), store.revision(&to.key)))
+            .unwrap_or_default();
+        if carried.is_empty() {
+            self.apply_draft(to.clone(), parked, revision, window, cx);
+            request_load(&to, false, cx);
+            return;
+        }
+        // What was typed comes first, the parked draft after it; the store keeps the result.
+        let visible = carried_onto(carried, &parked);
+        let before = parked_signature(&parked);
+        let immediate = visible.has_attachments();
+        let (moved, revision) = cx.update_global::<ComposerDrafts, _>(|global, _| {
+            let Some(store) = global.scopes.get_mut(&to.scope) else {
+                return (ParkedDraft::default(), 0);
+            };
+            let moved = model::merge_local(store.get(&to.key), visible, &parked.text, &before);
+            let revision = store.put(&to.key, moved.clone(), false);
+            (moved, revision)
+        });
+        self.apply_draft(to.clone(), moved, revision, window, cx);
+        schedule_save(immediate, cx);
+        request_load(&to, false, cx);
     }
     pub(super) fn draft_problem(&self, cx: &App) -> Option<SharedString> {
         let owner = self.draft_at.as_ref()?;

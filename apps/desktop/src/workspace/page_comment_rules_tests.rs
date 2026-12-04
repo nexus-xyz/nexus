@@ -63,9 +63,28 @@ fn the_count_and_the_filters_follow_resolution() {
     let threads = threads(&[comment("a", None), resolved]);
     assert_eq!(open_count(&threads), 1);
     let shown = |filter: Filter| threads.iter().filter(|thread| filter.shows(thread)).count();
-    assert_eq!(shown(Filter::Open), 1);
-    assert_eq!(shown(Filter::Resolved), 1);
-    assert_eq!(shown(Filter::All), 2);
+    // Show resolved is off by default: the list shows the open thread only.
+    assert_eq!(Filter::default(), Filter::Open);
+    assert_eq!(shown(Filter::showing_resolved(false)), 1);
+    assert_eq!(shown(Filter::showing_resolved(true)), 2);
+    assert!(Filter::showing_resolved(true).shows_resolved());
+    assert!(!Filter::Open.shows_resolved());
+    assert_eq!(empty_list(&threads), "No open comments.");
+    assert_eq!(empty_list(&[]), "No comments yet.");
+}
+
+#[test]
+fn a_row_counts_its_replies() {
+    let threads = threads(&[
+        comment("a", None),
+        comment("a1", Some("a")),
+        comment("b", None),
+        comment("b1", Some("b")),
+        comment("b2", Some("b")),
+        comment("c", None),
+    ]);
+    let labels: Vec<_> = threads.iter().map(replies_label).collect();
+    assert_eq!(labels, [Some("1 reply".into()), Some("2 replies".into()), None]);
 }
 
 #[test]
@@ -97,10 +116,6 @@ fn only_the_owner_asks_nexus_and_only_on_open_threads() {
     assert!(can_ask(&threads[0], true));
     assert!(!can_ask(&threads[0], false));
     assert!(!can_ask(&threads[1], true));
-    assert!(can_ask_all(&threads, true));
-    assert!(!can_ask_all(&threads, false));
-    // One open thread asks from the thread itself.
-    assert!(!can_ask_all(&threads[..2], true));
 }
 
 #[test]
