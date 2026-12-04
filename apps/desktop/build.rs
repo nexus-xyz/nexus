@@ -96,7 +96,7 @@ fn host_version() {
     println!("cargo::rustc-env=NEXUS_HOST_VERSION={version}");
 }
 
-/// The files `src/assets.rs` and `src/tray.rs` embed with `held!("marks/x.svg")`, copied to `$OUT_DIR/held/`, where the
+/// The files `src/ui/assets.rs` and `src/tray.rs` embed with `held!("marks/x.svg")`, copied to `$OUT_DIR/held/`, where the
 /// macro reads them. A file missing from `assets/` stops the build, unless the build opts in with NEXUS_HELD_STAND_INS=1.
 /// This repository does (its .cargo/config.toml): it leaves out the logos pending clearance, so each gets
 /// `assets/held/stand-in.svg` (or `.png`), a plain ring, or its own neutral stand-in there (`app-mark.svg`). Any
@@ -109,7 +109,7 @@ fn held_assets() {
     println!("cargo::rustc-check-cfg=cfg(nexus_marks_held)");
     println!("cargo::rustc-check-cfg=cfg(nexus_wordmark_held)");
     let mut names = std::collections::BTreeSet::new();
-    for source in ["src/assets.rs", "src/tray.rs"] {
+    for source in ["src/ui/assets.rs", "src/tray.rs"] {
         println!("cargo::rerun-if-changed={source}");
         let text = std::fs::read_to_string(manifest.join(source)).unwrap_or_else(|e| panic!("read {source}: {e}"));
         for piece in text.split("held!(\"").skip(1) {

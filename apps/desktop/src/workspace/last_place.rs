@@ -2,7 +2,7 @@
 //! `startPath` in `main.tsx`).
 //!
 //! Every place an app window visits is kept as a Nexus UI path, `/app/<org>/<page>` (`last_place` in this build's
-//! settings file, `paths.rs`). The first app window of a launch opens it when it is in the organization signed in to
+//! settings file, `services/paths.rs`). The first app window of a launch opens it when it is in the organization signed in to
 //! (`nexus_desktop_core::last_path::start_page`); otherwise it opens New session, the home. A window opened later
 //! starts at the home, and the panel's places are never kept, as in the Nexus app. A sign-in to another Gateway or
 //! organization lands the same way, unless the person opened something meanwhile ([`landing`]). Signing out forgets

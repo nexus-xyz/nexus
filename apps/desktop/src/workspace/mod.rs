@@ -51,6 +51,7 @@ mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
 mod kept_chats;
+pub(crate) mod key_bindings;
 mod launch_motion;
 mod live_chat;
 #[cfg(test)]
@@ -67,8 +68,10 @@ mod new_project_people_view;
 mod new_project_tests;
 mod new_project_view;
 mod permission_queue;
+pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
+pub(crate) mod project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;

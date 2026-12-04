@@ -46,7 +46,7 @@ impl Facts {
 /// A spot in a project's list: before or after one of its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Spot {
-    /// The project, by its lead's id: its order is kept under it (`project_groups.rs`).
+    /// The project, by its lead's id: its order is kept under it (`workspace/project_groups.rs`).
     pub project: String,
     /// The project's Code projects: one per copy of the repository.
     pub members: Rc<[String]>,

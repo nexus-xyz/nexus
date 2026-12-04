@@ -1,6 +1,6 @@
 //! The sidebar's one grouping: Projects, then Recent. A project is a Code project (a folder or a
 //! repository) or a plain one, a name with no folder. A chat sits in one project or in Recent, never in two places
-//! (`project_groups.rs` keeps where). This file draws the plain projects, the Projects head's "+" menu, the name field
+//! (`workspace/project_groups.rs` keeps where). This file draws the plain projects, the Projects head's "+" menu, the name field
 //! for a new project and the chat menu's "Move to" list.
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};

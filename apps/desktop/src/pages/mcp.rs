@@ -1,5 +1,5 @@
 //! Settings › MCP servers (the Nexus app's `mcp-settings.tsx`): the servers every Code session gets, on top of the
-//! agent's own, from the Nexus app's `settings.json` (`mcpServers`), as `src/mcp.rs` passes them to this build's
+//! agent's own, from the Nexus app's `settings.json` (`mcpServers`), as `src/services/mcp.rs` passes them to this build's
 //! sessions. Each row says what is known without starting the server: Off, Needs a value (a variable or header with
 //! nothing in the keychain), or Ready. Values are never read into the page, only which names have one.
 //!
