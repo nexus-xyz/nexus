@@ -4,7 +4,7 @@ use super::*;
 use crate::palette::Palette;
 use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
+use crate::workspace::{answer_footer, code_view, glyph, message_actions, message_editor, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -26,6 +26,8 @@ pub(super) struct History {
     pub(super) copied: Option<i64>,
     /// Each hover footer's fade, keyed as `copied` is: the session's footer motion (`message_actions.rs`).
     footers: std::cell::RefCell<HashMap<i64, message_actions::Motion>>,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
 }
 
 /// The side transcript as a list that lays out only the rows near the screen (`code_view.rs`'s `transcript_list`): one
@@ -115,6 +117,11 @@ impl SideChat {
             let lines = editing.input.read(cx).value().lines().count();
             (editing.seq, lines + usize::from(editing.error.is_some()))
         });
+        self.history.edited_row = editor.and_then(|(seq, _)| {
+            self.blocks
+                .iter()
+                .position(|block| matches!(block.inner(), Block::User { seq: at, .. } if *at == seq))
+        });
         let keys: Vec<i64> = (0..self.blocks.len() as i64).collect();
         let places = code_folds::layout(&self.blocks, &keys, &self.history.folds, &self.history.all_folds)
             .into_iter()
@@ -154,7 +161,12 @@ impl SideChat {
         let row = div().w_full().px(px(16.)).when(ix == 0, |row| row.pt(px(20.)));
         if let Some(Row { place, .. }) = self.scroll.places.get(ix).filter(|_| ix < self.blocks.len()) {
             let place = place.clone();
-            return row.child(self.history_item(ix, &place, p, cx)).into_any_element();
+            // While a message is edited, the rows Send would replace dim under the editor's line.
+            let replaced = self.history.edited_row.is_some_and(|edited| ix > edited);
+            return row
+                .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
+                .child(self.history_item(ix, &place, p, cx))
+                .into_any_element();
         }
         // A sent message shows at once, before a read brings its event (`echo.rs`).
         let mut tail = self.render_echo(p);
@@ -565,13 +577,16 @@ impl SideChat {
                         None => code_view::user_prompt(text.to_string(), vec![], None, p, None).into_any_element(),
                     }),
             )
-            .child(
-                h_flex()
-                    .h(px(24.))
-                    .items_center()
-                    .children(time)
-                    .child(message_actions::render(seq, actions, count, at > 0, frame)),
-            )
+            // While the message is edited, its time and actions step aside: the editor's own row is the only one.
+            .when(editing.is_none(), |column| {
+                column.child(
+                    h_flex()
+                        .h(px(24.))
+                        .items_center()
+                        .children(time)
+                        .child(message_actions::render(seq, actions, count, at > 0, frame)),
+                )
+            })
             .when_some(asking, |column, rewinding| {
                 column.child(self.render_rewind_confirm(rewinding, p, cx))
             })

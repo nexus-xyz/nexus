@@ -137,14 +137,14 @@ impl SideChat {
         let Some((text, images)) = self.user_message(seq) else {
             return;
         };
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12));
+        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        // Ctrl+Enter (Cmd+Enter on a Mac) sends, as the session's editor; Enter is a new line.
+        // Enter sends and Shift+Enter is a new line, as in the composer and the session's editor.
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.send_edit(window, cx);
             }
         });
