@@ -94,6 +94,29 @@ async fn renew(State(shared): State<Shared>, headers: HeaderMap, axum::Json(body
     axum::Json(runner(&s)).into_response()
 }
 
+/// The cloud machine's route: the same session, `cs_` and the machine id's tail, handed back to the runner that holds it.
+async fn take_machine(
+    State(shared): State<Shared>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+    axum::Json(mut body): axum::Json<Value>,
+) -> Response {
+    {
+        let s = shared.lock().expect("session");
+        if s.live && s.holder.as_deref() == body["runnerId"].as_str() {
+            body["seenToken"] = json!(s.token);
+        }
+    }
+    let taken = take(State(shared), headers, axum::Json(body)).await;
+    if taken.status() != StatusCode::OK {
+        return taken;
+    }
+    let bytes = axum::body::to_bytes(taken.into_body(), 1 << 16).await.expect("body");
+    let mut answer: Value = serde_json::from_slice(&bytes).expect("json");
+    answer["sessionId"] = json!(machine.replacen("cm_", "cs_", 1));
+    axum::Json(answer).into_response()
+}
+
 async fn read(State(shared): State<Shared>, Path(id): Path<String>) -> Response {
     let s = shared.lock().expect("session");
     axum::Json(json!({ "id": id, "fencingToken": s.token, "runner": runner(&s) })).into_response()
@@ -122,6 +145,8 @@ async fn gateway() -> (Client, Shared) {
         .route("/v1/sessions/{id}", get(read))
         .route("/v1/sessions/{id}/runner", post(take))
         .route("/v1/sessions/{id}/runner/renew", post(renew))
+        .route("/v1/cloud/machines/{id}/runner", post(take_machine))
+        .route("/v1/cloud/machines/{id}/runner/renew", post(renew))
         .route("/v1/connectors/{name}/{operation}", post(write))
         .with_state(shared.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -275,5 +300,33 @@ async fn a_restarted_runner_resumes_its_own_session_and_an_ended_session_stops_i
     assert_eq!(
         code(&change(&client, &again).await.expect_err("no change")),
         Some("session_ended")
+    );
+}
+
+#[tokio::test]
+async fn a_cloud_machines_runner_takes_its_own_session_and_renews_on_the_machines_route() {
+    let (client, shared) = gateway().await;
+    let a = Runner::take_machine(&client, "cm_one", "nexus-host:cm_one")
+        .await
+        .expect("the machine's session");
+    assert_eq!((a.fence().session(), a.fence().token()), ("cs_one".to_string(), 1));
+    a.renew().await.expect("renewed on the machine's route");
+    assert_eq!(shared.lock().expect("s").renewals, 1);
+    change(&client, &a).await.expect("A writes");
+
+    // The host restarted: the same runner gets the session back with the next token, and the old hold is lost.
+    let again = Runner::take_machine(&client, "cm_one", "nexus-host:cm_one")
+        .await
+        .expect("handed back");
+    assert_eq!(again.fence().token(), 2);
+    assert_eq!(code(&a.renew().await.expect_err("lost")), Some("lost_runner"));
+    // Another runner may not take it while the lease is live.
+    let other = Runner::take_machine(&client, "cm_one", "someone-else")
+        .await
+        .expect_err("held");
+    assert_eq!(conflict_token(&other), Some(2));
+    assert_eq!(
+        shared.lock().expect("s").written,
+        [("cs_one".to_string(), "1".to_string())]
     );
 }
