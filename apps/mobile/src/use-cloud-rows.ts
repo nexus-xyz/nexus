@@ -1,6 +1,5 @@
 import { CoreError, type CloudMachine, type CoreClient, type Session } from "@nexus/kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CLOUD_ON } from "./cloud-on";
 import { cloudRows, cloudRowState, latestOf, type CloudListRow, type LatestEvent } from "./cloud-sessions";
 
 export type { CloudListRow };
@@ -35,8 +34,8 @@ async function read(core: CoreClient, signal: AbortSignal): Promise<CloudListRow
 }
 
 /**
- * The person's cloud sessions for the drawer and the full list, read while `enabled` in a build with cloud sessions
- * (`cloud-on.ts`). `refresh` reads them again; a failed read keeps the last rows and says why.
+ * The person's cloud sessions for the drawer and the full list, read while `enabled`. `refresh` reads them again; a
+ * failed read keeps the last rows and says why.
  */
 export function useCloudRows(core: CoreClient, enabled: boolean) {
   const [state, setState] = useState<{ core: CoreClient; rows: CloudListRow[]; error?: string }>({ core, rows: [] });
@@ -54,7 +53,7 @@ export function useCloudRows(core: CoreClient, enabled: boolean) {
     );
   }, [core]);
   useEffect(() => {
-    if (!enabled || !CLOUD_ON) return;
+    if (!enabled) return;
     refresh();
     return () => request.current?.abort();
   }, [enabled, refresh]);

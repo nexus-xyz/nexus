@@ -173,8 +173,7 @@ TestFlight ("TestFlight" below).
   - Hermes has no WebCrypto, so the kit's end-to-end code runs on the app's own subset, on noble (`src/subtle.ts`).
     `src/subtle.test.ts` runs the kit's e2e, pairing and synced-session tests against it.
 - **Cloud sessions**: the phone steers a cloud session and does not review its code.
-  - Store builds have them for everyone (`EXPO_PUBLIC_NEXUS_CLOUD_SESSIONS=on` in `mobile-release.yml`). Set the
-    same line in `.env` for local development. Without it, the build has none of the screens (`src/cloud-on.ts`).
+  - Every build has them, for everyone. No build switch turns them off.
   - A person finds them in three places. The sidebar and Recents list each cloud session beside the other
     sessions. In a new session, Run on › Cloud opens New Cloud session. Its last row, Cloud sessions, opens the full
     list, which says what a cloud session is while it is empty.
@@ -441,12 +440,10 @@ What the App Store build declares, and what it shows in each storefront:
   screen opens the app's start (`src/app/+not-found.tsx`), not Expo's "Unmatched Route" page.
 - A feature that a build switch turns off is not in the build at all (guideline 2.3.1(a), "hidden, dormant, or
   undocumented features"): `metro.config.js` leaves its routes out of the bundle (`scripts/route-blocklist.js`):
-  errands and projects (`ERRANDS_ON`, `src/agent-errands.ts`), cloud sessions (`CLOUD_ON`, `src/cloud-on.ts`) and
-  guest mode, and in a production bundle the `dev/` and `diagnostics/` routes. No card, push, Inbox item, notification
-  group, memory section or sentence names them: in a build without cloud sessions, a cloud session's Inbox item and
-  push are not shown, and copy that lists what the phone has leaves them out. Check after a change with
-  `NODE_ENV=production npx expo export --platform ios` and a search of the bundle for the screens' words. Store
-  builds turn cloud sessions on, so add `EXPO_PUBLIC_NEXUS_CLOUD_SESSIONS=on` to that export.
+  errands and projects (`ERRANDS_ON`, `src/agent-errands.ts`) and guest mode, and in a production bundle the `dev/`
+  and `diagnostics/` routes. No card, push, Inbox item, notification group, memory section or sentence names them, and
+  copy that lists what the phone has leaves them out. Check after a change with
+  `NODE_ENV=production npx expo export --platform ios` and a search of the bundle for the screens' words.
 - Every screen opens from something the person can see. No route exists only for a link (Search's old route and
   the `code/<id>` redirect are gone; the Android share target redirects on iOS), and Organizations is a row in
   Settings, not only a Search result.

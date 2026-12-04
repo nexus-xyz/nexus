@@ -4,7 +4,6 @@
  * No React Native, so vitest runs it.
  */
 import type { NotificationItem } from "@nexus/kit";
-import { CLOUD_ON } from "./cloud-on";
 import { itemTarget, type Target } from "./inbox";
 
 export interface PushData {
@@ -44,9 +43,7 @@ const SESSION_PATH = /\/(?:sessions|cloud\/machines)\/(cm_[\w-]+)\/(?:[\w-]+\/)*
 export type Screen = Exclude<Target, { web: string }>;
 export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" };
 
-export function pushLanding(data: PushData, cloud: boolean = CLOUD_ON): PushLanding {
-  // A build without cloud sessions has no screen for one: its push opens the Inbox (`inbox.ts`'s `shownItem`).
-  if (!cloud && (data.kind?.startsWith("sessions.") || (data.machineId && data.threadId) || SESSION_PATH.test(data.path ?? ""))) return { kind: "inbox" };
+export function pushLanding(data: PushData): PushLanding {
   const ask = data.kind === "sessions.needs_you";
   const askParam: Record<string, string> = ask ? { ask: "1" } : {};
   if (data.machineId && data.threadId) {
@@ -70,8 +67,8 @@ export function onScreen(target: Screen | "/inbox", pathname: string, params: Re
 }
 
 /** The screen an inbox item opens, read for a push that named only its item; the Inbox when the item is gone. */
-export function itemLanding(items: readonly NotificationItem[], eventId: string, cloud: boolean = CLOUD_ON): Screen | "/inbox" {
+export function itemLanding(items: readonly NotificationItem[], eventId: string): Screen | "/inbox" {
   const item = items.find((candidate) => candidate.id === eventId);
-  const target = item ? itemTarget(item, cloud) : undefined;
+  const target = item ? itemTarget(item) : undefined;
   return !target || (typeof target === "object" && "web" in target) ? "/inbox" : target;
 }

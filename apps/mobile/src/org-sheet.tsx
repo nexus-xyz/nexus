@@ -2,7 +2,6 @@ import type { OrgSummary } from "@nexus/kit";
 import { useEffect, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useAuth } from "@/auth";
-import { CLOUD_ON } from "@/cloud-on";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
@@ -118,7 +117,7 @@ export function OrgChoices({ visible, onClose, orgs, recent = [], switching, pro
           </View>
         ))}
         {waiting.kind !== "failed" && orgs.some((org) => waitingLine(waiting, org.id).dot)
-          ? <Text style={[styles.none, { color: theme.muted }]}>{CLOUD_ON ? "Counts cover Gateway approvals and cloud sessions." : "Counts cover Gateway approvals."}</Text> : null}
+          ? <Text style={[styles.none, { color: theme.muted }]}>Counts cover Gateway approvals and cloud sessions.</Text> : null}
         {orgWaitingOn && ui && !query.trim() ? (
           <View style={[styles.actions, { borderTopColor: theme.separator }]}>
             <DrawerMenuRow icon="plus" label="Create organization" detail="Opens Nexus on the web in Safari" disabled={offline} onPress={() => void enroll()} />

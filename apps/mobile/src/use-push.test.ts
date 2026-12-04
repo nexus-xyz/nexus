@@ -34,7 +34,6 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native", () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) }, Platform: { OS: "ios" } }));
 vi.mock("./auth", () => ({ useAuth: () => ({ artifacts: fixture.artifacts }), useStored: () => ({ load: () => true, save: () => undefined }) }));
-vi.mock("./cloud-on", () => ({ CLOUD_ON: true }));
 
 const { usePush } = await import("./use-push");
 
