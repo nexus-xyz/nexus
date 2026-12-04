@@ -162,28 +162,20 @@ impl Workspace {
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
     pub(super) fn drawn_code_ids(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
-        // Recent is drawn above the projects: its sessions with no project come first, newest first.
-        let first = |mut loose: Vec<&crate::code::CodeSession>| -> Vec<String> {
-            loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-            loose.into_iter().map(|session| session.id.clone()).collect()
-        };
+        // The sessions with no project are in the default section, with the empty workspace's (`session_sections.rs`).
+        let empty = self.projects.iter().find(|project| project.empty_workspace);
         if self.filtering(sb) {
             // A search draws the same repository groups, and folds nothing.
             let kept = self.filter_kept(sb);
-            return first(kept.loose)
-                .into_iter()
-                .chain(drawn_order(
-                    &self.groups.groups,
-                    kept.projects,
-                    &HashSet::new(),
-                    &HashSet::new(),
-                ))
-                .collect();
+            let mut listed = kept.projects;
+            if let Some(empty) = empty {
+                listed.push((empty, kept.loose));
+            }
+            return drawn_order(&self.groups.groups, listed, &HashSet::new(), &HashSet::new());
         }
         let listed = self
             .projects
             .iter()
-            .filter(|project| !project.empty_workspace)
             .map(|project| {
                 // The open session stays in its project while it is on screen, as the sidebar keeps it.
                 let active = project
@@ -197,15 +189,7 @@ impl Workspace {
                 (project, active)
             })
             .collect();
-        first(self.loose_sessions())
-            .into_iter()
-            .chain(drawn_order(
-                &self.groups.groups,
-                listed,
-                &sb.folded_projects,
-                &sb.folded_sections,
-            ))
-            .collect()
+        drawn_order(&self.groups.groups, listed, &sb.folded_projects, &sb.folded_sections)
     }
 
     /// Esc lets go of the picked rows, unless an overlay or a title field is open (Esc closes that first).

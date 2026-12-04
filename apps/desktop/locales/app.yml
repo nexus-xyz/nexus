@@ -119,9 +119,9 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
-"Recents":
-  es: "Recientes"
-  pt-BR: "Recentes"
+"General":
+  es: "General"
+  pt-BR: "Geral"
 "Show {hidden} more":
   es: "Mostrar {hidden} más"
   pt-BR: "Mostrar mais {hidden}"

@@ -36,7 +36,6 @@ use crate::workspace::menu_item_hover;
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
 /// The groups of the organization on screen, and the sidebar's state around them.
-#[derive(Default)]
 pub(super) struct GroupsState {
     /// The organization these groups are for; None until an account arrives.
     org: Option<String>,
@@ -64,6 +63,28 @@ pub(super) struct GroupsState {
     unread: bool,
 }
 
+/// Before an organization's groups read, they hold the default section alone, so the sessions with no folder have
+/// somewhere to show (`project_groups::DEFAULT_SECTION`).
+impl Default for GroupsState {
+    fn default() -> Self {
+        let mut state = GroupsState {
+            org: None,
+            groups: Groups::default(),
+            pending: None,
+            section_pending: None,
+            section_starts: Default::default(),
+            adding: None,
+            adding_in_menu: false,
+            folded: Default::default(),
+            new_project: None,
+            import_sheet: None,
+            unread: false,
+        };
+        state.ensure_default_section();
+        state
+    }
+}
+
 impl GroupsState {
     /// Takes the organization's groups as read (`project_groups::load`). Answers the notice for a failed read.
     fn take_load(&mut self, org: &str, read: Result<Groups, String>) -> Option<String> {
@@ -71,7 +92,7 @@ impl GroupsState {
         self.pending = None;
         self.section_pending = None;
         self.section_starts.clear();
-        match read {
+        let notice = match read {
             Ok(groups) => {
                 self.groups = groups;
                 self.unread = false;
@@ -82,7 +103,15 @@ impl GroupsState {
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
             }
-        }
+        };
+        self.ensure_default_section();
+        notice
+    }
+
+    /// The sessions with no folder go to the default section, so every organization's groups have one
+    /// (`project_groups::DEFAULT_SECTION`). It is saved with the next change.
+    pub(super) fn ensure_default_section(&mut self) {
+        self.groups.ensure_default_section(&tr("General"));
     }
 
     /// Saves the groups with `save`. After a failed read it reads again with `load` first and writes nothing: a read
@@ -98,6 +127,7 @@ impl GroupsState {
                 Ok(groups) => {
                     self.groups = groups;
                     self.unread = false;
+                    self.ensure_default_section();
                     Some(tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string())
                 }
                 Err(error) => {
@@ -1051,13 +1081,18 @@ mod tests {
         // The read fails once (a lock from a backup tool, say): the groups show empty.
         let mut state = GroupsState::default();
         assert!(state.take_load("org", Err("locked".into())).is_some());
-        assert_eq!(state.groups, Groups::default());
+        // Empty but for the default section, which the sessions with no folder need.
+        let with_default = |mut groups: Groups| {
+            groups.ensure_default_section(&crate::i18n::tr("General"));
+            groups
+        };
+        assert_eq!(state.groups, with_default(Groups::default()));
         // A change over the empty groups, once the file reads again: nothing is written, the file's groups come back.
         state.groups.add("Other", 2);
         let notice = state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups));
         assert!(notice.is_some_and(|notice| notice.contains("didn't save") || notice.contains("wasn't saved")));
         assert_eq!(std::fs::read(&file).unwrap(), good);
-        assert_eq!(state.groups, saved);
+        assert_eq!(state.groups, with_default(saved));
         // From then on saves run, and keep the projects.
         state.groups.add("Other", 2);
         assert_eq!(
