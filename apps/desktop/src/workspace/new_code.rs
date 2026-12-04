@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_divider, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
@@ -34,6 +34,7 @@ use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, glyph};
 use crate::code_run::{AgentAccess, NewSession, Payer};
+use crate::i18n::tr;
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 
@@ -53,6 +54,8 @@ pub(super) const DROP: f32 = -4.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LaunchMenu {
     Project,
+    /// The section the session goes in, or none (`section_pick.rs`).
+    Section,
     Workspace,
     /// Where it runs: this computer, Cloud, or a server.
     Machine,
@@ -1763,6 +1766,14 @@ impl Workspace {
             (None, _, _) if plain => "No project".into(),
             (None, _, _) => "Pick a project".into(),
         };
+        // A session with a repository picks its section; one with none goes where it always went (`section_pick.rs`).
+        let has_repository = if self.cloud_ui.on {
+            cloud_repo.is_some()
+        } else {
+            project.is_some() || missing.is_some()
+        };
+        let section_chip = super::section_pick::shows(plain, has_repository)
+            .then(|| self.render_section_chip(project_label.clone(), side, frosted, palette, cx));
         let project = project.filter(|_| !self.cloud_ui.on && missing.is_none());
         let project_chip = div()
             .relative()
@@ -1907,6 +1918,7 @@ impl Workspace {
             .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
+            .children(section_chip)
             .children(branch_chip)
             .when(self.account_gateway().is_some(), |row| row.child(machine_chip))
             .when_some(self.account_control_reason(), |row, reason| {
@@ -2223,6 +2235,86 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
         );
         (menu.into_any_element(), false)
+    }
+
+    /// The section chip, after the project's (board L1): the section the session goes in, or "No section", and its
+    /// menu, as the session menu's Move to section page lists it (`section_pick.rs`).
+    fn render_section_chip(
+        &self,
+        project: SharedString,
+        side: Side,
+        frosted: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.overlay.launch_menu() == Some(LaunchMenu::Section);
+        let sections = self.groups.groups.sections();
+        let pending = self.groups.section_pending.as_deref();
+        let label = super::section_pick::chip_label(sections, pending);
+        div()
+            .relative()
+            .child(
+                context_chip(
+                    "launch-section",
+                    Lucide::Rows3,
+                    label.into(),
+                    Some(open),
+                    frosted,
+                    palette,
+                )
+                .debug_selector(|| "launch-section".into())
+                .menu_trigger(
+                    open,
+                    cx,
+                    |this| this.overlay.launch_menu() == Some(LaunchMenu::Section),
+                    |this, window, cx| this.toggle_launch_menu(LaunchMenu::Section, window, cx),
+                ),
+            )
+            .when(open, |frame| frame.child(self.menu_side.measure_chip()))
+            .when_some(motion::presence("launch-section-menu", open, cx), |frame, phase| {
+                let rows = super::section_pick::choices(sections, pending, &project);
+                let menu = self
+                    .menu_side
+                    .fit(side, self.render_section_pick_menu(rows, palette, cx));
+                frame.child(menu_beside(
+                    side,
+                    phase.menu("launch-section-menu", drop_for(side), menu),
+                ))
+            })
+            .into_any_element()
+    }
+
+    /// The section chip's menu: the sections, the project for none, then New section.
+    fn render_section_pick_menu(
+        &self,
+        rows: Vec<super::section_pick::Choice>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (sections, project): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.id.is_some());
+        let row = |choice: super::section_pick::Choice| {
+            let key = format!("launch-section-{}", choice.id.as_deref().unwrap_or("project"));
+            menu_row(
+                SharedString::from(key.clone()),
+                choice.name.into(),
+                None,
+                choice.picked,
+                palette,
+            )
+            .debug_selector(move || key)
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_new_session_section(choice.id.clone(), cx)))
+        };
+        let sections: Vec<_> = sections.into_iter().map(&row).collect();
+        let project: Vec<_> = project.into_iter().map(&row).collect();
+        self.launch_box("launch-section-menu", 240., palette, cx)
+            .children(sections)
+            .children(project)
+            .child(menu_divider(palette))
+            .child(
+                menu_row("launch-section-new", tr("New section"), None, false, palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_section_for_new_session(window, cx))),
+            )
+            .into_any_element()
     }
 
     fn render_workspace_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {

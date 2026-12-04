@@ -246,6 +246,7 @@ mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod restart_prompt;
 mod revoked_notice;
+mod section_pick;
 mod session_drag;
 mod session_drag_edge;
 mod session_drag_machine;
