@@ -24,6 +24,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
   (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
+  The question before an update restart is `RestartPrompt` (`workspace/restart_prompt.rs`, `prompts.restart_prompt`).
+  It owns a snapshot of the agents the restart would stop, taken by `ask_restart`. It sends `RestartEvent`
+  (restart with the confirmed sessions, cancel), and the window answers with `windows::install_update`.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.

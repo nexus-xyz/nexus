@@ -237,6 +237,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod restart_prompt;
 mod revoked_notice;
 mod session_drag;
 mod session_drag_edge;
@@ -927,6 +928,7 @@ impl Workspace {
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
+        let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1199,6 +1201,7 @@ impl Workspace {
                 crash_prompt,
                 usage_prompt,
                 outside_prompt,
+                restart_prompt,
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -4517,6 +4520,7 @@ impl Render for Workspace {
                     .flatten(),
             )
             .children(self.render_update_restart(palette, cx))
+            .child(self.prompts.restart_prompt.clone())
             .child(self.notices.clone())
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())
