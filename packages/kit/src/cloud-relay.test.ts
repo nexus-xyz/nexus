@@ -77,16 +77,27 @@ describe("a cloud machine's stream", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("gives up on a call the host never answers", async () => {
+  it("gives up on a call the host never answers, and ends the stream so the next call opens a new one", async () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();
-    const opening = openCloudRelay(socket, { callMs: 1000 });
+    const onClose = vi.fn();
+    const opening = openCloudRelay(socket, { callMs: 1000, onClose });
     socket.open();
     socket.receive({ hello: {} });
     const relay = await opening;
     const stopping = relayStop(relay, "t_1");
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(500);
+    const sending = relaySend(relay, "t_1", "hi");
+    vi.advanceTimersByTime(500);
     await expect(stopping).rejects.toMatchObject({ kind: "timeout" });
+    // A half-open stream gets no close from the network: the timeout ends it here, and the other call with it.
+    await expect(sending).rejects.toMatchObject({ kind: "closed" });
+    expect(relay.open()).toBe(false);
+    expect(socket.closed).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // A late close from the socket is not heard twice.
+    socket.drop();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
