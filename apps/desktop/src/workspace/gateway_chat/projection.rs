@@ -48,8 +48,7 @@ impl Workspace {
         if !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             || self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| self.current_identity(account))
                 .as_ref()
                 != Some(&identity)
@@ -144,7 +143,7 @@ impl Workspace {
             return false;
         }
         let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
-        let choices = self.chat_choices();
+        let choices = self.chat_choices(cx);
         let draft = self.detach_draft();
         let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
         let run = Run {
@@ -245,7 +244,7 @@ impl Workspace {
         let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let model = self.model.clone();
         let baseline = binding.state.borrow().runs.get(&key).map(|run| run.session_web_search);
-        let (choices, flag) = self.pending_chat_choices(baseline);
+        let (choices, flag) = self.pending_chat_choices(baseline, cx);
         self.choices.web_search = flag;
         let mut state = binding.state.borrow_mut();
         if !state.permits(binding.incarnation) {

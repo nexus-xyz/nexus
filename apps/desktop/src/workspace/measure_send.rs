@@ -60,7 +60,7 @@ impl Workspace {
         };
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
-            || self.org_scope.account.is_none()
+            || self.org_scope.account(cx).is_none()
             || !self.chat_sessions.loaded()
         {
             return;

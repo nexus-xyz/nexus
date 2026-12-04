@@ -176,11 +176,11 @@ pub(super) struct Waiting {
 
 impl Workspace {
     /// Keep `place` as the next launch's (an app window's, once the organization is known).
-    pub(super) fn remember_place(&self, place: &Place) {
+    pub(super) fn remember_place(&self, place: &Place, cx: &App) {
         if self.panel {
             return;
         }
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let (title, machine) = match place {
@@ -207,7 +207,7 @@ impl Workspace {
     /// At launch, open the last place when it is in this organization. False when there is none to open: the caller
     /// opens the home.
     pub(super) fn open_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(org) = self.org_scope.account.as_ref().map(|account| account.org.clone()) else {
+        let Some(org) = self.org_scope.account(cx).map(|account| account.org.clone()) else {
             return false;
         };
         let Some(last) = crate::paths::last_place() else {

@@ -139,14 +139,14 @@ impl Workspace {
     }
 
     /// Move a running view into memory, keeping its request and queue alive.
-    pub(super) fn detach_live_chat(&mut self) -> bool {
+    pub(super) fn detach_live_chat(&mut self, cx: &App) -> bool {
         if self.detach_gateway_chat() {
             return true;
         }
         let Some(turn) = self.chat_turns.asking else {
             return false;
         };
-        let choices = self.chat_choices();
+        let choices = self.chat_choices(cx);
         let queue_key = self.current.clone().unwrap_or_else(|| format!("pending-chat:{turn}"));
         if self.current.is_none() {
             self.chat_queue.queues.rename("", &queue_key);

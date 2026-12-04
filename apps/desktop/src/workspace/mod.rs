@@ -533,7 +533,7 @@ pub struct Workspace {
     account_view_fixture: bool,
     view: View,
     /// The organization this window shows and what belongs to it alone (`org_scope.rs`).
-    org_scope: org_scope::OrgScope,
+    org_scope: org_scope::OrgWindow,
     terminal_identity: Option<crate::windows::retention::Identity>,
     /// Unread notifications, for the Inbox row.
     inbox: usize,
@@ -827,6 +827,7 @@ impl Workspace {
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
+        let org = cx.new(|_| org_scope::OrgScope::default());
         let composer = composer::ComposerFrame::new(cx.weak_entity(), composer, model_search.clone(), window, cx);
         let mut subscriptions = vec![
             // What the composer asks for: send, stop, a model (`composer.rs`).
@@ -893,6 +894,8 @@ impl Workspace {
         ];
         // Projects on or off, and the Gateway's projects (`models/projects_mode.rs`, `org_scope.rs`).
         subscriptions.extend(Self::follow_projects(&projects_mode, cx));
+        // The organization shown, and what leaves with it (`org_scope.rs`).
+        subscriptions.extend(Self::follow_org(&org, cx));
         // New session in a Gateway project follows its cloud default as statuses arrive (`cloud_default.rs`).
         subscriptions.push(cx.observe_in(&projects_mode, window, |this, _, window, cx| {
             this.follow_cloud_default(window, cx)
@@ -1136,7 +1139,7 @@ impl Workspace {
             #[cfg(test)]
             account_view_fixture: false,
             view: View::Chat,
-            org_scope: org_scope::OrgScope::new(projects_mode),
+            org_scope: org_scope::OrgWindow::new(org, projects_mode),
             terminal_identity: None,
             inbox: 0,
             agent: agent_configured(),
@@ -1397,9 +1400,9 @@ impl Workspace {
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => account_gateway
-                                .load_library(self.org_scope.account.as_ref().map(|account| account.org.clone())),
+                                .load_library(self.org_scope.account(cx).map(|account| account.org.clone())),
                             // The open page's ⋯ waits on the lists too.
-                            Event::Library(_) if self.page.is_some() => self.reload_library(),
+                            Event::Library(_) if self.page.is_some() => self.reload_library(cx),
                             Event::ChatRead { id, .. }
                                 if self.current.as_deref() == Some(id.as_str()) && self.chat_turns.asking.is_none() =>
                             {
@@ -1442,7 +1445,7 @@ impl Workspace {
                 // Another sign-in or organization: the pages kept loaded are the last one's.
                 self.drop_kept_pages();
                 // A new sign-in over an account, as another window's organization switch: nothing of the old one stays.
-                if self.org_scope.account.is_some() {
+                if self.org_scope.account(cx).is_some() {
                     self.leave_org(cx);
                 }
                 if came_from_local {
@@ -1517,20 +1520,18 @@ impl Workspace {
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
                 if self
                     .org_scope
-                    .account
-                    .as_ref()
+                    .account(cx)
                     .is_some_and(|before| before.org != account.org)
                 {
                     self.leave_org(cx);
-                    self.org_pays_changed();
+                    self.org_pays_changed(cx);
                     if let Some(account) = self.account_gateway() {
                         account.list_sessions();
                         account.load_inbox();
                     }
                 } else if self
                     .org_scope
-                    .account
-                    .as_ref()
+                    .account(cx)
                     .is_some_and(|before| before.user_id != account.user_id || before.person_id != account.person_id)
                 {
                     self.onboarding.forget_plans();
@@ -1539,13 +1540,15 @@ impl Workspace {
                 // It does not start local Code resources or background account datasets.
                 #[cfg(test)]
                 if self.account_view_fixture {
-                    self.org_scope.account = Some(account);
-                    self.org_scope.had_account = true;
+                    self.org_scope.entity.update(cx, |scope, cx| {
+                        scope.enter(account, cx);
+                        scope.mark_had_account();
+                    });
                     return;
                 }
                 // Another organization, or the first account after a sign-out or a Gateway switch (`clear_session`).
                 let new_owner = cloud_view::new_owner(
-                    self.org_scope.account.as_ref().map(|before| before.org.as_str()),
+                    self.org_scope.account(cx).map(|before| before.org.as_str()),
                     &account.org,
                 );
                 // An organization switch is another sign-in for the cloud machines.
@@ -1553,13 +1556,13 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
-                let before = self.org_scope.account.as_ref().map(|account| account.org.clone());
+                let before = self.org_scope.account(cx).map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // Projects on or off for this organization: its saved mode now, the probe's answer later.
                 self.projects_account_read(&account, cx);
                 // A chat of the organization left behind is not this one's: sent in, it would go to the old session.
                 // The window lands as an idle one does (`last_place::landing`).
-                if self.org_scope.had_account
+                if self.org_scope.had_account(cx)
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
                     && self.current.is_some()
@@ -1574,13 +1577,13 @@ impl Workspace {
                     before.as_deref(),
                     &account.org,
                     idle,
-                    !self.panel && (launch || self.org_scope.had_account),
+                    !self.panel && (launch || self.org_scope.had_account(cx)),
                 );
                 self.load_groups(&account.org);
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
                 }
-                self.org_scope.account = Some(account);
+                self.org_scope.entity.update(cx, |scope, cx| scope.enter(account, cx));
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);
@@ -1595,18 +1598,18 @@ impl Workspace {
                     self.reset_cloud_repos(window, cx);
                 }
                 // Not at a window's first account: its view reads what it needs as it opens.
-                if self.org_scope.had_account
-                    && before.as_deref() != self.org_scope.account.as_ref().map(|account| account.org.as_str())
+                if self.org_scope.had_account(cx)
+                    && before.as_deref() != self.org_scope.account(cx).map(|account| account.org.as_str())
                 {
                     self.org_entered(cx);
                 }
-                self.org_scope.had_account = true;
+                self.org_scope.entity.update(cx, |scope, _| scope.mark_had_account());
                 match self.view {
                     View::Settings(section) => self.rebind_navigation_settings(section, window, cx),
                     View::Page(id) if self.native_page.is_none() => self.open_native(id, window, cx),
                     _ => {}
                 }
-                self.load_diff_comments();
+                self.load_diff_comments(cx);
                 // For checking a page without clicking to it: `NEXUS_OPEN_PAGE=settings/members nexus-desktop-gpui`,
                 // `code/new` for a new Code session, `code/<id>` for one session, `inbox`, `artifacts`,
                 // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
@@ -1704,7 +1707,7 @@ impl Workspace {
                 self.account_after_sign_in(window, cx);
                 // The audience labels name the organization.
                 if matches!(self.view, View::Library) {
-                    self.reload_library();
+                    self.reload_library(cx);
                 }
                 self.measure_ready(cx);
             }
@@ -1959,13 +1962,15 @@ impl Workspace {
             }
             Event::Catalog(models) => self.models_page.models = Some(models),
             Event::Spend(spend) => {
-                if spend.is_some() {
-                    self.org_scope.spend = spend;
+                if let Some(spend) = spend {
+                    self.org_scope.entity.update(cx, |scope, cx| scope.set_spend(spend, cx));
                 }
             }
             Event::OwnBudget(own) => {
-                if own.is_some() {
-                    self.org_scope.own_budget = own;
+                if let Some(own) = own {
+                    self.org_scope
+                        .entity
+                        .update(cx, |scope, cx| scope.set_own_budget(own, cx));
                 }
             }
             Event::FreeStartMax(cap) => self.free_start_max = cap,
@@ -2097,18 +2102,17 @@ impl Workspace {
     }
 
     /// Who pays and what was spent belong to one organization: another one reads its own.
-    pub(super) fn forget_org_pays(&mut self) {
-        self.org_scope.spend = None;
-        self.org_scope.own_budget = None;
+    pub(super) fn forget_org_pays(&mut self, cx: &mut Context<Self>) {
+        self.org_scope.entity.update(cx, |scope, cx| scope.forget_pays(cx));
         self.code_form.access = None;
     }
 
     /// The account is another organization's: forget the old one's payer and spend, then read the new one's.
-    fn org_pays_changed(&mut self) {
+    fn org_pays_changed(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        self.forget_org_pays();
+        self.forget_org_pays(cx);
         account_gateway.load_pays();
         if let Some(runner) = &self.runner {
             runner.load_access();
@@ -2249,8 +2253,8 @@ impl Workspace {
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
         self.code_overview_loaded = false;
-        inbox_marks::ensure(self.session_notice_scope().as_deref(), cx);
-        self.load_diff_comments();
+        inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
+        self.load_diff_comments(cx);
         match &self.runner {
             Some(runner) => runner.set_scope(scope.as_str()),
             None => self.try_run_code(window, cx),
@@ -2725,7 +2729,7 @@ impl Workspace {
                     }
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
-                    if self.pending_created(&draft, &id) {
+                    if self.pending_created(&draft, &id, cx) {
                         self.rename_draft(&draft, &id, cx);
                     }
                     self.refresh_code(cx);
@@ -2734,7 +2738,7 @@ impl Workspace {
                 CodeEvent::ProjectAdded {
                     id, scope, generation, ..
                 } => {
-                    if self.project_scope_ready()
+                    if self.project_scope_ready(cx)
                         && self.code_scope.as_deref() == Some(scope.as_str())
                         && self
                             .runner
@@ -2870,7 +2874,7 @@ impl Workspace {
         if matches!(&self.view, View::Code(open) if open.id == id) {
             return;
         }
-        self.visit(Place::Code(id.to_string()));
+        self.visit(Place::Code(id.to_string()), cx);
         self.reset_chat(cx);
         // A cloud session not read yet (its machine sleeps) is known by the title Gateway keeps.
         self.title = self
@@ -2885,7 +2889,7 @@ impl Workspace {
             .unwrap_or_else(|| "Code session".into());
         let view = View::Code(CodeView::new(id.to_string(), window, cx));
         self.set_view(view, cx);
-        self.load_diff_comments();
+        self.load_diff_comments(cx);
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
         self.focus_composer(window, cx);
@@ -2898,7 +2902,7 @@ impl Workspace {
     /// Account pages can only be constructed for the signed-in organization.
     pub(super) fn page_ctx(&self, cx: &mut Context<Self>) -> Option<crate::pages::Ctx> {
         let gateway = self.account_gateway()?;
-        let account = self.org_scope.account.as_ref()?;
+        let account = self.org_scope.account(cx)?.clone();
         let this = cx.entity().downgrade();
         Some(crate::pages::Ctx {
             device: self.device_page_ctx(cx),
@@ -2921,7 +2925,7 @@ impl Workspace {
                 let this = this.clone();
                 move |cx| {
                     this.upgrade()
-                        .map(|workspace| workspace.read(cx).team_live())
+                        .map(|workspace| workspace.read(cx).team_live(cx))
                         .unwrap_or_default()
                 }
             }),
@@ -3101,7 +3105,7 @@ impl Workspace {
     /// Show a place of `pages/` in the main area.
     fn show_page(&mut self, id: crate::pages::PageId, view: AnyView, cx: &mut Context<Self>) {
         if !matches!(self.view, View::Page(open) if open == id) {
-            self.visit(Place::Page(id));
+            self.visit(Place::Page(id), cx);
         }
         self.reset_chat(cx);
         self.native_page = Some((id, view));
@@ -3148,8 +3152,7 @@ impl Workspace {
         self.overlay.close_person_menu();
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org.clone())
             .or_else(|| crate::desktop_settings::load().org);
         let url = match org {
@@ -3177,7 +3180,7 @@ impl Workspace {
         self.launch_motion = Default::default();
         self.cancel_dictation();
         self.composer.edit(cx, |composer, _| composer.note = None);
-        if !self.detach_live_chat() {
+        if !self.detach_live_chat(cx) {
             self.chat_queue_leave();
         }
         self.current = None;
@@ -3268,7 +3271,7 @@ impl Workspace {
             self.try_ask(prompt, attachments, cx)
         };
         if accepted {
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
         } else {
             self.draft_refused(refused, window, cx);
         }
@@ -3402,7 +3405,7 @@ impl Workspace {
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
         self.groups.pending = None;
         if !matches!(self.view, View::Chat) || self.current.is_some() {
-            self.visit(Place::Chat(None));
+            self.visit(Place::Chat(None), cx);
         }
         self.reset_chat(cx);
         self.focus_composer(window, cx);
@@ -3436,7 +3439,7 @@ impl Workspace {
         if matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str()) {
             return;
         }
-        self.visit(Place::Chat(Some(session.clone())));
+        self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id.clone());
@@ -3451,7 +3454,7 @@ impl Workspace {
     }
 
     /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
-    fn visit(&mut self, place: Place) {
+    fn visit(&mut self, place: Place, cx: &App) {
         if self.navigation_restoring || !self.navigation_allowed() {
             return;
         }
@@ -3477,7 +3480,7 @@ impl Workspace {
         self.history.truncate(self.history_at + 1);
         self.navigation_sources.retain(|at, _| *at <= self.history_at);
         // The next launch opens here (`last_place.rs`).
-        self.remember_place(&place);
+        self.remember_place(&place, cx);
         let source = self.route_source(&place);
         self.history.push(place);
         if let Some(source) = source {
@@ -3512,7 +3515,7 @@ impl Workspace {
         self.settings.shell.restoring = false;
         self.navigation_restoring = false;
         if let Some(place) = self.history.get(at) {
-            self.remember_place(place);
+            self.remember_place(place, cx);
         }
         self.restore_settings_position(at, window, cx);
         cx.notify();

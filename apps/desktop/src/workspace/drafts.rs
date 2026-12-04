@@ -299,7 +299,7 @@ impl Workspace {
         })
     }
     pub(super) fn promote_detached_draft(&mut self, previous: Option<DetachedDraft>, id: &str, cx: &mut Context<Self>) {
-        let (Some(previous), Some(account)) = (previous, self.org_scope.account.as_ref()) else {
+        let (Some(previous), Some(account)) = (previous, self.org_scope.account(cx)) else {
             return;
         };
         let Ok(key) = serde_json::to_string(&(&account.org, Some(id))) else {
@@ -314,7 +314,7 @@ impl Workspace {
         });
         schedule_save(true, cx);
     }
-    fn draft_key(&self) -> Option<String> {
+    fn draft_key(&self, cx: &App) -> Option<String> {
         // The panel's composer keeps its text in its own state, outside the draft store.
         if self.panel {
             return None;
@@ -325,13 +325,13 @@ impl Workspace {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
                 } else {
-                    self.org_scope.account.as_ref()?.org.as_str()
+                    self.org_scope.account(cx)?.org.as_str()
                 };
                 Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account.as_ref()?.org, self.current.as_deref())).ok()?
+                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.current.as_deref())).ok()?
             )),
             _ => None,
         }
@@ -341,7 +341,7 @@ impl Workspace {
         let org = if local {
             nexus_workbench::session_scope::SessionScope::local_text()
         } else {
-            &self.org_scope.account.as_ref()?.org
+            &self.org_scope.account(cx)?.org
         };
         let proof = if matches!(self.view, View::Chat) {
             Some(self.gateway_account_authority.as_ref()?)
@@ -365,7 +365,7 @@ impl Workspace {
             composer_drafts::storage_scope(self.gateway.url(), org, Some("memory-only"))
                 .map(|id| format!("memory-{id}-{}", self.draft_memory_identity))
         })?;
-        let key = self.draft_key()?;
+        let key = self.draft_key(cx)?;
         let store = cx
             .try_global::<ComposerDrafts>()
             .and_then(|global| global.scopes.get(&scope));

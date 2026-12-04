@@ -28,7 +28,10 @@ fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) 
             source, window, cx,
         )));
         workspace.palette_typed("dinner".into(), cx);
-        workspace.org_scope.had_account = true;
+        workspace
+            .org_scope
+            .entity
+            .update(cx, |scope, _| scope.mark_had_account());
     });
 }
 
@@ -78,7 +81,7 @@ fn a_sign_in_over_an_account_forgets_the_old_organization(cx: &mut TestAppContex
     read_org_a(&workspace, cx);
     deliver(&workspace, cx, &probe, a.side, Event::SignedIn);
     forgot_org_a(&workspace, cx);
-    assert!(workspace.read_with(cx, |workspace, _| workspace.org_scope.account.is_none()));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.org_scope.account(cx).is_none()));
     assert!(probe.stops().contains(&(a.side, a.turn)), "org A's answer stops");
 }
 
@@ -134,12 +137,12 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
         a.side,
         Event::Account(account("org-b", "person-a")),
     );
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.current, None, "org A's chat is not open in org B");
         assert_eq!(workspace.free_start_max, None);
         assert!(workspace.chat_sessions.archived().is_none());
         assert_eq!(
-            workspace.org_scope.account.as_ref().map(|account| account.org.as_str()),
+            workspace.org_scope.account(cx).map(|account| account.org.as_str()),
             Some("org-b")
         );
     });
@@ -175,4 +178,57 @@ fn code_access_of_another_sign_in_is_dropped(cx: &mut TestAppContext) {
         );
         assert!(workspace.code_form.access.is_some(), "the current sign-in's answer");
     });
+}
+
+/// The organization's own model says how the organization changed, and only when it did.
+#[gpui_kit::test]
+fn the_org_scope_sends_changed_and_left(cx: &mut TestAppContext) {
+    use super::org_scope::{OrgScope, OrgScopeEvent};
+    use gpui_kit::AppContext as _;
+    let org = |id: &str| {
+        crate::gateway::Account::from_json(&serde_json::json!({ "tenant": { "id": id }, "role": "admin" }))
+            .expect("an account")
+    };
+    let scope = cx.new(|_| OrgScope::default());
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _events = cx.update(|cx| {
+        let seen = seen.clone();
+        cx.subscribe(&scope, move |_, event: &OrgScopeEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+    });
+    scope.update(cx, |scope, cx| scope.enter(org("org-a"), cx));
+    // The same organization read again is no change.
+    scope.update(cx, |scope, cx| scope.enter(org("org-a"), cx));
+    scope.update(cx, |scope, cx| scope.enter(org("org-b"), cx));
+    scope.update(cx, |scope, cx| {
+        scope.set_spend(serde_json::json!({ "org": "org-b" }), cx)
+    });
+    scope.update(cx, |scope, cx| scope.leave(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            OrgScopeEvent::Changed {
+                from: None,
+                to: "org-a".into()
+            },
+            OrgScopeEvent::Changed {
+                from: Some("org-a".into()),
+                to: "org-b".into()
+            },
+            OrgScopeEvent::Left {
+                from: Some("org-b".into())
+            },
+        ]
+    );
+    scope.read_with(cx, |scope, _| {
+        assert!(scope.account().is_none(), "the account leaves with its organization");
+        assert!(scope.spend().is_none(), "the spend leaves with its organization");
+        assert!(!scope.had_account(), "only the window marks a past account");
+    });
+    // A window that leaves before any account read still says so: its parts drop what they read meanwhile.
+    scope.update(cx, |scope, cx| scope.leave(cx));
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().last(), Some(&OrgScopeEvent::Left { from: None }));
 }

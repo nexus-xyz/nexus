@@ -182,7 +182,7 @@ impl Workspace {
             self.browser_return = None;
             return;
         }
-        let Some(key) = self.browser_detach_key(&ticket.key.session) else {
+        let Some(key) = self.browser_detach_key(&ticket.key.session, cx) else {
             return;
         };
         if key != ticket.key {

@@ -304,7 +304,7 @@ pub(crate) fn start_first_turn(
         assert_eq!(workspace.code_form.provider, provider);
         if provider.is_some() {
             assert!(
-                workspace.start_blocked(),
+                workspace.start_blocked(cx),
                 "a saved provider waits for its agent's install check"
             );
             workspace.code_agents = vec![nexus_workbench::api::AgentInfo {
@@ -314,7 +314,7 @@ pub(crate) fn start_first_turn(
                 problem: None,
                 models: None,
             }];
-            assert!(workspace.start_blocked(), "a missing agent prevents Send");
+            assert!(workspace.start_blocked(cx), "a missing agent prevents Send");
             workspace.code_agents[0].path = Some("/fixture/agent".into());
         }
         if matches!(connection, Connection::RemovedServer) {
@@ -360,7 +360,7 @@ pub(crate) fn start_first_turn(
     }
     if matches!(connection, Connection::RemovedServer) {
         workspace.update_in(cx, |workspace, window, cx| {
-            assert!(workspace.start_blocked());
+            assert!(workspace.start_blocked(cx));
             assert!(workspace.code_form.provider_selection_error().is_some());
             assert!(matches!(workspace.view, View::NewCode));
             assert_eq!(workspace.composer.text.read(cx).value().as_str(), "Keep this draft.");
@@ -620,7 +620,7 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         workspace.open_new_code_in("original".into(), window, cx);
         assert_eq!(workspace.composer.text.read(cx).value().as_str(), both);
         assert_eq!(workspace.failed_provider_draft(), Some("The server no longer exists."));
-        assert!(workspace.start_blocked());
+        assert!(workspace.start_blocked(cx));
     });
 }
 

@@ -50,7 +50,7 @@ impl Workspace {
             return;
         };
         let same = matches!(self.view, View::Docs) && self.docs.path == path && self.docs.page.is_some();
-        self.visit(Place::Docs(path.clone()));
+        self.visit(Place::Docs(path.clone()), cx);
         if !matches!(self.view, View::Docs) {
             self.reset_chat(cx);
             self.set_view(View::Docs, cx);

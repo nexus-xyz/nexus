@@ -24,7 +24,7 @@ impl Workspace {
         if url.is_none() && matches!(&self.view, View::Pull(page) if page.read(cx).thread_id() == thread_id) {
             return;
         }
-        self.visit(Place::Pull(thread_id.to_string()));
+        self.visit(Place::Pull(thread_id.to_string()), cx);
         self.reset_chat(cx);
         let this = cx.entity().downgrade();
         let locate: Locate = Rc::new({

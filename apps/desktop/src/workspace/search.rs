@@ -478,8 +478,8 @@ impl Workspace {
                 .collect(),
             inbox: self.inbox,
             assistant: self.assistant_available(),
-            online_preference: self.is_local() || self.online_preference_available(),
-            visibility: self.settings_visibility(),
+            online_preference: self.is_local() || self.online_preference_available(cx),
+            visibility: self.settings_visibility(cx),
             searchable: self.account_gateway().is_some(),
         }
     }
@@ -716,7 +716,7 @@ impl Workspace {
         let sub = if self.projects_offline(cx) {
             "You're offline. New projects wait until Nexus reconnects.".to_string()
         } else {
-            format!("Repos and people, in {}", self.org_shown())
+            format!("Repos and people, in {}", self.org_shown(cx))
         };
         vec![Row {
             group: "Commands".into(),

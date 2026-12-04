@@ -86,7 +86,7 @@ impl Workspace {
         ) else {
             return Vec::new();
         };
-        if self.org_scope.account.is_none() || !crate::managed::local_cache(crate::managed::policy()) {
+        if self.org_scope.account(cx).is_none() || !crate::managed::local_cache(crate::managed::policy()) {
             return Vec::new();
         }
         recovery.pending(scope, &identity)

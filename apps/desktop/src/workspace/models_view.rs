@@ -71,7 +71,7 @@ impl Workspace {
             return;
         };
         if !matches!(self.view, View::Models) {
-            self.visit(Place::Models);
+            self.visit(Place::Models, cx);
         }
         self.reset_chat(cx);
         self.set_view(View::Models, cx);

@@ -488,9 +488,12 @@ impl Workspace {
 
     /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; any
     /// other link opens in the browser.
-    fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    fn link_opener(
+        &self,
+        cx: &App,
+    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         move |href, _, _, cx| match crate::library::page_link(href) {
             Some(id) if let Some(gateway) = &gateway => {
                 let path = match &org {
@@ -511,7 +514,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = self.page_path(&id);
+        let path = self.page_path(&id, cx);
         self.page_opening = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
@@ -746,7 +749,7 @@ impl Workspace {
                                         move |bounds, _, _| super::find_bar::reveal_bounds(&list, bounds)
                                     })
                                     .on_link_click({
-                                        let handler = self.context_link_handler(self.link_opener(), cx);
+                                        let handler = self.context_link_handler(self.link_opener(cx), cx);
                                         move |url, event, window, cx| handler(url, event, window, cx)
                                     }),
                                 palette,

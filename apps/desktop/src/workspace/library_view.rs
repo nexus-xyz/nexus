@@ -99,7 +99,7 @@ impl Workspace {
         // Artifacts again while a row is read: the list, as ‹ Artifacts would.
         self.library_back(window, cx);
         if !matches!(self.view, View::Library) {
-            self.visit(Place::Library);
+            self.visit(Place::Library, cx);
         }
         self.reset_chat(cx);
         self.set_view(View::Library, cx);
@@ -108,16 +108,16 @@ impl Workspace {
         self.focus_page(window, cx);
         // The person came to open an artifact. Prepare while they pick one, under a short intent lease.
         crate::web::prepare(super::page_canvas::STARTUP, window, cx);
-        self.reload_library();
+        self.reload_library(cx);
         cx.notify();
     }
 
     /// Read the lists again; what was read stays on screen until the answer.
-    pub(super) fn reload_library(&mut self) {
+    pub(super) fn reload_library(&mut self, cx: &App) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let org = self.org_scope.account.as_ref().map(|account| account.org_name.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org_name.clone());
         account_gateway.load_library(org);
     }
 
@@ -158,9 +158,9 @@ impl Workspace {
             self.page_opening_auto = false;
         }
         match &row.open {
-            Open::SharedPage(id) => account_gateway.frame_artifact(id.clone(), self.org_path(&row.path)),
-            Open::Page(id) => account_gateway.frame_page(id.clone(), self.org_path(&row.path)),
-            Open::Chat(id) => account_gateway.chat_text(id.clone(), row.title.clone(), self.org_path(&row.path)),
+            Open::SharedPage(id) => account_gateway.frame_artifact(id.clone(), self.org_path(&row.path, cx)),
+            Open::Page(id) => account_gateway.frame_page(id.clone(), self.org_path(&row.path, cx)),
+            Open::Chat(id) => account_gateway.chat_text(id.clone(), row.title.clone(), self.org_path(&row.path, cx)),
             Open::Browser(url) => {
                 if let Some(url) = library::reader_url(&self.gateway.site_url(), url) {
                     crate::external_link::open(&url, cx);
@@ -331,8 +331,8 @@ impl Workspace {
     }
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
-    pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
-        match &self.org_scope.account {
+    pub(in crate::workspace) fn org_path(&self, path: &str, cx: &App) -> String {
+        match self.org_scope.account(cx) {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
         }
@@ -436,7 +436,7 @@ impl Workspace {
                     .child("Try again")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.library.lists = None;
-                        this.reload_library();
+                        this.reload_library(cx);
                         cx.notify();
                     })),
             )

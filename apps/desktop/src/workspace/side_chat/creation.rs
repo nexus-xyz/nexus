@@ -36,7 +36,7 @@ impl Workspace {
         }
         self.runs(parent)
     }
-    pub(super) fn side_chat_guard(&self) -> Rc<dyn Fn() -> bool> {
+    pub(super) fn side_chat_guard(&self, cx: &App) -> Rc<dyn Fn() -> bool> {
         #[cfg(test)]
         if let Some(guard) = &self.side.side_chat_fixture_guard {
             return guard.clone();
@@ -44,8 +44,7 @@ impl Workspace {
         let gateway = self.session_account_gateway();
         let identity = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .and_then(|account| self.current_identity(account));
         Rc::new(move || {
             identity.as_ref().is_some_and(|identity| {
@@ -91,7 +90,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let guard = self.side_chat_guard();
+        let guard = self.side_chat_guard(cx);
         self.side.side_chat_creation.pending.guard(guard);
         if !self.side.side_chat_creation.pending.valid() {
             return;
@@ -200,7 +199,7 @@ impl Workspace {
                     input,
                     sent,
                     error,
-                    self.side_chat_guard(),
+                    self.side_chat_guard(cx),
                     !self.side.side_chat_creation.parked,
                 );
                 self.side.side_chat_for.insert(parent.clone(), id.clone());

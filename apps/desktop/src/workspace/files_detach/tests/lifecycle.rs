@@ -35,8 +35,10 @@ pub(super) fn selection(
             pdf_page: None,
         }),
     };
-    let (_, place, guard) = workspace.read_with(cx, |workspace, _| {
-        workspace.files_attached_source(THREAD).expect("actual accepted source")
+    let (_, place, guard) = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .files_attached_source(THREAD, cx)
+            .expect("actual accepted source")
     });
     files.update_in(cx, |files, window, cx| {
         files.retire(cx);
@@ -213,7 +215,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
             .fixture_local_files(THREAD, window, cx)
             .expect("initial reader-only Files");
         let (_, place, guard) = workspace
-            .files_attached_source(THREAD)
+            .files_attached_source(THREAD, cx)
             .expect("accepted original reader");
         (window.window_handle(), files, place, guard)
     });

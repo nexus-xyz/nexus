@@ -57,7 +57,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let scope = format!(
@@ -230,7 +230,7 @@ impl Workspace {
                     Some("org") => "organization".to_string(),
                     Some("team") => self
                         .org_scope
-                        .account
+                        .account(cx)
                         .iter()
                         .flat_map(|account| account.teams.iter())
                         .find(|t| Some(t.id.as_str()) == skill.team_id.as_deref())

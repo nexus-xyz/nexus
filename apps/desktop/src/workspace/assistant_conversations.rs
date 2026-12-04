@@ -69,7 +69,7 @@ impl Workspace {
             &crate::gateway::app_gateway_url(),
         );
         let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, call);
-        let scope = self.assistant_scope();
+        let scope = self.assistant_scope(cx);
         self.assistant.conversations._read = Some(cx.spawn(async move |this, cx| {
             let _stop = _stop;
             let mut gather = Gather::default();
@@ -83,7 +83,7 @@ impl Workspace {
             let Some(reply) = reply else { return };
             this.update(cx, |workspace, cx| {
                 // Another account since: its own read lists its conversations.
-                if workspace.assistant_scope() == scope {
+                if workspace.assistant_scope(cx) == scope {
                     let outcome = list::outcome(reply.status, reply.body.as_ref());
                     workspace.conversations_read(outcome, before.is_some(), cx);
                 }

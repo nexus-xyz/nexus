@@ -77,8 +77,8 @@ fn reader_refused(error: &str) -> bool {
 }
 
 impl Workspace {
-    fn viewer_active(&self, scope: &Option<Scope>, incarnation: Uuid) -> bool {
-        self.team_scope() == *scope
+    fn viewer_active(&self, scope: &Option<Scope>, incarnation: Uuid, cx: &App) -> bool {
+        self.team_scope(cx) == *scope
             && scope.is_some()
             && self.org_scope.team_presence.sessions
             && !self.org_scope.team_presence.disabled
@@ -93,7 +93,7 @@ impl Workspace {
         visible: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.viewer_active(scope, incarnation) {
+        if !self.viewer_active(scope, incarnation, cx) {
             return false;
         }
         if visible {
@@ -108,7 +108,7 @@ impl Workspace {
     }
 
     pub(super) fn open_team_sessions(&mut self, person: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.team_scope().is_none()
+        if self.team_scope(cx).is_none()
             || !self.org_scope.team_presence.sessions
             || self.org_scope.team_presence.disabled
         {
@@ -117,7 +117,7 @@ impl Workspace {
         self.leave_team_session(cx);
         self.org_scope.team_presence.viewer = Viewer {
             person,
-            scope: self.team_scope(),
+            scope: self.team_scope(cx),
             ..Default::default()
         };
         self.set_view(View::TeamSessions, cx);
@@ -126,14 +126,14 @@ impl Workspace {
     }
 
     pub(super) fn open_team_session(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.team_scope().is_none()
+        if self.team_scope(cx).is_none()
             || !self.org_scope.team_presence.sessions
             || self.org_scope.team_presence.disabled
         {
             return;
         }
         self.leave_team_session(cx);
-        let scope = self.team_scope();
+        let scope = self.team_scope(cx);
         let viewer = &mut self.org_scope.team_presence.viewer;
         viewer.scope = scope;
         viewer.poll = None;
@@ -155,7 +155,7 @@ impl Workspace {
             return;
         };
         let viewer = &self.org_scope.team_presence.viewer;
-        if self.team_scope() != viewer.scope {
+        if self.team_scope(cx) != viewer.scope {
             return;
         }
         if let Some(thread) = &viewer.transcript.selected {
@@ -173,7 +173,7 @@ impl Workspace {
     }
 
     pub(super) fn sync_team_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let eligible = self.team_scope().is_some()
+        let eligible = self.team_scope(cx).is_some()
             && self.org_scope.team_presence.sessions
             && !self.org_scope.team_presence.disabled
             && matches!(self.view, View::TeamSessions);
@@ -185,7 +185,7 @@ impl Workspace {
             return;
         }
         if !window.is_visible() {
-            let scope = self.team_scope();
+            let scope = self.team_scope(cx);
             let incarnation = self.org_scope.team_presence.viewer.transcript.incarnation;
             // A hidden render is optional: async wakes call the same guard below.
             if self.org_scope.team_presence.viewer.poll.is_some()
@@ -198,7 +198,7 @@ impl Workspace {
             }
             return;
         }
-        let scope = self.team_scope();
+        let scope = self.team_scope(cx);
         if self.org_scope.team_presence.viewer.scope.is_none() {
             self.org_scope.team_presence.viewer.scope = scope.clone();
         }
@@ -239,7 +239,7 @@ impl Workspace {
                             this.org_scope.team_presence.viewer=Viewer::default();
                             cx.notify(); return;
                         }
-                        let self_id=this.org_scope.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
+                        let self_id=this.org_scope.account(cx).and_then(|account|account.user_id.as_deref()).unwrap_or_default();
                         let viewer=&mut this.org_scope.team_presence.viewer;
                         viewer.watchers.prune();
                         match list {
@@ -282,7 +282,7 @@ impl Workspace {
         let Some(thread) = viewer.transcript.selected.clone() else {
             return;
         };
-        let scope = self.team_scope();
+        let scope = self.team_scope(cx);
         let incarnation = viewer.transcript.incarnation;
         self.org_scope.team_presence.viewer.stream = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -415,7 +415,7 @@ impl Workspace {
         });
         let after = if read_before.is_none() { last } else { None };
         let answer = runner.synced_thread_page(thread, read_before, after);
-        let scope = self.team_scope();
+        let scope = self.team_scope(cx);
         let incarnation = viewer.transcript.incarnation;
         if retry_locked {
             self.org_scope.team_presence.viewer.retry_cursor = read_before;
@@ -424,7 +424,7 @@ impl Workspace {
             let answer=answer.await.unwrap_or_else(|_|Err("Reader disconnected.".into()));
             let _=this.update_in(cx,|this,window,cx| {
                 if !this.team_viewer_visible(&scope,incarnation,window.is_visible(),cx)||!this.org_scope.team_presence.viewer.transcript.current(&ticket){return;}
-                let self_id=this.org_scope.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
+                let self_id=this.org_scope.account(cx).and_then(|account|account.user_id.as_deref()).unwrap_or_default();
                 let viewer=&mut this.org_scope.team_presence.viewer;
                 if before.is_some(){viewer.older=None;}else{viewer.read=None;}
                 let mut catch_up = false;
@@ -459,12 +459,7 @@ impl Workspace {
         let Some(session) = &viewer.transcript.session else {
             return;
         };
-        let Some(self_id) = self
-            .org_scope
-            .account
-            .as_ref()
-            .and_then(|account| account.user_id.as_ref())
-        else {
+        let Some(self_id) = self.org_scope.account(cx).and_then(|account| account.user_id.as_ref()) else {
             return;
         };
         if session.person_id == *self_id {
@@ -476,7 +471,7 @@ impl Workspace {
             wire::thread_follow(&session.thread_id),
             None,
         );
-        let scope = self.team_scope();
+        let scope = self.team_scope(cx);
         let incarnation = viewer.transcript.incarnation;
         self.org_scope.team_presence.viewer.following = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = request.await;
