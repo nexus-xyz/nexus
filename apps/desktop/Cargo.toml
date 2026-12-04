@@ -2,7 +2,7 @@
 # It reuses the shared Rust client and the desktop crates (README.md).
 [package]
 name = "nexus-desktop-gpui"
-version = "0.11.4"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
