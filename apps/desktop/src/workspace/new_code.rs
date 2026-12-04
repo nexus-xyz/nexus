@@ -2232,8 +2232,8 @@ impl Workspace {
             .or(picked_machine)
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         if let Some(server) = server {
-            if let Some(field) = self.render_server_folder(&server.id, true, palette, cx) {
-                return (field, true);
+            if let Some(field) = self.server_folder_for(&server.id, true, cx) {
+                return (field.into_any_element(), true);
             }
             // A repository reaches a server from GitHub's list: picked, then cloned there from the card it shows.
             let folder_id = server.id.clone();
@@ -2253,8 +2253,8 @@ impl Workspace {
             );
             return (menu.into_any_element(), false);
         }
-        if let Some(form) = self.render_menu_clone(palette, cx) {
-            return (form, true);
+        if let Some(form) = self.menu_clone(cx) {
+            return (form.into_any_element(), true);
         }
         let menu = v_flex().child(
             pick_row(
