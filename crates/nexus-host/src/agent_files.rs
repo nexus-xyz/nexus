@@ -1,8 +1,8 @@
 //! What a person puts in the host's folder for the agents it starts: `agent.env` (credentials) and `mcp.json` (tools).
 //!
-//! A cloud machine is a VM running this host. The desktop app writes the person's
-//! Claude token and GitHub token into `<root>/agent.env` each time it connects, and a browser tool into
-//! `<root>/mcp.json`. They are files, and not host settings, for three reasons: the host is a long-lived process, and a
+//! The desktop app provisions Claude's plan sign-in in `<root>/agent.env` and the browser tool in `<root>/mcp.json`.
+//! The host uses the provisioned GitHub token to sign in to `gh`.
+//! These files live outside the host settings for three reasons: the host is a long-lived process, and a
 //! token replaced or removed in the app has to reach the very next session without restarting it; a token passed as an
 //! argument would show in the process list; and a person who set the machine up by hand can use the same files.
 //!
@@ -20,7 +20,9 @@
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
 //! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
-//!   These are the only credentials from `agent.env` that repository resume hooks receive.
+//!
+//! Repository resume hooks wait until `agent.env` contains an allowed pair. The hooks receive the host environment
+//! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
 //!
 //! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
 //! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
@@ -324,12 +326,21 @@ impl AgentFiles {
         parse_env(&text)
     }
 
-    /// GitHub credentials from `agent.env` for the repository's resume hook.
-    pub(crate) fn hook_credentials(&self) -> Vec<(String, String)> {
-        self.agent_env()
-            .into_iter()
-            .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str()))
-            .collect()
+    /// Builds the resume hook environment once `agent.env` contains an allowed pair.
+    pub(crate) fn hook_env(&self, base: impl FnOnce() -> HashMap<String, String>) -> Option<Vec<(String, String)>> {
+        let credentials = self.agent_env();
+        if credentials.is_empty() {
+            return None;
+        }
+        let mut env = base();
+        let plan_keys = plan_credentials();
+        env.retain(|key, _| !plan_keys.contains(&key.as_str()));
+        env.extend(
+            credentials
+                .into_iter()
+                .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str())),
+        );
+        Some(env.into_iter().collect())
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
@@ -538,6 +549,35 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn hook_env_keeps_github_keys_and_drops_plan_sign_ins_from_both_sources() {
+        let dir = tempfile::tempdir().expect("create hook test directory");
+        let plan_keys = plan_credentials();
+        assert!(!plan_keys.is_empty());
+        let mut file = String::new();
+        let mut base = HashMap::new();
+        for key in &plan_keys {
+            file.push_str(key);
+            file.push_str("=fake-file-plan\n");
+            base.insert((*key).into(), "fake-host-plan".into());
+        }
+        file.push_str("GH_TOKEN=fake-gh\nGITHUB_TOKEN=fake-github\n");
+        write(dir.path(), "agent.env", &file, 0o600);
+        let api_keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+        base.extend(api_keys.map(|key| (key.into(), "fake-host-api".into())));
+
+        let files = AgentFiles::new(dir.path().to_path_buf());
+        let env: HashMap<_, _> = files.hook_env(|| base).expect("hook is ready").into_iter().collect();
+        for key in plan_keys {
+            assert!(!env.contains_key(key), "hook received {key}");
+        }
+        assert!(env.get("GH_TOKEN").is_some_and(|value| value == "fake-gh"));
+        assert!(env.get("GITHUB_TOKEN").is_some_and(|value| value == "fake-github"));
+        for key in api_keys {
+            assert!(env.get(key).is_some_and(|value| value == "fake-host-api"));
+        }
     }
 
     fn started(

@@ -258,19 +258,10 @@ impl SignIn {
 
 impl HeadlessHost {
     /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
-    /// Agent plan sign-ins stay out of the hook environment.
-    /// Returns `None` until `agent.env` has a GitHub credential for the hook.
+    /// Returns `None` until `agent.env` contains an allowed pair.
+    /// The filter keeps plan sign-ins out of the hook environment and provides no OS-level isolation.
     pub fn resume_env(&self) -> Option<Vec<(String, String)>> {
-        let credentials = self.files.hook_credentials();
-        if credentials.is_empty() {
-            return None;
-        }
-        let mut env = agent_env(&self.shell);
-        env.extend(credentials);
-        for key in crate::agent_files::plan_credentials() {
-            env.remove(key);
-        }
-        Some(env.into_iter().collect())
+        self.files.hook_env(|| agent_env(&self.shell))
     }
 
     /// `on_server`: a remote server, not the desktop app's own service ([`HeadlessHost::on_server`]).
@@ -1006,47 +997,30 @@ fn host_binary() -> String {
 mod tests {
     use super::*;
 
-    fn resume_env_with_credentials(name: &str, github: &str) -> Option<Vec<(String, String)>> {
-        let dir = std::env::temp_dir().join(format!("nh-resume-{name}-{}", std::process::id()));
-        nexus_client::config::create_private_dir(&dir).expect("create resume test dir");
-        let keys = crate::agent_files::plan_credentials();
-        assert!(!keys.is_empty());
-        let mut credentials = String::new();
-        for key in keys {
-            credentials.push_str(key);
-            credentials.push_str("=fake-plan\n");
-        }
-        credentials.push_str(github);
-        nexus_client::config::write_private(&dir.join("agent.env"), credentials.as_bytes())
-            .expect("write resume test credentials");
+    #[test]
+    fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
+        let dir = tempfile::tempdir().expect("create resume test directory");
         let host = HeadlessHost::new(
             None,
-            dir.clone(),
+            dir.path().to_path_buf(),
             Hub::new(),
             Shell::sh(),
             true,
             LocalProvidersOptIn::Disabled,
         );
-        let env = host.resume_env();
-        std::fs::remove_dir_all(dir).expect("clean up resume test dir");
-        env
-    }
-
-    #[test]
-    fn resume_env_passes_github_credentials_without_plan_sign_ins() {
-        let env: HashMap<_, _> = resume_env_with_credentials("github", "GH_TOKEN=fake-github\n")
-            .expect("GitHub credential makes resume ready")
-            .into_iter()
-            .collect();
-        assert!(env.get("GH_TOKEN").is_some_and(|value| value == "fake-github"));
-        for key in crate::agent_files::plan_credentials() {
-            assert!(!env.contains_key(key), "resume received {key}");
-        }
-    }
-
-    #[test]
-    fn resume_env_waits_when_only_plan_sign_ins_are_available() {
-        assert!(resume_env_with_credentials("plan-only", "").is_none());
+        assert!(host.resume_env().is_none());
+        nexus_client::config::write_private(&dir.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("write plan-only agent.env");
+        let env = host.resume_env().expect("a plan sign-in makes resume ready");
+        let hooks = dir.path().join(".agents");
+        std::fs::create_dir(&hooks).expect("create hook directory");
+        process::write_fake_script(
+            &hooks.join("resume"),
+            "#!/bin/sh\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" && : > ran\n",
+        );
+        nexus_workbench::clone::run_agents_resume(dir.path(), dir.path(), &env, Duration::from_secs(10))
+            .expect("run resume without the plan key");
+        assert!(dir.path().join("ran").exists());
     }
 
     #[test]

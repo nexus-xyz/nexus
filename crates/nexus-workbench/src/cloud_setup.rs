@@ -320,8 +320,7 @@ impl Setup {
         self.inner().resume_env = Some(env);
     }
 
-    /// Takes the run of `.agents/resume`: the folder it runs in and the environment it gets, or None when it must not
-    /// run now (the setup is not ready, the person's credentials are not in place, or one runs already).
+    /// Takes the hook folder and environment when setup is ready, the host supplies an environment, and no hook runs.
     fn take_resume(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
         let mut inner = self.inner();
         if inner.resuming || !matches!(inner.phase, Some(Phase::Ready { .. })) {
@@ -559,9 +558,9 @@ fn save(inner: &Inner, state: &str) {
     }
 }
 
-/// Runs the repository's `.agents/resume` once the setup is ready and the person's credentials are in place, for at most
-/// `limit`, and records why it failed for the status line ([`View::resume`]). Blocks: run it off the async threads.
-/// Answers whether it ran. Nothing here fails the machine: a failure or a timeout is only reported.
+/// Runs `.agents/resume` for at most `limit` after setup is ready and `agent.env` contains an allowed pair.
+/// Returns whether the hook ran and records failures for the status line ([`View::resume`]).
+/// Run this off the async threads.
 pub fn resume(setup: &Setup, home: &Path, limit: std::time::Duration) -> bool {
     let Some((path, env)) = setup.take_resume() else {
         return false;

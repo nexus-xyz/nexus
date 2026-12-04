@@ -1571,10 +1571,8 @@ impl Api {
         self.setup.set_resume_env(env);
     }
 
-    /// Runs the repository's `.agents/resume` in the background, when the machine's setup is ready and the person's
-    /// credentials are in place; otherwise nothing runs yet. It stops at 10 seconds, and a failure only shows in the
-    /// status line (`wb_cloud_setup`'s `resume`). Called at each host start, after the setup, and when the app
-    /// provisions the machine.
+    /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
+    /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {
