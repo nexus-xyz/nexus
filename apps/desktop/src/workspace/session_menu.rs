@@ -1026,13 +1026,13 @@ impl Workspace {
                 {
                     Some("Subscriptions are unavailable under your current organization settings.")
                 } else {
-                    match &self.plan_usage {
+                    match self.plan_probe.reading() {
                         None => Some("Checking subscriptions…"),
-                        Some((_, Err(_))) => {
+                        Some(Err(_)) => {
                             way_on = Some(self.render_fork_plans_failed(palette, cx));
                             None
                         }
-                        Some((_, Ok(plans))) => {
+                        Some(Ok(plans)) => {
                             let signed: Vec<_> = plans
                                 .iter()
                                 .filter(|plan| {
@@ -1040,7 +1040,7 @@ impl Workspace {
                                         && nexus_workbench::harness::harness(plan.agent).allows_subscription_fork()
                                 })
                                 .collect();
-                            if signed.is_empty() && !self.plan_waiting.is_empty() {
+                            if signed.is_empty() && !self.plan_probe.waiting().is_empty() {
                                 Some("Checking subscriptions…")
                             } else if signed.is_empty() {
                                 way_on = Some(self.render_fork_no_subscription(palette, cx));

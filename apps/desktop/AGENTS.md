@@ -14,18 +14,28 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
   `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`), `OrgScope` (`workspace/org_scope.rs`, field `org_scope`) and `Clones` (`workspace/clones.rs`, field `clones`:
   the clone form and the server folder form; ask `clones.busy(cx)` and close both with `clones.clear()`).
-  The clone form is its own entity (`CloneForm`, `clones.form()`): it owns its fields and its progress poll, and asks
-  the window to clone with `CloneEvent::Submit`.
+  The clone form is its own view (`CloneForm`, `clones.form()`): it owns its fields and its progress poll, draws
+  itself, and asks the window to clone with `CloneEvent::Submit`.
   The server folder form is one too (`ServerFolder`, `clones.server()`): it owns its fields, its clone poll and
-  the server calls, and tells the window with `ServerFolderEvent` (submit a folder, submit a clone, opened a folder).
+  the server calls, draws itself, and tells the window with `ServerFolderEvent` (submit a folder, submit a clone,
+  opened a folder, close). It follows its server's name and host itself. Place either form
+  with `.child(form)`.
   The missing-folder dialog's view (`MissingDialog`, `workspace/missing_view.rs`) owns the repository picked where it
-  has no copy. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with `set_missing`; it sends
-  `MissingEvent` (clone, cloud, cancel).
+  has no copy and draws both steps. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with
+  `set_missing`; it sends `MissingEvent` (clone, back, cloud, cancel). For the second step the window hands it the
+  clone form it opened (`MissingDialog::set_form`); the dialog holds it weakly, so closing the form in `clones`
+  takes the dialog back to step one.
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
   (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
+  The question before an update restart is `RestartPrompt` (`workspace/restart_prompt.rs`, `prompts.restart_prompt`).
+  It owns a snapshot of the agents the restart would stop, taken by `ask_restart`. It sends `RestartEvent`
+  (restart with the confirmed sessions, cancel), and the window answers with `windows::install_update`.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
+  The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
+  plans as read, the agents still waiting and the running reading. Read them with `plan_probe.reading()`, `plans()`
+  and `waiting()`, read again with `forget()`; `probe_plans` (`new_code.rs`) asks it whether a reading is `due`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: what resets when the organization changes.
 - `src/pages/`: native Settings and account pages.

@@ -120,7 +120,7 @@ impl Workspace {
                 match saved {
                     Ok(settings) => {
                         this.settings_saved(&settings);
-                        this.plan_usage = None;
+                        this.plan_probe.forget();
                         this.probe_plans(cx);
                         this.recheck_readiness(cx);
                     }
