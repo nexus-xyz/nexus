@@ -4,6 +4,8 @@
 //! The stand-ins record what they were started with (`FAKE_LAUNCH_RECORD`); the requests here are written by hand, so
 //! each check meets exactly the bytes it is about.
 
+#[path = "orchestra/model_alias.rs"]
+mod model_alias;
 mod support;
 
 #[cfg(unix)]

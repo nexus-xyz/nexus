@@ -58,6 +58,7 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
                 .unwrap_or_else(|| info.id.clone()),
             id: info.id,
             efforts,
+            synthetic_default: false,
             resolved_id: None,
             fast: false,
         })

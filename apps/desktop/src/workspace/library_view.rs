@@ -102,7 +102,7 @@ impl Workspace {
             self.visit(Place::Library);
         }
         self.reset_chat(cx);
-        self.set_view(View::Library);
+        self.set_view(View::Library, cx);
         self.title = "Artifacts".into();
         // Artifacts opens ready to search.
         self.focus_page(window, cx);

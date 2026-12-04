@@ -78,6 +78,9 @@ pub struct Settings {
     /// sandbox, in every mode. Read as agy starts. Default false ([`Settings::antigravity_sandboxed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_sandbox: Option<bool>,
+    /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_allow_mcp_reads: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
@@ -347,6 +350,10 @@ impl Settings {
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    pub fn opencode_allows_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.unwrap_or(false)
     }
 
     /// Make `to` the current Gateway. `from`, the current one, is kept in `gateways` when it is signed in, and `to`'s

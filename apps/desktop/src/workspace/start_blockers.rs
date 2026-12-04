@@ -169,7 +169,7 @@ impl Workspace {
             .and_then(|local| local.as_ref().ok())
             .and_then(|local| local.iter().find(|local| local.agent == agent.as_str()));
         // A signed-in extra account (Claude or Codex) is a plan login even when the agent's own folder is signed out.
-        let another_account = matches!(&self.plan_usage, Some((_, Ok(plans))) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
+        let another_account = matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
         let checks_login = agent
             .coding()
             .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
@@ -306,7 +306,7 @@ impl Workspace {
             && !remote
             && !self.cloud_ui.on
             && !crate::pages::subscriptions::chosen_by_person(agent)
-            && let Some((_, Ok(plans))) = &self.plan_usage
+            && let Some(plans) = self.plan_probe.plans()
         {
             let logins = distinct_logins(plans, agent);
             // One login another organization uses: this organization does not take it over without asking.
@@ -389,7 +389,7 @@ impl Workspace {
             && self.readiness.local.is_none()
             && self.readiness.local_checking.is_some()
             && !(crate::agents::ui(self.code_form.agent).extra_account_starts()
-                && matches!(&self.plan_usage, Some((_, Ok(plans))) if plans.iter().any(|plan| plan.agent == self.code_form.agent && plan.account.is_some() && plan.signed_in)))
+                && matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == self.code_form.agent && plan.account.is_some() && plan.signed_in)))
     }
 
     pub(super) fn start_blocked(&self) -> bool {
@@ -645,7 +645,7 @@ impl Workspace {
             Fix::Plan => self.code_form.set_via(Some(Via::Subscription)),
             Fix::LocalProviders => self.open_settings(super::SettingsSection::LocalProviders, window, cx),
             Fix::Recheck => {
-                self.plan_usage = None;
+                self.plan_probe.forget();
                 self.probe_plans(cx);
                 self.recheck_readiness(cx);
             }
@@ -665,7 +665,7 @@ impl Workspace {
                         match saved {
                             Ok(settings) => {
                                 this.settings_saved(&settings);
-                                this.plan_usage = None;
+                                this.plan_probe.forget();
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
@@ -822,7 +822,7 @@ mod tests {
                 subscriptions: true,
                 answer: None,
             });
-            workspace.plan_usage = None;
+            workspace.plan_probe.set_reading(None);
             workspace.code_agents = vec![AgentInfo {
                 agent: SessionAgent::Claude,
                 path: Some("/fixture/claude".into()),
@@ -890,15 +890,12 @@ mod tests {
                     None,
                 )
             };
-            workspace.plan_usage = Some((
-                std::time::Instant::now(),
-                Ok(vec![
-                    login(None, "ana@acme.dev"),
-                    login(Some("a_1"), "ana@home.dev"),
-                    // The same person twice is one choice.
-                    login(Some("a_2"), "ANA@acme.dev"),
-                ]),
-            ));
+            workspace.plan_probe.set_reading(Some(Ok(vec![
+                login(None, "ana@acme.dev"),
+                login(Some("a_1"), "ana@home.dev"),
+                // The same person twice is one choice.
+                login(Some("a_2"), "ANA@acme.dev"),
+            ])));
             let items = workspace.start_blocker_items();
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].title, "Choose your Claude account");
@@ -913,7 +910,9 @@ mod tests {
             ));
             assert!(!workspace.composer_send_enabled(cx), "it starts on nobody's guess");
             // One login: nothing to choose.
-            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![login(None, "ana@acme.dev")])));
+            workspace
+                .plan_probe
+                .set_reading(Some(Ok(vec![login(None, "ana@acme.dev")])));
             assert!(workspace.start_blocker_items().is_empty());
             // One login that another organization uses is asked for, not taken over.
             let mut settings = nexus_desktop_core::settings::Settings::default();
@@ -932,7 +931,7 @@ mod tests {
                 items[0].text
             );
             crate::pages::subscriptions::note_chosen(&Default::default());
-            workspace.plan_usage = None;
+            workspace.plan_probe.set_reading(None);
             assert!(workspace.render_start_blockers(palette, cx).is_none());
             assert!(workspace.composer_send_enabled(cx));
 

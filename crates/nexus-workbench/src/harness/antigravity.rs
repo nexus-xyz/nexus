@@ -118,6 +118,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
+    mcp_result_wrapper: None,
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
@@ -307,6 +308,10 @@ impl Harness for Antigravity {
             settings.push(("--sandbox", "on".to_string()));
         }
         ModeSettings(settings)
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {

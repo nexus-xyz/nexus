@@ -74,6 +74,11 @@ impl LocalAgentT for Claude {
         Box::pin(async { None })
     }
 
+    /// The list reports aliases, and Claude Code also accepts pinned model IDs.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
+    }
+
     fn models<'a>(
         &self,
         program: &'a std::path::Path,

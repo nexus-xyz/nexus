@@ -240,6 +240,29 @@ fn codex_and_cursor_keep_their_own_words() {
 }
 
 #[test]
+fn only_agents_without_auto_have_an_unavailable_mode_hint() {
+    for agent in SessionAgent::ALL.iter().copied() {
+        let behavior = nexus_workbench::harness::harness(agent);
+        for (mode, ..) in MODES {
+            let disabled = mode == PermissionMode::Auto && !behavior.offered_modes().contains(&mode);
+            let hint = super::unavailable_mode_hint(agent, mode);
+            assert_eq!(hint.is_some(), disabled, "{agent:?} {mode:?}");
+            if disabled {
+                assert_eq!(hint, behavior.no_auto_reason());
+            }
+        }
+    }
+    assert_eq!(
+        super::permission_copy(SessionAgent::Cursor, PermissionMode::AcceptEdits).0,
+        "Agent"
+    );
+    assert_eq!(
+        super::permission_copy(SessionAgent::Cursor, PermissionMode::Plan).0,
+        "Plan"
+    );
+}
+
+#[test]
 fn the_mode_tooltip_names_the_mode() {
     assert_eq!(super::mode_tip_with_shift_tab("Auto", true), "Mode · Auto · ⇧Tab");
     assert_eq!(super::mode_tip_with_shift_tab("Auto", false), "Mode · Auto");

@@ -51,6 +51,11 @@ impl LocalAgentT for Opencode {
         Box::pin(async { None })
     }
 
+    /// The discovered provider list can omit models available in the launch configuration.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
+    }
+
     /// The models OpenCode's own providers reach, from its server (`opencode api`), with their reasoning variants.
     fn models<'a>(
         &self,
@@ -318,7 +323,7 @@ mod tests {
         assert_eq!(parsed["enabled_providers"], json!(["nexus"]));
         assert_eq!(parsed["share"], json!("disabled"));
         assert_eq!(parsed["autoupdate"], json!(false));
-        // No MCP server: one added here must also get the session's fence.
+        // Session servers and their fence reach the launcher through ACP.
         assert!(parsed.get("mcp").is_none(), "{parsed}");
         assert_eq!(parsed["model"], json!("nexus/deepseek/deepseek-v4.1-flash-1017"));
         assert_eq!(

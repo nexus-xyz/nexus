@@ -1,7 +1,6 @@
 //! What a session's agent runs with for its permission mode: the agent's own settings, by the agent's own names, from
 //! its harness's mode table ([`crate::harness::Harness::mode_settings`]). A session's `permissionMode` is the mode asked
-//! for; this is how the agent runs it. Antigravity's settings depend on this computer's Sandbox switch and on whether
-//! agy's last run offered its `auto` mode, so they are read from the workbench that runs the session.
+//! for; this is how the agent runs it. Per-agent settings come from the workbench that runs the session.
 
 use serde_json::{Map, Value};
 
@@ -22,12 +21,13 @@ pub fn runs_as(agent: SessionAgent, mode: PermissionMode, facts: &RunFacts) -> V
 }
 
 impl Workbench {
-    /// What this workbench's next agent run reads besides the session: the Sandbox switch and agy's last answer
-    /// about `auto`, as the launch reads them.
+    /// What this workbench's next agent run reads besides the session's settings.
     pub fn run_facts(&self) -> RunFacts {
         RunFacts {
             sandbox: self.inner.host.antigravity_sandbox(),
             auto_offered: self.agy_auto(),
+            opencode_mcp_reads: None,
+            app_tools: None,
         }
     }
 
@@ -35,7 +35,23 @@ impl Workbench {
     /// turn: an agy started before the Sandbox switch or agy's answer about `auto` changed keeps its old arguments
     /// until the next message between turns starts it again (`antigravity_args_changed`).
     pub fn runs_as(&self, thread: &ThreadSummary) -> Value {
-        runs_as(thread.agent, thread.permission_mode, &self.run_facts())
+        let mut facts = self.run_facts();
+        facts.opencode_mcp_reads = self.live_opencode_mcp_reads(&thread.id);
+        facts.app_tools = self.live(&thread.id).and_then(|live| {
+            let tools = live.state().grant.as_ref()?.toolsets;
+            (tools.crew || tools.report || tools.terminal).then_some(tools)
+        });
+        runs_as(thread.agent, thread.permission_mode, &facts)
+    }
+
+    pub(crate) fn live_opencode_mcp_reads(&self, thread: &str) -> Option<bool> {
+        let live = self.live(thread)?;
+        let state = live.state();
+        if state.spawned && !state.reaped {
+            state.opencode_mcp_reads
+        } else {
+            None
+        }
     }
 }
 
@@ -89,6 +105,8 @@ mod tests {
             let facts = RunFacts {
                 sandbox: true,
                 auto_offered: offered,
+                opencode_mcp_reads: None,
+                app_tools: None,
             };
             assert_eq!(wb.run_facts(), facts, "{offered:?}");
             let ModeSettings(expected) = harness(SessionAgent::Antigravity).mode_settings(PermissionMode::Auto, &facts);

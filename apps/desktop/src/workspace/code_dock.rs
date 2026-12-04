@@ -84,6 +84,9 @@ pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
 
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
+    if agent == SessionAgent::Cursor && matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Plan) {
+        return mode_words(agent, mode);
+    }
     agent
         .permission_settings()
         .map(|settings| (settings, "The agent decides when to ask"))
@@ -95,6 +98,15 @@ pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'s
                 .unwrap_or(MODES[0]);
             (label, hint)
         })
+}
+
+/// The hint for a visible Auto row that the agent cannot run.
+pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
+    if mode == PermissionMode::Auto {
+        nexus_workbench::harness::harness(agent).no_auto_reason()
+    } else {
+        None
+    }
 }
 
 /// A mode's name and what it does, in the agent's own words where the design gives them
@@ -3250,6 +3262,7 @@ mod receipt_layout_tests {
                 id: "default".into(),
                 name: "Default".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3257,6 +3270,7 @@ mod receipt_layout_tests {
                 id: "opus".into(),
                 name: "Opus 5.5".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3264,6 +3278,7 @@ mod receipt_layout_tests {
                 id: "gpt-6.1-sol".into(),
                 name: "GPT-6.1 Sol".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             },

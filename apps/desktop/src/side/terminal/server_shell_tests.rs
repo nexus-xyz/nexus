@@ -97,7 +97,13 @@ fn wait_for(seen: &Arc<Mutex<Seen>>, done: impl Fn(&Seen) -> bool) {
     }
 }
 
+// Quarantine owner: GitHub goerll. Expires 2026-12-11.
+// Failed: https://github.com/nexus-xyz/nexus/actions/runs/47337376881/job/145056095949 (macOS)
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "Flaky: the shell never reported the new size on macOS CI; passes on Linux and Windows"
+)]
 fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     let fake = Fake::new(0);
     let (shell, seen) = start(&fake, None);
@@ -121,7 +127,14 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
         }
         assert!(
             asked.elapsed() < Duration::from_secs(15),
-            "the resize never reached the server"
+            "the resize never reached the server: {:?}",
+            {
+                let text = seen.lock().unwrap().text.clone();
+                text.lines()
+                    .filter(|line| line.starts_with("size:"))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            }
         );
         std::thread::sleep(Duration::from_millis(20));
     }

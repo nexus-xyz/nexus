@@ -58,7 +58,8 @@ impl Workbench {
         let injected = live.state().grant.as_ref().is_some_and(|g| g.toolsets.terminal);
         // An agent the app gives no tools runs every command in its own shell, by design: recorded, not a bypass.
         let harness = harness(live.agent);
-        let own_shell = !harness.app_tools().offered();
+        let app_tools = harness.app_tools();
+        let own_shell = !app_tools.offered() || app_tools == crate::harness::AppTools::AcpHttp && !injected;
         let code = if own_shell {
             "agent_own_shell".to_string()
         } else if !self.config().terminal {

@@ -18,6 +18,7 @@ pub mod agent_switch;
 pub mod agents;
 pub mod allowance;
 pub mod local_provider;
+pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
 pub mod app_socket;
@@ -236,6 +237,10 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// Configuration search roots on the machine that launches OpenCode.
+    fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
+        opencode_config::Roots::installed(env)
+    }
     /// Whether this host may poll live plan usage in open sessions.
     fn allows_live_plan_usage(&self) -> bool {
         false
@@ -348,6 +353,10 @@ pub trait Host: Send + Sync + 'static {
     }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
+        false
+    }
+    /// The OpenCode read-only MCP opt-in, read when the agent starts.
+    fn opencode_allow_mcp_reads(&self) -> bool {
         false
     }
     fn emit(&self, emit: Emit);
@@ -670,9 +679,7 @@ enum StopReason {
     Idle,
     /// The app is quitting.
     Quit,
-    /// The session's Claude account reached its limits: its next message resumes it on another ([`rotate`]). Or agy's
-    /// launch arguments changed: its next message resumes it in an agy started with them as they are now
-    /// (`Workbench::antigravity_args_changed`).
+    /// The account reached its limits or the agent's launch settings changed. The next message resumes the session.
     Move,
     /// The person restarted the agent ([`Workbench::restart`]): as `Stop`, and the log says so once it has ended.
     Restart,
@@ -815,6 +822,8 @@ struct LiveState {
     nexus_session: Option<String>,
     local_run: Option<LocalRun>,
     initialized: bool,
+    /// The OpenCode opt-in at launch, when Nexus added the built-in server.
+    opencode_mcp_reads: Option<bool>,
     /// A name the store accepted while the agent was busy: `/rename` goes out once it is next idle, with the name
     /// stored then ([`Workbench::forward_due_name`]).
     name_due: bool,
@@ -1108,6 +1117,7 @@ struct Inner {
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
     host: Arc<dyn Host>,
+    agent_models: Option<Arc<agent_models::Cache>>,
     config: Mutex<Config>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
@@ -1823,7 +1833,16 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 impl Workbench {
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
-        let workbench = Self::open(store, host, config, true)?;
+        Self::new_with_catalog(store, host, config, None)
+    }
+
+    fn new_with_catalog(
+        store: Store,
+        host: Arc<dyn Host>,
+        config: Config,
+        agent_models: Option<Arc<agent_models::Cache>>,
+    ) -> Result<Workbench> {
+        let workbench = Self::open(store, host, config, true, agent_models)?;
         workbench.recover()?;
         Ok(workbench)
     }
@@ -1832,10 +1851,16 @@ impl Workbench {
     /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
     /// starts no agent.
     pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
-        Self::open(store, host, config, false)
+        Self::open(store, host, config, false, None)
     }
 
-    fn open(store: Store, host: Arc<dyn Host>, config: Config, owner: bool) -> Result<Workbench> {
+    fn open(
+        store: Store,
+        host: Arc<dyn Host>,
+        config: Config,
+        owner: bool,
+        agent_models: Option<Arc<agent_models::Cache>>,
+    ) -> Result<Workbench> {
         let reader = store.reader();
         let store = Arc::new(Mutex::new(store));
         let terminals = if owner {
@@ -1859,6 +1884,7 @@ impl Workbench {
                 reader,
                 store,
                 host,
+                agent_models,
                 config: Mutex::new(config),
                 live: Mutex::new(HashMap::new()),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
@@ -2656,6 +2682,13 @@ impl Workbench {
                 )
     }
 
+    /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
+    fn opencode_rules_changed(&self, live: &Live) -> bool {
+        let allowed = live.state().opencode_mcp_reads;
+        allowed
+            .is_some_and(|allowed| Self::between_turns(live) && allowed != self.inner.host.opencode_allow_mcp_reads())
+    }
+
     /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`: the session offers
     /// Continue now and, with a reset time, Continue at reset. Not at reset when another of the person's Claude
     /// accounts has room ([`rotate`] goes first): Continue now moves the session there.
@@ -3019,7 +3052,7 @@ impl Workbench {
             return Err("Write a first message for the agent.".into());
         }
         check_images(&new.images)?;
-        driver::check_mode(new.agent, new.permission_mode)?;
+        driver::check_mode(new.agent, new.permission_mode, None)?;
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }
@@ -3088,6 +3121,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -3551,6 +3585,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -4212,13 +4247,14 @@ impl Workbench {
         // delivers. But `begin_turn` pushes into `LiveState::turns` synchronously, and `revert_to_turn`'s `busy()`
         // check (before and after `settle`) reads that same queue, so a revert can't slip into the gap.
         let _sending = Sending::hold(self, thread_id, creating)?;
-        // Its Claude account reached its limits, or agy's launch arguments changed: the agent stops here, between turns.
-        // The message then resumes the conversation in a new process (`start`). That process runs on the account with
-        // the most left, or is an agy started with the arguments as they are now.
+        // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
             self.check_before_move(&summary).await;
-            if self.must_move(&summary, &live) || self.antigravity_args_changed(&summary, &live) {
+            if self.must_move(&summary, &live)
+                || self.antigravity_args_changed(&summary, &live)
+                || self.opencode_rules_changed(&live)
+            {
                 self.stop_live(&live, StopReason::Move, None);
             }
         }
@@ -5060,6 +5096,7 @@ impl Workbench {
                 nexus_session: None,
                 local_run: None,
                 initialized: false,
+                opencode_mcp_reads: None,
                 name_due: false,
                 stop: None,
                 last_activity: Instant::now(),
@@ -5301,11 +5338,6 @@ impl Workbench {
         };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
-        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
-        #[cfg(feature = "opencode")]
-        if agent == SessionAgent::Opencode {
-            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
-        }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
             id,
@@ -5324,6 +5356,33 @@ impl Workbench {
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
+        if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
+            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
+                .await;
+        }
+        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode {
+            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
+            let app_tools = launch.session_mcp.app_servers.session_tools;
+            live.state().opencode_mcp_reads =
+                (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()).then_some(allow_reads);
+            if !allow_reads
+                && app_tools.is_some_and(|tools| tools.report)
+                && !record.summary.permission_mode.allows_unasked()
+            {
+                let text = harness::opencode::CHILD_READS_NOTICE;
+                if let Err(error) = self.append(&thread_id, WbEvent::Notice { text: text.into() }) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
+            harness::opencode::with_mode(
+                &mut launch.spawn.env,
+                record.summary.permission_mode,
+                &launch.session_mcp,
+                allow_reads,
+            );
+        }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
@@ -5337,9 +5396,6 @@ impl Workbench {
                 .require_launch_model(&format!("{provider}/{OPENCODE_SERVER_MODEL}"));
         } else if let Some(model) = launch.model.as_deref() {
             live.protocol().launch_model(model);
-        }
-        if record.summary.provider.is_none() {
-            self.arm(&record, &live, &mut launch.spawn).await;
         }
         // Read first: the store's guard ends here, before any await.
         let read = self.store().computer_required_payer(&thread_id, &record.scope);
