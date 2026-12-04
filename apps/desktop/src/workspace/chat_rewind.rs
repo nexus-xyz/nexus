@@ -78,7 +78,7 @@ impl Workspace {
     }
 
     fn entry_of(&self, entry: usize) -> Option<&Entry> {
-        self.entries.iter().find(|candidate| candidate.id == entry)
+        self.open_chat.entries().iter().find(|candidate| candidate.id == entry)
     }
 
     /// Ask to rewind to before entry `entry`: its confirmation opens under it.
@@ -243,7 +243,8 @@ impl Workspace {
             false
         };
         if same_chat {
-            self.entries = self.entries_from(chat.messages, cx);
+            let entries = self.entries_from(chat.messages, cx);
+            self.open_chat.set_entries(entries);
             self.notice = None;
             self.suggestion = None;
             self.close_page(window, cx);

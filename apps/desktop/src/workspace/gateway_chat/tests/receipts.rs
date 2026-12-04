@@ -324,14 +324,14 @@ fn a_only_durable_metadata_cannot_be_assigned_to_running_queued_b(cx: &mut TestA
     workspace.update_in(cx,|workspace,window,cx|{let read=probe.reads().last().expect("A completion actual read").1;
         let chat=OpenedChat::from_detail("a".into(),&json!({"messages":[{"role":"user","content":"A"},{"role":"assistant","content":"A final","costUsd":0.11}]}));
         workspace.handle(Event::ChatRead{read,id:"a".into(),cached:false,chat:Ok(chat)},window,cx);
-        assert!(workspace.entries.last().expect("B still running").meta.cost_usd.is_none());
+        assert!(workspace.open_chat.entries().last().expect("B still running").meta.cost_usd.is_none());
     });
     complete(&probe, &b, "B final");
     cx.run_until_parked();
     workspace.update_in(cx,|workspace,window,cx|{let read=probe.reads().last().expect("B completion current read").1;
         let chat=OpenedChat::from_detail("a".into(),&json!({"messages":[{"role":"user","content":"A"},{"role":"assistant","content":"A final","costUsd":0.11},{"role":"user","content":"B"},{"role":"assistant","content":"B final","costUsd":0.22}]}));
         workspace.handle(Event::ChatRead{read,id:"a".into(),cached:false,chat:Ok(chat)},window,cx);
-        assert_eq!(workspace.entries[1].meta.cost_usd,Some(0.11));assert_eq!(workspace.entries[3].meta.cost_usd,Some(0.22));assert!(workspace.chat_run.at.is_none());
+        assert_eq!(workspace.open_chat.entries()[1].meta.cost_usd,Some(0.11));assert_eq!(workspace.open_chat.entries()[3].meta.cost_usd,Some(0.22));assert!(workspace.chat_run.at.is_none());
     });
 }
 

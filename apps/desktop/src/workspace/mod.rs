@@ -174,6 +174,7 @@ pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod artifact_media;
 mod artifact_switcher;
 mod notice_host;
+mod open_chat;
 mod opencode_rows;
 mod org_menu;
 mod org_scope;
@@ -618,10 +619,9 @@ pub struct Workspace {
     /// Where a closed Code session menu returns the focus, and its custom snooze field.
     session_anchor: Option<session_menu::SessionAnchor>,
     custom_snooze: Option<session_menu::CustomSnooze>,
-    /// The open chat's share sheet, its title being edited in the top bar, and whether it is archived.
+    /// The open chat's share sheet and its title being edited in the top bar.
     chat_share: Option<Entity<chat_share::ChatShare>>,
     chat_rename: Option<(Entity<InputState>, Subscription)>,
-    chat_archived: bool,
     /// What the sidebar's "Archived" group holds.
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
@@ -644,9 +644,8 @@ pub struct Workspace {
     /// The open session; `None` is a new chat, made on its first message.
     current: Option<String>,
     title: SharedString,
-    entries: Vec<Entry>,
-    /// The next entry's id, so an entry keeps its animation and hover group when others come and go.
-    next_entry: usize,
+    /// The open chat's entries, the next entry's id and whether it is archived (`open_chat.rs`).
+    open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
@@ -1194,7 +1193,6 @@ impl Workspace {
             custom_snooze: None,
             chat_share: None,
             chat_rename: None,
-            chat_archived: false,
             archived_chats: None,
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
@@ -1209,8 +1207,7 @@ impl Workspace {
             sessions_error: None,
             current: None,
             title: "New chat".into(),
-            entries: Vec::new(),
-            next_entry: 0,
+            open_chat: open_chat::OpenChat::default(),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1364,7 +1361,7 @@ impl Workspace {
             return;
         }
         if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
-            live_chat::update_entries(&mut self.entries, &event, cx);
+            live_chat::update_entries(self.open_chat.entries_mut(), &event, cx);
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
         let streamed = matches!(event, Event::Delta { .. });
@@ -1436,7 +1433,7 @@ impl Workspace {
                         }
                         warm_chat::Apply::Metadata => {
                             if let Ok(chat) = chat {
-                                transcript::fill_meta(&mut self.entries, &chat.messages);
+                                transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages);
                             }
                         }
                         warm_chat::Apply::Ignore => {}
@@ -1818,24 +1815,33 @@ impl Workspace {
             Event::Opened(Ok(chat))
                 if self.current.as_deref() == Some(chat.id.as_str())
                     && !self.chat_open.loading
-                    && !self.entries.is_empty() =>
+                    && !self.open_chat.entries().is_empty() =>
             {
-                if self.chat_turns.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
+                if self.chat_turns.asking.is_none()
+                    && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
+                {
                     cx.notify();
                 }
             }
             Event::Opened(Ok(chat)) if self.current.as_deref() == Some(chat.id.as_str()) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
-                self.chat_archived = chat.archived;
+                self.open_chat.set_archived(chat.archived);
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
-                if !self.chat_open.kept.matches(&chat.id, &chat.messages, &self.entries) {
-                    self.entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
+                if !self
+                    .chat_open
+                    .kept
+                    .matches(&chat.id, &chat.messages, self.open_chat.entries())
+                {
+                    let entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
+                    self.open_chat.set_entries(entries);
                 }
-                self.chat_open.kept.shown(&chat.id, chat.messages, &self.entries);
+                self.chat_open
+                    .kept
+                    .shown(&chat.id, chat.messages, self.open_chat.entries());
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
@@ -3171,7 +3177,9 @@ impl Workspace {
         // The composer passes to another conversation: its rows start at rest there.
         self.composer
             .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
-        self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
+        let mut leaving = self.open_chat.take_entries();
+        self.chat_open.kept.leave(self.current.as_deref(), &mut leaving);
+        self.open_chat.set_entries(leaving);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
@@ -3184,7 +3192,7 @@ impl Workspace {
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
         self.title = SharedString::default();
-        self.entries.clear();
+        self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
         self.chat_edits.rewind_edit = false;
         self.chat_edits.edit_sent = None;
@@ -3197,7 +3205,7 @@ impl Workspace {
         self.overlay.close_session_menu();
         self.overlay.close_chat_menu();
         self.chat_rename = None;
-        self.chat_archived = false;
+        self.open_chat.set_archived(false);
         self.overlay.close_launch_menu();
         self.reset_chat_choices();
     }
@@ -3285,15 +3293,12 @@ impl Workspace {
         self.chat_turns.asking = Some(turn);
         self.notice = None;
         self.suggestion = None;
-        self.next_entry += 1;
-        self.entries.push(
-            Entry::user(self.next_entry, prompt.clone())
+        self.open_chat.push_new(|id| {
+            Entry::user(id, prompt.clone())
                 .with_attachments(attachments.clone())
-                .arriving(),
-        );
-        self.next_entry += 1;
-        self.entries
-            .push(Entry::answer(self.next_entry, "", true, cx).arriving());
+                .arriving()
+        });
+        self.open_chat.push_new(|id| Entry::answer(id, "", true, cx).arriving());
         let accepted = self.launch_gateway_chat(prompt, attachments, cx);
         if !accepted {
             self.mark_gateway_revoked(cx);
@@ -3331,7 +3336,7 @@ impl Workspace {
             // Gateway made the session, and maybe stored part of the answer.
             account.list_sessions();
         }
-        if let Some(entry) = self.entries.last_mut() {
+        if let Some(entry) = self.open_chat.entries_mut().last_mut() {
             entry.streaming = false;
             entry.stopped = true;
         }
@@ -3347,8 +3352,7 @@ impl Workspace {
         messages
             .into_iter()
             .map(|message| {
-                self.next_entry += 1;
-                let mut entry = Entry::from_message(self.next_entry, message, cx);
+                let mut entry = Entry::from_message(self.open_chat.next_id(), message, cx);
                 self.restore_chat_attachments(&mut entry, cx);
                 entry
             })
@@ -3357,13 +3361,13 @@ impl Workspace {
 
     /// Ask the question of a failed answer again, in place of both.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.chat_turns.asking.is_some() || self.entries.len() < 2 {
+        if self.chat_turns.asking.is_some() || self.open_chat.entries().len() < 2 {
             return;
         }
         if !self.ensure_gateway_execution(cx) {
             return;
         }
-        let asked = &self.entries[self.entries.len() - 2];
+        let asked = &self.open_chat.entries()[self.open_chat.entries().len() - 2];
         if !asked.attachment_load.ready() {
             self.notice = Some(
                 "Wait for this message's attachments to load, or use Retry attachments before asking again.".into(),
@@ -3372,7 +3376,7 @@ impl Workspace {
             return;
         }
         let (question, attachments) = (asked.text.to_string(), asked.attachments.clone());
-        self.entries.truncate(self.entries.len() - 2);
+        self.open_chat.truncate(self.open_chat.entries().len() - 2);
         self.ask(question, attachments, cx);
     }
 

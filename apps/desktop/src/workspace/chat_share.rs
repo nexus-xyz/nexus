@@ -44,7 +44,7 @@ pub(super) struct ChatShare {
 
 impl Workspace {
     pub(super) fn open_chat_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::Chat) || self.entries.is_empty() || self.chat_turns.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.open_chat.entries().is_empty() || self.chat_turns.asking.is_some() {
             return;
         }
         let Some(session) = self.current.clone() else {

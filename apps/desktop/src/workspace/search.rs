@@ -661,7 +661,7 @@ impl Workspace {
                     ..row(icon, title, action)
                 };
                 let mut rows = Vec::new();
-                if !self.entries.is_empty() {
+                if !self.open_chat.entries().is_empty() {
                     if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
@@ -691,7 +691,7 @@ impl Workspace {
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
                 rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
-                rows.push(if self.chat_archived {
+                rows.push(if self.open_chat.archived() {
                     row(
                         Lucide::ArchiveRestore,
                         "Restore chat from the archive",
