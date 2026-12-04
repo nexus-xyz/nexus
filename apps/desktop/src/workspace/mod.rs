@@ -288,6 +288,7 @@ mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
 mod sign_in_parts;
+mod sign_in_view;
 mod slash;
 mod stacked_replies;
 mod start_blockers;
@@ -491,6 +492,7 @@ pub(crate) fn settings_path_is_native(path: &str) -> bool {
     settings_registry::resolve(path).is_some()
 }
 
+#[derive(Clone)]
 pub(super) enum Auth {
     /// The saved sign-in is not read yet (a slow keychain at startup, or another Gateway): the startup shell
     /// (`startup.rs`), never the sign-in card.
@@ -732,9 +734,6 @@ pub struct Workspace {
     navigation_scroll: Option<navigation::ScrollRestore>,
     #[cfg(test)]
     navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
-    /// The sidebar collapsing onto the sign-in card, by its run (`startup.rs`); None once signed in.
-    sign_in_collapse: Option<usize>,
-    sign_in_collapses: usize,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -759,7 +758,8 @@ pub struct Workspace {
     /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
     /// (`last_place.rs`).
     last_place_waiting: Option<last_place::Waiting>,
-    sign_in_form: Option<sign_in::SignInForm>,
+    /// The sign-in page's view: its form and the sidebar's collapse onto it (`sign_in_view.rs`).
+    sign_in: sign_in::SignInSlot,
     /// First-run onboarding: its saved state, the flow on screen and the welcome mark (`onboarding.rs`).
     onboarding: onboarding::Onboarding,
     /// What a prompt link asked for that could not be used, under the New session composer.
@@ -1275,8 +1275,6 @@ impl Workspace {
             navigation_scroll: None,
             #[cfg(test)]
             navigation_place_sink: None,
-            sign_in_collapse: None,
-            sign_in_collapses: 0,
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -1298,7 +1296,7 @@ impl Workspace {
             last_place_waiting: None,
             link_note: None,
             stash_menu: Default::default(),
-            sign_in_form: Some(sign_in::SignInForm::new(&sign_in_url, window, cx)),
+            sign_in: sign_in::SignInSlot::new(&sign_in_url, window, cx),
             plan_probe: Default::default(),
             auto_route: Default::default(),
             _code_poll: code_poll,
@@ -1320,7 +1318,7 @@ impl Workspace {
         }
         // Signed out at launch: the workspace's sidebar collapses onto the sign-in card (`startup.rs`).
         if matches!(workspace.auth, Auth::SignedOut { .. }) {
-            workspace.collapse_to_sign_in();
+            workspace.collapse_to_sign_in(cx);
         }
         // Signed in at launch: a first-run flow left half way resumes (`onboarding.rs`).
         if matches!(workspace.auth, Auth::SignedIn) {
@@ -1460,7 +1458,7 @@ impl Workspace {
                     self.onboarding_after_sign_in();
                 } else {
                     let before = std::mem::replace(&mut self.auth, Auth::SignedIn);
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // What waited on a Nexus sign-in goes on once this sign-in's account is read (`nexus_sign_in.rs`).
                 self.setup.signed_in = true;
@@ -1745,7 +1743,7 @@ impl Workspace {
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // The next sign-in opens the home, as the Nexus app's does.
                 crate::paths::forget_last_place();

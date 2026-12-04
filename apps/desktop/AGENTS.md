@@ -25,6 +25,11 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `set_missing`; it sends `MissingEvent` (clone, back, cloud, cancel). For the second step the window hands it the
   clone form it opened (`MissingDialog::set_form`); the dialog holds it weakly, so closing the form in `clones`
   takes the dialog back to step one.
+  has no copy. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with `set_missing`; it sends
+  `MissingEvent` (clone, cloud, cancel).
+  The sign-in page is its own view (`SignIn`, `workspace/sign_in_view.rs`, field `sign_in.view`). It owns the form, the
+  code's countdown and the sidebar's collapse onto it, and sends `SignInEvent` (submit, cancel, new code, switched,
+  continue without an account, tick). The window answers in `sign_in.rs` and hands it what it shows with `show`.
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
   (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
