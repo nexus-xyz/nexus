@@ -173,6 +173,43 @@ async fn a_phone_refuses_a_computer_with_another_key_or_another_binding() {
     );
 }
 
+/// Before `auth` verifies, a peer cannot make the computer hold a large message: it is cut off past
+/// [`AUTH_MAX`], and the verifier is never asked. After `auth`, a message may be large (the first test).
+#[tokio::test]
+async fn a_peer_that_has_not_signed_in_cannot_send_a_large_message() {
+    struct Never;
+    impl Verifier for Never {
+        fn phone<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
+            panic!("no message reached the identity step")
+        }
+    }
+    let (computer_sign, _) = pair(2);
+    let (mut phone_socket, computer_socket) = sockets().await;
+    let responder = Responder {
+        binding: binding(),
+        device: "dev_computer".into(),
+        sign: computer_sign,
+    };
+    let computer = tokio::spawn(async move { accept(computer_socket, &responder, &Never).await.err() });
+    let mut handshake = Handshake::new(Role::Initiator, &binding().prologue());
+    let first = handshake.write_message(&[]).expect("message 1");
+    phone_socket.send(Frame::Binary(first.into())).await.expect("send");
+    let second = next_binary(&mut phone_socket).await.expect("message 2");
+    handshake.read_message(&second).expect("read 2");
+    let mut transport = handshake.split().expect("split");
+    // Chunks that never end, flagged "more follows": twice the limit.
+    let chunk = vec![b' '; frame::CHUNK];
+    for _ in 0..(2 * AUTH_MAX / frame::CHUNK + 1) {
+        let mut plain = vec![1u8];
+        plain.extend_from_slice(&chunk);
+        let sealed = transport.encrypt(&plain).expect("seal");
+        if phone_socket.send(Frame::Binary(sealed.into())).await.is_err() {
+            break;
+        }
+    }
+    assert_eq!(computer.await.expect("task"), Some(Failure::Handshake));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_peer_times_out_before_auth() {
     let (computer_sign, _) = pair(2);

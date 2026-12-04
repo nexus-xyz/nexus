@@ -30,6 +30,9 @@ pub const SILENCE: Duration = Duration::from_secs(45);
 pub const MAX_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Messages each way under one pair of keys.
 pub const MAX_MESSAGES: u64 = 1 << 32;
+/// The largest message a peer may send before both identities verified: an `auth` is a few hundred bytes. A peer that
+/// has not signed in cannot make this computer hold more than this per connection.
+pub const AUTH_MAX: usize = 64 * 1024;
 
 /// A WebSocket, whatever its transport: Gateway's relay leg or a direct connection.
 pub trait Socket:
@@ -162,7 +165,7 @@ pub async fn accept<S: Socket>(
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
         }
-        let mut joiner = Joiner::default();
+        let mut joiner = Joiner::with_limit(AUTH_MAX);
         let verified = match read_message(&mut socket, &mut transport, &mut joiner).await {
             Ok(Message::Auth(theirs)) if theirs.computer.is_none() => match verifier.phone(&theirs.device).await {
                 Some(key) if auth::verify(&key, &auth::auth_message(Side::Phone, &hash), &theirs.sig) => {
@@ -174,7 +177,7 @@ pub async fn accept<S: Socket>(
             Err(failure) => Err(failure),
         };
         match verified {
-            Ok(device) => Ok((device, transport, joiner)),
+            Ok(device) => Ok((device, transport)),
             Err(failure) => {
                 if failure == Failure::Auth {
                     let _ = send_message(&mut socket, &mut transport, &Message::error(None, "auth_failed", None)).await;
@@ -184,7 +187,7 @@ pub async fn accept<S: Socket>(
         }
     })
     .await;
-    let (device, transport, joiner) = match opened {
+    let (device, transport) = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err(failure)) => {
             close(&mut socket, CloseCode::Policy, "auth_failed").await;
@@ -195,7 +198,7 @@ pub async fn accept<S: Socket>(
             return Err(Failure::Timeout);
         }
     };
-    Ok(run(socket, transport, joiner, device))
+    Ok(run(socket, transport, device))
 }
 
 /// The phone's side, for tests and a future controller: dials nothing, takes an open socket. `expect` is the
@@ -226,21 +229,21 @@ pub async fn connect<S: Socket>(
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
         }
-        let mut joiner = Joiner::default();
+        let mut joiner = Joiner::with_limit(AUTH_MAX);
         match read_message(&mut socket, &mut transport, &mut joiner).await? {
             Message::Auth(theirs)
                 if theirs.device == expect.0
                     && theirs.computer.as_deref() == Some(binding.computer_id.as_str())
                     && auth::verify(&expect.1, &auth::auth_message(Side::Computer, &hash), &theirs.sig) =>
             {
-                Ok((theirs.device, transport, joiner))
+                Ok((theirs.device, transport))
             }
             _ => Err(Failure::Auth),
         }
     })
     .await;
     match opened {
-        Ok(Ok((device, transport, joiner))) => Ok(run(socket, transport, joiner, device)),
+        Ok(Ok((device, transport))) => Ok(run(socket, transport, device)),
         Ok(Err(failure)) => {
             close(&mut socket, CloseCode::Policy, "auth_failed").await;
             Err(failure)
@@ -256,11 +259,11 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Runs the verified link in its own task.
-fn run<S: Socket>(socket: S, transport: Transport, joiner: Joiner, device: String) -> Opened {
+/// Runs the verified link in its own task. Only now may a message be as large as [`frame::MAX_OBJECT`].
+fn run<S: Socket>(socket: S, transport: Transport, device: String) -> Opened {
     let (inbound, inbox) = mpsc::channel(64);
     let (outbox, outbound) = mpsc::channel(64);
-    tokio::spawn(pump(socket, transport, joiner, inbound, outbound));
+    tokio::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
     Opened { device, inbox, outbox }
 }
 

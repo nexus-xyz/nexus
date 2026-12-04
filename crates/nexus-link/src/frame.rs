@@ -41,17 +41,31 @@ pub fn split(json: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
         .collect())
 }
 
-/// Joins chunks into documents.
-#[derive(Default)]
+/// Joins chunks into documents of at most its limit: [`MAX_OBJECT`] by default.
 pub struct Joiner {
     buffer: Vec<u8>,
+    limit: usize,
+}
+
+impl Default for Joiner {
+    fn default() -> Joiner {
+        Joiner::with_limit(MAX_OBJECT)
+    }
 }
 
 impl Joiner {
+    /// A joiner that refuses a document over `limit` bytes (and never over [`MAX_OBJECT`]).
+    pub fn with_limit(limit: usize) -> Joiner {
+        Joiner {
+            buffer: Vec::new(),
+            limit: limit.min(MAX_OBJECT),
+        }
+    }
+
     /// Takes one transport message's plaintext. Returns the document it completes.
     pub fn push(&mut self, plain: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let (&flag, chunk) = plain.split_first().ok_or(Error::Empty)?;
-        if self.buffer.len() + chunk.len() > MAX_OBJECT {
+        if self.buffer.len() + chunk.len() > self.limit {
             self.buffer.clear();
             return Err(Error::TooLarge);
         }
@@ -100,5 +114,12 @@ mod tests {
         let mut joiner = Joiner::default();
         assert_eq!(joiner.push(&[2, b'x']), Err(Error::BadFlag));
         assert_eq!(joiner.push(&[]), Err(Error::Empty));
+        let mut small = Joiner::with_limit(4);
+        assert_eq!(small.push(&[1, b'a', b'b', b'c']), Ok(None));
+        assert_eq!(
+            small.push(&[0, b'd', b'e']),
+            Err(Error::TooLarge),
+            "a limit holds across chunks"
+        );
     }
 }
