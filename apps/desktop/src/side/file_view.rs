@@ -5,6 +5,7 @@
 //! (`output_files::write`). A video plays in the engine's player, read as an answer's video
 //! is (`wb_file_media`). Files over the preview limits, and formats with no preview, say so as the Nexus app does.
 
+use crate::ui::format::file_size;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -820,17 +821,6 @@ fn is_drive(path: &str) -> bool {
     bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
 }
 
-/// 900 as "900 B", 2048 as "2 KB", 1.5 MiB as "1.5 MB" (`size` in `file-view.tsx`).
-fn size_label(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{} KB", (bytes as f64 / 1024.).round())
-    } else {
-        format!("{:.1} MB", bytes as f64 / 1024. / 1024.)
-    }
-}
-
 /// The line under the header: where the file is, and its size.
 fn meta(preview: &Preview, remote: bool) -> String {
     format!(
@@ -842,7 +832,7 @@ fn meta(preview: &Preview, remote: bool) -> String {
         } else {
             ""
         },
-        size_label(preview.size)
+        file_size(preview.size)
     )
 }
 
@@ -1552,14 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn sizes_read_as_the_nexus_app_writes_them() {
-        assert_eq!(size_label(900), "900 B");
-        assert_eq!(size_label(2048), "2 KB");
-        assert_eq!(size_label(1536 * 1024), "1.5 MB");
-    }
-
-    #[test]
-    fn the_messages_are_the_nexus_apps() {
+    fn the_messages_are_the_nexus_desktop() {
         assert_eq!(
             too_large(false),
             "This file exceeds the 16 MB preview limit. Use Open in app to view the full file."
@@ -1609,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn html_opens_as_the_nexus_apps_read_only_document() {
+    fn html_opens_as_the_nexus_desktop_read_only_document() {
         let url = html_url("<p>é</p>");
         let data = url.strip_prefix("data:text/html;base64,").expect("a data address");
         let page = String::from_utf8(STANDARD.decode(data).expect("base64")).expect("UTF-8");
@@ -1637,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pdf_page_line_reads_as_the_nexus_apps() {
+    fn the_pdf_page_line_reads_as_the_nexus_desktop() {
         assert_eq!(page_label(1, None), "Page 1 of …");
         assert_eq!(page_label(2, Some(5)), "Page 2 of 5");
     }
@@ -1676,7 +1659,7 @@ mod tests {
     }
 
     #[test]
-    fn gpui_draws_the_nexus_apps_image_formats_but_avif() {
+    fn gpui_draws_the_nexus_desktop_image_formats_but_avif() {
         let mut png = Vec::new();
         ::image::RgbaImage::new(3, 2)
             .write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)

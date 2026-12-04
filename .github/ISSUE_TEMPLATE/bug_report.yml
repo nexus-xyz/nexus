@@ -1,0 +1,70 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not use this form for security problems. See SECURITY.md.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of Nexus has the problem?
+      options:
+        - Desktop app
+        - Command line (nexus)
+        - Phone app (iOS)
+        - Phone app (Android)
+        - Kit or crates
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Say what you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Find it in the app's About page, or run `nexus --version`. Give the commit if you built from source.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      description: For example macOS 15.2, Ubuntu 24.04 (Wayland), Windows 11 23H2, iOS 18.1 or Android 15.
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and graphics driver
+      description: Optional. It matters for Desktop rendering bugs. On Linux, give the GPU and the Vulkan driver (for example Mesa RADV 24.3).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Remove tokens and private data before you paste.
+      render: shell
+  - type: checkboxes
+    id: source
+    attributes:
+      label: Built from source?
+      options:
+        - label: I built this from source.

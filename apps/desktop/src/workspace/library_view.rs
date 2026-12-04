@@ -1,10 +1,13 @@
 //! Artifacts, the Library (`ui/src/components/nexus-ui/library/library.tsx`): chats and pages shared with you, by you,
 //! and your drafts, in four ownership tabs with a Kind menu, counts, and search over titles and people, all on one
-//! toolbar row. A row opens
-//! beside the list in the Workbench's Artifacts tab: a page in its frame, a shared chat as Markdown. Another
-//! organization's share opens in the browser, as in the Nexus app. A switch right of the search shows the items as rows
-//! or as cards (`library_gallery.rs`); the choice lasts across launches. Not here yet: the preview pane, Show older,
-//! arrow keys.
+//! toolbar row. A row opens in the main view, in place of the list, as the canon's library opens an artifact full
+//! window: a page in its frame, a shared chat as Markdown, under the Artifacts header with ‹ Artifacts and Open in
+//! session (`page_header.rs`). ‹ Artifacts and ⌘[ come back to the list as it was. Before, the row opened beside the
+//! list in the Workbench. Another organization's share opens in the browser, as in the Nexus app. A switch right of
+//! the search shows the items as rows or as cards (`library_gallery.rs`); the choice lasts across launches. Not here
+//! yet: the preview pane, Show older, arrow keys.
+
+use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -46,6 +49,27 @@ pub(super) struct LibraryState {
     /// The dialog came from the open page's header (`page_menu`, `share_page`), so it shows beside the page on any
     /// screen.
     pub dialog_beside_page: bool,
+    /// The dialog came from a page's card in a conversation (`share_card_page`): it shows there, with or without a
+    /// page open.
+    pub dialog_from_card: bool,
+    /// A card's Share waits for the lists to read its page: the page's id.
+    pub card_share_pending: Option<String>,
+    /// A card's More asked the lists to read again, for a page they did not have: the menu says so until they arrive.
+    pub card_menu_reading: bool,
+    /// The row open in the main view, in place of the list.
+    pub reader: Option<Reader>,
+    /// The row read last, which the list marks on the way back so the person sees where they were.
+    pub last_read: Option<String>,
+    /// The session each page was opened from in this run, by page id, for the reader's Open in session. A page no
+    /// session opened here (one shared with you, or made on another computer) has none.
+    pub origins: HashMap<String, Place>,
+}
+
+/// A Library row read in the main view.
+pub(super) struct Reader {
+    pub row: Row,
+    /// Why it did not open, in place of the page: Try again opens it again.
+    pub failed: Option<SharedString>,
 }
 
 impl LibraryState {
@@ -60,17 +84,25 @@ impl LibraryState {
             scroll: ScrollHandle::new(),
             dialog: None,
             dialog_beside_page: false,
+            dialog_from_card: false,
+            card_share_pending: None,
+            card_menu_reading: false,
+            reader: None,
+            last_read: None,
+            origins: HashMap::new(),
         }
     }
 }
 
 impl Workspace {
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Artifacts again while a row is read: the list, as ‹ Artifacts would.
+        self.library_back(window, cx);
         if !matches!(self.view, View::Library) {
             self.visit(Place::Library);
         }
-        self.reset_chat();
-        self.view = View::Library;
+        self.reset_chat(cx);
+        self.set_view(View::Library);
         self.title = "Artifacts".into();
         // Artifacts opens ready to search.
         self.focus_page(window, cx);
@@ -85,7 +117,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let org = self.account.as_ref().map(|account| account.org_name.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org_name.clone());
         account_gateway.load_library(org);
     }
 
@@ -96,6 +128,7 @@ impl Workspace {
             (Err(_), Some(Ok(_))) => {}
             (Err(error), _) => self.library.lists = Some(Err(error.into())),
         }
+        self.library.card_menu_reading = false;
         // The open page's ⋯ follows the lists: it appears for a page they now have, and goes with a deleted one.
         self.refresh_page_item();
     }
@@ -104,6 +137,20 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
+        if !matches!(row.open, Open::Browser(_)) {
+            // It opens in the main view, in place of the list: what the Artifacts tab showed stays loaded, hidden,
+            // and the Workbench does not open on it too.
+            self.keep_shown_page(cx);
+            if self.side.showing(super::side_pane::Tool::Artifacts) {
+                self.side.open = false;
+                self.side.maximized = false;
+            }
+            self.library.reader = Some(Reader {
+                row: row.clone(),
+                failed: None,
+            });
+            self.library.last_read = Some(row.key.clone());
+        }
         if matches!(row.open, Open::SharedPage(_) | Open::Page(_)) {
             // The engine starts while Gateway answers with the page's address.
             crate::web::warm();
@@ -125,9 +172,167 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether a Library row shows in the main view now, in place of the list.
+    pub(super) fn library_reading(&self) -> bool {
+        matches!(self.view, View::Library) && self.library.reader.is_some()
+    }
+
+    /// Whether `row` is the one read last: the list marks it on the way back.
+    pub(super) fn library_last_read(&self, row: &Row) -> bool {
+        self.library.last_read.as_deref() == Some(row.key.as_str())
+    }
+
+    /// ‹ Artifacts and ⌘[: back to the list, with its tab, kind, search and scroll as they were. The page stays
+    /// loaded, hidden, so opening it again is quick.
+    pub(super) fn library_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.reader.take().is_none() {
+            return;
+        }
+        self.keep_shown_page(cx);
+        self.page = None;
+        self.library_opening = None;
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+
+    /// The reader's Try again: open its row again.
+    fn library_retry(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.library.reader.as_ref().map(|reader| reader.row.clone()) else {
+            return;
+        };
+        self.open_row(&row, cx);
+    }
+
+    /// The row did not open: the reader says so in place of the page. False when no reader waits on it.
+    pub(super) fn library_open_failed(&mut self, note: SharedString) -> bool {
+        match &mut self.library.reader {
+            Some(reader) if matches!(self.view, View::Library) => {
+                reader.failed = Some(note);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The session the open page was opened from in this run, for Open in session.
+    pub(super) fn page_origin(&self) -> Option<&Place> {
+        // Gateway names the page as it frames it; the reader's row names it at once.
+        let read = self.library.reader.as_ref().and_then(|reader| match &reader.row.open {
+            Open::Page(id) => Some(id.as_str()),
+            _ => None,
+        });
+        self.library.origins.get(self.page_id().or(read)?)
+    }
+
+    /// Remember the session on screen as where page `id` came from: a page a session's card or switcher opened.
+    pub(super) fn note_page_origin(&mut self, id: &str) {
+        let here = self.history.get(self.history_at);
+        if let Some(place @ (Place::Code(_) | Place::Chat(Some(_)))) = here {
+            self.library.origins.insert(id.to_string(), place.clone());
+        }
+    }
+
+    /// Open in session: the session that opened the page, with the page in its Artifacts tab.
+    pub(super) fn open_page_in_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.page_origin().cloned() else {
+            return;
+        };
+        // The page stays open: leaving the Library ends the reader, and the session's Workbench opens on it.
+        self.library.reader = None;
+        self.side.page_replaced();
+        self.open_place(place, window, cx);
+        cx.notify();
+    }
+
+    /// The row read in the main view: the page under its header, or, until it answers, its title over Loading or what
+    /// stopped it.
+    pub(super) fn render_library_reader(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if self.page.is_some()
+            && let Some(page) = self.render_page(palette, 44., width, cx)
+        {
+            return page;
+        }
+        let Some(reader) = &self.library.reader else {
+            return div().into_any_element();
+        };
+        let narrow = width < super::page_header::SHARE_LABEL_MIN_WIDTH;
+        let header = h_flex()
+            .h(px(44.))
+            .flex_none()
+            .pl(px(crate::side::INSET - 8.))
+            .pr(px(8.))
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(palette.border)
+            .child(self.render_library_back(narrow, cx))
+            .child(
+                div()
+                    .px(px(8.))
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.strong)
+                    .debug_selector(|| "page-title".into())
+                    .child(reader.row.title.clone()),
+            );
+        let body = match &reader.failed {
+            None => div()
+                .text_size(px(13.))
+                .text_color(palette.faint)
+                .debug_selector(|| "library-reader-loading".into())
+                .child("Loading…")
+                .into_any_element(),
+            Some(note) => v_flex()
+                .items_center()
+                .gap(px(8.))
+                .debug_selector(|| "library-reader-failed".into())
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.strong)
+                        .child("Couldn't load this page"),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .text_color(palette.faint)
+                        .child(note.clone()),
+                )
+                .child(
+                    Button::new("library-reader-retry")
+                        .label("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| this.library_retry(cx))),
+                )
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().flex().items_center().justify_center().child(body))
+            .into_any_element()
+    }
+
+    /// ‹ Artifacts, at the reader header's left; ‹ alone when narrow.
+    pub(super) fn render_library_back(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("library-back")
+            .icon(Lucide::ChevronLeft)
+            .ghost()
+            .flex_none()
+            .when(!narrow, |button| button.label("Artifacts"))
+            .accessibility_label("Back to Artifacts")
+            .tooltip("Back to Artifacts")
+            .debug_selector(|| "library-back".into())
+            .on_click(cx.listener(|this, _, window, cx| this.library_back(window, cx)))
+            .into_any_element()
+    }
+
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
-    fn org_path(&self, path: &str) -> String {
-        match &self.account {
+    pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
+        match &self.org_scope.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
         }
@@ -187,7 +392,7 @@ impl Workspace {
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .child(glyph(Lucide::Search, palette.faint))
             .child(
@@ -308,7 +513,8 @@ impl Workspace {
                     v_flex()
                         .child(head)
                         .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                            let opening = self.library_opening.as_deref() == Some(row.key.as_str());
+                            let opening = self.library_opening.as_deref() == Some(row.key.as_str())
+                                || self.library_last_read(row);
                             let open = row.clone();
                             let context_row = row.clone();
                             let workspace = cx.entity().downgrade();
@@ -465,7 +671,7 @@ impl Workspace {
             .dropdown_caret(true)
             .h(px(30.))
             .px(px(10.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .text_size(px(13.))
             .text_color(if current == Kind::All {
@@ -661,6 +867,10 @@ fn skeleton(palette: Palette) -> Div {
             )
     }))
 }
+
+#[cfg(test)]
+#[path = "library_reader_tests.rs"]
+mod reader_tests;
 
 #[cfg(test)]
 mod tests {

@@ -40,21 +40,21 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
             workspace._code_poll=Task::ready(());
             workspace._subscriptions.clear();
             workspace.auth=Auth::SignedIn;
-            workspace.account=Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","kind":"organization"},"user":{"id":"reader","email":"reader@example.test"}}));
+            workspace.org_scope.account=Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","kind":"organization"},"user":{"id":"reader","email":"reader@example.test"}}));
             workspace.view=View::TeamSessions;
-            workspace.team_presence.sessions=true;
-            workspace.team_presence.viewer=Viewer::default();
+            workspace.org_scope.team_presence.sessions=true;
+            workspace.org_scope.team_presence.viewer=Viewer::default();
             let scope=workspace.team_scope();
-            workspace.team_presence.viewer.scope=scope;
-            workspace.team_presence.viewer.transcript.open("fixture-thread".into());
-            workspace.team_presence.viewer.transcript.session=Some(serde_json::from_value::<Session>(header()).unwrap());
+            workspace.org_scope.team_presence.viewer.scope=scope;
+            workspace.org_scope.team_presence.viewer.transcript.open("fixture-thread".into());
+            workspace.org_scope.team_presence.viewer.transcript.session=Some(serde_json::from_value::<Session>(header()).unwrap());
             workspace
         }));
         Empty
     });
     let workspace = entity.unwrap();
     workspace.update(cx, |workspace, cx| {
-        workspace.team_presence.viewer.scope = workspace.team_scope();
+        workspace.org_scope.team_presence.viewer.scope = workspace.team_scope();
         cx.notify();
     });
     (workspace, backend, window.into())
@@ -97,7 +97,7 @@ fn reply_poll(pending: Vec<Pending>, cx: &mut TestAppContext) {
 }
 fn suspended(workspace: &Entity<Workspace>, cx: &TestAppContext) {
     workspace.read_with(cx, |workspace, _| {
-        let viewer = &workspace.team_presence.viewer;
+        let viewer = &workspace.org_scope.team_presence.viewer;
         assert!(
             viewer.poll.is_none()
                 && viewer.stream.is_none()
@@ -115,10 +115,14 @@ fn viewer_poll_reply_while_hidden_clears_slots_without_a_render_and_restarts(cx:
     start(&workspace, window, cx);
     let pending = take_poll(&backend);
     workspace.update(cx, |workspace, cx| {
-        workspace.team_presence.viewer.read = Some(cx.spawn(async move |_, _| futures::future::pending::<()>().await));
-        workspace.team_presence.viewer.older = Some(cx.spawn(async move |_, _| futures::future::pending::<()>().await));
+        workspace.org_scope.team_presence.viewer.read =
+            Some(cx.spawn(async move |_, _| futures::future::pending::<()>().await));
+        workspace.org_scope.team_presence.viewer.older =
+            Some(cx.spawn(async move |_, _| futures::future::pending::<()>().await));
     });
-    let old = workspace.read_with(cx, |workspace, _| workspace.team_presence.viewer.transcript.incarnation);
+    let old = workspace.read_with(cx, |workspace, _| {
+        workspace.org_scope.team_presence.viewer.transcript.incarnation
+    });
     cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
     reply_poll(pending, cx);
     suspended(&workspace, cx);
@@ -132,8 +136,8 @@ fn viewer_poll_reply_while_hidden_clears_slots_without_a_render_and_restarts(cx:
     start(&workspace, window, cx);
     assert_eq!(backend.streams.lock().unwrap().len(), 2);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.team_presence.viewer.poll.is_some());
-        assert_ne!(workspace.team_presence.viewer.transcript.incarnation, old);
+        assert!(workspace.org_scope.team_presence.viewer.poll.is_some());
+        assert_ne!(workspace.org_scope.team_presence.viewer.transcript.incarnation, old);
     });
     assert_eq!(take_poll(&backend).len(), 4);
 }
@@ -159,7 +163,7 @@ fn viewer_stream_wakeup_while_hidden_clears_slots_and_old_callback_cannot_clear_
     let (scope, incarnation) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.team_scope(),
-            workspace.team_presence.viewer.transcript.incarnation,
+            workspace.org_scope.team_presence.viewer.transcript.incarnation,
         )
     });
     cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
@@ -172,8 +176,8 @@ fn viewer_stream_wakeup_while_hidden_clears_slots_and_old_callback_cannot_clear_
     cx.update_window(window, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             assert!(!workspace.team_viewer_visible(&scope, incarnation, window.is_visible(), cx));
-            assert!(workspace.team_presence.viewer.poll.is_some());
-            assert!(workspace.team_presence.viewer.stream.is_some());
+            assert!(workspace.org_scope.team_presence.viewer.poll.is_some());
+            assert!(workspace.org_scope.team_presence.viewer.stream.is_some());
         })
     })
     .unwrap();
@@ -201,7 +205,9 @@ fn viewer_follow_reply_while_hidden_releases_busy_and_a_new_follow_can_start(cx:
     })
     .unwrap();
     let _pending = backend.take("/v1/threads/fixture-thread/follow");
-    assert!(workspace.read_with(cx, |workspace, _| workspace.team_presence.viewer.following.is_some()));
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.org_scope.team_presence.viewer.following.is_some()
+    }));
 }
 
 #[gpui_kit::test]
@@ -221,6 +227,7 @@ fn viewer_old_account_follow_reply_is_not_published(cx: &mut TestAppContext) {
     assert!(consumed.load(std::sync::atomic::Ordering::SeqCst));
     assert!(workspace.read_with(cx, |workspace, _| {
         workspace
+            .org_scope
             .team_presence
             .viewer
             .transcript

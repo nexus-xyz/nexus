@@ -43,7 +43,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 - Switch between Claude Code and Codex from a Code session's model picker.
   Confirm which provider receives the original request and recent messages, and who pays for the new agent.
   The old agent and its sub-agents stop. The next message continues in the same thread and worktree.
-  History stays in Nexus. Private reasoning, tool output, and earlier image attachments do not enter the text handoff.
+  History stays in Nexus. The text handoff carries shell commands with the end of their output, and changed files.
+  Private reasoning, what the agents read, other tool output, and earlier image attachments stay out.
+  Switching back to an agent the session used continues that agent's own conversation, told only what it missed.
+  It starts fresh instead after a payer change, a revert of turns it saw, or a move to a new worktree.
   Independently started ChatGPT app runs do not publish their live activity into this session.
 - The session's three-dot menu opens Fork: "Fork from which point?" lists each recorded turn, the latest first.
   The latest turn can also go to another signed-in local subscription, which carries recent conversation text into a
@@ -171,7 +174,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
 It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
-It applies the organization's managed policy through `nexus-desktop-core` (`src/managed.rs`).
+It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
 
@@ -179,7 +182,7 @@ Install the toolchain once:
 
 | | What to install |
 | --- | --- |
-| Everyone | Rust 1.97 (`rustup toolchain install 1.97`), matching the build |
+| Everyone | Rust 1.97 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
 | macOS | The Xcode command line tools (`xcode-select --install`), cmake and Ninja (`brew install cmake ninja`). GPUI compiles its Metal shaders at run time, so full Xcode is not needed. |
 | Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator` and your GPU's Vulkan driver |
 | Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
@@ -188,7 +191,7 @@ Install the toolchain once:
 Then, from this folder:
 
 ```sh
-cargo +1.97 run --locked --release
+cargo run --locked --release
 ```
 
 The first build takes several minutes. Use the committed `Cargo.lock`.
@@ -198,14 +201,14 @@ To build while you use the computer for other things (a call, say), give the bui
 cores:
 
 ```sh
-nice -n 19 ionice -c 3 cargo +1.97 build --locked --release -j 4
+nice -n 19 ionice -c 3 cargo build --locked --release -j 4
 ```
 
 Later builds recompile only this crate, about 1.5 minutes with `--release` for a one-line edit (73–103 s, measured).
 For the edit loop, use the `fast` profile:
 
 ```sh
-cargo +1.97 run --locked --profile fast
+cargo run --locked --profile fast
 ```
 
 It optimizes every dependency as `release` does, so GPUI, web frames and images run at the same speed.
@@ -222,8 +225,12 @@ Two variables skip work that every worktree repeats:
 Point it at another Gateway with `NEXUS_URL`, as the CLI does:
 
 ```sh
-NEXUS_URL=http://localhost:8080 cargo +1.97 run --locked --release
+NEXUS_URL=http://localhost:8080 cargo run --locked --release
 ```
+
+The app logs to stderr. By default it prints warnings and one line for each step of its start: the Gateway, the
+sign-in, the window and its first frame. `NEXUS_LOG` sets the level with the Gateway's filter syntax, such as
+`NEXUS_LOG=debug` or `NEXUS_LOG=warn,nexus_desktop_gpui=debug`. Without it, the app reads `RUST_LOG`.
 
 ### Connect a phone
 
@@ -265,6 +272,16 @@ On macOS, measure the `dist` package (`packaging/package.sh`): the bare release 
 page never opens.
 Set `NEXUS_WEB_TRACE=1` when collecting embedded-page frame traces.
 
+A debug build, and a measuring one, also counts how many times each part of the window draws while a chat answer
+streams, and times `Workspace::render` (`measure::renders`). After the answer it logs one line such as
+`renders: one streamed reply drew Workspace 7 times (2 synced, 3.10 ms in its render, p50 0.40 ms, p95 0.90 ms a
+frame), the chat transcript 7, the main area 7 and the sidebar 0`. "Synced" counts the frames where `Workspace::render`
+brought its derived state up to date (`workspace/render_sync.rs`).
+With the layout dump on (`NEXUS_LAYOUT_DUMP`, as the polish tools run it) it also logs a `renders: burst drew ...` line
+for every burst of frames, once the window has rested for 300 ms, so a hover or a fold has its own count.
+GPUI draws every view above a changed one, so `Workspace` draws on every frame. The sidebar is a view of its own and
+the transcript is a cached pane (`workspace/pane.rs`): their counts say whether a frame reused them.
+
 ## Package it
 
 Package a build with CEF, from this folder:
@@ -277,7 +294,7 @@ pwsh packaging/package.ps1  # Windows (x86_64)
 The scripts build with the `dist` profile in `Cargo.toml`: thin LTO and no symbols.
 It builds slower than `release`, so build it only to ship.
 Set `NO_BUILD=1` to package the `dist` binaries you already built.
-The package lands in `target/package/`:
+The package lands in the workspace's `target/package/` at the repository root:
 
 - Linux: a `.tar.xz` folder. CEF's files sit beside the binary, which finds them through its `$ORIGIN` rpath.
   Run `install.sh` in the folder to add the app to the launcher.
@@ -314,7 +331,7 @@ The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexu
 (`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
 signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
 install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus-apps/releases); it then updates from the beta feed. A beta whose update
+[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
 key is broken sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
@@ -343,9 +360,12 @@ A build without it, such as one from source, signs in as the shared third-party 
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
 
+Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
+
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.
+- `src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
 - `src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
 - `src/workspace/mod.rs`: the window's state, what changes it, the title bar and the sign-in.
@@ -386,7 +406,7 @@ These choices describe the current implementation and its remaining tradeoffs.
   Longbridge's `gpui-kit` pins a matching set of GPUI snapshots (`gpui-pre` 0.3.11) and adds the components: text
   input, Markdown view, buttons and the title bar. Bump the pin on purpose, because any snapshot can change GPUI's
   API.
-- **Its own Cargo workspace.** The rs workspace never builds GPUI.
+- **Member of the root Cargo workspace.** The app builds in the repository's root workspace with the CLI and shared crates.
 - **The shared keychain entry.** An older Nexus install (0.10.x and before) and this app use the same sign-in.
 - **Colors copied by hand.** The palettes currently duplicate the brand tokens across CSS and Rust.
 - **Esc and Tab through a keystroke interceptor.** GPUI runs keybindings before key listeners, and the composer binds

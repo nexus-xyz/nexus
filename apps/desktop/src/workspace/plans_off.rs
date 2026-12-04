@@ -53,7 +53,7 @@ impl Workspace {
             setup::on_done(SEND, cx, move |window, cx| {
                 let sent = this.update(cx, |workspace, cx| {
                     // Only from the New session it was held in: the composer kept its text.
-                    if matches!(workspace.view, View::NewCode) && workspace.composer_send_enabled() {
+                    if matches!(workspace.view, View::NewCode) && workspace.composer_send_enabled(cx) {
                         workspace.submit(window, cx);
                     }
                 });
@@ -88,7 +88,11 @@ impl Workspace {
             return None;
         }
         let agent = self.code_form.agent;
-        let org = self.account.as_ref().map_or("", |account| account.org_name.as_str());
+        let org = self
+            .org_scope
+            .account
+            .as_ref()
+            .map_or("", |account| account.org_name.as_str());
         let this = cx.entity().downgrade();
         let plan_only = super::new_code::plan_only(agent);
         let use_credits = (!plan_only).then(|| {

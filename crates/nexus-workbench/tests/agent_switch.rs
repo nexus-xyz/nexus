@@ -56,6 +56,7 @@ fn target(from: SessionAgent, to: SessionAgent) -> AgentSwitch {
         effort: None,
         via: Via::Nexus,
         account: None,
+        fast: false,
     }
 }
 async fn switch(api: &Api, id: &str, choice: &AgentSwitch) -> Result<Value, String> {
@@ -98,9 +99,9 @@ async fn switching_both_directions_keeps_one_thread_worktree_and_history_and_rea
         .expect("fixture")
         .insert("FAKE_AGENT_INPUT_RECORD".into(), capture.to_string_lossy().into());
     let api = api(&s, true, true);
-    for (at, from, to) in [
-        (2, SessionAgent::Claude, SessionAgent::Codex),
-        (3, SessionAgent::Codex, SessionAgent::Claude),
+    for (at, from, to, goes_back) in [
+        (2, SessionAgent::Claude, SessionAgent::Codex, false),
+        (3, SessionAgent::Codex, SessionAgent::Claude, true),
     ] {
         let choice = target(from, to);
         let result = switch(&api, &source.id, &choice)
@@ -110,7 +111,9 @@ async fn switching_both_directions_keeps_one_thread_worktree_and_history_and_rea
         assert_eq!(result["agent"], to.as_str());
         let record = saved(&s, &source.id);
         assert_ne!(record.native_id, original.native_id);
-        assert!(!record.native_started && record.fork_from.is_none());
+        assert!(!record.native_started);
+        // Back to Claude: it goes on from its own first conversation, as a fork of it.
+        assert_eq!(record.fork_from, goes_back.then(|| original.native_id.clone()));
         assert_eq!(record.summary.worktree, source.worktree);
         assert_eq!(record.summary.title, source.title);
         assert_eq!(record.summary.permission_mode, source.permission_mode);
@@ -123,7 +126,13 @@ async fn switching_both_directions_keeps_one_thread_worktree_and_history_and_rea
         s.workbench.send(&source.id, "Continue").await.expect("next message");
         let events = wait_for(&s.workbench, &source.id, |events| turn_ends(events).len() == at).await;
         let input = std::fs::read_to_string(&capture).expect("actual protocol input");
-        assert!(input.contains("TASK_MARKER") && input.contains("Continue"));
+        assert!(input.contains("Continue"));
+        // A fresh agent is told the original request; one going back already has it, and is told what it missed.
+        if goes_back {
+            assert!(input.contains("You are back on this Nexus task"));
+        } else {
+            assert!(input.contains("TASK_MARKER"));
+        }
         assert!(
             events
                 .iter()
@@ -137,6 +146,11 @@ async fn switching_both_directions_keeps_one_thread_worktree_and_history_and_rea
             PathBuf::from(&cwd)
         );
     }
+    // Claude went on from its own conversation: the fake names a fork of `<id>` `<id>-forked`.
+    assert_eq!(
+        saved(&s, &source.id).native_id,
+        format!("{}-forked", original.native_id)
+    );
     assert!(saved(&s, &source.id).summary.cost_usd >= source.cost_usd);
     s.workbench.shutdown().await;
 }
@@ -314,6 +328,26 @@ async fn a_failed_boundary_write_rolls_back_the_agent_and_native_conversation() 
     assert_eq!(after.native_id, before.native_id);
     assert_eq!(after.seed, before.seed);
     assert_eq!(boundaries(&s.workbench.events(&source.id, 0).expect("history")), 0);
+    s.workbench.shutdown().await;
+}
+
+#[tokio::test]
+async fn fast_mode_crosses_a_switch_only_to_a_payer_that_may_use_it() {
+    let s = setup("switch-fast", bounded());
+    let api = api(&s, true, true);
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("fixture connection");
+    // Gateway has no price for Codex's `priority` tier: a fast Claude Code session goes to Codex via Nexus at
+    // standard speed, and keeps fast mode on the person's plan.
+    for (via, kept) in [(Via::Nexus, false), (Via::Subscription, true)] {
+        let source = root(&s, new_root(&s.project, "Hello")).await;
+        db.execute("update threads set fast = 1 where id = ?1", [&source.id])
+            .expect("fast fixture");
+        let mut choice = target(SessionAgent::Claude, SessionAgent::Codex);
+        choice.via = via;
+        choice.fast = true;
+        switch(&api, &source.id, &choice).await.expect("switch");
+        assert_eq!(saved(&s, &source.id).summary.fast, kept, "{via:?}");
+    }
     s.workbench.shutdown().await;
 }
 

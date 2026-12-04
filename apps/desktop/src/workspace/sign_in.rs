@@ -8,7 +8,7 @@
 //! it breathes while the browser opens and the code waits, and eases to rest when that stops. A state change rises its
 //! column in again. Less motion shows each state at once, still. On a first run, onboarding's progress sits at the top.
 //!
-//! The Gateway and the version sit in one quiet line at the foot. Internal builds (`channel.rs`) change the Gateway
+//! The Gateway and the version sit in one quiet line at the foot. Internal builds (`services/channel.rs`) change the Gateway
 //! from there; an organization's managed Gateway locks it.
 
 use std::time::{Duration, Instant};
@@ -604,7 +604,10 @@ impl Workspace {
         let change = (crate::channel::internal() && locked.is_none() && !form.gateway_open).then(|| {
             div()
                 .id("sign-in-gateway-change")
-                .text_size(px(12.5))
+                // 24 px tall to hit, though the line's text is shorter.
+                .h(px(24.))
+                .flex()
+                .items_center()
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(|style| style.text_color(palette.foreground))
@@ -643,8 +646,7 @@ impl Workspace {
                     .child(host),
             )
             .when(locked.is_some(), |foot| {
-                foot.child(dot())
-                    .child(div().text_size(px(12.5)).child("Set by your organization"))
+                foot.child(dot()).child(div().child("Set by your organization"))
             })
             .when_some(change, |foot, change| foot.child(dot()).child(change))
             .child(dot())

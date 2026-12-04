@@ -1,0 +1,91 @@
+/**
+ * What the phone says about each computer Gateway lists: a verified one's state, or why it cannot be used. No React
+ * Native, so vitest runs it.
+ */
+import type { ComputerPresence, ComputerProblem } from "@nexus/kit/computer-sessions";
+
+/**
+ * A computer Gateway lists that this phone cannot use, and why. `name` is unverified: shown, never trusted.
+ * `expiresAt`: when its listed presence lapses, which only decides whether Remove from list shows.
+ */
+export type ComputerIssue = { computerId: string; runnerDeviceId?: string; name: string; expiresAt?: number; problem: ComputerProblem };
+
+/** The issue for a presence that did not verify: its id, name and expiry as listed, when they read as such. */
+export function computerIssue(presence: unknown, problem: ComputerProblem): ComputerIssue {
+  const fields = presence && typeof presence === "object" ? presence as Record<string, unknown> : {};
+  const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+  const expiresAt = typeof fields.expiresAt === "number" && Number.isSafeInteger(fields.expiresAt) ? fields.expiresAt : undefined;
+  return {
+    computerId: text(fields.computerId, 64) ?? "",
+    ...(text(fields.runnerDeviceId, 128) ? { runnerDeviceId: text(fields.runnerDeviceId, 128) } : {}),
+    name: text(fields.name, 80) ?? "A computer",
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    problem,
+  };
+}
+
+/** A verified computer's state: Online, Offline, or Remote control off. */
+export function computerState(computer: Pick<ComputerPresence, "enabled">, awake: boolean): "online" | "offline" | "off" {
+  return !computer.enabled ? "off" : awake ? "online" : "offline";
+}
+
+export const STATE_WORDS = { online: "Online", offline: "Offline", off: "Remote control off" } as const;
+
+/** The line under a verified computer: what to do with it now. */
+export const STATE_DETAIL = {
+  online: "Open a new coding session in a saved project.",
+  offline: "Wake it and keep Nexus open to use it from here.",
+  off: "Remote control is off on this computer.",
+} as const;
+
+/** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
+export function issueText(problem: ComputerProblem, organization?: string): string {
+  switch (problem.reason) {
+    case "organization": return `This computer is signed in to ${organization ?? "another organization"}. Switch to it to use this computer.`;
+    case "unconfirmed": return "This phone doesn't trust this computer yet. Confirm the device that approved this phone.";
+    case "untrusted": return "This phone doesn't trust this computer yet. Connect them again.";
+    case "invalid": return "Couldn't verify this computer. Update Nexus on it, or connect them again.";
+  }
+}
+
+/** The two ways to take a computer off Computers. Remove from list keeps its device; the other revokes it. */
+export const REMOVE_FROM_LIST = "Remove from list";
+export const REMOVE_AND_REVOKE = "Remove and revoke…";
+
+/**
+ * Which removals a computer's menu offers. Remove from list: an offline computer, while this Gateway has the route.
+ * Remove and revoke: a verified computer only, whose device this phone knows.
+ */
+export function removals({ offline, listRemoval, verified }: { offline: boolean; listRemoval: boolean; verified: boolean }): ("list" | "revoke")[] {
+  return [...(offline && listRemoval ? ["list" as const] : []), ...(verified ? ["revoke" as const] : [])];
+}
+
+/** What Remove from list does, said before it does it: only the list changes. */
+export function removeFromListText(name: string): string {
+  return `${name} leaves this list. Its device stays trusted and keeps syncing. If Nexus runs on it again, it shows up here again. To keep it off for good, use Remove and revoke.`;
+}
+
+/** Why Remove from list did not run on an online computer, and what to do instead. */
+export function onlineText(name: string): string {
+  return `${name} is online. Quit Nexus on it first, or use Remove and revoke.`;
+}
+
+/** An older Gateway has no Remove from list: the option goes, and revoking still works. */
+export const LIST_REMOVAL_UNSUPPORTED = "This Nexus Gateway can't remove a computer from the list yet. Use Remove and revoke, or update Gateway.";
+
+/** What Remove and revoke does to a computer, said before it does it. */
+export function removeText(name: string, approvedThisPhone = false): string {
+  // The device that approved this phone: removing it can take trust from the devices it approved after.
+  if (approvedThisPhone) return `${name} approved this phone. Removing it revokes its device: it stops syncing to this account until you set it up again, and this phone can stop trusting devices ${name} approved later, so other computers may stop showing here until you set them up again too.`;
+  return `This revokes ${name}'s device. It stops syncing to this account, and this phone can't use it, until you set it up again on that computer.`;
+}
+
+/** The same, in a few words: Run on's row. */
+export function issueWords(problem: ComputerProblem): string {
+  switch (problem.reason) {
+    case "organization": return "Other organization";
+    case "unconfirmed":
+    case "untrusted": return "Not trusted yet";
+    case "invalid": return "Couldn't verify";
+  }
+}

@@ -607,12 +607,16 @@ impl LineLayoutCache {
         SharedString: From<Text>,
     {
         let _font_generation = self.clear_if_font_generation_changed();
+        // Nexus: a line clamped to `max_lines` stops computing wrap boundaries early, so it must
+        // not match an unclamped (or differently clamped) lookup of the same text and width.
+        let cached_max_lines = wrap_width.and(max_lines);
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
             runs,
             wrap_width,
             force_width: None,
+            max_lines: cached_max_lines,
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
@@ -655,6 +659,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width,
                 force_width: None,
+                max_lines: cached_max_lines,
             });
 
             let mut state = self.state.borrow_mut();
@@ -686,6 +691,7 @@ impl LineLayoutCache {
             runs,
             wrap_width: None,
             force_width,
+            max_lines: None,
         } as &dyn AsCacheKeyRef;
 
         let state = self.state.borrow();
@@ -719,6 +725,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width: None,
                 force_width,
+                max_lines: None,
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -794,6 +801,8 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    // Nexus: distinguishes clamped (`line_clamp`) and unclamped wrapped layouts in the cache.
+    max_lines: Option<usize>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -803,6 +812,8 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    // Nexus: see `CacheKey::max_lines`.
+    max_lines: Option<usize>,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -827,6 +838,7 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             wrap_width: self.wrap_width,
             force_width: self.force_width,
+            max_lines: self.max_lines,
         }
     }
 }
@@ -1053,5 +1065,39 @@ mod tests {
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0.5, 0.5]);
+    }
+
+    // Nexus: a clamped wrapped layout must not poison an unclamped lookup of the same line.
+    #[test]
+    fn test_wrapped_line_cache_distinguishes_max_lines() {
+        let cache = LineLayoutCache::new(
+            Arc::new(crate::NoopTextSystem::new()),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let text = "alpha beta gamma delta epsilon zeta eta theta";
+        let runs = [FontRun {
+            len: text.len(),
+            font_id: FontId(1),
+        }];
+        let wrap_width = Some(px(80.));
+
+        let clamped = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, Some(2));
+        assert_eq!(clamped.wrap_boundaries.len(), 1);
+
+        // Same frame: an unclamped lookup computes every wrap boundary instead of reusing the clamp.
+        let same_frame = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, None);
+        assert!(same_frame.wrap_boundaries.len() > 1);
+
+        // Two empty frames drop both entries, so the next frame starts from a clean cache.
+        cache.finish_frame();
+        cache.finish_frame();
+        let clamped_prev = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, Some(2));
+        assert_eq!(clamped_prev.wrap_boundaries.len(), 1);
+
+        // Next frame: only the clamped entry is in `previous_frame`. An unclamped lookup must not
+        // promote it.
+        cache.finish_frame();
+        let unclamped_next = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, None);
+        assert_eq!(unclamped_next.wrap_boundaries, same_frame.wrap_boundaries);
     }
 }

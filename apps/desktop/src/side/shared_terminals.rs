@@ -163,6 +163,8 @@ pub enum SharedTerminalsEvent {
     OpenCommands,
     /// What the tray above the composer shows changed while it may not be drawn: a finished card came or went.
     Activity,
+    /// The commands' list changed (`registry_revision`): the Workbench's navigation reads it again.
+    Registry,
     Deleted(Vec<String>),
     RestoreFailed(Vec<String>, String),
     /// A setup fix's command (`run_watched`) ended: well when it exited 0.
@@ -248,6 +250,11 @@ pub struct SharedTerminals {
     watched: HashMap<String, u64>,
     /// Each open command's output well: its height, its drag and the maximized one (`side::well`).
     wells: crate::side::well::Wells,
+    /// Whether each open row cuts its command's first line, as its last paint measured it (`rows::cut_probe`).
+    /// The details repeat the command only when the row does not show it whole.
+    cut: Rc<std::cell::RefCell<HashMap<String, bool>>>,
+    /// Open rows whose record of the agent's typed inputs the person opened with Show; folded to one line otherwise.
+    inputs_open: HashSet<String>,
 }
 impl SharedTerminals {
     pub(crate) fn has_modal(&self) -> bool {
@@ -361,6 +368,8 @@ impl SharedTerminals {
             watch_next: None,
             watched: HashMap::new(),
             wells: Default::default(),
+            cut: Rc::default(),
+            inputs_open: HashSet::new(),
         };
         view.start_poll(cx);
         view
@@ -520,6 +529,7 @@ impl SharedTerminals {
                             let changed = this.entries != entries;
                             if changed {
                                 this.registry_revision += 1;
+                                cx.emit(SharedTerminalsEvent::Registry);
                             }
                             let before = (this.inline_selected.clone(), this.selected.clone());
                             // Every command arrives closed: its row's own buttons decide it, take it or stop it. Only

@@ -9,13 +9,15 @@ use gpui_kit::*;
 use nexus_workbench::update_restart::Session;
 
 use super::Workspace;
+use super::restart_prompt::{RestartAgent, RestartEvent};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::update_recovery::{Entry, Recovery};
 
+/// The review of agents stopped by the last update. The question before an update is its own view
+/// (`RestartPrompt`, `restart_prompt.rs`).
 #[derive(Default)]
 pub(super) struct UpdateRestart {
-    confirmation: Option<Vec<Session>>,
     review: bool,
     selected: HashSet<String>,
     error: Option<String>,
@@ -29,29 +31,51 @@ impl Workspace {
         if sessions.is_empty() {
             return crate::windows::install_update(&[], cx);
         }
-        self.update_restart.confirmation = Some(sessions);
-        self.update_restart.review = false;
-        self.update_restart.error = None;
-        self.update_restart.controls = (0..2).map(|_| cx.focus_handle()).collect();
-        cx.notify();
+        self.ask_restart(sessions, cx);
         Ok(())
     }
 
-    fn confirm_update_restart(&mut self, cx: &mut Context<Self>) {
-        let Some(sessions) = self.update_restart.confirmation.clone() else {
-            return;
-        };
-        match crate::windows::install_update(&sessions, cx) {
-            Ok(()) => self.update_restart.confirmation = None,
-            Err(error) => {
-                // A newly active session is never covered by an older confirmation.
-                if let Ok(sessions) = crate::windows::update_restart_sessions(cx) {
-                    self.update_restart.confirmation = Some(sessions);
+    /// Open the restart prompt on `sessions`, with their titles as they are now.
+    pub(super) fn ask_restart(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
+        self.prompts.update_restart.review = false;
+        self.prompts.update_restart.error = None;
+        let agents = self.restart_agents(sessions);
+        self.prompts
+            .restart_prompt
+            .update(cx, |prompt, cx| prompt.ask(agents, cx));
+        cx.notify();
+    }
+
+    /// The snapshot the restart prompt shows: each session with its title, read once.
+    fn restart_agents(&self, sessions: Vec<Session>) -> Vec<RestartAgent> {
+        sessions
+            .into_iter()
+            .map(|session| RestartAgent {
+                title: self.saved_agent_title(&session.id),
+                session,
+            })
+            .collect()
+    }
+
+    /// The restart prompt's answer. Only the sessions the person confirmed go to the install.
+    pub(super) fn on_restart_event(&mut self, event: RestartEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.prompts.restart_prompt.clone();
+        match event {
+            RestartEvent::Restart { confirmed } => match crate::windows::install_update(&confirmed, cx) {
+                Ok(()) => prompt.update(cx, |prompt, cx| prompt.close(cx)),
+                Err(error) => {
+                    // A newly active session is never covered by an older confirmation.
+                    let agents = crate::windows::update_restart_sessions(cx)
+                        .ok()
+                        .map(|sessions| self.restart_agents(sessions));
+                    prompt.update(cx, |prompt, cx| prompt.failed(agents, error, cx));
                 }
-                self.update_restart.error = Some(error);
+            },
+            RestartEvent::Cancel => {
+                prompt.update(cx, |prompt, cx| prompt.close(cx));
+                self.focus_composer(window, cx);
             }
         }
-        cx.notify();
     }
 
     fn recovery_entries(&self, cx: &App) -> Vec<Entry> {
@@ -62,14 +86,14 @@ impl Workspace {
         ) else {
             return Vec::new();
         };
-        if self.account.is_none() || !crate::managed::local_cache(crate::managed::policy()) {
+        if self.org_scope.account.is_none() || !crate::managed::local_cache(crate::managed::policy()) {
             return Vec::new();
         }
         recovery.pending(scope, &identity)
     }
 
     pub(super) fn has_update_recovery(&self, cx: &App) -> bool {
-        self.update_restart.review
+        self.prompts.update_restart.review
             || (cx
                 .try_global::<Recovery>()
                 .is_some_and(|recovery| !recovery.hidden && !recovery.installing)
@@ -88,15 +112,15 @@ impl Workspace {
 
     fn review_update_agents(&mut self, cx: &mut Context<Self>) {
         let entries = self.recovery_entries(cx);
-        self.update_restart.selected = entries
+        self.prompts.update_restart.selected = entries
             .iter()
             .filter(|entry| !entry.continuing)
             .map(|entry| entry.session.id.clone())
             .collect();
-        self.update_restart.controls = (0..entries.len() + 2).map(|_| cx.focus_handle()).collect();
-        self.update_restart.review_ids = entries.iter().map(|entry| entry.session.id.clone()).collect();
-        self.update_restart.review = true;
-        self.update_restart.error = None;
+        self.prompts.update_restart.controls = (0..entries.len() + 2).map(|_| cx.focus_handle()).collect();
+        self.prompts.update_restart.review_ids = entries.iter().map(|entry| entry.session.id.clone()).collect();
+        self.prompts.update_restart.review = true;
+        self.prompts.update_restart.error = None;
         cx.notify();
     }
 
@@ -109,7 +133,7 @@ impl Workspace {
         let entries = match cx.global_mut::<Recovery>().claim(&scope, &identity, &selected) {
             Ok(entries) => entries,
             Err(error) => {
-                self.update_restart.error = Some(error);
+                self.prompts.update_restart.error = Some(error);
                 cx.notify();
                 return;
             }
@@ -133,22 +157,26 @@ impl Workspace {
     }
 
     fn close_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_restart.confirmation = None;
-        self.update_restart.review = false;
-        self.update_restart.error = None;
+        self.prompts.update_restart.review = false;
+        self.prompts.update_restart.error = None;
         self.focus_composer(window, cx);
         cx.notify();
     }
 
     /// Keep dialog keys from reaching agents or workspace shortcuts. Enter defaults to Cancel, never stopping work.
     pub(super) fn update_restart_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.update_restart.confirmation.is_none() && !self.update_restart.review {
+        let prompt = self.prompts.restart_prompt.clone();
+        if prompt.update(cx, |prompt, cx| prompt.key(key, window, cx)) {
+            cx.stop_propagation();
+            return true;
+        }
+        if !self.prompts.update_restart.review {
             return false;
         }
         if key.key == "escape" {
             self.close_update_dialog(window, cx);
         } else if key.key == "tab" {
-            let controls = &self.update_restart.controls;
+            let controls = &self.prompts.update_restart.controls;
             if !controls.is_empty() {
                 let next = controls
                     .iter()
@@ -164,30 +192,23 @@ impl Workspace {
             }
         } else if key.key == "enter" || key.key == "space" {
             let focused = self
+                .prompts
                 .update_restart
                 .controls
                 .iter()
                 .position(|focus| focus.is_focused(window));
-            if self.update_restart.confirmation.is_some() {
-                if focused == Some(1) {
-                    self.confirm_update_restart(cx);
-                } else {
-                    self.close_update_dialog(window, cx);
-                }
-            } else {
-                match focused {
-                    Some(at) if at < self.update_restart.review_ids.len() => {
-                        let id = self.update_restart.review_ids[at].clone();
-                        if !self.update_restart.selected.remove(&id) {
-                            self.update_restart.selected.insert(id);
-                        }
-                        cx.notify();
+            match focused {
+                Some(at) if at < self.prompts.update_restart.review_ids.len() => {
+                    let id = self.prompts.update_restart.review_ids[at].clone();
+                    if !self.prompts.update_restart.selected.remove(&id) {
+                        self.prompts.update_restart.selected.insert(id);
                     }
-                    Some(at) if at == self.update_restart.review_ids.len() + 1 => {
-                        self.continue_update_agents(self.update_restart.selected.iter().cloned().collect(), cx);
-                    }
-                    _ => self.close_update_dialog(window, cx),
+                    cx.notify();
                 }
+                Some(at) if at == self.prompts.update_restart.review_ids.len() + 1 => {
+                    self.continue_update_agents(self.prompts.update_restart.selected.iter().cloned().collect(), cx);
+                }
+                _ => self.close_update_dialog(window, cx),
             }
         }
         cx.stop_propagation();
@@ -198,7 +219,12 @@ impl Workspace {
     pub(super) fn render_update_recovery(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let recovery = cx.try_global::<Recovery>()?;
         let entries = self.recovery_entries(cx);
-        if self.panel || recovery.hidden || recovery.installing || entries.is_empty() || self.update_restart.review {
+        if self.panel
+            || recovery.hidden
+            || recovery.installing
+            || entries.is_empty()
+            || self.prompts.update_restart.review
+        {
             return None;
         }
         let running = entries.iter().filter(|entry| entry.continuing).count();
@@ -284,15 +310,10 @@ impl Workspace {
     }
 
     pub(super) fn render_update_restart(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirmation = self.update_restart.confirmation.as_ref();
-        if confirmation.is_none() && !self.update_restart.review {
+        if !self.prompts.update_restart.review {
             return None;
         }
-        let entries = if confirmation.is_some() {
-            Vec::new()
-        } else {
-            self.recovery_entries(cx)
-        };
+        let entries = self.recovery_entries(cx);
         let mut card = v_flex()
             .id("update-restart-dialog")
             .occlude()
@@ -305,147 +326,121 @@ impl Workspace {
             .text_color(palette.foreground)
             .shadow(palette.pop_shadow(palette.border))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Some(sessions) = confirmation {
-            card = card.child(div().text_size(px(22.)).child(format!("Restart with {} {} running?", sessions.len(), if sessions.len() == 1 { "agent" } else { "agents" })))
-                .child(div().text_size(px(14.)).text_color(palette.muted).child("These agents will stop while Nexus restarts. Your sessions and files will stay here."))
-                .child(div().text_size(px(13.)).text_color(palette.muted).child("When Nexus opens, choose Continue all to resume them. Agents on servers and in the background service keep running."));
-            let mut names = v_flex()
-                .id("update-restart-agents")
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(10.))
-                .bg(palette.hover);
-            for session in sessions {
-                names = names.child(div().text_size(px(13.)).child(self.saved_agent_title(&session.id)));
+        card = card
+            .child(div().text_size(px(22.)).child(if entries.is_empty() {
+                "Your agents continued"
+            } else {
+                "Continue your agents"
+            }))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child("Each agent resumes its saved conversation in the same project."),
+            );
+        let mut rows = v_flex()
+            .id("update-recovery-sessions")
+            .max_h(px(330.))
+            .overflow_y_scroll()
+            .gap(px(8.));
+        for (at, entry) in entries.iter().enumerate() {
+            let id = entry.session.id.clone();
+            let selected = self.prompts.update_restart.selected.contains(&id);
+            let name = self.saved_agent_title(&id);
+            let mut row = v_flex().gap(px(4.)).child(
+                h_flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        ui::button(
+                            ("update-recovery-select", at),
+                            if selected { "✓" } else { "○" },
+                            palette,
+                        )
+                        .when_some(
+                            self.prompts
+                                .update_restart
+                                .review_ids
+                                .iter()
+                                .position(|id| id == &entry.session.id)
+                                .and_then(|at| self.prompts.update_restart.controls.get(at)),
+                            |button, focus| button.track_focus(focus),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.prompts.update_restart.selected.remove(&id) {
+                                this.prompts.update_restart.selected.insert(id.clone());
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(if entry.continuing {
+                                "Continuing…"
+                            } else if entry.error.is_some() {
+                                "Needs attention"
+                            } else {
+                                "Stopped"
+                            }),
+                    ),
+            );
+            if let Some(error) = &entry.error {
+                let id = entry.session.id.clone();
+                row = row
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.destructive)
+                            .child(error.clone()),
+                    )
+                    .child(
+                        ui::ghost_button(("update-recovery-open", at), "Open session", palette).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.close_update_dialog(window, cx);
+                                this.open_code(&id, window, cx);
+                            },
+                        )),
+                    );
             }
-            card = card.child(names);
-            let mut actions = h_flex().justify_end().gap(px(8.));
-            actions = actions
+            rows = rows.child(row);
+        }
+        let ids = entries
+            .iter()
+            .filter(|entry| !entry.continuing && self.prompts.update_restart.selected.contains(&entry.session.id))
+            .map(|entry| entry.session.id.clone())
+            .collect::<Vec<_>>();
+        let action = if ids.is_empty() || self.runner.is_none() {
+            ui::disabled_button("update-recovery-selected", "Continue", palette).into_any_element()
+        } else {
+            ui::primary_button("update-recovery-selected", format!("Continue {}", ids.len()), palette)
+                .when_some(self.prompts.update_restart.controls.last(), |button, focus| {
+                    button.track_focus(focus)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.continue_update_agents(ids.clone(), cx)))
+                .into_any_element()
+        };
+        card = card.child(rows).child(
+            h_flex()
+                .justify_end()
+                .gap(px(8.))
                 .child(
-                    ui::button("update-restart-cancel", "Cancel", palette)
-                        .track_focus(&self.update_restart.controls[0])
+                    ui::button("update-recovery-close", "Close", palette)
+                        .when_some(
+                            self.prompts
+                                .update_restart
+                                .controls
+                                .get(self.prompts.update_restart.review_ids.len()),
+                            |button, focus| button.track_focus(focus),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| this.close_update_dialog(window, cx))),
                 )
-                .child(
-                    ui::primary_button("update-restart-confirm", "Stop agents & restart", palette)
-                        .track_focus(&self.update_restart.controls[1])
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm_update_restart(cx))),
-                );
-            card = card.child(actions);
-        } else {
-            card = card
-                .child(div().text_size(px(22.)).child(if entries.is_empty() {
-                    "Your agents continued"
-                } else {
-                    "Continue your agents"
-                }))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .child("Each agent resumes its saved conversation in the same project."),
-                );
-            let mut rows = v_flex()
-                .id("update-recovery-sessions")
-                .max_h(px(330.))
-                .overflow_y_scroll()
-                .gap(px(8.));
-            for (at, entry) in entries.iter().enumerate() {
-                let id = entry.session.id.clone();
-                let selected = self.update_restart.selected.contains(&id);
-                let name = self.saved_agent_title(&id);
-                let mut row = v_flex().gap(px(4.)).child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            ui::button(
-                                ("update-recovery-select", at),
-                                if selected { "✓" } else { "○" },
-                                palette,
-                            )
-                            .when_some(
-                                self.update_restart
-                                    .review_ids
-                                    .iter()
-                                    .position(|id| id == &entry.session.id)
-                                    .and_then(|at| self.update_restart.controls.get(at)),
-                                |button, focus| button.track_focus(focus),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.update_restart.selected.remove(&id) {
-                                    this.update_restart.selected.insert(id.clone());
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(name))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.muted)
-                                .child(if entry.continuing {
-                                    "Continuing…"
-                                } else if entry.error.is_some() {
-                                    "Needs attention"
-                                } else {
-                                    "Stopped"
-                                }),
-                        ),
-                );
-                if let Some(error) = &entry.error {
-                    let id = entry.session.id.clone();
-                    row = row
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.destructive)
-                                .child(error.clone()),
-                        )
-                        .child(
-                            ui::ghost_button(("update-recovery-open", at), "Open session", palette).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.close_update_dialog(window, cx);
-                                    this.open_code(&id, window, cx);
-                                }),
-                            ),
-                        );
-                }
-                rows = rows.child(row);
-            }
-            let ids = entries
-                .iter()
-                .filter(|entry| !entry.continuing && self.update_restart.selected.contains(&entry.session.id))
-                .map(|entry| entry.session.id.clone())
-                .collect::<Vec<_>>();
-            let action = if ids.is_empty() || self.runner.is_none() {
-                ui::disabled_button("update-recovery-selected", "Continue", palette).into_any_element()
-            } else {
-                ui::primary_button("update-recovery-selected", format!("Continue {}", ids.len()), palette)
-                    .when_some(self.update_restart.controls.last(), |button, focus| {
-                        button.track_focus(focus)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.continue_update_agents(ids.clone(), cx)))
-                    .into_any_element()
-            };
-            card = card.child(rows).child(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        ui::button("update-recovery-close", "Close", palette)
-                            .when_some(
-                                self.update_restart.controls.get(self.update_restart.review_ids.len()),
-                                |button, focus| button.track_focus(focus),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.close_update_dialog(window, cx))),
-                    )
-                    .child(action),
-            );
-        }
+                .child(action),
+        );
         let error = self
+            .prompts
             .update_restart
             .error
             .clone()

@@ -240,6 +240,7 @@ fn start(session_id: &str) -> CloudStart {
         },
         waiting: Waiting::default(),
         cloning: Default::default(),
+        project: None,
     }
 }
 
@@ -744,7 +745,7 @@ fn a_start_is_stuck_three_minutes_after_it_left_the_queue() {
 }
 
 #[test]
-fn a_machine_reads_in_the_nexus_apps_words() {
+fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),
@@ -1163,4 +1164,15 @@ fn a_start_names_each_step_and_the_total() {
         assert!(line.contains(step), "{line}");
     }
     assert!(line.contains("; first message in "), "{line}");
+}
+
+/// A session with no project starts on an empty workspace: its start names no repository to clone.
+#[test]
+fn a_start_with_no_project_has_no_repository() {
+    let mut with = start("t_r");
+    assert_eq!(with.repo_url(), Some("https://github.com/acme/api"));
+    with.repo = String::new();
+    assert_eq!(with.repo_url(), None);
+    with.repo = "  ".into();
+    assert_eq!(with.repo_url(), None);
 }

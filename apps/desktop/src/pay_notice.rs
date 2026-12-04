@@ -277,6 +277,8 @@ pub(crate) fn refusal(error: &nexus_client::Error) -> String {
             _ => format!("This month's usage limit doesn't cover this call. {KEEPS}"),
         },
         Some("subsidy_exhausted") => format!("Your free start doesn't cover this call. {KEEPS}"),
+        // The model's provider does not serve the caller's country on a call Nexus pays: one plain sentence.
+        Some("model_region_unsupported") => region_unsupported(details).to_string(),
         // The chat shows it as a setup line that adds the key (`missing_key`), never as a red error.
         Some("provider_key_required") => match provider_of(&core.message) {
             Some(provider) => format!("{NO_KEY_HEAD}{provider}{NO_KEY_TAIL}"),
@@ -308,6 +310,18 @@ pub(crate) fn refusal(error: &nexus_client::Error) -> String {
             format!("{title}. {next}")
         }
         None => error.to_string(),
+    }
+}
+
+/// A region refusal's words (`model_region_unsupported`), by the provider Gateway names in `details.provider`.
+fn region_unsupported(details: Option<&Value>) -> &'static str {
+    match details
+        .and_then(|details| details.get("provider"))
+        .and_then(Value::as_str)
+    {
+        Some("anthropic") => "Claude isn't available in your region yet.",
+        Some("openai") => "OpenAI models aren't available in your region yet.",
+        _ => "This model isn't available in your region yet.",
     }
 }
 
@@ -609,6 +623,29 @@ mod tests {
         // Words Gateway did not write this way stay as it said them.
         assert_eq!(missing_key(&refused("refused", "provider_key_required")), None);
         assert_eq!(missing_key(&refused("over the limit", "usage_limit_reached")), None);
+    }
+
+    /// A region refusal reads as one plain sentence that names the model family, never Gateway's own words.
+    #[test]
+    fn a_region_refusal_is_a_plain_sentence() {
+        let refused = |details: Option<Value>| {
+            refusal(&nexus_client::Error::from(nexus_client::error::CoreError {
+                status: 451,
+                message: "Anthropic models are not available on Nexus usage from your country (CN).".into(),
+                code: Some("model_region_unsupported".into()),
+                interval: None,
+                details,
+            }))
+        };
+        assert_eq!(
+            refused(Some(json!({ "provider": "anthropic", "country": "CN" }))),
+            "Claude isn't available in your region yet."
+        );
+        assert_eq!(
+            refused(Some(json!({ "provider": "openai", "country": "RU" }))),
+            "OpenAI models aren't available in your region yet."
+        );
+        assert_eq!(refused(None), "This model isn't available in your region yet.");
     }
 
     /// A dispute needs another card, so it is not said as a failed charge.

@@ -76,7 +76,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         let return_focus = window.focused(cx);
         window.focus(&focus, cx);
-        self.session_share = Some(SessionShare {
+        self.code_state.session_share = Some(SessionShare {
             id: id.into(),
             scope: self.code_scope.clone(),
             artifacts: account_gateway.session_artifacts(),
@@ -100,10 +100,10 @@ impl Workspace {
     }
 
     fn close_session_share(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session_share.as_ref().is_some_and(|sheet| sheet.busy) {
+        if self.code_state.session_share.as_ref().is_some_and(|sheet| sheet.busy) {
             return;
         }
-        if let Some(sheet) = self.session_share.take()
+        if let Some(sheet) = self.code_state.session_share.take()
             && restore
             && let Some(focus) = sheet.return_focus
         {
@@ -113,7 +113,9 @@ impl Workspace {
     }
 
     fn share_code_snapshot(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = &self.session_share else { return };
+        let Some(sheet) = &self.code_state.session_share else {
+            return;
+        };
         if sheet.busy || sheet.shared.is_some() {
             return;
         }
@@ -129,7 +131,7 @@ impl Workspace {
             .map(str::to_string)
             .collect();
         if kind != "org" && kind != "public" && names.is_empty() {
-            if let Some(sheet) = &mut self.session_share {
+            if let Some(sheet) = &mut self.code_state.session_share {
                 sheet.problem = Some("Enter at least one team name or email.".into());
             }
             cx.notify();
@@ -148,7 +150,7 @@ impl Workspace {
         let request = match self.post_snapshot(&id, thinking, fields, cx) {
             Ok(request) => request,
             Err(problem) => {
-                if let Some(sheet) = &mut self.session_share {
+                if let Some(sheet) = &mut self.code_state.session_share {
                     sheet.problem = Some(problem);
                 }
                 cx.notify();
@@ -156,7 +158,7 @@ impl Workspace {
             }
         };
         let scope = self.code_scope.clone();
-        if let Some(sheet) = &mut self.session_share {
+        if let Some(sheet) = &mut self.code_state.session_share {
             sheet.busy = true;
             sheet.problem = None;
         }
@@ -176,12 +178,12 @@ impl Workspace {
                             busy: false,
                             again: false,
                         };
-                        this.followed_shares.insert(id.clone(), followed);
+                        this.code_state.followed_shares.insert(id.clone(), followed);
                     } else {
-                        this.followed_shares.remove(&id);
+                        this.code_state.followed_shares.remove(&id);
                     }
                 }
-                if let Some(sheet) = &mut this.session_share
+                if let Some(sheet) = &mut this.code_state.session_share
                     && sheet.id == id
                 {
                     sheet.busy = false;
@@ -262,7 +264,7 @@ impl Workspace {
     /// update stops following (the share was stopped, replaced or expired, or Gateway was away), and the composer says
     /// so: the guest's page never goes stale without the sharer knowing.
     pub(super) fn update_followed_share(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(followed) = self.followed_shares.get_mut(id) else {
+        let Some(followed) = self.code_state.followed_shares.get_mut(id) else {
             return;
         };
         if followed.busy {
@@ -271,7 +273,7 @@ impl Workspace {
         }
         let (audience, thinking, artifact) = (followed.audience, followed.thinking, followed.artifact.clone());
         let request = self.post_snapshot(id, thinking, json!({"audience": audience, "update": true}), cx);
-        if let Some(followed) = self.followed_shares.get_mut(id) {
+        if let Some(followed) = self.code_state.followed_shares.get_mut(id) {
             followed.busy = true;
         }
         let id = id.to_string();
@@ -282,7 +284,12 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 // Not busy: shared again or stopped meanwhile, and that answer decides, not this one.
-                let Some(followed) = this.followed_shares.get_mut(&id).filter(|followed| followed.busy) else {
+                let Some(followed) = this
+                    .code_state
+                    .followed_shares
+                    .get_mut(&id)
+                    .filter(|followed| followed.busy)
+                else {
                     return;
                 };
                 followed.busy = false;
@@ -290,10 +297,13 @@ impl Workspace {
                     Ok(()) if std::mem::take(&mut followed.again) => this.update_followed_share(&id, cx),
                     Ok(()) => {}
                     Err(error) => {
-                        this.followed_shares.remove(&id);
-                        this.composer_note = Some(
-                            format!("Keep updated stopped for a shared session: {error} Share it again to resume.")
-                                .into(),
+                        this.code_state.followed_shares.remove(&id);
+                        this.composer.set_note(
+                            Some(
+                                format!("Keep updated stopped for a shared session: {error} Share it again to resume.")
+                                    .into(),
+                            ),
+                            cx,
                         );
                     }
                 }
@@ -304,7 +314,9 @@ impl Workspace {
     }
 
     fn stop_code_sharing(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = &mut self.session_share else { return };
+        let Some(sheet) = &mut self.code_state.session_share else {
+            return;
+        };
         if sheet.busy {
             return;
         }
@@ -330,7 +342,7 @@ impl Workspace {
                 if this.code_scope != scope {
                     return;
                 }
-                if let Some(sheet) = &mut this.session_share
+                if let Some(sheet) = &mut this.code_state.session_share
                     && sheet.id == id
                 {
                     sheet.busy = false;
@@ -340,7 +352,7 @@ impl Workspace {
                     }
                 }
                 if answer.is_ok() {
-                    this.followed_shares.remove(&id);
+                    this.code_state.followed_shares.remove(&id);
                 }
                 if let Some(account) = this.account_gateway() {
                     account.load_library(None);
@@ -353,7 +365,7 @@ impl Workspace {
     }
 
     pub(super) fn render_session_share(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.session_share.as_ref()?;
+        let sheet = self.code_state.session_share.as_ref()?;
         if sheet.scope != self.code_scope {
             return None;
         }
@@ -379,7 +391,7 @@ impl Workspace {
         if let Some(artifact) = &sheet.shared {
             content = content.child(if sheet.stopped {
                 "No longer shared. No version opens now."
-            } else if self.followed_shares.contains_key(&sheet.id) {
+            } else if self.code_state.followed_shares.contains_key(&sheet.id) {
                 "This session is shared. The link shows each turn after it ends, while this window stays open."
             } else {
                 "This session snapshot is shared."
@@ -417,7 +429,7 @@ impl Workspace {
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                                            if let Some(sheet) = &mut this.session_share {
+                                            if let Some(sheet) = &mut this.code_state.session_share {
                                                 sheet.copied = true;
                                             }
                                             cx.notify();
@@ -448,7 +460,7 @@ impl Workspace {
                         .when(sheet.audience == index, |button| button.bg(palette.selected))
                         .when(!busy, |button| {
                             button.on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(sheet) = &mut this.session_share {
+                                if let Some(sheet) = &mut this.code_state.session_share {
                                     sheet.audience = index;
                                     sheet.problem = None;
                                 }
@@ -486,7 +498,7 @@ impl Workspace {
                         .child(
                             ui::switch("code-share-follow", sheet.follow, busy, palette).when(!busy, |switch| {
                                 switch.on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(sheet) = &mut this.session_share {
+                                    if let Some(sheet) = &mut this.code_state.session_share {
                                         sheet.follow = !sheet.follow;
                                     }
                                     cx.notify();
@@ -506,7 +518,7 @@ impl Workspace {
                     )
                     .when(!busy, |button| {
                         button.on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(sheet) = &mut this.session_share {
+                            if let Some(sheet) = &mut this.code_state.session_share {
                                 sheet.thinking = !sheet.thinking;
                             }
                             cx.notify();

@@ -11,7 +11,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, SessionKind, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
@@ -19,11 +19,24 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
+pub(crate) mod grok;
 pub(crate) mod nexus;
-mod opencode;
+pub(crate) mod opencode;
+pub(crate) mod opencode_launch;
+mod opencode_mcp;
+
+#[cfg(feature = "opencode")]
+pub use opencode_mcp::opencode_read_actions;
+
+#[cfg(test)]
+mod mcp_delivery_tests;
 
 pub use antigravity::args as legacy_acp_args;
 pub use nexus::Nexus;
+
+pub(crate) fn mode_restart_notice(agent: &str) -> String {
+    format!("{agent} takes this permission mode only as it starts. Stop the session, then pick it.")
+}
 
 /// Every Nexus mode, in the default picker order.
 pub const EVERY_MODE: [PermissionMode; 5] = [
@@ -41,8 +54,7 @@ pub const EVERY_MODE: [PermissionMode; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSettings(pub Vec<(&'static str, String)>);
 
-/// What one run's arguments read besides [`Start`]. Only Antigravity reads them. `wb_overview` gives the store
-/// owner's, so an app over the background service reports what the service runs ([`crate::runs_as`]).
+/// The launch settings that `wb_overview` reports from the workbench that starts the agent ([`crate::runs_as`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFacts {
@@ -51,6 +63,12 @@ pub struct RunFacts {
     /// Whether agy offers its `auto` mode, as its last run said ([`crate::driver::Out::AutoOffered`]); None when no
     /// run has said.
     pub auto_offered: Option<bool>,
+    /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
+    /// The app tools delivered to this run, when reporting a particular live session.
+    #[serde(skip)]
+    pub app_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// A plan read's executable, subscription environment, and login.
@@ -68,6 +86,8 @@ pub struct PlanProbe {
 pub enum PlanDepth {
     /// The login and its usage limits, as Settings displays them.
     Limits,
+    /// Use the agent's cached reading if it normally starts an on-demand check.
+    CachedOnly,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -103,13 +123,14 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
         disallow_native_shell: bool,
     },
     CodexOverride,
+    AcpHttp,
     NotOffered,
 }
 
@@ -147,12 +168,20 @@ impl McpStatus {
     }
 }
 
+/// The names an agent uses to call the MCP tools described in its prompt.
+#[derive(Clone, Copy, Debug)]
+pub enum ToolNames {
+    Bare,
+    /// Use the `<server>__<tool>` form.
+    ServerQualified,
+}
+
 pub enum Instructions {
     All {
         file: bool,
     },
     /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
-    SessionTools,
+    SessionTools(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -163,7 +192,7 @@ impl Instructions {
     pub(crate) fn text(self) -> String {
         match self {
             Self::All { .. } => crate::driver::instructions(),
-            Self::SessionTools => crate::driver::session_tool_instructions(),
+            Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
             Self::OwnPrompt => String::new(),
         }
     }
@@ -293,8 +322,26 @@ pub trait Harness: Sync {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
     /// The Nexus modes the agent supports.
     fn offered_modes(&self) -> &'static [PermissionMode];
+    /// True when this change requires a restart regardless of the agent's launch mode.
+    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+        false
+    }
     /// The mode a new desktop Code session uses when the person has no saved choice.
     fn default_mode(&self) -> PermissionMode;
+    /// Whether `read_plan` supports `PlanDepth::Limits`. The composer checks this without creating a probe.
+    fn reads_plan_usage(&self) -> bool;
+    /// Whether this reader starts live checks only while its usage is visible.
+    fn reads_plan_on_demand(&self) -> bool;
+    /// Whether usage limits from this reader can inform a launch.
+    fn uses_plan_limits_for_launch(&self) -> bool;
+    /// Whether the plan reading can supplement the agent's launch sign-in state.
+    fn plan_reading_updates_login(&self) -> bool;
+    /// Whether a session must match its plan reading by the reported email.
+    fn plan_reading_matches_email(&self) -> bool;
+    /// Whether reports replace whole plans instead of merging individual limits.
+    fn reports_plan_snapshots(&self) -> bool;
+    /// Whether a local session can select this agent's subscription directly.
+    fn offers_local_plan(&self) -> bool;
     /// A plan probe, if the agent supports this depth. The probe starts when polled on a Tokio runtime.
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture>;
     /// The contract tier for a normalized plan name, if the agent reports tiers.
@@ -336,12 +383,19 @@ pub(crate) fn effort_under(effort: Option<Effort>, ceiling: Option<Effort>) -> O
     }
 }
 
-/// The agent's [`Harness`], by its kind: a coding agent's through `nexus_agents::of!`, and Nexus's own. A new kind does
-/// not build here until it names its harness.
+/// Each session agent supported by this build has its own harness.
 pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
-    match agent.kind() {
-        SessionKind::Coding(coding) => nexus_agents::of!(coding, dyn Harness),
-        SessionKind::Nexus => &Nexus,
+    match agent {
+        SessionAgent::Claude => &nexus_agents::Claude,
+        SessionAgent::Codex => &nexus_agents::Codex,
+        SessionAgent::Antigravity => &nexus_agents::Antigravity,
+        #[cfg(feature = "cursor")]
+        SessionAgent::Cursor => &nexus_agents::Cursor,
+        #[cfg(feature = "opencode")]
+        SessionAgent::Opencode => &nexus_agents::Opencode,
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => &nexus_agents::Grok,
+        SessionAgent::Nexus => &Nexus,
     }
 }
 
@@ -382,9 +436,9 @@ mod tests {
         }
     }
 
-    /// No method of [`Harness`] has a default body: each agent's file writes every one.
+    /// Require an explicit implementation except for the optional restart rule.
     #[test]
-    fn harness_trait_has_no_default_bodies() {
+    fn harness_requires_explicit_behavior_except_for_restart_policy() {
         let source = include_str!("mod.rs");
         let start = source
             .find("pub trait Harness: Sync {")
@@ -393,7 +447,10 @@ mod tests {
         let end = body.find("\n}\n").unwrap_or_else(|| panic!("the trait does not close"));
         let body = &body[body.find('{').map_or(0, |at| at + 1)..end];
         for line in body.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
-            assert!(!line.contains('{'), "a Harness method has a default body: {line}");
+            assert!(
+                !line.contains('{') || line.starts_with("fn mode_change_requires_restart("),
+                "a Harness method has a default body: {line}"
+            );
         }
         assert!(body.matches("fn ").count() >= 10, "the trait's methods were not read");
     }
@@ -419,6 +476,8 @@ mod tests {
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
             #[cfg(feature = "cursor")]
             SessionAgent::Cursor => ("Cursor", "Cursor", "default", "default"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
@@ -446,6 +505,8 @@ mod tests {
                 SessionAgent::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
                 SessionAgent::Antigravity => &[Low, Medium, High],
                 SessionAgent::Nexus => &[],
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => &[],
                 #[cfg(feature = "opencode")]
@@ -462,12 +523,15 @@ mod tests {
                 SessionAgent::Claude | SessionAgent::Codex => (true, true, true),
                 SessionAgent::Antigravity => (true, false, true),
                 SessionAgent::Nexus => (false, false, false),
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => (true, false, false),
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };
             let harness = harness(agent);
+            assert_eq!(harness.reads_plan_usage(), limits, "{agent:?}");
             for (depth, expected) in [(PlanDepth::Limits, limits), (PlanDepth::TierOnly, tier)] {
                 let probe = PlanProbe {
                     program: PathBuf::new(),

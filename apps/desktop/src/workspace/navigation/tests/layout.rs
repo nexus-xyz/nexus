@@ -385,11 +385,11 @@ fn first_account_preserves_fresh_explicit_field_before_registration(cx: &mut Tes
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.terminal_identity = None;
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.settings.shell.account_scope = None;
         workspace.open_settings_field(SettingsSection::Appearance, "text-size", window, cx);
         let account = super::account("org-a", "person-a");
-        workspace.account = Some(account.clone());
+        workspace.org_scope.account = Some(account.clone());
         workspace.accept_navigation_identity(&account, cx);
         workspace.rebind_navigation_settings(SettingsSection::Appearance, window, cx);
         assert_eq!(workspace.settings.shell.fields.pending_target(), Some("text-size"));
@@ -462,7 +462,7 @@ fn signed_in_preferences_load_without_a_sign_in_label_before_me_answers(cx: &mut
     ] {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::SignedIn;
-            workspace.account = None;
+            workspace.org_scope.account = None;
             assert!(workspace.page_ctx(cx).is_none());
             workspace.open_settings(section, window, cx);
             assert!(workspace.settings_account_status(section).is_none());
@@ -495,7 +495,7 @@ fn an_open_mixed_page_keeps_its_device_view_when_another_window_signs_in(cx: &mu
     let section = SettingsSection::Page(PageId::Privacy);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = crate::workspace::Auth::Local;
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
         workspace.onboarding.reset_saved_state_for_test();
         workspace.onboarding_at_launch();
@@ -530,7 +530,7 @@ fn local_settings_build_device_pages_and_keep_account_pages_inert(cx: &mut TestA
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.terminal_identity = None;
         assert!(workspace.page_ctx(cx).is_none());
         backend.reads.lock().unwrap().clear();
@@ -599,7 +599,7 @@ fn local_settings_keeps_gateway_rows_searchable_and_labels_disabled_controls(cx:
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.terminal_identity = None;
         backend.calls.lock().unwrap().clear();
         let visibility = workspace.settings_visibility();
@@ -636,7 +636,7 @@ fn signed_out_policy_and_budgets_show_inert_native_actions(cx: &mut TestAppConte
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.auth = crate::workspace::Auth::Local;
             workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-            workspace.account = None;
+            workspace.org_scope.account = None;
             backend.calls.lock().unwrap().clear();
             backend.reads.lock().unwrap().clear();
             if page == PageId::Usage {
@@ -669,7 +669,7 @@ fn local_settings_gateway_change_keeps_the_local_scope_without_restoring_an_acco
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::Local;
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.terminal_identity = None;
         workspace.code_scope = Some(nexus_workbench::session_scope::SessionScope::local_text().to_string());
         let section = SettingsSection::Page(PageId::Gateways);
@@ -701,7 +701,7 @@ fn settings_drops_the_previous_account_context_and_data_on_org_switch(cx: &mut T
         workspace.settings.tokens = Some(Ok(vec![]));
         workspace.settings.token_note = Some("Previous account".into());
         assert!(workspace.settings.shell.account_ctx.is_some());
-        workspace.leave_org();
+        workspace.leave_org(cx);
         assert!(workspace.page_ctx(cx).is_none());
         assert!(workspace.settings.shell.account_ctx.is_none());
         assert!(workspace.settings.tokens.is_none());

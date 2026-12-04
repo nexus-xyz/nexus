@@ -15,6 +15,8 @@
 //!   for this sign-in.
 //! - **The switch** (Settings, `path_notifications`, on by default) mutes this computer only. Collection goes on
 //!   while it is off, so nothing waits on Gateway to expire later.
+//! - **Groups.** Each notice carries its kind's group, from Gateway's catalogue (`GET /v1/notifications/kinds`, read
+//!   once a sign-in), so the shell can mute a group on this computer only ([`crate::notify_rules`]).
 //!
 //! The loop ([`PathNotices::run`]) needs no toolkit: the shell gives it a [`Host`], which says who is signed in and
 //! shows a notice. Nexus GPUI's is its `path_notices.rs`, which runs the loop only while it owns the Code sessions
@@ -22,6 +24,7 @@
 //!
 //! Code sessions keep their own notices ([`crate::notify`]): their moments are not on the path yet.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -44,12 +47,18 @@ const SOON: Duration = Duration::from_secs(1);
 pub const SIGN_OUT_LIMIT: Duration = Duration::from_secs(3);
 
 /// One notice to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
     /// The app page a click opens, when it is one.
     pub opens: Option<String>,
+    /// Gateway's name for what it is about (`usage.month_report`); empty when it named none.
+    pub kind: String,
+    /// The group its kind belongs to (`usage_and_billing`), as Gateway's catalogue says: what the person turns off
+    /// per group on this computer ([`crate::notify_rules::organization_allowed`]). None when the catalogue does not
+    /// name it.
+    pub group: Option<String>,
 }
 
 /// Why a call failed, as far as the loop cares.
@@ -81,14 +90,18 @@ pub trait Host: Send + Sync {
 trait Gateway {
     async fn register(&self, token: &str) -> Result<String, Fail>;
     async fn collect(&self, device: &str) -> Result<Vec<Notice>, Fail>;
+    /// The catalogue: each kind's group, by kind (`GET /v1/notifications/kinds`).
+    async fn kinds(&self) -> Result<HashMap<String, String>, Fail>;
 }
 
-/// The device's state for one sign-in: its id once registered, and how many calls failed in a row.
+/// The device's state for one sign-in: its id once registered, how many calls failed in a row, and the catalogue's
+/// groups once read.
 #[derive(Debug, Default)]
 struct Poller {
     device: Option<String>,
     failures: u32,
     stopped: bool,
+    groups: Option<HashMap<String, String>>,
 }
 
 impl Poller {
@@ -126,7 +139,18 @@ impl Poller {
                 self.failures = 0;
                 let full = notices.len() >= FULL_PAGE;
                 if showing {
-                    notices.into_iter().for_each(&mut show);
+                    // The catalogue is read once a sign-in, when a notice first names a kind; a failed read is tried
+                    // again with the next one, and meanwhile the notice shows with no group.
+                    if self.groups.is_none() && notices.iter().any(|notice| !notice.kind.is_empty()) {
+                        self.groups = gateway.kinds().await.ok();
+                    }
+                    for mut notice in notices {
+                        notice.group = self
+                            .groups
+                            .as_ref()
+                            .and_then(|groups| groups.get(&notice.kind).cloned());
+                        show(notice);
+                    }
                 }
                 if full { SOON } else { EVERY }
             }
@@ -168,7 +192,21 @@ fn notice(item: &Value) -> Option<Notice> {
         title,
         body: text("body"),
         opens: opens(&text("path")),
+        kind: text("kind"),
+        group: None,
     })
+}
+
+/// The catalogue's answer as each kind's group, by kind. A kind with no name or group is left out.
+fn groups(answer: &Value) -> HashMap<String, String> {
+    let text = |kind: &Value, name: &str| kind.get(name).and_then(Value::as_str).map(String::from);
+    answer
+        .get("kinds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|kind| Some((text(kind, "name")?, text(kind, "group")?)))
+        .collect()
 }
 
 fn fail_of(error: &nexus_client::Error) -> Fail {
@@ -206,6 +244,15 @@ impl Gateway for Live<'_> {
         let answer = self.0.post(&path, json!({})).await.map_err(|error| fail_of(&error))?;
         let items = answer.get("items").and_then(Value::as_array).ok_or(Fail::Other)?;
         Ok(items.iter().filter_map(notice).collect())
+    }
+
+    async fn kinds(&self) -> Result<HashMap<String, String>, Fail> {
+        let answer = self
+            .0
+            .get("/v1/notifications/kinds")
+            .await
+            .map_err(|error| fail_of(&error))?;
+        Ok(groups(&answer))
     }
 }
 
@@ -347,6 +394,7 @@ mod tests {
     struct Fake {
         registers: RefCell<VecDeque<Result<String, Fail>>>,
         collects: RefCell<VecDeque<Result<Vec<Notice>, Fail>>>,
+        kinds: RefCell<VecDeque<Result<HashMap<String, String>, Fail>>>,
         calls: RefCell<Vec<String>>,
     }
 
@@ -360,14 +408,75 @@ mod tests {
             self.calls.borrow_mut().push(format!("collect {device}"));
             self.collects.borrow_mut().pop_front().unwrap_or(Ok(vec![]))
         }
+
+        async fn kinds(&self) -> Result<HashMap<String, String>, Fail> {
+            self.calls.borrow_mut().push("kinds".into());
+            self.kinds.borrow_mut().pop_front().unwrap_or(Err(Fail::Other))
+        }
     }
 
     fn notice(title: &str) -> Notice {
         Notice {
             title: title.into(),
-            body: String::new(),
             opens: Some("/app?next=%2Fnotifications".into()),
+            ..Notice::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_notice_takes_its_kinds_group_from_the_catalogue_read_once() {
+        let fake = Fake::default();
+        fake.registers.borrow_mut().push_back(Ok("ndv_1".into()));
+        let of_kind = |kind: &str| Notice {
+            kind: kind.into(),
+            ..notice(kind)
+        };
+        fake.collects.borrow_mut().extend([
+            Ok(vec![of_kind("usage.month_report")]),
+            Ok(vec![of_kind("usage.month_report"), of_kind("unknown.kind")]),
+        ]);
+        // The first read fails; the next notice reads the catalogue again.
+        fake.kinds.borrow_mut().extend([
+            Err(Fail::Other),
+            Ok(HashMap::from([(
+                "usage.month_report".into(),
+                "usage_and_billing".into(),
+            )])),
+        ]);
+        let mut poller = Poller::default();
+        let mut groups = vec![];
+        for _ in 0..2 {
+            poller
+                .step(&fake, "tok", true, |notice| groups.push(notice.group))
+                .await;
+        }
+        assert_eq!(groups, [None, Some("usage_and_billing".into()), None]);
+        poller.step(&fake, "tok", true, |_| {}).await;
+        assert_eq!(
+            *fake.calls.borrow(),
+            [
+                "register tok",
+                "collect ndv_1",
+                "kinds",
+                "collect ndv_1",
+                "kinds",
+                "collect ndv_1"
+            ],
+            "read once it answered"
+        );
+    }
+
+    #[test]
+    fn the_catalogue_maps_each_named_kind_to_its_group() {
+        let answer = json!({ "kinds": [
+            { "name": "usage.month_report", "group": "usage_and_billing", "subjectText": "x" },
+            { "name": "no.group" },
+        ] });
+        assert_eq!(
+            groups(&answer),
+            HashMap::from([("usage.month_report".into(), "usage_and_billing".into())])
+        );
+        assert!(groups(&json!({})).is_empty());
     }
 
     async fn step(poller: &mut Poller, fake: &Fake, showing: bool) -> (Duration, Vec<String>) {
@@ -500,6 +609,8 @@ mod tests {
                 title: "October 2026 usage: $63.00".into(),
                 body: "3 model calls.".into(),
                 opens: Some("/app?next=%2Fusage%3Fmonth%3D2026-10".into()),
+                kind: "usage.month_report".into(),
+                group: None,
             })
         );
         assert_eq!(super::notice(&json!({ "path": "/app" })), None, "no title, no notice");
@@ -774,6 +885,7 @@ mod tests {
                 title: "Payment failed".into(),
                 body: "Update the card.".into(),
                 opens: Some("/app?next=%2Fbilling".into()),
+                ..Notice::default()
             }
         );
         // The registration carries this computer's kept token.

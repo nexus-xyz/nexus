@@ -44,6 +44,11 @@ impl WarmCache {
     pub fn get(&self, key: &str) -> Option<Value> {
         Some(self.db.lock().ok()?.as_ref()?.get(key).ok()??.data)
     }
+    /// The saved answer and when it was saved (ms since 1970): an offline view says how old it is.
+    pub fn get_saved(&self, key: &str) -> Option<(Value, i64)> {
+        let entry = self.db.lock().ok()?.as_ref()?.get(key).ok()??;
+        Some((entry.data, entry.updated_at))
+    }
     pub fn put(&self, key: &str, value: &Value, epoch: &AtomicU64, expected: u64) {
         self.put_guarded(key, value, || epoch.load(Ordering::SeqCst) == expected);
     }
@@ -96,7 +101,7 @@ impl WarmCache {
             && let Some(db) = guard.as_mut()
         {
             if let Err(error) = db.wipe() {
-                eprintln!("nexus-desktop-gpui: cache sign-out cleanup: {error}");
+                log::warn!("cache sign-out cleanup: {error}");
             }
         }
     }
@@ -104,10 +109,10 @@ impl WarmCache {
 
 pub fn key(client: &Client, path: &str) -> Option<String> {
     // Native account state and image payloads are memory-only in persist.ts too.
-    if !path.starts_with("/v1/")
+    if !path.starts_with(nexus_client::url::API_PREFIX)
         || path.contains("/attachments/")
         || path.contains("/attachment/")
-        || path.starts_with("/v1/cloud/account")
+        || path.starts_with(nexus_client::account::CLOUD_ACCOUNT)
     {
         return None;
     }

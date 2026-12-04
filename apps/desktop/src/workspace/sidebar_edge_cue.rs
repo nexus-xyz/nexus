@@ -7,6 +7,7 @@
 //! asks for an update only when they changed. The rule ([`out_of_view`]) is a plain function. The cue is a view of its
 //! own, so its entrance redraws only itself.
 
+use crate::workspace::glass::FloatingGround;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -242,7 +243,11 @@ impl EdgeCue {
             return;
         };
         // Its row shows once the project has unfolded: it opens then (`refresh`), or after a while if it never shows.
-        workspace.update(cx, |workspace, cx| workspace.fold_project(&project, false, cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .sidebar
+                .edit(cx, |sidebar, cx| sidebar.fold_project(&project, false, cx))
+        });
         self.unfolding = Some(target);
         self.shown = None;
         self._unfold_wait = cx.spawn_in(window, async move |this, cx| {
@@ -269,9 +274,10 @@ impl EdgeCue {
         let (workspace, cue) = (self.workspace.clone(), cx.entity().downgrade());
         canvas(
             move |frame, window, cx| {
-                let filtering = workspace
-                    .upgrade()
-                    .is_some_and(|workspace| workspace.read(cx).filtering());
+                let filtering = workspace.upgrade().is_some_and(|workspace| {
+                    let workspace = workspace.read(cx);
+                    workspace.filtering(workspace.sidebar.state(cx))
+                });
                 let snapshot = Snapshot {
                     marks: marks.waiting(),
                     list: list.bounds(),
@@ -313,7 +319,7 @@ impl EdgeCue {
             .px(px(10.))
             .gap(px(8.))
             .rounded(px(8.))
-            .bg(palette.pop)
+            .floating_ground(8.0, palette.pop, false, &palette)
             .shadow(palette.pop_shadow(palette.pop_ring()))
             .text_size(px(ROW_TEXT))
             .cursor_pointer()
@@ -424,7 +430,7 @@ impl Workspace {
         for (id, bounds) in marks {
             let folded = id
                 .strip_prefix(PROJECT_MARK)
-                .filter(|project| self.folded_projects.contains(*project));
+                .filter(|project| self.sidebar.state(cx).folded_projects.contains(*project));
             if let Some(project) = folded {
                 let name = self.project_name(project);
                 for session in self.repo_sessions(project).filter(|session| waiting(session)) {
@@ -473,7 +479,7 @@ impl Workspace {
             .filter(|session| !session.archived && !session.settled && session.snoozed_until.is_none())
     }
 
-    fn project_name(&self, id: &str) -> SharedString {
+    pub(super) fn project_name(&self, id: &str) -> SharedString {
         self.projects
             .iter()
             .find(|project| project.id == id)

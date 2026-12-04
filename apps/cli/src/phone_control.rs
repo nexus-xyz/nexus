@@ -1,10 +1,12 @@
 //! `nexus devices control [on|off]`: this computer's Phone control switch for its `nexus claude` and
-//! `nexus codex` sessions, as the desktop app's Settings › Devices › Phone control is the app's. It is off until the
-//! person turns it on. The CLI keeps it in its own session log (`session_log::log_path`), because the desktop app's
-//! store belongs to the app. Each run reads it at every pass, so a change reaches running sessions too.
+//! `nexus codex` sessions, as the desktop app's Settings › Devices › Phone control is the app's. When this computer
+//! follows Gateway's device trust it is on until the person turns it off. Under approvals it is off until the person
+//! turns it on. The CLI keeps it in its own session log (`session_log::log_path`), because the desktop app's store
+//! belongs to the app. Each run reads it at every pass, with the trust its engine follows, so a change reaches running
+//! sessions too. Every read here uses that trust as well (`this_computer::read`), so the CLI says what the run does.
 
 use nexus_workbench::session_sync::Identity;
-use nexus_workbench::session_sync::control_loop::{cli_control, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{cli_control_in, set_cli_control};
 use nexus_workbench::store::Store;
 use serde_json::json;
 
@@ -12,10 +14,10 @@ use crate::Context;
 use crate::cli::Cmd;
 use crate::client::Client;
 use crate::error::{CliError, Result, usage};
-use crate::json::s;
+use crate::this_computer::{self, Trust};
 
 /// What a run with Phone control on lets the phone do.
-pub const WHAT: &str = "Your phone can send a message to a `nexus codex` session, stop its turn and answer its approvals. `nexus claude` sessions stay read-only.";
+pub const WHAT: &str = "Your phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals and questions.";
 
 pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let wanted = match args.get(1).map(String::as_str) {
@@ -30,13 +32,19 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         }
     };
     let identity = identity(&cmd.core, &cmd.config.url)?;
+    let trust = this_computer::read(&cmd.core, cmd.ctx, &cmd.config.url, &identity.user);
     let store = Store::open(&crate::session_log::log_path(cmd.ctx)).map_err(CliError::new)?;
     if let Some(enabled) = wanted {
         set_cli_control(&store, &identity, enabled).map_err(CliError::new)?;
     }
-    let enabled = cli_control(&store, &identity).map_err(CliError::new)?;
+    let enabled = cli_control_in(&store, &identity, trust.followed).map_err(CliError::new)?;
+    let serve = crate::devices_serve::Status::of(cmd.ctx);
     if cmd.json {
-        return Ok(cmd.print(&json!({ "enabled": enabled })));
+        return Ok(cmd.print(&json!({
+            "enabled": enabled,
+            "trust": this_computer::trust_name(trust.followed),
+            "serve": serve.json(),
+        })));
     }
     let style = cmd.style;
     if enabled {
@@ -52,34 +60,53 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         ));
         cmd.out(style.dim("Run `nexus devices control on` to turn it on."));
     }
-    if !crate::session_log::enabled(cmd.ctx) {
-        cmd.out(style.dim(&format!(
-            "It needs session sync: {}=1, and this computer paired (`nexus devices pair`).",
-            crate::session_log::SWITCH
-        )));
+    for line in needs(cmd.ctx, &cmd.config.url, trust) {
+        cmd.out(style.dim(&line));
     }
+    cmd.lines(serve.lines(style));
     Ok(0)
 }
 
-/// Whether Phone control is on for the person signed in to `gateway` with `core`. Any failure reads as off.
+/// What else Phone control needs on this computer, one line each.
+fn needs(ctx: &Context, gateway: &str, trust: Trust) -> Vec<String> {
+    let mut lines = Vec::new();
+    if trust.waits_for_opt_in() {
+        lines.push(format!(
+            "Gateway trusts every device you sign in on, and this computer keeps asking for approvals. {}",
+            this_computer::OPT_IN
+        ));
+    }
+    if !crate::session_log::enabled(ctx) {
+        lines.push(format!(
+            "It needs session sync, and {}=0 turns that off here.",
+            crate::session_log::SWITCH
+        ));
+    } else if crate::device_key::kept_in(ctx, gateway).is_none() {
+        lines.push("It needs this computer's device key: run `nexus devices pair`.".to_string());
+    }
+    lines
+}
+
+/// Whether Phone control is on for the person signed in to `gateway` with `core`, under the trust this computer follows.
+/// Any failure reads as off.
 pub fn on(core: &Client, ctx: &Context, gateway: &str) -> bool {
     let Ok(identity) = identity(core, gateway) else {
         return false;
     };
+    let trust = this_computer::read(core, ctx, gateway, &identity.user);
     Store::open(&crate::session_log::log_path(ctx))
-        .and_then(|store| cli_control(&store, &identity))
+        .and_then(|store| cli_control_in(&store, &identity, trust.followed))
         .unwrap_or(false)
 }
 
 /// The session log's owner, as the run computes it: this Gateway and organization, and the signed-in person.
-fn identity(core: &Client, gateway: &str) -> Result<Identity> {
+pub(crate) fn identity(core: &Client, gateway: &str) -> Result<Identity> {
     let whoami = core.get("/v1/auth/whoami")?;
-    let tenant = s(&whoami, "tenantId").unwrap_or_default();
-    let (Some("person"), Some(user)) = (s(&whoami, "kind"), s(&whoami, "userId").filter(|user| !user.is_empty()))
-    else {
+    let tenant = crate::json::s(&whoami, "tenantId").unwrap_or_default();
+    let Some(user) = this_computer::person_of(&whoami) else {
         return Err(CliError::hint(
             "Phone control needs a person's sign-in, and this one is not.",
-            "Run `nexus login` as yourself.",
+            "Run `nexus login` as yourself. An API key cannot take phone commands.",
         )
         .into());
     };
@@ -87,4 +114,50 @@ fn identity(core: &Client, gateway: &str) -> Result<Identity> {
         scope: crate::session_log::scope(gateway, tenant),
         user: user.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_workbench::session_sync::DeviceTrust;
+
+    use super::*;
+
+    fn store() -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nexus-phone-control-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        (Store::open(&dir.join("session-log.sqlite3")).expect("store"), dir)
+    }
+
+    #[test]
+    fn under_gateway_trust_phone_control_is_on_until_the_person_turns_it_off() {
+        let (store, dir) = store();
+        let identity = Identity {
+            scope: crate::session_log::scope("https://gw.test", "ten_acme"),
+            user: "user_ada".into(),
+        };
+        assert!(cli_control_in(&store, &identity, DeviceTrust::Gateway).expect("read"));
+        set_cli_control(&store, &identity, false).expect("off");
+        assert!(
+            !cli_control_in(&store, &identity, DeviceTrust::Gateway).expect("read"),
+            "an explicit off sticks"
+        );
+        set_cli_control(&store, &identity, true).expect("on");
+        assert!(cli_control_in(&store, &identity, DeviceTrust::Gateway).expect("read"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn under_approvals_phone_control_is_off_until_the_person_turns_it_on() {
+        let (store, dir) = store();
+        let identity = Identity {
+            scope: crate::session_log::scope("https://gw.test", "ten_acme"),
+            user: "user_ada".into(),
+        };
+        assert!(!cli_control_in(&store, &identity, DeviceTrust::Approvals).expect("read"));
+        set_cli_control(&store, &identity, true).expect("on");
+        assert!(cli_control_in(&store, &identity, DeviceTrust::Approvals).expect("read"));
+        set_cli_control(&store, &identity, false).expect("off");
+        assert!(!cli_control_in(&store, &identity, DeviceTrust::Approvals).expect("read"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

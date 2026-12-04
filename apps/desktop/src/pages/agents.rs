@@ -8,12 +8,15 @@
 
 mod accounts;
 mod computer_setup;
+mod opencode_reads;
 mod plans_off;
+mod read_permissions;
 mod sandbox;
 mod sign_in_card;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -59,12 +62,15 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         plans.update(cx, |plans, cx| plans.connect(agent, account, cx));
     }
     let sandbox = cx.new(|cx| sandbox::Sandbox::new(ctx.clone(), cx));
+    let read_permissions = cx.new(read_permissions::ReadPermissions::new);
+    let opencode_reads = cx.new(|cx| opencode_reads::OpencodeReads::new(ctx.clone(), cx));
     let view = cx.new(|cx| {
         cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         // A sign-in finished in a terminal: read it when the window comes back to the front.
         cx.observe_window_activation(window, |page: &mut AgentsPage, window, cx| {
             if window.is_window_active() {
                 page.plans.update(cx, |plans, cx| plans.window_active(cx));
+                page.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
             }
         })
         .detach();
@@ -73,6 +79,8 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         let mut page = AgentsPage {
             code_input,
             sandbox,
+            read_permissions,
+            opencode_reads,
             ctx,
             access: if account.is_some() {
                 Load::Loading
@@ -339,7 +347,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
 /// accounts check found a signed-in plan for new sessions (`allowance::plan_for`), that login counts.
 fn session_local(local: Option<&LocalAgent>, plans: &[PlanUsage]) -> Option<LocalAgent> {
     let mut local = local?.clone();
-    let Some(agent) = plan_agent(&local.agent).filter(|_| local.installed) else {
+    let Some(agent) = plan_agent(&local.agent)
+        .filter(|agent| local.installed && nexus_workbench::harness::harness(*agent).plan_reading_updates_login())
+    else {
         return Some(local);
     };
     if let Some(plan) = allowance::plan_for(plans, agent, allowance::Login::NewSession, None) {
@@ -406,6 +416,9 @@ struct AgentsPage {
     code_input: Entity<InputState>,
     /// Antigravity's Sandbox switch, a row of its section.
     sandbox: Entity<sandbox::Sandbox>,
+    /// Antigravity's read-only Nexus MCP allow list, a row of its section.
+    read_permissions: Entity<read_permissions::ReadPermissions>,
+    opencode_reads: Entity<opencode_reads::OpencodeReads>,
     /// The agent whose update runs. One at a time: two npm installs at once can clash.
     updating: Option<String>,
     /// The last failed update: (agent, text).
@@ -445,7 +458,7 @@ impl AgentsPage {
         let Some(account) = &self.account else {
             return;
         };
-        let request = account.gateway.query("/v1/agents/access".into());
+        let request = account.gateway.query(nexus_client::agent_routes::ACCESS.into());
         super::read(cx, request, |this, answer, _| {
             this.access = match answer {
                 Ok(value) => Load::Ready(read_access(&value)),
@@ -496,6 +509,7 @@ impl AgentsPage {
     fn check_all(&mut self, cx: &mut Context<Self>) {
         self.check_computer(cx);
         self.plans.update(cx, |plans, cx| plans.check(cx));
+        self.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
         self.load(cx);
     }
 
@@ -517,7 +531,7 @@ impl AgentsPage {
         self.errors.retain(|(each, _)| *each != agent);
         let request = account.gateway.request(
             Verb::Put,
-            "/v1/agents/access".into(),
+            nexus_client::agent_routes::ACCESS.into(),
             Some(json!({ agent.as_str(): route.as_str() })),
         );
         self.plans_refused.retain(|each| *each != agent);
@@ -773,13 +787,21 @@ impl AgentsPage {
             )
             .into_any_element()
         });
-        let sandbox_row = (plan_agent(&entry.agent) == Some(SessionAgent::Antigravity))
-            .then(|| self.sandbox.clone().into_any_element());
+        let agent = SessionAgent::parse(&entry.agent);
+        let sandbox_row = (agent == Some(SessionAgent::Antigravity)).then(|| self.sandbox.clone().into_any_element());
+        let read_permissions_row = if agent == Some(SessionAgent::Antigravity) {
+            Some(self.read_permissions.clone().into_any_element())
+        } else if agent == Some(SessionAgent::Opencode) {
+            Some(self.opencode_reads.clone().into_any_element())
+        } else {
+            None
+        };
         let card = ui::group(
             [
                 Some(pays_row.into_any_element()),
                 Some(computer_row.into_any_element()),
                 sandbox_row,
+                read_permissions_row,
                 start_row,
             ],
             palette,
@@ -977,16 +999,24 @@ impl AgentsPage {
         }
         let mut setup = v_flex()
             .child(
-                ui::group_head("Finish setup", palette).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(format!("{done} of {} done", steps.len())),
-                ),
+                ui::group_head("Finish setup", palette)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(format!("{done} of {} done", steps.len())),
+                    )
+                    // Beside the steps, so a person who just signed an agent in does not scroll up to the page's
+                    // button. The negative margin keeps the 12 px head line at its height.
+                    .child(
+                        div()
+                            .my(px(-(ui::CONTROL_HEIGHT - 12.) / 2.))
+                            .child(self.check_button(format!("agents-check-{}", entry.agent), cx)),
+                    ),
             )
             .child(ui::group(rows, palette))
             .child(ui::footnote(
-                "The steps update when you open this page again or press Check again.",
+                "The steps update when you open this page again or press the refresh button.",
                 palette,
             ));
         if has_recipe(&entry.agent)
@@ -1006,6 +1036,43 @@ impl AgentsPage {
             );
         }
         setup
+    }
+
+    /// Check again as a refresh icon: the page's, and one on each Finish setup line. While a check runs, every one
+    /// turns its icon and takes no click, because they run the same check. With less motion the icon stays still.
+    fn check_button(&self, id: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        let palette = palette(cx);
+        let id = id.into();
+        let busy = self.detecting || self.plans.read(cx).checking;
+        if !busy {
+            return super::row::icon_button(id, Lucide::RefreshCw, "Check again", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.check_all(cx)))
+                .into_any_element();
+        }
+        let icon = ui::icon(Lucide::RefreshCw, palette.faint);
+        let icon = if cx.reduce_motion() {
+            icon.into_any_element()
+        } else {
+            icon.with_animation(
+                SharedString::from(format!("{id}-spin")),
+                // A loop asks for frames at the display's rate unless capped (AGENTS.md, render rule 4).
+                Animation::new(std::time::Duration::from_millis(1000))
+                    .repeat()
+                    .with_max_fps(30.),
+                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element()
+        };
+        h_flex()
+            .id(id)
+            .flex_none()
+            .size(px(ui::CONTROL_HEIGHT))
+            .justify_center()
+            .opacity(0.5)
+            .aria_label("Checking")
+            .tooltip(|window, cx| Tooltip::new("Checking…").build(window, cx))
+            .child(icon)
+            .into_any_element()
     }
 
     /// A command in monospace with a copy button.
@@ -1059,22 +1126,8 @@ fn refusal(error: &str) -> String {
 impl Render for AgentsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let busy = self.detecting || self.plans.read(cx).checking;
         let problem = self.plans.read(cx).problem.clone();
-        let check = if busy {
-            h_flex()
-                .id("agents-check")
-                .flex_none()
-                .size(px(ui::CONTROL_HEIGHT))
-                .justify_center()
-                .opacity(0.5)
-                .child(ui::icon(Lucide::RefreshCw, palette.faint))
-                .into_any_element()
-        } else {
-            super::row::icon_button("agents-check", Lucide::RefreshCw, "Check again", palette)
-                .on_click(cx.listener(|this, _, _, cx| this.check_all(cx)))
-                .into_any_element()
-        };
+        let check = self.check_button("agents-check", cx);
         let column = v_flex()
             .w_full()
             .min_w(px(0.))

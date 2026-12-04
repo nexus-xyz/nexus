@@ -67,6 +67,78 @@ fn shared_memory_management_is_local_and_requires_opt_in() {
     );
 }
 
+#[test]
+fn notes_move_between_projects_and_each_repository_keeps_its_sharing_choice() {
+    let fixture = std::env::temp_dir().join(format!("nexus-memory-sharing-{}", uuid::Uuid::new_v4()));
+    let data = if cfg!(target_os = "macos") {
+        fixture.join("Library/Application Support")
+    } else {
+        fixture.join("data")
+    };
+    let repo = fixture.join("app");
+    std::fs::create_dir_all(&repo).expect("repository folder");
+    let git = |args: &[&str]| {
+        let status = Command::new("git").current_dir(&repo).args(args).status().expect("git");
+        assert!(status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
+    let run = |words: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("PATH with git"))
+            .env("HOME", &fixture)
+            .env("USERPROFILE", &fixture)
+            .env("APPDATA", &data)
+            .env("LOCALAPPDATA", &data)
+            .env("XDG_DATA_HOME", &data)
+            .current_dir(&fixture)
+            .args(["memory", "--json"])
+            .args(words)
+            .output()
+            .expect("run nexus memory")
+    };
+    assert_eq!(ok(run(&["enable"]))["enabled"], true);
+    let mine = ok(run(&["add", "For all projects"]));
+    let here = ok(run(&["add", "Only in app", "--repo", "app"]));
+
+    let all = ok(run(&["list", "--all"]));
+    let places: Vec<_> = all
+        .as_array()
+        .expect("every note")
+        .iter()
+        .map(|row| row["place"].as_str().expect("a place").to_string())
+        .collect();
+    assert_eq!(places, ["Shared", "o/app"]);
+
+    let id = mine["id"].as_str().expect("an ID");
+    let moved = ok(run(&["move", id, "--to", "app"]));
+    assert_eq!(
+        (moved["id"].as_str(), moved["place"].as_str()),
+        (Some(id), Some("o/app"))
+    );
+    let copied = ok(run(&["copy", here["id"].as_str().expect("an ID"), "--to", "all"]));
+    assert_eq!(copied["place"], "Shared");
+    assert_ne!(copied["id"], here["id"]);
+    assert!(!run(&["move", id]).status.success(), "--to is required");
+
+    assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "shared");
+    assert_eq!(
+        ok(run(&["sharing", "repository", "--repo", "app"]))["sharing"],
+        "repository"
+    );
+    assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "repository");
+    assert_eq!(ok(run(&["sharing", "off", "--repo", "app"]))["sharing"], "off");
+    assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "off");
+    let off = run(&["list", "--repo", "app"]);
+    assert!(!off.status.success());
+    let output = [off.stdout, off.stderr].concat();
+    assert!(String::from_utf8_lossy(&output).contains("Shared memory is off for this repository."));
+    assert!(!String::from_utf8_lossy(&output).contains("Only in app"));
+    assert_eq!(ok(run(&["list", "--all"])).as_array().expect("entry list").len(), 3);
+    assert!(!run(&["sharing", "everywhere", "--repo", "app"]).status.success());
+}
+
 fn ok(output: Output) -> Value {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).expect("JSON from nexus memory")

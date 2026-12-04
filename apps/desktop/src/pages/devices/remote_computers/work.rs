@@ -2,10 +2,12 @@ use super::*;
 use nexus_workbench::computer::{CallResult, Operation, Outcome, ProjectChoice};
 use nexus_workbench::event::Decision;
 use nexus_workbench::session_sync::control::Action;
+use nexus_workbench::session_sync::explain;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
 
+mod removal;
 mod view;
 
 const PEERS_POLL: Duration = Duration::from_secs(12);
@@ -134,6 +136,7 @@ pub(super) struct Work {
     request_running: bool,
     session_task: Option<Task<()>>,
     message: Option<String>,
+    removal: removal::Removal,
 }
 
 impl Work {
@@ -147,6 +150,7 @@ impl Work {
             request_running: false,
             session_task: None,
             message: None,
+            removal: removal::Removal::default(),
         }
     }
 
@@ -158,6 +162,7 @@ impl Work {
         self.request_running = false;
         self.session_task = None;
         self.message = None;
+        self.removal = removal::Removal::default();
     }
 
     fn project(&self) -> Option<&ProjectChoice> {
@@ -199,7 +204,7 @@ impl RemoteComputers {
                     if this.identity != identity || this.access(cx).is_none() {
                         return false;
                     }
-                    this.work.peers = Some(response);
+                    this.work.peers = Some(response.map_err(|error: String| explain(&error)));
                     cx.notify();
                     true
                 }) else {
@@ -316,7 +321,7 @@ impl RemoteComputers {
                 this.work.request_running = false;
                 match reply {
                     Ok(Receipt::Pending) => this.work.message = Some("Still waiting for the other computer.".into()),
-                    Err(error) => this.work.message = Some(error),
+                    Err(error) => this.work.message = Some(explain(&error)),
                     Ok(receipt) => {
                         this.work.pending = None;
                         this.show_receipt(pending.request, receipt, cx);

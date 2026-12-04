@@ -30,7 +30,7 @@ fn a_resumed_plan_mounts_once_for_each_account(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, &probe);
     workspace.update_in(cx, |workspace, window, cx| {
         cx.set_global(OfflinePlanPage);
-        workspace.account = None;
+        workspace.org_scope.account = None;
         workspace.begin_onboarding(Step::Plan, false);
         workspace.open_onboarding_plan(window, cx);
         assert!(workspace.onboarding.flow.as_ref().unwrap().plans.is_none());
@@ -57,7 +57,7 @@ fn a_resumed_plan_mounts_once_for_each_account(cx: &mut TestAppContext) {
         let changed = plan_id(workspace).expect("the next person gets a fresh Plan page");
         assert_ne!(changed, mounted);
 
-        workspace.leave_org();
+        workspace.leave_org(cx);
         assert!(plan_id(workspace).is_none());
         workspace.handle(crate::gateway::Event::Account(account("org-b", "person-b")), window, cx);
         assert_ne!(

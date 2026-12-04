@@ -254,7 +254,7 @@ mod tests {
     use super::{MAX_COMMAND, SHELLS, runnable};
 
     #[test]
-    fn run_offers_on_the_nexus_apps_shells_only() {
+    fn run_offers_on_the_nexus_desktop_shells_only() {
         for language in SHELLS {
             assert!(runnable(language, "echo hello"), "{language}");
         }

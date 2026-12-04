@@ -18,6 +18,9 @@ struct Book {
 impl Book {
     fn keep(&mut self, plans: &[PlanUsage]) {
         for plan in plans {
+            if !nexus_workbench::harness::harness(plan.agent).uses_plan_limits_for_launch() {
+                continue;
+            }
             match self
                 .readings
                 .iter_mut()
@@ -120,8 +123,71 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            source: nexus_workbench::plans::PlanSource::Live,
             fetched_at: None,
         }
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_readings_show_in_settings_but_do_not_supply_launch_limits() {
+        let agent = crate::agents::grok_for_test();
+        let mut grok = PlanUsage {
+            agent,
+            email: None,
+            ..plan(None, 100.)
+        };
+        grok.limits[0].label = "Weekly".into();
+        assert_eq!(super::read(std::slice::from_ref(&grok)), [grok.clone()]);
+        assert_eq!(super::current(agent, &None), None);
+
+        grok.limits.clear();
+        assert_eq!(super::read(std::slice::from_ref(&grok)), [grok.clone()]);
+        assert_eq!(super::shown(std::slice::from_ref(&grok)), [grok]);
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn a_grok_session_report_updates_the_display_without_feeding_auto_routing() {
+        let agent = crate::agents::grok_for_test();
+        let mut old = PlanUsage {
+            agent,
+            email: None,
+            plan: Some("Free".into()),
+            fetched_at: Some(1),
+            source: nexus_workbench::plans::PlanSource::Cached { checked_at: 1 },
+            ..plan(None, 3.)
+        };
+        old.limits[0].label = "Weekly".into();
+        super::read(std::slice::from_ref(&old));
+        let before = super::changes();
+        let mut live = old.clone();
+        live.plan = Some("Premium".into());
+        live.source = nexus_workbench::plans::PlanSource::Live;
+        live.fetched_at = Some(2);
+        live.limits[0].used_percent = 9.;
+        super::reported(&nexus_workbench::plan_book::PlanReport {
+            agent,
+            account: None,
+            limits: live.limits.clone(),
+            at: 2,
+            snapshot: Some(Box::new(live.clone())),
+        });
+        assert!(super::changes() > before);
+        assert_eq!(super::shown(std::slice::from_ref(&old)), [live.clone()]);
+        assert_eq!(super::shown(&[PlanUsage::signed_out(agent, None)]), [live]);
+        let fallback = PlanUsage {
+            source: nexus_workbench::plans::PlanSource::Cached { checked_at: 3 },
+            ..old
+        };
+        assert_eq!(super::shown(std::slice::from_ref(&fallback)), [fallback.clone()]);
+        assert_eq!(super::current(agent, &None), None);
+        let signed_out = PlanUsage {
+            fetched_at: Some(4),
+            ..PlanUsage::signed_out(agent, None)
+        };
+        assert_eq!(super::read(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
+        assert_eq!(super::shown(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
     }
 
     #[test]

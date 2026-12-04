@@ -32,7 +32,7 @@ impl Render for SideChat {
             (false, Some(_)) => self.working_since = None,
             _ => {}
         }
-        self.sync_history(p);
+        self.sync_history(p, cx);
         let body = div().id("side-chat-log").flex_1().min_h(px(0.)).bg(p.background).child(
             list(
                 self.scroll.list.clone(),
@@ -62,52 +62,50 @@ impl Render for SideChat {
             .bg(p.sidebar)
             .text_color(p.foreground)
             .text_size(px(13.))
+            // A passage selected in a side answer offers Reply; a press outside the reply box closes it (`replies.rs`).
+            .capture_any_mouse_down(cx.listener(|this, event, window, cx| this.cite_pointer_down(event, window, cx)))
+            .capture_any_mouse_up(cx.listener(|this, event, window, cx| this.cite_pointer_up(event, window, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.paste_as_text(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
+                // Esc closes an open "/" or "@" menu before it does anything else (`menus.rs`).
+                if event.keystroke.key == "escape" && this.menu_dismiss(window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "escape" && this.dismiss_cite(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key.as_str() == "escape" && this.renaming.is_some() {
                     this.end_rename(window, cx);
                     cx.stop_propagation();
                     return;
                 }
+                // As in the session, Esc closes what is open and never reaches a running turn's Stop: Stop is its
+                // button, or Mod+. (`session_keys.rs`).
                 if event.keystroke.key.as_str() == "escape"
-                    && (this.focused(window, cx)
-                        || this.menu_open
-                        || this.deleting
-                        || this.settings.is_some()
-                        || this.attach_open)
-                {
-                    if this.menu_open
+                    && (this.menu_open
                         || this.deleting
                         || this.rewrite.is_some()
                         || this.settings.is_some()
-                        || this.attach_open
-                    {
-                        this.menu_open = false;
-                        this.deleting = false;
-                        this.rewrite = None;
-                        this.settings = None;
-                        this.attach_open = false;
-                        this.input.focus_handle(cx).focus(window, cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    this.command(
-                        "wb_interrupt",
-                        json!({"threadId":this.summary.id}),
-                        false,
-                        None,
-                        window,
-                        cx,
-                    );
+                        || this.attach_open)
+                {
+                    this.menu_open = false;
+                    this.deleting = false;
+                    this.rewrite = None;
+                    this.settings = None;
+                    this.attach_open = false;
+                    this.input.focus_handle(cx).focus(window, cx);
                     cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .child(head)
+            .children(self.render_cite(p, cx))
+            .children(self.render_reply_box(p, cx))
             .child(
                 div()
                     .relative()

@@ -93,6 +93,12 @@ impl Projects {
         ask(&self.api, &self.runtime, |api| async move { api.computer_list().await })
     }
 
+    pub fn computer_remove_from_list(&self, computer_id: String) -> Answer<nexus_workbench::computer::ListRemoval> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.computer_remove_from_list(computer_id).await
+        })
+    }
+
     pub fn computer_request(
         &self,
         computer_id: String,
@@ -208,6 +214,19 @@ impl Projects {
         ask(&self.api, &self.runtime, move |api| async move {
             let args = serde_json::json!({ "projectId": project, "trusted": trusted });
             let value = api.call("wb_project_claude_trust_set", args).await?;
+            serde_json::from_value(value).map_err(|error| error.to_string())
+        })
+    }
+
+    /// Keep the project's Memory choice; answers with what was saved.
+    pub fn set_memory_sharing(
+        &self,
+        project: String,
+        sharing: nexus_agent_memory::Sharing,
+    ) -> Answer<nexus_agent_memory::Sharing> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            let args = serde_json::json!({ "projectId": project, "sharing": sharing });
+            let value = api.call("wb_project_memory_sharing_set", args).await?;
             serde_json::from_value(value).map_err(|error| error.to_string())
         })
     }

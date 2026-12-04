@@ -211,14 +211,7 @@ impl ChatShare {
             if self.personal && kind == Audience::Org {
                 continue;
             }
-            let (icon, label) = match kind {
-                Audience::Private => (Lucide::Lock, "Only you".to_string()),
-                Audience::Org => (Lucide::Building2, format!("Anyone at {}", self.org)),
-                Audience::Teams => (Lucide::Users, "Teams".to_string()),
-                Audience::People => (Lucide::User, format!("People at {}", self.org)),
-                Audience::External => (Lucide::Mail, format!("People outside {} by email", self.org)),
-                Audience::Public => (Lucide::Link, "Anyone with the link".to_string()),
-            };
+            let (icon, label) = crate::workspace::share_ui::audience_face(kind, &self.org);
             let blocked = kind.blocked(&self.policy, &self.role);
             let chosen = kind == self.kind;
             let ink = if blocked.is_some() {
@@ -645,10 +638,7 @@ impl ChatShare {
                     word(version, "status")
                 );
                 if self.confirm_revoke.as_deref() == Some(id.as_str()) {
-                    let endpoint = format!(
-                        "/v1/artifacts/{}",
-                        url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
-                    );
+                    let endpoint = nexus_client::library::artifact_form(&id);
                     page = page.child(
                         h_flex()
                             .mx(px(10.))

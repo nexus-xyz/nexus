@@ -132,15 +132,14 @@ impl ArtifactRef {
 
     /// Gateway's address of its source, as text: a page's version, or a share's Markdown.
     pub fn source_path(&self) -> String {
-        let enc = nexus_client::url::enc;
         match &self.target {
             Target::Page(id) => {
                 let version = self
                     .version
                     .map_or_else(|| "latest".into(), |version| version.to_string());
-                format!("/v1/pages/{}/versions/{version}/source", enc(id))
+                nexus_client::library::page_source(id, version)
             }
-            Target::Share(id) | Target::Chat(id) => format!("/v1/artifacts/{}.md", enc(id)),
+            Target::Share(id) | Target::Chat(id) => nexus_client::library::artifact_markdown(id),
         }
     }
 

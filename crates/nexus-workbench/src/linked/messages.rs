@@ -102,10 +102,7 @@ impl Workbench {
             return refuse(OrchCode::BadInput, FORGED);
         }
         if self.busy(target_id)? {
-            return refuse(
-                OrchCode::Busy,
-                "That session is at work. Wait for it to finish, then message it.",
-            );
+            return refuse(OrchCode::Busy, super::steer::PEER_BUSY);
         }
         let roots = self.count_turn(&[&caller, &target])?;
         let s = &caller.summary;
@@ -158,7 +155,8 @@ impl Workbench {
     }
 
     /// Subscribes `caller_id` to session `target_id`'s next result (`subscribe_session`): when it finishes a turn, its
-    /// last message goes to the caller as a message from it. Once: subscribe again for the one after.
+    /// last message goes to the caller. A direct child's next finished turn uses the linked result path.
+    /// A peer's result arrives as a message once the caller is idle. Subscribe again for another result.
     ///
     /// Refused: the caller's own checks (`org_mismatch`, `off`); the caller itself, an unknown or archived session
     /// (`bad_input`).
@@ -168,8 +166,11 @@ impl Workbench {
             return refuse(OrchCode::Halted, "This session is stopped.");
         }
         if self.direct_child(caller_id, target_id).is_ok() {
-            // The existing result channel already reports children to their lead.
-            return Ok(());
+            return if self.store().subscribe_to_child(caller_id, target_id)? {
+                Ok(())
+            } else {
+                refuse(OrchCode::NotYourSession, "That session is no longer a direct child.")
+            };
         }
         let target = self.other_session(&caller, target_id)?;
         let mut subs = self.subscriptions();
@@ -348,16 +349,7 @@ impl Workbench {
 
     /// Whether session `thread_id` is at work: in a turn, with a message waiting, stopping, or starting.
     fn busy(&self, thread_id: &str) -> Result<bool, OrchError> {
-        Ok(match self.live(thread_id) {
-            Some(live) => {
-                let state = live.state();
-                state.done || state.stop.is_some() || !state.turns.is_empty() || !state.unsent.is_empty()
-            }
-            None => self
-                .reader()
-                .thread(thread_id)?
-                .is_some_and(|record| record.summary.status == ThreadStatus::Starting),
-        })
+        Ok(!matches!(self.busy_state(thread_id)?, super::steer::BusyState::Idle))
     }
 
     /// Counts one automatic turn in the tree of each of `sessions` (once per tree), refused when any of them is

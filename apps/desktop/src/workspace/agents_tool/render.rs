@@ -8,6 +8,7 @@ impl Workspace {
         &self,
         p: Palette,
         width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.side.agents.as_ref().is_some_and(|s| s.map.is_some()) {
@@ -71,15 +72,12 @@ impl Workspace {
                 .children(self.render_pull_section(p, cx))
                 .into_any_element();
         };
-        // No plan and no agents yet: the tools, as the Nexus app's `NothingOpen`.
-        body = if crew.counts.total == 0 && !state.has_plan {
-            body.child(self.render_nothing_open(p, cx))
-        } else {
-            self.render_crew_list(body, crew, state, p, width, cx)
-        };
+        // Most urgent first: who waits on you, the agents, their background commands, then the pull request, side chats
+        // and the session's facts. The lead's row always shows, so the tab is never empty.
+        let focused = state.focus.is_focused(window);
+        body = self.render_crew_list(body, crew, state, p, width, focused, cx);
+        body = body.children(self.render_pull_section(p, cx));
         body = body.child(self.render_side_chats(state, p, cx));
-        body = self.render_agent_facts(body, p, cx);
-        // The session's pull request, last, as the Nexus app's Overview has it (`pull_card.rs`).
-        body.children(self.render_pull_section(p, cx)).into_any_element()
+        self.render_agent_facts(body, p, cx).into_any_element()
     }
 }

@@ -29,7 +29,7 @@ struct Selection {
 pub(super) struct CiteState {
     selected: Option<Selection>,
     dismissed: Option<Selection>,
-    pub observers: Vec<Subscription>,
+    pub observers: std::collections::HashMap<EntityId, Subscription>,
     button: BoundsCell,
     focus: FocusHandle,
     pointer: Point<Pixels>,
@@ -48,7 +48,7 @@ impl CiteState {
         Self {
             selected: None,
             dismissed: None,
-            observers: Vec::new(),
+            observers: std::collections::HashMap::new(),
             button: Default::default(),
             focus,
             pointer: point(px(0.), px(0.)),
@@ -432,6 +432,7 @@ mod tests {
                 ));
                 workspace
                     .composer
+                    .text
                     .update(cx, |state, cx| state.set_value("Existing draft", window, cx));
                 workspace
             }))
@@ -480,7 +481,7 @@ mod tests {
         cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {
             // Reply opens the reply box over the passage; the composer and its files stay as they were.
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "Existing draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Existing draft");
             assert_eq!(workspace.draft.files.len(), 1);
             assert_eq!(workspace.draft.files[0].bytes.as_slice(), b"kept");
             assert_eq!(workspace.replies.is_composing(), !cancel);

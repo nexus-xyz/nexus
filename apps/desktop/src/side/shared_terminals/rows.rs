@@ -86,11 +86,17 @@ impl SharedTerminals {
             }))
             .when(shell, |row| row.child(folder_slot(&entry.cwd, state.words, palette)))
             .when(!shell, |row| {
+                // An open one-line command learns whether the row cuts it, so its details can leave out the box that
+                // would only repeat it.
+                let probe = (state.open && more == 0 && !entry.needs_attention())
+                    .then(|| cut_probe(id.clone(), line.to_string(), self.cut.clone(), cx.entity_id()));
                 row.child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
+                        .children(probe)
                         .font_family(ui::MONO)
                         .text_size(px(12.))
                         // With no name of its own, the command is the row's title.
@@ -316,7 +322,11 @@ impl SharedTerminals {
                 && editing == &id
             {
                 body = body.child(Textarea::new(input));
-            } else {
+            } else if list::shows_command(
+                list::first_line(&entry.command).1,
+                entry.needs_attention(),
+                self.cut.borrow().get(&id).copied(),
+            ) {
                 body = body.child(super::render::command_text(&id, &entry.command, palette));
             }
             // Only the path is selectable, so a copy of the line is a path the person can paste.
@@ -340,16 +350,66 @@ impl SharedTerminals {
         for note in notes(entry) {
             body = body.child(ui::note(note, palette));
         }
+        let output_shown = entry.attached()
+            && !matches!(
+                entry.status.as_str(),
+                "awaitingUser" | "declined" | "denied" | "cancelled"
+            )
+            && !entry.private
+            && self.outputs.contains_key(&entry.id);
+        let inputs_open = self.inputs_open.contains(&id);
         if !entry.private
+            && let Some((count, _)) = self.submitted_inputs.get(&entry.id)
+            && list::folds_inputs(output_shown, inputs_open)
+        {
+            // The well already echoes what the agent typed: one line says how much, and Show opens the record.
+            let show = id.clone();
+            body = body.child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(glyph(Lucide::Keyboard, palette.faint).size(px(14.)).flex_none())
+                    .child(ui::note(list::inputs_summary(*count), palette))
+                    .child(
+                        row_button(&id, "inputs-show", "Show", false, true, palette).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.inputs_open.insert(show.clone());
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        } else if !entry.private
             && let Some((count, inputs)) = self.submitted_inputs.get(&entry.id)
         {
-            body = body.child(ui::note(
-                format!(
-                    "Agent shell input · showing {} of {count} requests. Individual command exits are unconfirmed.",
-                    inputs.len()
-                ),
-                palette,
-            ));
+            // Beside a well, Hide folds the record back to its one line.
+            let hide = output_shown.then(|| {
+                let hide = id.clone();
+                row_button(&id, "inputs-hide", "Hide", false, true, palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.inputs_open.remove(&hide);
+                        cx.notify();
+                    },
+                ))
+            });
+            body = body.child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_start()
+                    .child(
+                        ui::note(
+                            format!(
+                                "Agent shell input · showing {} of {count} requests. Individual command exits are \
+                                 unconfirmed.",
+                                inputs.len()
+                            ),
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w(px(0.)),
+                    )
+                    .children(hide),
+            );
             for input in inputs {
                 body = body.child(
                     div()
@@ -364,14 +424,7 @@ impl SharedTerminals {
             }
         }
         body = body.child(self.render_controls(entry, palette, cx));
-        if entry.attached()
-            && !matches!(
-                entry.status.as_str(),
-                "awaitingUser" | "declined" | "denied" | "cancelled"
-            )
-            && !entry.private
-            && let Some(output) = self.outputs.get(&entry.id)
-        {
+        if output_shown && let Some(output) = self.outputs.get(&entry.id) {
             // The shell's own insets clear the well's edge: the well adds none.
             let shell = output.view.read(cx);
             let look = well::Look {
@@ -440,6 +493,35 @@ impl SharedTerminals {
     }
 }
 
+/// Measures, at paint, whether the command slot cuts `line`, and keeps the answer in `cut` under `id`. It notifies
+/// `view` only when the answer changes, so a steady row costs one cached line shape a frame and no redraw. Render
+/// cannot know the slot's width; the paint can (render rule 2).
+fn cut_probe(
+    id: String,
+    line: String,
+    cut: Rc<std::cell::RefCell<HashMap<String, bool>>>,
+    view: EntityId,
+) -> impl IntoElement {
+    let line = SharedString::from(line);
+    canvas(
+        move |bounds, window, cx| {
+            // The slot's own text style: Geist Mono at 12.
+            let style = window.text_style();
+            let size = style.font_size.to_pixels(window.rem_size());
+            let run = style.to_run(line.len());
+            let width = window.text_system().shape_line(line.clone(), size, &[run], None).width;
+            let now = width > bounds.size.width;
+            if cut.borrow().get(&id) != Some(&now) {
+                cut.borrow_mut().insert(id.clone(), now);
+                cx.notify(view);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// A shell's folder in a row's command slot: a folder icon, then the path in mono, with home as `~`. A folder icon
 /// marks a shell; a bare mono line is a command. `words` marks a search's matches.
 pub(crate) fn folder_slot(cwd: &str, words: &[String], palette: Palette) -> Div {
@@ -479,7 +561,7 @@ pub(crate) fn row_button(
             move || format!("row-{op}-{id}")
         })
         .h(px(24.))
-        .px(px(9.))
+        .px(px(8.))
         .flex()
         .items_center()
         .rounded(px(6.))

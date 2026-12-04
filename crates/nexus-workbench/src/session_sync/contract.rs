@@ -85,6 +85,26 @@ pub trait Backend: Send + Sync {
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals
     }
+    /// How many times a directory read found a trusted device this backend had not seen, its first read included. 0
+    /// before any read. When it changes, the engine gives that device every synced thread's keys at once
+    /// ([`Backend::lacking_copies`]), not a few idle threads at a time.
+    fn holders_gained(&self) -> u64 {
+        0
+    }
+    /// Of `threads` (synced ids), the ones whose stored keys a trusted device lacks, by this computer's own records of
+    /// whom it gave each epoch to. Local: no network.
+    fn lacking_copies(&self, _threads: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The person's devices other than this one whose signed commands this computer opens, as the last verified
+    /// directory read named them. Empty before a read, and after one refused this device.
+    fn controllers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The name Gateway's device list gave one of [`Backend::controllers`] at the last verified directory read.
+    fn device_name(&self, _device_id: &str) -> Option<String> {
+        None
+    }
     /// Advertise the computer's local opt-in. Legacy backends never receive remote commands.
     fn supports_control(&self) -> bool {
         false
@@ -92,9 +112,59 @@ pub trait Backend: Send + Sync {
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
+    /// the session offline. A backend without its own publishes a disabled lease.
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.control_lease(thread, false)
+    }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// One thread's commands, as [`Backend::control_commands`] checks them. A CLI run reads only its own thread, so
+    /// other threads' commands cannot fill its read. By default, the device inbox, kept to `thread`.
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            let mut commands = self.control_commands().await?;
+            commands.retain(|command| command.thread_id == thread);
+            Ok(commands)
+        })
+    }
+    /// The inbox with the commands this computer refuses: addressed to it, but from an untrusted sender, badly
+    /// signed, unreadable, expired or invalid. The loop claims each one and rejects it. A backend that refuses nothing
+    /// returns only [`Backend::control_commands`].
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async {
+            Ok(super::control::Inbox {
+                commands: self.control_commands().await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// One thread's inbox, with the commands refused there, as [`Backend::control_inbox`] reads the device's. A
+    /// backend that refuses nothing returns only [`Backend::control_thread_commands`].
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            Ok(super::control::Inbox {
+                commands: self.control_thread_commands(&thread).await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// Gateway's clock now, in Unix milliseconds, as far as this backend knows it: command expiry is judged by it.
+    /// This computer's clock when Gateway has not said.
+    fn control_now(&self) -> i64 {
+        crate::now_ms()
+    }
+    /// Gateway's clock minus this computer's, as last measured. None before a measurement, or from an older Gateway.
+    fn control_skew(&self) -> Option<i64> {
+        None
+    }
+    /// Why Remote control cannot work now, as the last read of the device directory found it.
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        None
     }
     fn control_claim(&self, _thread: &str, _id: &str) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async { Ok(false) })

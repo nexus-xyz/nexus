@@ -43,7 +43,7 @@ fn reads_a_usage_report() {
     assert_eq!(report.active_days(), 1);
     let prevented = report.prevented.unwrap();
     assert_eq!(prevented.levels, vec![("Person", 2, 1.5)]);
-    assert_eq!(compact(report.totals.input_tokens), "4.1M");
+    assert_eq!(compact_with_billions(report.totals.input_tokens), "4.1M");
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn money_dates_and_amounts() {
     assert_eq!(cents(1234.5), "$1,234.50");
     assert_eq!(cents(-0.314), "−$0.31");
     assert_eq!(budget_text(100.), "$100");
-    assert_eq!(percent(0.004), "0.4%");
+    assert_eq!(share_percent(0.004), "0.4%");
     assert_eq!(iso_day(day_number("2026-11-05").unwrap()), "2026-11-05");
     assert_eq!(iso_day(0), "1970-01-01");
     assert_eq!(long_date("2026-11-05"), "Thu, Nov 5");

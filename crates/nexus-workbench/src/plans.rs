@@ -7,7 +7,11 @@
 //! banked on the account, and uses one on `account/rateLimitResetCredit/consume` (checked against 0.167.0). Claude
 //! Code has no such request.
 //! Antigravity answers `agy -p "/usage" --output-format json` without a model turn ([`antigravity`]), checked against
-//! agy 1.5.8.
+//! agy 1.5.8. Grok reports billing over ACP, with its own log as a fallback.
+
+#[cfg(feature = "grok")]
+pub(crate) mod grok;
+pub(crate) mod session_poll;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,6 +66,26 @@ pub struct Resets {
     pub expires_at: Option<i64>,
 }
 
+/// Whether the plan was read directly or recovered from a cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanSource {
+    #[default]
+    Live,
+    Cached {
+        /// When the cached reading was selected, in epoch milliseconds.
+        #[serde(rename = "checkedAt")]
+        checked_at: i64,
+    },
+}
+
+impl PlanSource {
+    /// A direct reading has no cache timestamp.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live)
+    }
+}
+
 /// One plan's limits, as its agent reports them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +114,9 @@ pub struct PlanUsage {
     /// as it answers during a turn). [`crate::plan_book`] shows the login's last limits instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    /// Source of the reading. `fetched_at` still dates the original report.
+    #[serde(default, skip_serializing_if = "PlanSource::is_live")]
+    pub source: PlanSource,
     /// When the agent fetched these limits (epoch milliseconds), when that is known: Claude Code may answer from a
     /// cache that is hours old ([`claude_fetched_at`]). None: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +124,14 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// When this reading can supersede an earlier report.
+    pub fn checked_at(&self) -> Option<i64> {
+        match self.source {
+            PlanSource::Live => self.fetched_at,
+            PlanSource::Cached { checked_at } => Some(checked_at),
+        }
+    }
+
     /// A login with no known plan or usage.
     pub fn signed_out(agent: SessionAgent, account: Option<String>) -> PlanUsage {
         PlanUsage {
@@ -111,6 +146,7 @@ impl PlanUsage {
             error: None,
             google_cloud: false,
             unavailable: false,
+            source: crate::plans::PlanSource::Live,
             fetched_at: None,
         }
     }
@@ -833,6 +869,7 @@ mod tests {
                 error: None,
                 google_cloud: false,
                 unavailable: false,
+                source: crate::plans::PlanSource::Live,
                 fetched_at: None,
             }
         );
@@ -902,6 +939,51 @@ mod tests {
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud"));
         assert!(plan.limits.is_empty());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `/usage` on agy 1.5.23 with a personal Google AI plan, recorded on 2026-12-03.
+    const GEMINI_FOUR_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-usage.json");
+
+    #[test]
+    fn recorded_gemini_four_usage_becomes_model_scoped_limits() {
+        let groups = nexus_client::local_agents::read_antigravity_usage(GEMINI_FOUR_USAGE).expect("quota groups");
+        let limits = antigravity_limits(&groups);
+        let gemini_models = &[
+            "Gemini 4 Neon",
+            "Gemini 4 Carbon",
+            "Gemini 4 Hydrogen",
+            "Orchestrator (Neon)",
+            "Orchestrator (Carbon)",
+            "Orchestrator (Argon)",
+        ][..];
+        let claude_models = &["Claude Opus 5.5", "Claude Sonnet 5.5"][..];
+        assert_eq!(limits.len(), 4);
+        for (limit, (label, used, reset, models)) in limits.iter().zip([
+            (
+                "Weekly · Gemini",
+                52.077_740_430_831_91,
+                Some("2026-12-08T19:19:40Z"),
+                gemini_models,
+            ),
+            (
+                "5h · Gemini",
+                69.498_285_651_206_97,
+                Some("2026-12-03T16:16:44Z"),
+                gemini_models,
+            ),
+            ("Weekly · Claude and GPT", 0.0, None, claude_models),
+            ("5h · Claude and GPT", 0.0, None, claude_models),
+        ]) {
+            assert_eq!(limit.label, label);
+            assert_eq!(limit.models.as_slice(), models);
+            assert!((limit.used_percent - used).abs() < 1e-9);
+            assert_eq!(
+                limit.resets_at,
+                reset.map(|at| chrono::DateTime::parse_from_rfc3339(at)
+                    .expect("reset")
+                    .timestamp_millis())
+            );
+        }
     }
 
     #[test]

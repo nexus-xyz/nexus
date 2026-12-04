@@ -21,7 +21,6 @@ pub use reqwest::{Method, StatusCode};
 use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
 use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
-use crate::url::enc;
 
 /// Waits before the first and second retry of a write or a read.
 pub(crate) const RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
@@ -32,6 +31,17 @@ pub(crate) const RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
 /// A read (GET, HEAD) is safe to send again.
 pub(crate) fn is_read(method: &Method) -> bool {
     *method == Method::GET || *method == Method::HEAD
+}
+
+/// The `Idempotency-Key` a caller gave among `extra`, if any, and the other headers.
+pub(crate) fn take_key(extra: &[(String, String)]) -> (Option<String>, Vec<(String, String)>) {
+    let is_key = |name: &str| name.eq_ignore_ascii_case("idempotency-key");
+    let given = extra
+        .iter()
+        .find(|(name, value)| is_key(name) && !value.trim().is_empty())
+        .map(|(_, value)| value.trim().to_string());
+    let rest = extra.iter().filter(|(name, _)| !is_key(name)).cloned().collect();
+    (given, rest)
 }
 
 /// How many times a call may be sent: a read, or a write with an idempotency key, up to three times; else once.
@@ -142,11 +152,21 @@ pub struct Answer<'a> {
 /// Sees every answer a client gets ([`Client::observed`]). Nexus Desktop watches for Gateway's refusal of its version
 /// (426 `desktop_revoked`) here, so no call site has to.
 #[derive(Clone)]
-pub struct Observer(Arc<dyn Fn(&Answer<'_>) + Send + Sync>);
+pub struct Observer(
+    Arc<dyn Fn(&Answer<'_>) + Send + Sync>,
+    Option<Arc<dyn Fn() + Send + Sync>>,
+);
 
 impl Observer {
     pub fn new(observe: impl Fn(&Answer<'_>) + Send + Sync + 'static) -> Observer {
-        Observer(Arc::new(observe))
+        Observer(Arc::new(observe), None)
+    }
+
+    /// Also tell `unreachable` when a call fails before Gateway answers at all (connection refused, no route, reset):
+    /// not a timeout, which a slow Gateway also causes.
+    pub fn on_unreachable(mut self, unreachable: impl Fn() + Send + Sync + 'static) -> Observer {
+        self.1 = Some(Arc::new(unreachable));
+        self
     }
 }
 
@@ -214,6 +234,16 @@ impl Client {
     pub fn observed(mut self, observer: Observer) -> Client {
         self.observer = Some(observer);
         self
+    }
+
+    /// Before any response: a send failure where the connection never came up (not a body or decode error after).
+    fn observe_failure(&self, error: &reqwest::Error) -> Error {
+        if error.is_connect()
+            && let Some(Observer(_, Some(unreachable))) = &self.observer
+        {
+            unreachable();
+        }
+        transport(error)
     }
 
     fn observe(&self, answer: Answer<'_>) {
@@ -327,7 +357,15 @@ impl Client {
         body: Option<Bytes>,
     ) -> Result<Exchange> {
         let read = is_read(&method);
-        let key = (!read && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string());
+        // A caller that keeps one write across its own retries (a step tried again later) gives its key; it replaces
+        // the fresh one, and is never sent twice.
+        let (given, extra) = take_key(extra);
+        let key = if read {
+            None
+        } else {
+            given.or_else(|| self.options.idempotency.then(|| uuid::Uuid::new_v4().to_string()))
+        };
+        let extra = extra.as_slice();
         let attempts = if self.options.retry {
             attempts(read, key.is_some())
         } else {
@@ -370,7 +408,7 @@ impl Client {
                 }
                 Err(error) => {
                     if attempt + 1 >= attempts || !retry_transport(read, &error) {
-                        return Err(transport(&error));
+                        return Err(self.observe_failure(&error));
                     }
                     tokio::time::sleep(retry_delay(attempt, read, None)).await;
                     attempt += 1;
@@ -442,7 +480,7 @@ impl Client {
             .timeout(self.options.stream_timeout)
             .send()
             .await
-            .map_err(|error| transport(&error))?;
+            .map_err(|error| self.observe_failure(&error))?;
         let status = response.status().as_u16();
         let headers = header_pairs(response.headers());
         self.observe(Answer {
@@ -470,7 +508,7 @@ impl Client {
         if let Value::Object(map) = &mut body {
             map.insert("stream".into(), Value::Bool(true));
         }
-        let path = format!("/v1/chat/sessions/{}/messages", enc(id));
+        let path = crate::chat::messages(id);
         let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
         let accept = [("accept".to_string(), "text/event-stream".to_string())];
         let (status, headers, mut stream) = self.stream(Method::POST, &path, &accept, Some(bytes)).await?;
@@ -531,6 +569,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_caller_s_idempotency_key_is_taken_out_of_the_extra_headers() {
+        let extra = vec![
+            ("x-other".to_string(), "1".to_string()),
+            ("Idempotency-Key".to_string(), " step-1 ".to_string()),
+        ];
+        let (key, rest) = take_key(&extra);
+        assert_eq!(key.as_deref(), Some("step-1"));
+        assert_eq!(rest, vec![("x-other".to_string(), "1".to_string())]);
+        let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
+        assert_eq!(key, None, "an empty key is no key");
+        assert!(rest.is_empty());
+    }
+
+    #[test]
     fn advertises_launchers_on_agent_access_requests() {
         let client = Client::new(ClientOptions::new("http://localhost"));
         for method in [Method::GET, Method::PUT] {
@@ -538,10 +590,13 @@ mod tests {
                 .request(&method, "/v1/agents/access", &[], None, None)
                 .build()
                 .expect("build agent access request");
-            assert_eq!(
-                request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER],
+            // Grok is listed only with nexus-agents' `grok` feature.
+            let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
+                "claude,codex,agy,cursor-agent,grok"
+            } else {
                 "claude,codex,agy,cursor-agent"
-            );
+            };
+            assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }
         let request = client
             .request(&Method::GET, "/v1/agents/sessions", &[], None, None)

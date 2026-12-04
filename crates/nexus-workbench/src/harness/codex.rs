@@ -184,6 +184,34 @@ impl Harness for Codex {
         PermissionMode::Auto
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        true
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
     fn read_plan(&self, probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
         Some(Box::pin(plans::codex(
             probe.program,
@@ -231,11 +259,15 @@ impl Harness for Codex {
                     .tool_timeout_sec
                     .map(|seconds| format!(",tool_timeout_sec={seconds}"))
                     .unwrap_or_default();
-                Some(format!(
-                    "mcp_servers.{name}={{command={},args={},env_vars={}{timeout}}}",
-                    Value::from(command.as_str()),
-                    json!(server.args),
+                let env_vars = if mcp_servers::codex_memory::is_nexus_server(server) {
+                    json!(mcp_servers::codex_memory::with_sharing_env(&server.secrets))
+                } else {
                     json!(server.secrets)
+                };
+                Some(format!(
+                    "mcp_servers.{name}={{command={},args={},env_vars={env_vars}{timeout}}}",
+                    Value::from(command.as_str()),
+                    json!(server.args)
                 ))
             } else if let Some(url) = &server.url {
                 let headers = server

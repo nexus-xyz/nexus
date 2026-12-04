@@ -22,7 +22,7 @@ impl Workspace {
     pub(super) fn retry_code_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(scope) = self.code_scope.clone() {
             self.open_code_scope(scope.into(), window, cx);
-        } else if let Some(org) = self.account.as_ref().map(|account| account.org.clone()) {
+        } else if let Some(org) = self.org_scope.account.as_ref().map(|account| account.org.clone()) {
             self.open_code_store(&org, window, cx);
         }
         cx.notify();

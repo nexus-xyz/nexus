@@ -2,6 +2,7 @@
 //! A finished clone opens its project with a new session.
 
 use crate::workspace::menu_item_hover;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -11,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Workspace, glyph};
+use crate::code_run::CodeRunner;
 use crate::palette::Palette;
 
 /// How often the form reads git's progress while a clone runs.
@@ -18,6 +20,8 @@ pub(super) const POLL: Duration = Duration::from_millis(300);
 /// Where a clone goes when nothing else was chosen (`clone.ts` `DEFAULT_PARENT`).
 pub(super) const DEFAULT_PARENT: &str = "~";
 
+/// This computer's clone form: its fields, the clone it runs and git's progress. It owns its fields and its poll; the
+/// window holds the runner, so Enter asks it to clone ([`CloneEvent::Submit`]).
 pub(super) struct CloneForm {
     pub(super) source: Entity<InputState>,
     pub(super) parent: Entity<InputState>,
@@ -116,82 +120,63 @@ pub(super) fn clone_progress(progress: Option<&(String, Option<u8>)>, palette: P
         )
 }
 
-impl Workspace {
-    /// The clone form in New session's project menu, as its picker's "Clone a repository" opens it
-    /// (`new-session.tsx`). A clone that runs keeps its form where it is.
-    pub(super) fn open_clone_in_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.cloning() {
-            self.open_clone_form(true, window, cx);
-        }
-        cx.notify();
-    }
+/// What the form asks of its window.
+pub(super) enum CloneEvent {
+    /// Enter in a field, or Clone: clone now (`Workspace::start_clone`).
+    Submit,
+}
 
-    /// The project menu opens afresh: a clone form it left open, with no clone running, goes.
-    pub(super) fn drop_idle_menu_clone(&mut self) {
-        if self
-            .clone_form
-            .as_ref()
-            .is_some_and(|form| form.in_menu && form.running.is_none())
-        {
-            self.clone_form = None;
-        }
-    }
+impl EventEmitter<CloneEvent> for CloneForm {}
 
-    /// A new clone form, its Into the folder the last clone on this computer went under (`clone.ts` `savedParent`).
-    pub(super) fn open_clone_form(&mut self, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            let saved = crate::paths::clone_parent(None).unwrap_or_else(|| DEFAULT_PARENT.to_string());
-            let source = cx.new(|cx| InputState::new(window, cx).placeholder("https://… or owner/name"));
-            let parent = cx.new(|cx| {
-                let mut state = InputState::new(window, cx).placeholder("~/code");
-                state.set_value(saved, window, cx);
-                state
-            });
-            let submit = |this: &mut Workspace,
-                          _: &Entity<InputState>,
-                          event: &InputEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Workspace>| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.start_clone(cx);
-                } else if let InputEvent::Change = event {
-                    if let Some(form) = &mut this.clone_form {
-                        form.problem = None;
-                    }
-                    cx.notify();
-                }
-            };
-            let subscriptions = vec![
-                cx.subscribe_in(&source, window, submit),
-                cx.subscribe_in(&parent, window, submit),
-            ];
-            source.update(cx, |state, cx| state.focus(window, cx));
-            self.clone_form = Some(CloneForm {
-                source,
-                parent,
-                picked: None,
-                running: None,
-                progress: None,
-                problem: None,
-                in_menu,
-                _poll: None,
-                _subscriptions: subscriptions,
-            });
-        }
-    }
-
-    pub(super) fn start_clone(&mut self, cx: &mut Context<Self>) {
-        let read_only = self.read_only_note();
-        let Some(form) = &mut self.clone_form else {
-            return;
+impl CloneForm {
+    /// A new form, its Into the folder the last clone on this computer went under (`clone.ts` `savedParent`).
+    fn new(in_menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let saved = crate::paths::clone_parent(None).unwrap_or_else(|| DEFAULT_PARENT.to_string());
+        let source = cx.new(|cx| InputState::new(window, cx).placeholder("https://… or owner/name"));
+        let parent = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("~/code");
+            state.set_value(saved, window, cx);
+            state
+        });
+        let on_input = |form: &mut CloneForm,
+                        _: &Entity<InputState>,
+                        event: &InputEvent,
+                        _: &mut Window,
+                        cx: &mut Context<Self>| {
+            if let InputEvent::PressEnter { .. } = event {
+                cx.emit(CloneEvent::Submit);
+            } else if let InputEvent::Change = event {
+                form.problem = None;
+                cx.notify();
+            }
         };
-        let source = form.source.read(cx).value().trim().to_string();
-        let parent = form.parent.read(cx).value().trim().to_string();
-        if form.running.is_some() || !ready(&source, &parent) {
+        let subscriptions = vec![
+            cx.subscribe_in(&source, window, on_input),
+            cx.subscribe_in(&parent, window, on_input),
+        ];
+        source.update(cx, |state, cx| state.focus(window, cx));
+        Self {
+            source,
+            parent,
+            picked: None,
+            running: None,
+            progress: None,
+            problem: None,
+            in_menu,
+            _poll: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Clone with `runner`, the window's: without one this computer is read-only, and the form says so.
+    fn start(&mut self, runner: Option<&Rc<CodeRunner>>, read_only: SharedString, cx: &mut Context<Self>) {
+        let source = self.source.read(cx).value().trim().to_string();
+        let parent = self.parent.read(cx).value().trim().to_string();
+        if self.running.is_some() || !ready(&source, &parent) {
             return;
         }
-        let Some(runner) = &self.runner else {
-            form.problem = Some(read_only);
+        let Some(runner) = runner.cloned() else {
+            self.problem = Some(read_only);
             cx.notify();
             return;
         };
@@ -203,20 +188,18 @@ impl Workspace {
         );
         crate::paths::save_clone_parent(None, &parent);
         runner.clone_project(source, parent, request.clone());
-        form.running = Some(request);
-        form.progress = None;
-        form.problem = None;
-        form._poll = Some(cx.spawn(async move |this, cx| {
+        self.running = Some(request);
+        self.progress = None;
+        self.problem = None;
+        // The runner that started the clone reads its progress.
+        self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let alive = this.update(cx, |this, cx| {
-                    let Some(form) = &mut this.clone_form else {
-                        return false;
-                    };
+                let alive = this.update(cx, |form, cx| {
                     let Some(request) = form.running.clone() else {
                         return false;
                     };
-                    if let Some(progress) = this.runner.as_ref().and_then(|runner| runner.clone_progress(&request)) {
+                    if let Some(progress) = runner.clone_progress(&request) {
                         form.progress = Some(progress);
                         cx.notify();
                     }
@@ -230,16 +213,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Put a folder picked with the system's picker in the form's Into field.
-    pub(super) fn choose_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self
-            .clone_form
-            .as_ref()
-            .filter(|form| form.running.is_none())
-            .map(|form| form.parent.clone())
-        else {
+    /// Git refused: the form says why, and Clone can be pressed again.
+    fn failed(&mut self, error: SharedString, cx: &mut Context<Self>) {
+        self.running = None;
+        self.progress = None;
+        self.problem = Some(error);
+        cx.notify();
+    }
+
+    /// Put a folder picked with the system's picker in the Into field.
+    fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
             return;
-        };
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -253,60 +239,111 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(form) = &this.clone_form {
-                    if form.parent != parent || form.running.is_some() {
-                        return;
-                    }
-                    let path = path.to_string_lossy().into_owned();
-                    form.parent.update(cx, |state, cx| state.set_value(path, window, cx));
+            let _ = this.update_in(cx, |form, window, cx| {
+                if form.running.is_some() {
+                    return;
                 }
+                let path = path.to_string_lossy().into_owned();
+                form.parent.update(cx, |state, cx| state.set_value(path, window, cx));
             });
         })
         .detach();
     }
 
+    /// The repository was picked from GitHub by `name`: Repository shows it. Answers the field to fill with its URL.
+    pub(super) fn pick(&mut self, name: SharedString) -> Entity<InputState> {
+        self.picked = Some(name);
+        self.source.clone()
+    }
+}
+
+impl Workspace {
+    /// The clone form in New session's project menu, as its picker's "Clone a repository" opens it
+    /// (`new-session.tsx`). A clone that runs keeps its form where it is.
+    pub(super) fn open_clone_in_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cloning(cx) {
+            self.open_clone_form(true, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The project menu opens afresh: a clone form it left open, with no clone running, goes.
+    pub(super) fn drop_idle_menu_clone(&mut self, cx: &App) {
+        if self
+            .clones
+            .form()
+            .is_some_and(|form| form.read(cx).in_menu && form.read(cx).running.is_none())
+        {
+            self.clones.close_form();
+        }
+    }
+
+    /// A new clone form. Its Enter clones, and what it shows redraws the window, which places it.
+    pub(super) fn open_clone_form(&mut self, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| CloneForm::new(in_menu, window, cx));
+        let subscriptions = [
+            cx.subscribe(&form, |this, _, event: &CloneEvent, cx| match event {
+                CloneEvent::Submit => this.start_clone(cx),
+            }),
+            cx.observe(&form, |_, _, cx| cx.notify()),
+        ];
+        self.clones.open_form(form, subscriptions);
+    }
+
+    pub(super) fn start_clone(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.read_only_note();
+        let runner = self.runner.clone();
+        if let Some(form) = self.clones.form().cloned() {
+            form.update(cx, |form, cx| form.start(runner.as_ref(), read_only, cx));
+        }
+    }
+
+    /// Put a folder picked with the system's picker in the form's Into field.
+    pub(super) fn choose_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.clones.form().cloned() {
+            form.update(cx, |form, cx| form.choose_parent(window, cx));
+        }
+    }
+
     /// Whether a clone from this window's form is running: its result comes back here (`windows.rs`).
-    pub(super) fn cloning(&self) -> bool {
-        self.clone_form.as_ref().is_some_and(|form| form.running.is_some())
+    pub(super) fn cloning(&self, cx: &App) -> bool {
+        self.clones.window_cloning(cx)
     }
 
     /// A clone ended: its project opens with a new session in it, or the form says why it failed.
     pub(super) fn cloned(&mut self, cloned: Result<String, String>, window: &mut Window, cx: &mut Context<Self>) {
         match cloned {
             Ok(project) => {
-                if self.clone_form.as_ref().is_some_and(|form| !form.in_menu) {
+                if self.clones.form().is_some_and(|form| !form.read(cx).in_menu) {
                     self.project_dialog = None;
                 }
-                self.clone_form = None;
+                self.clones.close_form();
                 self.refresh_code(cx);
                 self.open_new_code_in(project, window, cx);
             }
-            Err(error) => {
-                if let Some(form) = &mut self.clone_form {
-                    form.running = None;
-                    form.progress = None;
-                    form.problem = Some(error.into());
-                } else {
-                    self.composer_note = Some(error.into());
-                }
-            }
+            Err(error) => match self.clones.form().cloned() {
+                Some(form) => form.update(cx, |form, cx| form.failed(error.into(), cx)),
+                None => self.composer.edit(cx, |composer, _| composer.note = Some(error.into())),
+            },
         }
     }
 
-    /// The clone form in New session's project menu, while it is open there.
-    pub(super) fn render_menu_clone(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let form = self.clone_form.as_ref().filter(|form| form.in_menu)?;
-        Some(self.render_clone_body(form, palette, cx).into_any_element())
+    /// The clone form in New session's project menu, while it is open there: the caller places it.
+    pub(super) fn menu_clone(&self, cx: &App) -> Option<Entity<CloneForm>> {
+        self.clones.form().filter(|form| form.read(cx).in_menu).cloned()
     }
+}
 
-    /// Clone a repository: Repository, Into with Choose, git's progress while it runs, why it failed, and Clone.
-    fn render_clone_body(&self, form: &CloneForm, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let running = form.running.is_some();
+/// Clone a repository: Repository, Into with Choose, git's progress while it runs, why it failed, and Clone. Clone asks
+/// the window, as Enter does ([`CloneEvent::Submit`]).
+impl Render for CloneForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::pages::palette(cx);
+        let running = self.running.is_some();
         let can_clone = !running
             && ready(
-                form.source.read(cx).value().as_ref(),
-                form.parent.read(cx).value().as_ref(),
+                self.source.read(cx).value().as_ref(),
+                self.parent.read(cx).value().as_ref(),
             );
         let field = |label: &'static str, input: &Entity<InputState>| clone_field(label, input, running, palette);
         let choose = div()
@@ -323,7 +360,7 @@ impl Workspace {
                 button
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_clone_parent(window, cx)))
+                    .on_click(cx.listener(|form, _, window, cx| form.choose_parent(window, cx)))
             })
             .child("Choose");
         let clone_button = div()
@@ -341,10 +378,10 @@ impl Workspace {
                 button
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_clone(cx)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CloneEvent::Submit)))
             })
             .child(if running { "Cloning…" } else { "Clone" });
-        let progress = clone_progress(form.progress.as_ref(), palette);
+        let progress = clone_progress(self.progress.as_ref(), palette);
         v_flex()
             .gap(px(8.))
             .p(px(8.))
@@ -356,13 +393,13 @@ impl Workspace {
                     .child(glyph(Lucide::GitBranch, palette.icon).size(px(15.)))
                     .child("Clone a repository"),
             )
-            .child(match &form.picked {
+            .child(match &self.picked {
                 Some(name) => picked_repo(name.clone(), palette),
-                None => field("Repository", &form.source),
+                None => field("Repository", &self.source),
             })
-            .child(field("Into", &form.parent).child(choose))
+            .child(field("Into", &self.parent).child(choose))
             .when(running, |body| body.child(progress))
-            .when_some(form.problem.clone(), |body, problem| {
+            .when_some(self.problem.clone(), |body, problem| {
                 body.child(div().text_xs().text_color(palette.destructive).child(problem))
             })
             .child(h_flex().justify_end().child(clone_button))

@@ -30,11 +30,14 @@ impl DevicesPage {
             return;
         }
         let gateway = self.ctx.gateway.url().to_string();
-        let whoami = self.ctx.gateway.request(Verb::Get, "/v1/auth/whoami".into(), None);
+        let whoami = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::WHOAMI.into(), None);
         let key = self
             .ctx
             .gateway
-            .request(Verb::Get, "/v1/orgs/recovery-key".into(), None);
+            .request(Verb::Get, nexus_client::devices::RECOVERY_KEY.into(), None);
         cx.spawn(async move |this, cx| {
             let read = match (whoami.await, key.await) {
                 (Ok(whoami), Ok(answer)) => match (approver::owner(&gateway, &whoami), tenant(&whoami)) {

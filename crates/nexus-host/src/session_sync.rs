@@ -630,6 +630,18 @@ impl Backend for Guarded {
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.refuse().unwrap_or_else(|| self.inner.delete(thread))
     }
+
+    fn holders_gained(&self) -> u64 {
+        self.inner.holders_gained()
+    }
+
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        if self.stopped() {
+            Vec::new()
+        } else {
+            self.inner.lacking_copies(threads)
+        }
+    }
 }
 
 /// The host's side of `Host::session_sync`: the guarded backend while this server is a trusted device, else none.

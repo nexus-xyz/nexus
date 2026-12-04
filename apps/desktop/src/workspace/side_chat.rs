@@ -1,16 +1,25 @@
 //! A side chat has its own log, composer, approvals and draft. Its core owns the fork and Bring back semantics.
+mod budget;
 mod commands;
 mod composer;
 mod controls;
 mod creation;
+mod dictation;
 mod dock;
+mod echo;
+mod edit;
+mod edit_view;
 mod history;
+mod keys;
+mod menus;
 mod message_composer;
 mod operations;
 mod partials;
 mod permission;
 mod rename;
 mod render;
+mod replies;
+mod replies_view;
 mod retention;
 mod uploads;
 mod workspace;
@@ -21,6 +30,7 @@ pub(in crate::workspace) use creation::Creation;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
+use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{StoredEvent, ThreadSummary};
 pub(in crate::workspace) use retention::{RetainedChat, RetainedSides};
 use serde_json::{Value, json};
@@ -29,6 +39,12 @@ use std::time::Duration;
 
 pub(super) enum SideEvent {
     Closed(bool),
+    /// A "/" command that opens one of the session's tools (`menus.rs`): the workspace runs it.
+    Slash(super::slash::Action),
+    /// Open the draft's images full size at `index`, in the window's image viewer.
+    OpenImages(Vec<crate::attachments::Attachment>, usize),
+    /// The composer's message left: its dictation ends, as the session composer's does on send (`workspace.rs`).
+    EndDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -55,7 +71,7 @@ pub(super) struct SideChat {
     working_since: Option<std::time::Instant>,
     history: history::History,
     dock_height: super::floating_dock::DockHeight,
-    models: Vec<composer::Choice>,
+    models: Vec<Model>,
     model_input: Entity<InputState>,
     models_loading: bool,
     catalog_problem: Option<String>,
@@ -64,13 +80,42 @@ pub(super) struct SideChat {
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
     texts: HashMap<usize, Entity<TextViewState>>,
+    /// The parent session's file chips (`file_chips.rs`), while this side chat shows beside it: a file its answers
+    /// name opens in the Workbench, as in the session.
+    files: Option<super::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
+    /// The composer's "/" and "@"/"#" menus (`menus.rs`).
+    menus: super::slash::SlashState,
+    /// The workspace that shows it, for the "@" menu's sessions and folder (`bind_workspace`).
+    workspace: Option<WeakEntity<Workspace>>,
     draft: crate::attachments::Draft,
+    /// Messages sent but not yet handed to the core, oldest first (`commands.rs`, `flush_outbox`).
+    outbox: std::collections::VecDeque<operations::Outgoing>,
+    /// The sent message's files while they go up in pieces (`uploads.rs`).
+    uploading: Option<crate::attachments::Draft>,
+    /// Sent messages the history shows before a read brings them (`echo.rs`).
+    echo: Vec<echo::Echo>,
+    /// Wakes the read loop at once, as a send lands.
+    wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
+    /// Up and Down's walk through what was sent (`keys.rs`).
+    recall: Option<super::prompt_history::Walk>,
+    /// Files are dragged over the window, and a drop attaches them here (`Workspace::show_file_drag`).
+    file_drag: bool,
+    /// The used-up budget's line for this side chat's payer (`budget.rs`).
+    budget: Option<String>,
+    /// A send held for the budget, and whether it was queued: it goes once the budget lifts.
+    held: Option<bool>,
+    /// Stacked replies to passages of side answers (`replies.rs`).
+    replies: replies::Replies,
+    /// Rewind's confirmation under a message, and a message rewritten in place (`edit.rs`).
+    rewinding: Option<edit::Rewinding>,
+    editing: Option<edit::Editing>,
     answers: Vec<Entity<InputState>>,
     request: Option<String>,
     permission_reason: Entity<InputState>,
     remember_open: bool,
+    permission_scroll: ScrollHandle,
     secret: Entity<InputState>,
     secret_id: Option<String>,
     sending: bool,
@@ -110,7 +155,11 @@ impl SideChat {
                 return;
             }
             match event {
-                InputEvent::PressEnter { .. } => this.send(window, cx),
+                // Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => this.send(*secondary, window, cx),
                 InputEvent::Change => {
                     let text = this.input.read(cx).value().to_string();
                     if text != this.draft_text {
@@ -122,6 +171,8 @@ impl SideChat {
             }
         });
         let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("Model identifier"));
+        let (replies, mut subscriptions) = replies::Replies::new(window, cx);
+        subscriptions.push(subscription);
         let mut chat = Self {
             retired: false,
             ready: true,
@@ -151,13 +202,28 @@ impl SideChat {
             events: vec![],
             blocks: vec![],
             texts: HashMap::new(),
+            files: None,
             streamed: None,
             input,
+            menus: Default::default(),
+            workspace: None,
             draft: Default::default(),
+            outbox: Default::default(),
+            uploading: None,
+            echo: vec![],
+            wake: None,
+            recall: None,
+            file_drag: false,
+            budget: None,
+            held: None,
+            replies,
+            rewinding: None,
+            editing: None,
             answers: vec![],
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
             remember_open: false,
+            permission_scroll: ScrollHandle::new(),
             secret,
             secret_id: None,
             sending: false,
@@ -170,7 +236,7 @@ impl SideChat {
             partial_poll: None,
             partial_epoch: 0,
             partial_revision: None,
-            _subscriptions: vec![subscription],
+            _subscriptions: subscriptions,
         };
         chat.watch_commands(window, cx);
         chat
@@ -185,6 +251,8 @@ impl SideChat {
         if self.poll.is_some() {
             return;
         }
+        let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
+        self.wake = Some(wake);
         self.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let reads = this.update(cx, |this, _| {
@@ -235,7 +303,13 @@ impl SideChat {
                 {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                // The next read in two seconds, or at once when a send lands (`wake`).
+                let mut timer = std::pin::pin!(cx.background_executor().timer(Duration::from_secs(2)));
+                if let futures::future::Either::Right((None, _)) =
+                    futures::future::select(timer.as_mut(), futures::StreamExt::next(&mut woken)).await
+                {
+                    timer.await;
+                }
             }
         }));
     }
@@ -323,6 +397,9 @@ impl SideChat {
         self.preserve_gone_rewrite(window, cx);
         self.follow_secret(window, cx);
         self.start_partials(window, cx);
+        self.echo_read();
+        // A restored side chat waits for its first read before its line moves on.
+        self.flush_outbox(window, cx);
     }
 
     fn follow_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +445,8 @@ impl SideChat {
     }
 
     fn attach_files(&mut self, files: Vec<crate::attachments::Incoming>, cx: &mut Context<Self>) {
-        if self.retired || !self.pending.valid() || self.sending {
+        // A message in flight has left the composer: files attach for the next one meanwhile.
+        if self.retired || !self.pending.valid() {
             return;
         }
         let work = cx.background_spawn(async move { crate::attachments::prepare(files) });

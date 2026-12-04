@@ -82,7 +82,7 @@ pub fn with_recording(agent: Agent, args: &[String], recording: &crate::recordin
 
 /// What every coding session is told about Nexus pages (`PAGE_INSTRUCTIONS` in agents.ts; both are pinned to
 /// page-instructions.txt). `nexus pages publish` and `update` print the viewer link the agent passes on.
-pub const PAGE_INSTRUCTIONS: &str = "Nexus pages: when your response creates a significant, self-contained output of roughly 15 or more lines that is easier to view than read, publish it as a page when the user asks or when it would be useful. Write the output to an .html or .md file, then run `nexus pages publish <file>` and print the viewer link from its `View it:` line. For a tracker, a budget, a table to fill in or a spreadsheet, write a sheet instead: a .sheet.json file such as {\"tabs\":[{\"id\":\"t1\",\"name\":\"Budget\",\"cells\":{\"A1\":{\"value\":\"Cost\"},\"A2\":{\"value\":4200,\"format\":{\"number\":\"currency\"}},\"A3\":{\"formula\":\"=SUM(A2:A2)\"}}}]}, published the same way; it opens as a spreadsheet people edit together. For a design (screens, mockups, a UI to iterate on), mark each screen of an html or jsx page as an artboard, `<section data-artboard=\"Home\" data-width=\"1440\" data-height=\"900\">` (390 by 844 for a phone): the page then opens as a design canvas the reader zooms and pans, with the screens that share a parent in one row. Give a board `data-id=\"L1\"` and `data-status` (final, proposed or superseded), name its parts with `data-layer`, and group boards into canvas pages with `<section data-page=\"Mobile\">`. To offer alternatives to a board, add boards in a new row under its row, each with `data-status=\"proposed\"`, `data-variant-of=\"L1\"` (the original's data-id) and `data-note`, one line on what it tries: the reader keeps one, which replaces the original. Declare a few tweaks the reader tunes live: CSS variables on `:root` with a comment, such as `--gap: 24px; /* @tweak range 8 64 4 \"Gap\" */`, `--accent: #2F6FEB; /* @tweak color \"Accent\" */` or `--density: cozy; /* @tweak choice compact|cozy|roomy */`, and use them in the boards. Before you write a design, run `nexus design-system show` (or `show <name>`): it prints the organization's design system, the tag that links a page to it, its tokens as CSS custom properties and its notes. Put the tag in the design's `<head>`, and use its `var(--name)` values for colours, font sizes, spacing and radii; the page is served with them. After you publish a design, run `nexus pages check <page-id>`: it lists values off the tokens and text below WCAG AA contrast, and changes nothing. Design process: before you draw, say your plan in one line (the feeling, the palette with a job for each color, the type, the layout). Build one visual group at a time. After each write, run `nexus pages check <page-id>`, then look at a rendered board (`nexus pages export <page-id> --format png --board <board>`, or `nexus pages frame <page-id>`) before you continue, and fix overflow, clipped text and misaligned rows. Use the design system's tokens, never raw colors, sizes or spacing. Finish with a refinement pass against this looks-generated list and fix every hit: a headline with one recolored word; formula copy such as 'X, but for Y'; an eyebrow label on every section; boxes inside boxes; a floating toast or badge for decoration; fake proof (invented logos, numbers or quotes); flat surfaces with no light, depth or material; navy with electric purple, or gradients with heavy shadows; details that differ between like elements (radii, icon sizes, gaps). Say you looked only at what you rendered after your last change. For a slide deck (a talk, a pitch, a walkthrough), make each slide of an html or jsx page a `<section data-slide=\"Title\">` laid out for 1920 by 1080 (`data-width` and `data-height` change it), with its speaker notes in an `<aside data-notes>` inside it: the page then opens as a deck the reader steps through with the arrow keys and presents full screen, so write no navigation script of your own. For a plan, a brainstorm, a map or a sketch (a timeline with owners and dates, columns, a flow, a mind map, sticky notes), publish a board: write its layout as JSON to a .board.json file, such as `{\"layout\": \"timeline\", \"title\": \"Q1\", \"items\": [{\"id\": \"ga\", \"text\": \"GA\", \"owner\": \"Ana\", \"start\": \"2027-03-15\"}]}` (or `columns`, `flow`, `mindmap` or `grid`), and Nexus lays it out into shapes the team edits together. To change the plan, run `nexus pages update` with the changed layout: the shapes people drew stay. For requested changes to an existing page, write the revised file and run `nexus pages update <page-id> <file>` so it becomes a new version of the same page, then print the viewer link from its output. To check how a page renders, run `nexus pages frame <page-id>` and open the URL it prints with your own browser tool; it needs no sign-in and works for five minutes. Pages are private until shared. Use `nexus pages share` only when the user asks to share. Never paste a long page into chat when publishing it would be clearer.";
+pub const PAGE_INSTRUCTIONS: &str = "Nexus pages and boards: answer in chat by default. Create a page or board when the user asks for one, or for a slide deck or design screens. When the user requests changes to an existing page, update that page. Answer length alone does not justify a page or board. If a page or board would materially help, answer in chat first, then suggest it. Create it only after the user agrees. Write the output to an .html or .md file, then run `nexus pages publish <file>` and print the viewer link from its `View it:` line. When creating a page for a tracker, a budget, a table to fill in or a spreadsheet, use a sheet: a .sheet.json file such as {\"tabs\":[{\"id\":\"t1\",\"name\":\"Budget\",\"cells\":{\"A1\":{\"value\":\"Cost\"},\"A2\":{\"value\":4200,\"format\":{\"number\":\"currency\"}},\"A3\":{\"formula\":\"=SUM(A2:A2)\"}}}]}, published the same way; it opens as a spreadsheet people edit together. For a design (screens, mockups, a UI to iterate on), mark each screen of an html or jsx page as an artboard, `<section data-artboard=\"Home\" data-width=\"1440\" data-height=\"900\">` (390 by 844 for a phone): the page then opens as a design canvas the reader zooms and pans, with the screens that share a parent in one row. Give a board `data-id=\"L1\"` and `data-status` (final, proposed or superseded), name its parts with `data-layer`, and group boards into canvas pages with `<section data-page=\"Mobile\">`. To offer alternatives to a board, add boards in a new row under its row, each with `data-status=\"proposed\"`, `data-variant-of=\"L1\"` (the original's data-id) and `data-note`, one line on what it tries: the reader keeps one, which replaces the original. Declare a few tweaks the reader tunes live: CSS variables on `:root` with a comment, such as `--gap: 24px; /* @tweak range 8 64 4 \"Gap\" */`, `--accent: #2F6FEB; /* @tweak color \"Accent\" */` or `--density: cozy; /* @tweak choice compact|cozy|roomy */`, and use them in the boards. Before you write a design, run `nexus design-system show` (or `show <name>`): it prints the organization's design system, the tag that links a page to it, its tokens as CSS custom properties and its notes. Put the tag in the design's `<head>`, and use its `var(--name)` values for colours, font sizes, spacing and radii; the page is served with them. After you publish a design, run `nexus pages check <page-id>`: it lists values off the tokens and text below WCAG AA contrast, and changes nothing. Design process: before you draw, say your plan in one line (the feeling, the palette with a job for each color, the type, the layout). Build one visual group at a time. After each write, run `nexus pages check <page-id>`, then look at a rendered board (`nexus pages export <page-id> --format png --board <board>`, or `nexus pages frame <page-id>`) before you continue, and fix overflow, clipped text and misaligned rows. Use the design system's tokens, never raw colors, sizes or spacing. Finish with a refinement pass against this looks-generated list and fix every hit: a headline with one recolored word; formula copy such as 'X, but for Y'; an eyebrow label on every section; boxes inside boxes; a floating toast or badge for decoration; fake proof (invented logos, numbers or quotes); flat surfaces with no light, depth or material; navy with electric purple, or gradients with heavy shadows; details that differ between like elements (radii, icon sizes, gaps). Say you looked only at what you rendered after your last change. For a slide deck (a talk, a pitch, a walkthrough), make each slide of an html or jsx page a `<section data-slide=\"Title\">` laid out for 1920 by 1080 (`data-width` and `data-height` change it), with its speaker notes in an `<aside data-notes>` inside it: the page then opens as a deck the reader steps through with the arrow keys and presents full screen, so write no navigation script of your own. When creating a board for a plan, a brainstorm, a map or a sketch, use a .board.json file. Write its layout as JSON, such as `{\"layout\": \"timeline\", \"title\": \"Q1\", \"items\": [{\"id\": \"ga\", \"text\": \"GA\", \"owner\": \"Ana\", \"start\": \"2027-03-15\"}]}` (or `columns`, `flow`, `mindmap` or `grid`), and Nexus lays it out into shapes the team edits together. To change the plan, run `nexus pages update` with the changed layout: the shapes people drew stay. For requested changes to an existing page, write the revised file and run `nexus pages update <page-id> <file>` so it becomes a new version of the same page, then print the viewer link from its output. To check how a page renders, run `nexus pages frame <page-id>` and open the URL it prints with your own browser tool; it needs no sign-in and works for five minutes. Pages are private until shared. Use `nexus pages share` only when the user asks to share.";
 
 /// The agent's arguments with the page instructions (`withPages` in agents.ts), added as its
 /// `LocalAgentT::with_instructions` adds instructions.
@@ -417,11 +417,7 @@ fn prompt_in_file_for_store(
     dir: &Path,
     memory: Option<&nexus_agent_memory::Store>,
 ) -> Vec<String> {
-    let batch = bin
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    if !batch {
+    if !batch_file(bin) {
         return args;
     }
     let own = args.iter().position(|a| a == "--").unwrap_or(args.len());
@@ -469,8 +465,22 @@ fn prompt_in_file_for_store(
     out
 }
 
+fn batch_file(bin: &Path) -> bool {
+    bin.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
+}
+
+// Microsoft Learn (KB 830473) caps the entire cmd.exe command line at 8,191 characters.
+const CMD_EXE_LIMIT: usize = 8_191;
+// Reserve 256 characters for cmd.exe and the npm shim on Codex batch launches.
+const CODEX_BATCH_COMMAND_BUDGET: usize = CMD_EXE_LIMIT - 256;
+// On batch launches, cache the base instructions if they leave too little room for memory guidance and rows.
+const CODEX_BATCH_PREFERRED_MEMORY: usize = 2 * 1024;
+
 fn launch_instructions(
     agent: Agent,
+    bin: &Path,
     employee: bool,
     cwd: &Path,
     env: &dyn Fn(&str) -> Option<String>,
@@ -482,14 +492,111 @@ fn launch_instructions(
     let Ok(store) = nexus_agent_memory::Store::from_env(env) else {
         return Ok((text, None));
     };
+    // Desktop can supply the mode. Otherwise use the repository's CLI choice.
+    let inherited =
+        env(nexus_agent_memory::tools::SHARING_ENV).map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
+    if agent == Agent::Codex && batch_file(bin) {
+        // A batch launch needs the final argument vector to budget for cmd.exe.
+        let sharing = inherited.unwrap_or_else(|| {
+            let repository = nexus_agent_memory::Repository::discover(cwd);
+            store.sharing_or_repository(repository.as_ref())
+        });
+        let memory = (sharing != nexus_agent_memory::Sharing::Off && store.enabled()?).then_some(store);
+        return Ok((text, memory));
+    }
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, agent == Agent::Claude);
-    let notes = store.instructions(cwd, Some(&guidance))?;
+    let notes = store.render_startup(cwd, Some(&guidance), usize::MAX, inherited)?;
     if notes.is_empty() {
         return Ok((text, None));
     }
     text.push_str("\n\n");
     text.push_str(&notes);
     Ok((text, Some(store)))
+}
+
+/// Add shared memory to a Codex batch launch after its complete argument vector is known.
+fn add_codex_batch_memory(
+    bin: &Path,
+    args: &mut [String],
+    base: &str,
+    memory: &nexus_agent_memory::Store,
+    cwd: &Path,
+    inherited: Option<&str>,
+) -> std::io::Result<()> {
+    let inherited = inherited.map(nexus_agent_memory::Sharing::from_env_value);
+    let setting = |text: &str| with_instructions(Agent::Codex, &[], text).remove(1);
+    let base_setting = setting(base);
+    let index = args
+        .iter()
+        .position(|arg| arg == &base_setting)
+        .ok_or_else(|| std::io::Error::other("Codex session instructions are missing from the launch arguments."))?;
+    let base_chars = batch_argument_chars(&base_setting);
+    let other_chars = batch_command_chars(bin, args) - base_chars;
+    let setting_budget = CODEX_BATCH_COMMAND_BUDGET.saturating_sub(other_chars);
+
+    // Pages and connector guidance already take most of the budget. When needed, keep
+    // that text in the existing private prompt cache and put its path in the inline prompt.
+    let mut file_hint = None;
+    if setting_budget.saturating_sub(base_chars) < CODEX_BATCH_PREFERRED_MEMORY {
+        let hint = format!(
+            "Before doing any work, read the Nexus session instructions in `{}`.",
+            memory.prompt_file(base)?.display()
+        );
+        let hint_setting = setting(&hint);
+        if batch_argument_chars(&hint_setting) <= setting_budget {
+            // Keep the shorter baseline even if the remaining space cannot hold startup notes.
+            args[index] = hint_setting;
+            file_hint = Some(hint);
+        }
+    }
+    let base = file_hint.as_deref().unwrap_or(base);
+    let prefix = format!("{base}\n\n");
+    let mut limit = setting_budget.saturating_sub(batch_argument_chars(&setting(&prefix)));
+    let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, false);
+    while limit >= guidance.len() {
+        let notes = memory.render_startup(cwd, Some(&guidance), limit, inherited)?;
+        if !notes.starts_with(&guidance) {
+            break;
+        }
+        let candidate = setting(&format!("{prefix}{notes}"));
+        let excess = batch_argument_chars(&candidate).saturating_sub(setting_budget);
+        if excess == 0 {
+            args[index] = candidate;
+            return Ok(());
+        }
+        // JSON and cmd.exe quoting expand some characters. Re-render at a tighter UTF-8
+        // limit so the last complete row and the omission count still agree.
+        limit = limit.saturating_sub(excess);
+    }
+    Err(std::io::Error::other(
+        "The Codex command line has too little room for startup memory. Use recall to read shared notes.",
+    ))
+}
+
+fn batch_command_chars(bin: &Path, args: &[String]) -> usize {
+    bin.to_string_lossy().encode_utf16().count() + args.iter().map(|arg| batch_argument_chars(arg)).sum::<usize>()
+}
+
+// Bound the argument's UTF-16 length after Rust's Windows batch quoting. Count a separator
+// and outer quotes even for bare arguments. Rust doubles quotes and preceding backslashes,
+// and adds seven characters when protecting a percent sign or carriage return from cmd.exe.
+fn batch_argument_chars(arg: &str) -> usize {
+    let mut chars = 3;
+    let mut backslashes = 0;
+    for ch in arg.chars() {
+        chars += ch.len_utf16();
+        match ch {
+            '\\' => {
+                backslashes += 1;
+                continue;
+            }
+            '"' => chars += backslashes + 1,
+            '%' | '\r' => chars += 7,
+            _ => {}
+        }
+        backslashes = 0;
+    }
+    chars + backslashes
 }
 
 fn configure_memory_launch(
@@ -516,7 +623,7 @@ fn configure_memory_launch(
 
 /// A catalog entry can ship before its local session integration.
 pub(crate) fn launch_available(agent: Agent) -> bool {
-    agent.entry().session.cli_launcher
+    agent.entry().session.has_cli_launcher()
 }
 
 pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Config, style: &Style) -> Result<i32> {
@@ -625,11 +732,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             match agent.entry().billing.gateway {
                 Some(_) => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). To use your own {plan_name} plan instead of Gateway, also run `{plan_login}` once. `nexus agents` shows what is set up.",
-                    agent.entry().install.command
+                    agent.local_install_command()
                 ),
                 None => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). `nexus agents` shows what is set up.",
-                    agent.entry().install.command
+                    agent.local_install_command()
                 ),
             },
         )
@@ -674,7 +781,12 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     }
     require_route(agent.entry(), choice.route)?;
     let route = choice.route;
-    let asked = named_model(agent, &args.forwarded);
+    let grok_args = if agent == Agent::Grok {
+        Some(grok_terminal(&bin, &cwd, &ctx.env, &args.forwarded)?)
+    } else {
+        None
+    };
+    let asked = named_model(agent, grok_args.as_deref().unwrap_or(&args.forwarded));
     // Gateway chooses `auto` within the organization's policies, and no policy applies to an agent without a Gateway
     // route (`/v1/agents/check` refuses it), so its model is the one the person names, or its own default.
     let plan_only = agent.entry().billing.gateway.is_none();
@@ -734,17 +846,29 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     };
     let mut forwarded = match &recording {
         Some(recording) => with_recording(agent, &args.forwarded, recording),
-        None => args.forwarded.clone(),
+        None => grok_args.unwrap_or_else(|| args.forwarded.clone()),
     };
     // The commits the session makes in a nexus-xyz repository name Nexus as a co-author. Only for Nexus's
     // own people while Nexus tries it on its own work first. The agent is told, or it offers to remove it.
     // An agent that takes no instructions gets no trailer either: it would not know where the trailer came from.
     let employee = core.get("/v1/tenants/me").is_ok_and(|me| is_employee(&me)) && takes_instructions(agent);
-    let (instructions, memory) = launch_instructions(agent, employee, &cwd, &ctx.env_fn()).unwrap_or_else(|error| {
-        ctx.io
-            .err(&format!("{} Could not load shared memory: {error}", style.warn));
-        (session_instructions(employee), None)
-    });
+    let mut env = ctx.env.clone();
+    let sharing_var = nexus_agent_memory::tools::SHARING_ENV;
+    if !env.contains_key(sharing_var)
+        && let Ok(store) = nexus_agent_memory::Store::from_env(&ctx.env_fn())
+    {
+        let repository = nexus_agent_memory::Repository::discover(&cwd);
+        let sharing = store.sharing_or_repository(repository.as_ref());
+        if sharing != nexus_agent_memory::Sharing::Shared || store.enabled().unwrap_or(false) {
+            env.insert(sharing_var.into(), sharing.as_str().into());
+        }
+    }
+    let (instructions, memory) = launch_instructions(agent, &bin, employee, &cwd, &|name| env.get(name).cloned())
+        .unwrap_or_else(|error| {
+            ctx.io
+                .err(&format!("{} Could not load shared memory: {error}", style.warn));
+            (session_instructions(employee), None)
+        });
     forwarded = with_instructions(agent, &forwarded, &instructions);
     let mut named = asked.clone();
     let model: Option<String>;
@@ -834,7 +958,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             ("plan", plan.map(|p| json!(p))),
         ]),
     )?;
-    if agent == Agent::Cursor && session["id"].as_str().is_none_or(str::is_empty) {
+    if matches!(agent, Agent::Cursor | Agent::Grok) && session["id"].as_str().is_none_or(str::is_empty) {
         return Err(CliError::usage("Nexus Gateway did not return a session ID.", None).into());
     }
     let session_id = js_string(session.get("id"));
@@ -873,6 +997,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
         Agent::Cursor => resumed_with(&forwarded, "--resume"),
+        Agent::Grok => claude_conversation(&forwarded),
         Agent::Opencode => Conversation::Unknown,
     };
     if let Conversation::New(id) = &conversation {
@@ -885,7 +1010,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         && core
             .get("/v1/orgs/settings")
             .is_ok_and(|settings| search_allowed(&settings));
-    let mut env = ctx.env.clone();
     configure_memory_launch(
         memory.as_ref(),
         agent,
@@ -898,7 +1022,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     if employee {
         commit_trailer::mark(&mut env, Surface::Cli);
     }
-    let (launch_args, mut launch_env) = agent_launch(
+    if agent == Agent::Codex {
+        nexus_workbench::mcp_servers::codex_memory::configure(&mut forwarded, &env);
+    }
+    let (mut launch_args, mut launch_env) = agent_launch(
         agent,
         LaunchOptions {
             route,
@@ -918,8 +1045,27 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => {
             launch_env.insert("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into());
         }
-        Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode => {}
+        Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => {}
     }
+    let codex_batch = agent == Agent::Codex && batch_file(&bin);
+    if codex_batch
+        && let Some(memory) = &memory
+        && let Err(error) = add_codex_batch_memory(
+            &bin,
+            &mut launch_args,
+            &instructions,
+            memory,
+            &cwd,
+            launch_env.get(sharing_var).map(String::as_str),
+        )
+    {
+        ctx.io
+            .err(&format!("{} Could not load shared memory: {error}", style.warn));
+    }
+    let codex_batch_overflow = cfg!(windows)
+        && codex_batch
+        && memory.is_some()
+        && batch_command_chars(&bin, &launch_args) > CODEX_BATCH_COMMAND_BUDGET;
     let launch_args = prompt_in_file_for_store(
         &bin,
         launch_args,
@@ -982,8 +1128,30 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     };
     #[cfg(not(unix))]
     let codex_socket = None;
+    // With Phone control on, Claude Code's own TUI runs in a terminal the CLI owns, with hooks that hand its approvals
+    // to the run, so the phone can direct the run too (`claude_remote.rs`). Otherwise, or when that cannot start,
+    // Claude Code runs as before.
+    #[cfg(unix)]
+    let claude_host = if agent == Agent::Claude && log_start.is_some() {
+        crate::claude_remote::for_run(ctx, &core, &config.url, &launch_args, |line| {
+            if !args.json {
+                ctx.io.err(&style.dim(line));
+            }
+        })
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let (launch_args, plain_args) = match &claude_host {
+        Some(host) => (host.args(&launch_args), Some(launch_args)),
+        None => (launch_args, None),
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
+        #[cfg(unix)]
+        {
+            start.claude = claude_host.as_ref().map(|host| host.control());
+        }
     }
     let log = log_start.map(session_log::Log::start);
     // Antigravity's calls are counted from its conversation file after it exits, so what the file held before it
@@ -1007,9 +1175,37 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let beating = Heartbeat::start(&core, &session_id, every);
     // Active minutes while the person uses the terminal (Unix; see `usage_signals`).
     let activity = usage_signals::ActivityBeat::start(&config.url, api_key);
-    let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
+    let ran = if codex_batch_overflow {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "The Codex batch command is too long. Shorten the forwarded arguments and try again.",
+        ))
+    } else {
+        #[cfg(unix)]
+        let ran = match &claude_host {
+            Some(host) => {
+                let mut command = agent_command(&bin);
+                command.args(&launch_args);
+                host.run(&command, &launch_env, &cwd).unwrap_or_else(|why| {
+                    host.fell_back(&why, |line| {
+                        if !args.json {
+                            ctx.io.err(&style.dim(line));
+                        }
+                    });
+                    let plain = plain_args.as_deref().unwrap_or(&launch_args);
+                    run(&bin, plain, &launch_env, &cwd, ctx.interactive)
+                })
+            }
+            None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+        };
+        #[cfg(not(unix))]
+        let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
+        ran
+    };
     #[cfg(unix)]
     drop(codex_server);
+    #[cfg(unix)]
+    drop(claude_host);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1043,7 +1239,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let conversation = match conversation {
         Conversation::New(id) | Conversation::Known(id) => Some(id),
         Conversation::Unknown => match agent {
-            Agent::Claude | Agent::Cursor | Agent::Opencode => None,
+            Agent::Claude | Agent::Cursor | Agent::Opencode | Agent::Grok => None,
             Agent::Codex => agent_profile(ctx, agent).and_then(|home| codex_conversation(&home, &cwd, started_at)),
             Agent::Antigravity => agent_profile(ctx, agent)
                 .and_then(|profile| antigravity_conversation(&profile, started_at, continues_latest(&launch_args))),
@@ -1180,6 +1376,16 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     Ok(exit_code)
 }
 
+fn grok_terminal(bin: &Path, cwd: &Path, env: &HashMap<String, String>, args: &[String]) -> Result<Vec<String>> {
+    let grok =
+        nexus_client::local_agents::grok::terminal_args(args).map_err(|message| CliError::usage(message, None))?;
+    let mut env = env.clone();
+    nexus_client::local_agents::grok::subscription_env(&mut env);
+    nexus_client::local_agents::grok::check_subscription(bin, cwd, &env)
+        .map_err(|message| CliError::usage(message, None))?;
+    Ok(grok)
+}
+
 /// `nexus claude` and the other launchers with no Nexus account (`NEXUS_BYO_PROVIDERS`): the agent runs on its own
 /// sign-in, the person's plan or key, as if they had started it themselves. No Gateway, no session, nothing recorded.
 fn launch_without_account(
@@ -1197,11 +1403,6 @@ fn launch_without_account(
     if choice.route == Route::Gateway {
         return Err(crate::byo::account_required(&format!("`nexus {command}` through Gateway"), ctx, config).into());
     }
-    if is_auto_name(named_model(agent, &args.forwarded).as_deref()) {
-        return Err(
-            crate::byo::account_required("Letting Nexus choose the model (`--model auto`)", ctx, config).into(),
-        );
-    }
     let forwarded = match args.recording.as_deref() {
         Some(which) => with_recording(agent, &args.forwarded, &crate::recordings::find(ctx, Some(which))?),
         None => args.forwarded.clone(),
@@ -1210,10 +1411,26 @@ fn launch_without_account(
     for name in LAUNCHER_VARS {
         env.remove(*name);
     }
+    let forwarded = if agent == Agent::Grok {
+        nexus_client::local_agents::grok::subscription_env(&mut env);
+        grok_terminal(bin, &ctx.cwd, &env, &forwarded)?
+    } else {
+        forwarded
+    };
+    if is_auto_name(named_model(agent, &forwarded).as_deref()) {
+        return Err(
+            crate::byo::account_required("Letting Nexus choose the model (`--model auto`)", ctx, config).into(),
+        );
+    }
     let launch_args = prompt_in_file(bin, forwarded, ctx.config_path.parent().unwrap_or(Path::new(".")));
     if !args.json {
+        let payer = if agent == Agent::Grok {
+            "your Grok subscription"
+        } else {
+            "your plan or key"
+        };
         ctx.io.err(&style.dim(&format!(
-            "{agent_label} on its own sign-in (your plan or key) {} not signed in to Nexus, so nothing is recorded",
+            "{agent_label} on its own sign-in ({payer}) {} not signed in to Nexus, so nothing is recorded",
             style.bullet
         )));
     }
@@ -1248,8 +1465,9 @@ struct SessionLogRun<'a> {
     env: &'a HashMap<String, String>,
 }
 
-/// The run's admitted session-log configuration. Checks the sync switch, cache policy and device key.
-/// When sync is on but unavailable, returns none and says why.
+/// The run's admitted session-log configuration. Checks the sync switch, cache policy and device key, and registers
+/// this computer when it has no key and Gateway trusts the person's devices. When sync is on but unavailable, returns
+/// none and says why.
 fn session_log_start(
     agent: Agent,
     ctx: &Context,
@@ -1267,10 +1485,12 @@ fn session_log_start(
         }
     };
     if session_log::workbench_agent(agent).is_none() {
-        say(&format!(
-            "Session sync: not available for {} yet.",
-            agent.entry().identity.name
-        ));
+        if session_log::asked(ctx) {
+            say(&format!(
+                "Session sync: not available for {} yet.",
+                agent.entry().identity.name
+            ));
+        }
         return None;
     }
     if !session_log::allow_local_cache() {
@@ -1279,10 +1499,8 @@ fn session_log_start(
     }
     let device = match crate::device_key::stored(ctx, &config.url) {
         Ok(Some(device)) => device,
-        Ok(None) => {
-            say("Session sync: this computer is not paired yet. Run `nexus devices pair` to sync your sessions.");
-            return None;
-        }
+        // No key yet: under Gateway's trust this computer registers now, as a sign-in does.
+        Ok(None) => crate::this_computer::for_run(ctx, &config.url, run.api_key, &say)?,
         Err(error) => {
             say(&format!("Session sync: {}", describe(&error)));
             return None;
@@ -1317,6 +1535,8 @@ fn session_log_start(
         device,
         version: crate::VERSION.to_string(),
         codex: None,
+        #[cfg(unix)]
+        claude: None,
     })
 }
 
@@ -1401,7 +1621,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 js_string(plan.get("login")),
                 match agent {
                     Agent::Claude => ", not Console",
-                    Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode => "",
+                    Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => "",
                 }
             ),
         )),
@@ -1446,6 +1666,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 Agent::Antigravity => "agy -p /usage",
                 Agent::Cursor => "cursor-agent status",
                 Agent::Opencode => "opencode auth list",
+                Agent::Grok => agent.entry().sign_in.login_status,
             }
         ))),
     }
@@ -1478,7 +1699,7 @@ fn launch_line(
         let usage = match agent {
             Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
             Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Cursor | Agent::Opencode => "usage unavailable".to_string(),
+            Agent::Cursor | Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",
@@ -1878,7 +2099,7 @@ fn launcher_help(
             ),
             format!("  {core_url}/v1/openai/v1, the Responses API); ~/.codex/config.toml is not changed."),
         ],
-        Agent::Antigravity | Agent::Cursor | Agent::Opencode => Vec::new(),
+        Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => Vec::new(),
     };
     let route = match access {
         Some(access) => format!(
@@ -1990,7 +2211,7 @@ fn launcher_help(
         format!(
             "  {} {agent_label}: {} {}",
             style.dim("Needs"),
-            agent.entry().install.command,
+            agent.local_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!(
@@ -2020,7 +2241,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
             style.dim("Sign in (nexus auth login) to see whether your organization allows your own plan.")
         ),
     };
-    vec![
+    let mut lines = vec![
         format!(
             "{} {}",
             style.bold(&format!("nexus {command}")),
@@ -2037,15 +2258,27 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         ),
         "  --api, --via gateway, --model auto and --recording are not available.".to_string(),
         format!("  {} are not passed to it.", entry.billing.plan_overrides.join(", ")),
-        format!(
-            "  It does not start while ~/{}/settings.json sets \"modelProvider\": remove that key.",
-            entry.profile.dir
-        ),
-        format!(
-            "  Arguments after Nexus's own flags (or after --) go to {label} unchanged; {}",
-            style.cyan(&format!("nexus {command} -- --help"))
-        ),
-        format!("  shows {label}'s own help."),
+    ];
+    if agent == Agent::Grok {
+        lines.extend([
+            "  Run `grok login` on this computer. Nexus checks for credential and model endpoint overrides.".into(),
+            "  Use -p for a single prompt, --model <id>, --resume [id], or --continue.".into(),
+            "  Run `grok --help` for vendor help.".into(),
+        ]);
+    } else {
+        lines.extend([
+            format!(
+                "  It does not start while ~/{}/settings.json sets \"modelProvider\": remove that key.",
+                entry.profile.dir
+            ),
+            format!(
+                "  Arguments after Nexus's own flags (or after --) go to {label} unchanged; {}",
+                style.cyan(&format!("nexus {command} -- --help"))
+            ),
+            format!("  shows {label}'s own help."),
+        ]);
+    }
+    lines.extend([
         String::new(),
         format!("  {}A JSON summary on stdout when {label} exits", pad_end("--json", 16)),
         format!(
@@ -2068,7 +2301,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         format!(
             "  {} {label}: {} {}",
             style.dim("Needs"),
-            entry.install.command,
+            agent.local_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!("  {}  nexus {command} {}", style.dim("Example"), entry.session.example),
@@ -2077,7 +2310,8 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
             style.dim("Resume"),
             entry.session.resume.replace("{id}", "<id>")
         ),
-    ]
+    ]);
+    lines
 }
 
 /// A UUID in its 36-character hyphenated form, the only form both CLIs send, as Gateway checks it
@@ -2930,12 +3164,196 @@ mod shared_memory_launch_tests {
         let store = nexus_agent_memory::Store::from_env(&env).expect("store");
         store.set_enabled(true).expect("enable shared memory");
 
-        let (prompt, memory) = launch_instructions(Agent::Claude, false, &fixture, &env).expect("launch");
+        let (prompt, memory) =
+            launch_instructions(Agent::Claude, Path::new("claude"), false, &fixture, &env).expect("launch");
         assert!(memory.is_some());
         let (instruction, _) = prompt.split_once("<nexus-shared-memory>").expect("notes block");
         assert!(instruction.contains("Use the `nexus_memory` MCP server by default"));
         assert!(instruction.contains("select:mcp__nexus_memory__remember"));
         std::fs::remove_dir_all(fixture).expect("remove fixture");
+    }
+
+    #[test]
+    fn off_skips_memory_for_claude_and_both_codex_launch_paths() {
+        let fixture = std::env::temp_dir().join(format!("nexus-cli-memory-off-{}", uuid::Uuid::new_v4()));
+        let environment = |name: &str| match name {
+            "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
+            _ => None,
+        };
+        let store = nexus_agent_memory::Store::from_env(&environment).expect("store");
+        store.set_enabled(true).expect("enable shared memory");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&fixture)
+                .status()
+                .expect("git")
+                .success()
+        );
+        let repo = nexus_agent_memory::Repository::discover(&fixture).expect("repository");
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Off)
+            .expect("turn memory off");
+
+        for (agent, bin) in [
+            (Agent::Claude, "claude"),
+            (Agent::Codex, "codex"),
+            (Agent::Codex, "codex.cmd"),
+        ] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment)
+                .expect("build launch instructions for the Off project");
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Shared)
+            .expect("reset choice");
+        let inherited = |name: &str| {
+            if name == nexus_agent_memory::tools::SHARING_ENV {
+                Some("off".into())
+            } else {
+                environment(name)
+            }
+        };
+        for (agent, bin) in [(Agent::Claude, "claude"), (Agent::Codex, "codex.cmd")] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &inherited)
+                .expect("build launch instructions with Off in the environment");
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        std::fs::remove_dir_all(fixture).expect("remove fixture");
+    }
+
+    #[test]
+    fn codex_inline_memory_fits_the_windows_batch_command() {
+        let fixture = std::env::temp_dir().join(format!("nexus-codex-memory-prompt-{}", uuid::Uuid::new_v4()));
+        let env_fn = |name: &str| match name {
+            "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
+            _ => None,
+        };
+        let store = nexus_agent_memory::Store::from_env(&env_fn).expect("open the memory store");
+        store.set_enabled(true).expect("turn shared memory on");
+        let wide = r#"界"&<%\"#.repeat(80);
+        let mut newest = None;
+        for index in 0..100 {
+            newest = Some(
+                store
+                    .remember(
+                        nexus_agent_memory::Scope::Personal,
+                        nexus_agent_memory::Source::Person,
+                        &format!("Note {index} {wide}\nSecond line with quotes \" and a backslash \\."),
+                    )
+                    .expect("save a note")
+                    .id,
+            );
+        }
+        let bin = Path::new(r"C:\Users\Nexus User\AppData\Roaming\npm\codex.cmd");
+        let (base, memory) =
+            launch_instructions(Agent::Codex, bin, true, &fixture, &env_fn).expect("launch instructions");
+        let memory = memory.as_ref().expect("enabled memory");
+        let executable = Path::new(r"C:\Program Files\Nexus\nexus.exe");
+        let catalog = Path::new(r"C:\Users\Nexus User\AppData\Local\Nexus\models.json");
+        let session = "36cc572e-3791-49a1-b375-b7f41d228920";
+        let forwarded = vec!["exec".into(), "Review the rollout. ".repeat(12)];
+        let mut forwarded = with_instructions(Agent::Codex, &forwarded, &base);
+        let mut env = HashMap::new();
+        configure_memory_launch(
+            Some(memory),
+            Agent::Codex,
+            Some(executable),
+            &fixture,
+            session,
+            &mut forwarded,
+            &mut env,
+        )
+        .expect("configure the memory launch");
+        commit_trailer::mark(&mut env, Surface::Cli);
+        let (mut args, _) = agent_launch(
+            Agent::Codex,
+            LaunchOptions {
+                route: Route::Gateway,
+                core_url: "https://gateway.example",
+                api_key: "fixture",
+                session_id: session,
+                team: Some("example-team"),
+                model: Some("gpt-6-luna"),
+                model_catalog: Some(catalog),
+                web_search: false,
+                args: forwarded,
+                env,
+            },
+        );
+        add_codex_batch_memory(bin, &mut args, &base, memory, &fixture, None)
+            .expect("fit memory into the batch command");
+        let joined = format!("{} {}", bin.display(), args.join(" "));
+        assert!(joined.encode_utf16().count() <= CMD_EXE_LIMIT);
+        assert!(batch_command_chars(bin, &args) <= CODEX_BATCH_COMMAND_BUDGET);
+        let override_value = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("developer_instructions="))
+            .expect("inline instructions");
+        assert!(override_value.contains(r"\n"));
+        assert!(override_value.contains(&newest.expect("a saved note").to_string()));
+        let prompt: String = serde_json::from_str(override_value).expect("a JSON string");
+        let (base_hint, _) = prompt
+            .split_once("\n\n# Nexus Shared memory")
+            .expect("the memory section");
+        let file = base_hint.split('`').nth(1).expect("base instructions file");
+        assert_eq!(
+            std::fs::read_to_string(file).expect("read the base instructions file"),
+            base
+        );
+        std::fs::remove_dir_all(fixture).expect("remove the fixture");
+    }
+
+    #[test]
+    fn codex_non_batch_launch_keeps_full_session_instructions_and_memory_inline() {
+        let fixture = std::env::temp_dir().join(format!("nexus-codex-native-prompt-{}", uuid::Uuid::new_v4()));
+        let env = |name: &str| match name {
+            "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
+            _ => None,
+        };
+        let store = nexus_agent_memory::Store::from_env(&env).expect("open the memory store");
+        store.set_enabled(true).expect("turn shared memory on");
+        let description = "Confirm the planned deployment with the release owner and check the staging results.";
+        for index in 0..100 {
+            store
+                .remember(
+                    nexus_agent_memory::Scope::Personal,
+                    nexus_agent_memory::Source::Person,
+                    &format!("Note {index}. {description}"),
+                )
+                .expect("save a note");
+        }
+        let newest = store
+            .remember(
+                nexus_agent_memory::Scope::Personal,
+                nexus_agent_memory::Source::Person,
+                "Newest note",
+            )
+            .expect("save the newest note");
+        let base = session_instructions(true);
+        let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, false);
+        let notes = store
+            .instructions(&fixture, Some(&guidance))
+            .expect("startup instructions");
+        assert!(notes.len() > CODEX_BATCH_COMMAND_BUDGET);
+
+        for bin in ["/usr/local/bin/codex", "codex.exe"] {
+            let (instructions, memory) =
+                launch_instructions(Agent::Codex, Path::new(bin), true, &fixture, &env).expect("launch instructions");
+            assert!(memory.is_some());
+            let args = with_instructions(Agent::Codex, &[], &instructions);
+            let value = args[1]
+                .strip_prefix("developer_instructions=")
+                .expect("inline instructions");
+            let prompt: String = serde_json::from_str(value).expect("a JSON string");
+            assert_eq!(prompt.strip_prefix(&format!("{base}\n\n")), Some(notes.as_str()));
+            assert!(!prompt.contains("read the Nexus session instructions in"));
+            assert!(prompt.contains(&newest.id.to_string()));
+        }
+        assert!(!store.root().join("prompts").exists());
+        std::fs::remove_dir_all(fixture).expect("remove the fixture");
     }
 
     #[test]
@@ -2970,7 +3388,8 @@ mod shared_memory_launch_tests {
                 with_instructions(agent, &forward, &session_instructions(false)),
                 original_env.clone(),
             );
-            let (instructions, store) = launch_instructions(agent, false, &cwd, &env).expect("disabled launch");
+            let (instructions, store) =
+                launch_instructions(agent, Path::new(agent.command()), false, &cwd, &env).expect("disabled launch");
             let mut args = with_instructions(agent, &forward, &instructions);
             let mut child_env = original_env.clone();
             configure_memory_launch(store.as_ref(), agent, None, &cwd, "session", &mut args, &mut child_env)

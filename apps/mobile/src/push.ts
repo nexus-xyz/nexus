@@ -1,0 +1,66 @@
+/**
+ * Pushes on the phone: what a push carries, and where a tap on it lands. A push holds ids and fixed text only
+ * (Gateway's `NotificationPayload`: `kind`, `eventId`, `title`, `path`); a cloud session's names its machine and thread.
+ * No React Native, so vitest runs it.
+ */
+import type { NotificationItem } from "@nexus/kit";
+import { CLOUD_ON } from "./cloud-on";
+import { itemTarget, type Target } from "./inbox";
+
+export interface PushData {
+  kind?: string;
+  /** The inbox item's id (`ntf_…`). */
+  eventId?: string;
+  path?: string;
+  machineId?: string;
+  threadId?: string;
+}
+
+const KEYS = ["kind", "eventId", "path", "machineId", "threadId"] as const;
+
+/**
+ * The push's data, from wherever the platform put it: Android's data message, or iOS's payload, whose custom keys sit
+ * at its top or under `data`. Text fields only.
+ */
+export function pushData(...sources: unknown[]): PushData {
+  const found: PushData = {};
+  const read = (value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    for (const key of KEYS) if (typeof object[key] === "string" && object[key] && !found[key]) found[key] = object[key] as string;
+    if (object.data && typeof object.data === "object") read(object.data);
+  };
+  for (const source of sources) read(source);
+  return found;
+}
+
+/** A cloud session a path names: `…/sessions/cm_…/t_…` or `…/cloud/machines/cm_…/…/t_…`. */
+const SESSION_PATH = /\/(?:sessions|cloud\/machines)\/(cm_[\w-]+)\/(?:[\w-]+\/)*?(t_[\w-]+)/;
+
+/**
+ * Where a tap on a push goes. `screen`: a screen the push names itself. `item`: the inbox item must be read first, to
+ * find its session (`itemLanding`). `inbox`: the push names nothing the phone opens, so the Inbox shows it.
+ */
+export type Screen = Exclude<Target, { web: string }>;
+export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" };
+
+export function pushLanding(data: PushData, cloud: boolean = CLOUD_ON): PushLanding {
+  // A build without cloud sessions has no screen for one: its push opens the Inbox (`inbox.ts`'s `shownItem`).
+  if (!cloud && (data.kind?.startsWith("sessions.") || (data.machineId && data.threadId) || SESSION_PATH.test(data.path ?? ""))) return { kind: "inbox" };
+  const ask = data.kind === "sessions.needs_you";
+  const askParam: Record<string, string> = ask ? { ask: "1" } : {};
+  if (data.machineId && data.threadId) {
+    return { kind: "screen", target: { pathname: "/cloud-sessions/[id]", params: { id: data.machineId, thread: data.threadId, ...askParam } } };
+  }
+  const path = data.path?.match(SESSION_PATH);
+  if (path) return { kind: "screen", target: { pathname: "/cloud-sessions/[id]", params: { id: path[1]!, thread: path[2]!, ...askParam } } };
+  if (data.eventId) return { kind: "item", eventId: data.eventId, ...(data.kind ? { pushKind: data.kind } : {}) };
+  return { kind: "inbox" };
+}
+
+/** The screen an inbox item opens, read for a push that named only its item; the Inbox when the item is gone. */
+export function itemLanding(items: readonly NotificationItem[], eventId: string, cloud: boolean = CLOUD_ON): Screen | "/inbox" {
+  const item = items.find((candidate) => candidate.id === eventId);
+  const target = item ? itemTarget(item, cloud) : undefined;
+  return !target || (typeof target === "object" && "web" in target) ? "/inbox" : target;
+}

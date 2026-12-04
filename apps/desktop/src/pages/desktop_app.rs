@@ -68,7 +68,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// A path with the home folder as `~`.
-pub(super) fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     match home().and_then(|home| home.to_str().map(String::from)) {
         Some(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),
@@ -255,6 +255,21 @@ impl DesktopAppPage {
             Some(error) => format!("{line} {error}"),
             None => line,
         }
+    }
+
+    /// Keep awake: its own page in Settings holds the choices, so this row says what is on and opens it. The panel has
+    /// no Settings nav: it keeps the master switch.
+    fn keep_awake_row(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let line = super::keep_awake::summary(&self.settings);
+        if self.panel {
+            let control = self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx);
+            return ui::setting_row("Keep awake while agents work", line, control, palette);
+        }
+        let navigate = self.ctx.navigate_settings.clone();
+        let open = ui::button("app-keep-awake-open", "Open Keep awake", palette).on_click(move |_, window, cx| {
+            navigate("/settings/keep-awake".into(), window, cx);
+        });
+        ui::setting_row("Keep awake while agents work", line, open, palette)
     }
 
     /// Restart now, while the switch as saved differs from what this launch does.
@@ -962,15 +977,7 @@ impl Render for DesktopAppPage {
                         )
                         .into_any_element(),
                 ),
-                Some(
-                    ui::setting_row(
-                        "Keep awake while agents work",
-                        crate::keep_awake::note(),
-                        self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx),
-                        palette,
-                    )
-                    .into_any_element(),
-                ),
+                Some(self.keep_awake_row(palette, cx).into_any_element()),
                 Some(
                     ui::setting_row(
                         "Keep agents running when Nexus quits",
@@ -1085,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_the_nexus_apps_app_choices() {
+    fn saves_the_nexus_desktop_app_choices() {
         let file = crate::desktop_settings::TempFile::new("app");
         for choice in [Choice::MenuBarOnly, Choice::KeepAgentsRunning, Choice::KeepAwake] {
             for on in [true, false] {

@@ -159,7 +159,7 @@ fn closing_the_source_releases_its_workspace_and_composer_while_page_stays_alive
     let (page, page_probe) = crate::web::fixture_page(6106);
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc, page);
     let weak_workspace = workspace.downgrade();
-    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.downgrade());
+    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.text.downgrade());
     let (_, window, _) = detach(&workspace, cx);
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.cx.update(|_| drop(workspace));

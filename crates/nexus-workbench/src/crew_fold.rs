@@ -127,6 +127,9 @@ pub struct AgentNode {
     /// Ids of the nodes it started, in the order the log showed them start.
     pub children: Vec<String>,
     pub run_id: Option<String>,
+    /// The project a linked session runs in, when it is not the lead's: a cross-project subsession or one under it.
+    /// A project id; None for every other node.
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -430,17 +433,17 @@ fn tool_line(name: &str, input: &Value) -> ToolLine {
             path("file_path"),
         ),
         "NotebookEdit" => line("Edit notebook", path("notebook_path")),
-        "Grep" => line("Search", text(input, "pattern").into()),
-        "Glob" => line("Find files", text(input, "pattern").into()),
+        "Grep" => line("Search", first_line(text(input, "pattern"), 160)),
+        "Glob" => line("Find files", first_line(text(input, "pattern"), 160)),
         "LS" => line("List", path("path")),
         "WebFetch" => line("Fetch", short_url(text(input, "url"))),
-        "WebSearch" => line("Search the web", text(input, "query").into()),
+        "WebSearch" => line("Search the web", first_line(text(input, "query"), 160)),
         "Task" | "Agent" => ToolLine {
             agent: true,
             verb: "Agent".into(),
             detail: match text(input, "description") {
                 "" => first_line(text(input, "prompt"), 80),
-                description => description.to_string(),
+                description => first_line(description, 160),
             },
             extra: Some(text(input, "subagent_type").to_string()).filter(|kind| !kind.is_empty()),
         },
@@ -1554,6 +1557,7 @@ impl FoldState {
                 cache_write_tokens,
                 cost_usd,
                 parent,
+                ..
             } => self.usage(
                 parent.as_deref(),
                 model,
@@ -1600,6 +1604,7 @@ impl FoldState {
             parent_id: n.parent.map(|parent| self.arena[parent].id.clone()),
             children: n.children.iter().map(|&child| self.arena[child].id.clone()).collect(),
             run_id: n.run_id.clone(),
+            project: None,
         }
     }
 

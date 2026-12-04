@@ -1,4 +1,5 @@
 use super::*;
+use nexus_client::billing as wire;
 
 pub(super) struct BillingPage {
     pub(super) ctx: Ctx,
@@ -75,7 +76,7 @@ impl BillingPage {
         };
         super::super::read(
             cx,
-            page.ctx.gateway.query("/v1/tenants/me".into()),
+            page.ctx.gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, cx| {
                 this.me = match answer {
                     Ok(answer) => Load::Ready(parse_me(&answer)),
@@ -99,17 +100,15 @@ impl BillingPage {
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
-        super::super::read(cx, gateway.query("/v1/billing/plans".into()), |this, answer, _| {
-            this.offers_plans = answer.ok().is_some_and(|catalogue| {
-                catalogue["plans"].as_array().is_some_and(|plans| {
-                    plans.iter().any(|plan| {
-                        matches!(plan["plan"].as_str(), Some("plus" | "pro" | "teams_plus" | "teams_pro"))
-                            && plan["includedHours"].as_u64().is_some_and(|hours| hours > 0)
-                    })
+        super::super::read(cx, gateway.query(wire::PLANS.into()), |this, answer, _| {
+            this.offers_plans = answer.ok().is_some_and(|answer| {
+                wire::read::<wire::Plans>(&answer).plans.iter().any(|plan| {
+                    matches!(plan.plan.as_deref(), Some("plus" | "pro" | "teams_plus" | "teams_pro"))
+                        && plan.included_hours.is_some_and(|hours| hours > 0)
                 })
             });
         });
-        super::super::read(cx, gateway.query("/v1/billing".into()), |this, answer, cx| {
+        super::super::read(cx, gateway.query(wire::SUMMARY.into()), |this, answer, cx| {
             let first = !matches!(this.billing, Load::Ready(_));
             this.stale = match &answer {
                 Err(error) if !first && !billing_off(error) => Some(error.to_string()),
@@ -137,18 +136,14 @@ impl BillingPage {
     }
 
     pub(super) fn read_receipts(&mut self, cx: &mut Context<Self>) {
-        super::super::read(
-            cx,
-            self.ctx.gateway.query("/v1/billing/receipts".into()),
-            |this, answer, _| {
-                this.receipts = match answer {
-                    Ok(answer) => parse_receipts(&answer)
-                        .map(Load::Ready)
-                        .unwrap_or_else(|| Load::Failed("Nexus sent receipts this app cannot read.".into())),
-                    Err(error) => Load::Failed(error.into()),
-                };
-            },
-        );
+        super::super::read(cx, self.ctx.gateway.query(wire::RECEIPTS.into()), |this, answer, _| {
+            this.receipts = match answer {
+                Ok(answer) => parse_receipts(&answer)
+                    .map(Load::Ready)
+                    .unwrap_or_else(|| Load::Failed("Nexus sent receipts this app cannot read.".into())),
+                Err(error) => Load::Failed(error.into()),
+            };
+        });
     }
 
     /// Run Gateway calls one after another; `then` gets the first failure, if any.
@@ -194,10 +189,10 @@ impl BillingPage {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Post, "/v1/billing/payment-method".into(), Some(json!({}))),
+                .request(Verb::Post, wire::PAYMENT_METHOD.into(), Some(json!({}))),
             move |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => {
                         crate::external_link::open(&url, cx);
                         this.watch(WaitKind::Card, before, deferred, cx);
@@ -228,12 +223,15 @@ impl BillingPage {
             // The typed call keeps Gateway's error code (`nothing_to_confirm`), not only its words, and the write guards.
             self.ctx
                 .gateway
-                .request_typed(Verb::Post, "/v1/billing/confirm-payment".into(), Some(json!({}))),
+                .request_typed(Verb::Post, wire::CONFIRM_PAYMENT.into(), Some(json!({}))),
             move |this, answer, cx| {
                 this.busy = None;
-                match answer {
-                    Ok(answer) if ui::text(&answer, "status") == "redirect" && !ui::text(&answer, "url").is_empty() => {
-                        crate::external_link::open(ui::text(&answer, "url"), cx);
+                match answer.map(|answer| wire::read::<wire::Confirmation>(&answer)) {
+                    Ok(answer)
+                        if answer.status.as_deref() == Some("redirect")
+                            && answer.url.as_deref().is_some_and(|url| !url.is_empty()) =>
+                    {
+                        crate::external_link::open(answer.url.as_deref().unwrap_or(""), cx);
                         this.top_note = done(
                             "Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.",
                         );
@@ -266,10 +264,10 @@ impl BillingPage {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Post, "/v1/billing/portal".into(), Some(json!({}))),
+                .request(Verb::Post, wire::PORTAL.into(), Some(json!({}))),
             |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => {
                         crate::external_link::open(&url, cx);
                         this.top_note = done("Stripe's page is open in your browser. Come back here when you're done.");
@@ -299,7 +297,7 @@ impl BillingPage {
         self._watch = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let answer = gateway.query("/v1/billing".into()).await;
+                let answer = gateway.query(wire::SUMMARY.into()).await;
                 let late = started.elapsed() > HANDOFF_WAIT;
                 let keep = this.update(cx, |this, cx| {
                     let keep = this.on_watch(kind, &before, &deferred, answer, late, cx);
@@ -378,13 +376,13 @@ impl BillingPage {
         self.busy = Some(Busy::Receipt(receipt.id.clone()));
         self.receipts_note = None;
         cx.notify();
-        let path = format!("/v1/billing/receipts/{}", encode(&receipt.id));
+        let path = wire::receipt(&receipt.id);
         fetch(
             cx,
             self.ctx.gateway.request(Verb::Get, path, None),
             |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => crate::external_link::open(&url, cx),
                     Ok(_) => this.receipts_note = failed("Stripe's receipt didn't open: Nexus sent no link."),
                     Err(error) => {

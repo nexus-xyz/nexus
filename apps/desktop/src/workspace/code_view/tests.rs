@@ -7,8 +7,9 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
     let blocks: Vec<_> = (0..600)
         .map(|ix| Block::Text(format!("Answer {ix}\n\n```rust\nfn main() {{}}\n```")))
         .collect();
+    let starts: Vec<i64> = (1..=600).collect();
     cx.update(|cx| {
-        let mut texts = retain_texts(&[], &mut [], &blocks, cx);
+        let mut texts = retain_texts(&[], &[], &mut [], &blocks, &starts, cx);
         assert_eq!(texts.len(), blocks.len());
         assert!(texts.iter().all(Option::is_none));
         // The list asks for one answer. A refresh preserves that entity without parsing the other 599.
@@ -17,9 +18,24 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
         };
         let visible = cx.new(|cx| TextViewState::markdown(markdown, cx));
         texts[599] = Some(visible.clone());
-        let refreshed = retain_texts(&blocks, &mut texts, &blocks, cx);
+        let refreshed = retain_texts(&blocks, &starts, &mut texts, &blocks, &starts, cx);
         assert!(refreshed[..599].iter().all(Option::is_none));
         assert_eq!(refreshed[599].as_ref(), Some(&visible));
+
+        // A subagent step inserted above shifts index 599 to 600; the same TextViewState survives by seq.
+        let mut shifted_blocks = blocks.clone();
+        shifted_blocks.insert(
+            10,
+            Block::Inside {
+                path: vec!["explore".into()],
+                block: Box::new(tool("Read", "src/lib.rs")),
+            },
+        );
+        let mut shifted_starts = starts.clone();
+        shifted_starts.insert(10, 999);
+        let mut cached = refreshed;
+        let after = retain_texts(&blocks, &starts, &mut cached, &shifted_blocks, &shifted_starts, cx);
+        assert_eq!(after[600].as_ref(), Some(&visible));
     });
 }
 
@@ -259,13 +275,6 @@ fn the_summary_is_the_latest_thoughts_first_sentence_of_this_turn() {
 fn a_message_sent_into_the_turn_leaves_the_now_line_on_the_call() {
     let blocks = [tool("Bash", "cargo test"), user(2, "also check the docs", false, false)];
     assert_eq!(now_doing(&blocks), Some(("Running", "cargo test".into())));
-}
-
-#[test]
-fn elapsed_reads_as_the_working_line() {
-    assert_eq!(elapsed(Duration::from_secs(8)), "8s");
-    assert_eq!(elapsed(Duration::from_secs(125)), "2m 05s");
-    assert_eq!(elapsed(Duration::from_secs(3780)), "1h 03m");
 }
 
 #[test]
@@ -531,7 +540,7 @@ impl Render for Bubble {
             .w(px(600.))
             .items_end()
             .child(user_bubble(self.0, Vec::new(), palette))
-            .child(render_receipt(1, self.1, "Claude Code", false, palette))
+            .child(render_receipt(1, self.1, "Claude Code", None, palette))
     }
 }
 
@@ -599,4 +608,31 @@ fn a_message_reads_as_read_once_the_agent_says_so_or_answers_after_it() {
     }
     let blocks = vec![user(1), turn(TurnStatus::Completed)];
     assert_eq!(receipt_of(1, &Default::default(), &blocks), Receipt::Read(None));
+}
+
+#[test]
+fn an_answered_tool_request_reads_with_the_canons_words() {
+    let line = |tool, answer| answered_label(tool, answer, false);
+    assert_eq!(line("Bash", Some(Decision::Allow)), "Allowed once");
+    assert_eq!(line("Bash", Some(Decision::AllowSession)), "Allowed for this session");
+    assert_eq!(line("Bash", Some(Decision::Deny)), "Denied");
+    assert_eq!(line("Bash", Some(Decision::Expired)), "Not answered");
+    assert_eq!(line("Bash", None), "Waiting for you");
+    // Questions and plans keep their own words.
+    assert_eq!(line(QUESTION_TOOL, Some(Decision::Allow)), "Answered");
+    assert_eq!(line(PLAN_TOOL, Some(Decision::AllowSession)), "Approved");
+    assert_eq!(line(PLAN_TOOL, Some(Decision::Deny)), "Not approved");
+    assert_eq!(
+        answered_label(PLAN_TOOL, Some(Decision::Deny), true),
+        "Moved to a new session"
+    );
+}
+
+#[test]
+fn ask_the_agent_to_fix_it_sends_the_step_and_its_error() {
+    assert_eq!(
+        fix_request("Bash", "gh pr create --draft", "error: no upstream\n"),
+        "This step failed: Ran gh pr create --draft\n\n```\nerror: no upstream\n```\n\nFix it."
+    );
+    assert!(fix_request("Bash", "", "boom").starts_with("This step failed: Ran\n"));
 }

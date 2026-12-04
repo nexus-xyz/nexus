@@ -36,9 +36,18 @@ async fn the_session_shows_the_wake_up_and_a_stop_says_it_will_not_come() {
     assert_eq!(due, 600_000, "ten minutes after the call");
     assert!(wake.set_at >= before);
     assert!(lost(&s.workbench.events(&session.id, 0).unwrap_or_default()).is_empty());
+    // The idle agent waits on time: the wake-up keeps the computer awake.
+    let holds = s.workbench.holds();
+    assert!(
+        holds.iter().any(|hold| hold.thread == session.id
+            && hold.activity == nexus_workbench::awake::Activity::Wakeup
+            && hold.title == "watching CI run"),
+        "{holds:?}"
+    );
 
     s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &session.id).await;
+    assert!(s.workbench.holds().iter().all(|hold| hold.thread != session.id));
     let events = s.workbench.events(&session.id, 0).unwrap_or_default();
     let lost = lost(&events);
     assert_eq!(lost.len(), 1, "{lost:?}");

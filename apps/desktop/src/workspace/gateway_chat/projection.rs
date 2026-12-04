@@ -11,7 +11,7 @@ impl Workspace {
         if !self.navigation_allowed() {
             return false;
         }
-        self.chat_execution.as_ref().is_some_and(|binding| {
+        self.chat_run.binding.as_ref().is_some_and(|binding| {
             let state = binding.owner.read(cx).state.clone();
             let mut state = state.borrow_mut();
             self.terminal_identity.as_ref() == Some(&state.identity) && state.permits(binding.incarnation)
@@ -28,12 +28,12 @@ impl Workspace {
             state.incarnation = state.incarnation.wrapping_add(1);
             state.incarnation
         };
-        self.chat_execution = Some(Binding {
+        self.chat_run.binding = Some(Binding {
             state: owner.read(cx).state.clone(),
             owner: owner.clone(),
             incarnation,
         });
-        self._chat_execution = Some(self.observe_gateway_chat(&owner, cx));
+        self.chat_run._observe = Some(self.observe_gateway_chat(&owner, cx));
     }
     pub(in crate::workspace) fn ensure_gateway_execution(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(account) = self.account_gateway() else {
@@ -47,13 +47,14 @@ impl Workspace {
         };
         if !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             || self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| self.current_identity(account))
                 .as_ref()
                 != Some(&identity)
         {
-            if let Some(binding) = &self.chat_execution {
+            if let Some(binding) = &self.chat_run.binding {
                 binding.revoke();
             }
             self.mark_gateway_revoked(cx);
@@ -64,20 +65,20 @@ impl Workspace {
             .as_ref()
             .filter(|authority| authority.current())
         else {
-            if let Some(binding) = &self.chat_execution {
+            if let Some(binding) = &self.chat_run.binding {
                 binding.revoke();
             }
             self.mark_gateway_revoked(cx);
             return false;
         };
-        if self.chat_execution.is_none() {
+        if self.chat_run.binding.is_none() {
             let Some((gateway, events)) = account.execution_window(authority) else {
                 return false;
             };
             let owner = cx.new(|cx| Owner::new(gateway, events, identity, cx));
             let incarnation = owner.read(cx).state.borrow().incarnation;
-            self._chat_execution = Some(self.observe_gateway_chat(&owner, cx));
-            self.chat_execution = Some(Binding {
+            self.chat_run._observe = Some(self.observe_gateway_chat(&owner, cx));
+            self.chat_run.binding = Some(Binding {
                 state: owner.read(cx).state.clone(),
                 owner,
                 incarnation,
@@ -106,7 +107,7 @@ impl Workspace {
         })
     }
     pub(in crate::workspace) fn mark_gateway_revoked(&mut self, cx: &mut Context<Self>) {
-        self.asking = None;
+        self.chat_turns.asking = None;
         self.chat_queue.queues = Queues::default();
         self.chat_queue.sent = None;
         if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
@@ -121,10 +122,11 @@ impl Workspace {
         if !self.ensure_gateway_execution(cx) {
             return None;
         }
-        let binding = self.chat_execution.as_ref()?;
+        let binding = self.chat_run.binding.as_ref()?;
         let mut state = binding.state.borrow_mut();
         if self
-            .chat_execution_at
+            .chat_run
+            .at
             .and_then(|key| state.runs.get(&key))
             .is_some_and(|run| run.running)
         {
@@ -141,13 +143,13 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return false;
         }
-        let binding = self.chat_execution.as_ref().expect("current chat execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
         let choices = self.chat_choices();
         let draft = self.detach_draft();
-        let key = self.chat_execution_at.unwrap_or(self.turn);
+        let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
         let run = Run {
             key,
-            turn: self.turn,
+            turn: self.chat_turns.turn,
             id: self.current.clone(),
             title: self.title.clone(),
             entries: self.entries.iter().map(Message::capture).collect(),
@@ -161,12 +163,13 @@ impl Workspace {
             accepted: false,
             queue_key: self.current.clone().unwrap_or_else(|| format!("pending-chat:{key}")),
             sent: self.chat_queue.sent.clone(),
-            edit: self.edit_sent.clone(),
+            edit: self.chat_edits.edit_sent.clone(),
             restore_edit: None,
             finished: None,
             draft,
         };
-        self.chat_execution_at = Some(key);
+        self.chat_run.at = Some(key);
+        crate::measure::renders::reply_started();
         binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
             if !state.permits(binding.incarnation) {
@@ -187,10 +190,10 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return;
         }
-        let binding = self.chat_execution.as_ref().expect("current chat execution");
+        let binding = self.chat_run.binding.as_ref().expect("current chat execution");
         let state = binding.owner.read(cx).state.borrow();
         self.chat_queue.queues = state.queues.clone();
-        if let Some(run) = self.chat_execution_at.and_then(|key| state.runs.get(&key)) {
+        if let Some(run) = self.chat_run.at.and_then(|key| state.runs.get(&key)) {
             self.chat_queue.sent = run.sent.clone();
         }
     }
@@ -198,11 +201,11 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return;
         }
-        let binding = self.chat_execution.as_ref().expect("current chat execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
         let queues = self.chat_queue.queues.clone();
         let sent = self.chat_queue.sent.clone();
-        let edit = self.edit_sent.clone();
-        let at = self.chat_execution_at;
+        let edit = self.chat_edits.edit_sent.clone();
+        let at = self.chat_run.at;
         binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
             if !state.permits(binding.incarnation) {
@@ -222,12 +225,13 @@ impl Workspace {
         if !self.navigation_allowed() {
             return None;
         }
-        let binding = self.chat_execution.as_ref()?;
+        let binding = self.chat_run.binding.as_ref()?;
         let mut state = binding.state.borrow_mut();
         if !state.permits(binding.incarnation) {
             return None;
         }
-        self.chat_execution_at
+        self.chat_run
+            .at
             .and_then(|key| state.runs.get(&key))
             .map(|run| run.queue_key.clone())
     }
@@ -235,10 +239,10 @@ impl Workspace {
         if !matches!(self.view, View::Chat) || !self.chat_binding_current(cx) {
             return;
         }
-        let Some(key) = self.chat_execution_at else {
+        let Some(key) = self.chat_run.at else {
             return;
         };
-        let binding = self.chat_execution.as_ref().expect("current execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let model = self.model.clone();
         let baseline = binding.state.borrow().runs.get(&key).map(|run| run.session_web_search);
         let (choices, flag) = self.pending_chat_choices(baseline);
@@ -257,7 +261,7 @@ impl Workspace {
         if !matches!(self.view, View::Chat) || !self.navigation_allowed() {
             return;
         }
-        let Some(binding) = &self.chat_execution else {
+        let Some(binding) = &self.chat_run.binding else {
             return;
         };
         let mut state = binding.state.borrow_mut();
@@ -265,7 +269,8 @@ impl Workspace {
             return;
         }
         if let Some(run) = self
-            .chat_execution_at
+            .chat_run
+            .at
             .and_then(|key| state.runs.get_mut(&key))
             .filter(|run| run.id.is_none())
         {
@@ -276,27 +281,27 @@ impl Workspace {
         if !self.navigation_allowed() {
             return false;
         }
-        let Some(binding) = self.chat_execution.as_ref() else {
+        let Some(binding) = self.chat_run.binding.as_ref() else {
             return false;
         };
         if !binding.state.borrow_mut().permits(binding.incarnation) {
             return false;
         }
-        let Some(key) = self.chat_execution_at.take() else {
+        let Some(key) = self.chat_run.at.take() else {
             return false;
         };
         let draft = self.detach_draft();
-        let edit = self.edit_sent.take();
+        let edit = self.chat_edits.edit_sent.take();
         if let Some(run) = binding.state.borrow_mut().runs.get_mut(&key) {
             run.draft = draft;
             if !run.accepted {
                 run.edit = edit;
             }
         }
-        self.asking = None;
+        self.chat_turns.asking = None;
         self.chat_queue.sent = None;
         self.chat_queue.editing = None;
-        self.chat_projected = None;
+        self.chat_run.projected = None;
         true
     }
     pub(in crate::workspace) fn resume_gateway_chat(
@@ -308,7 +313,7 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return false;
         }
-        let binding = self.chat_execution.as_ref().expect("current execution");
+        let binding = self.chat_run.binding.as_ref().expect("current execution");
         let key = binding
             .owner
             .read(cx)
@@ -322,7 +327,7 @@ impl Workspace {
         let Some(key) = key else {
             return false;
         };
-        self.chat_execution_at = Some(key);
+        self.chat_run.at = Some(key);
         self.sync_gateway_chat(window, cx);
         true
     }
@@ -330,7 +335,8 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             if self.navigation_allowed()
                 && self
-                    .chat_execution
+                    .chat_run
+                    .binding
                     .as_ref()
                     .is_some_and(|binding| binding.state.borrow().revoked)
             {
@@ -338,11 +344,12 @@ impl Workspace {
             }
             return;
         }
-        let binding = self.chat_execution.as_ref().expect("current execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let (run, queues, rewrite, next_entry, named) = {
             let state = binding.owner.read(cx).state.borrow();
             (
-                self.chat_execution_at
+                self.chat_run
+                    .at
                     .and_then(|key| state.runs.get(&key))
                     .map(Run::without_entries),
                 state.queues.clone(),
@@ -372,7 +379,7 @@ impl Workspace {
         let shown_before = (
             self.sessions.len(),
             self.current.clone(),
-            self.asking,
+            self.chat_turns.asking,
             self.title.clone(),
             self.entries.len(),
         );
@@ -391,16 +398,16 @@ impl Workspace {
             let old_id = self.current.clone();
             self.current = run.id.clone();
             self.title = run.title;
-            self.asking = run.running.then_some(run.turn);
-            self.turn = run.turn;
+            self.chat_turns.asking = run.running.then_some(run.turn);
+            self.chat_turns.turn = run.turn;
             self.model = run.model;
             self.choices.team = Some(run.choices.team.unwrap_or_default());
             self.choices.web_search = run.web_search_flag;
             self.choices.session_web_search = Some(run.session_web_search);
             self.chat_archived = run.archived;
             self.chat_queue.sent = run.sent;
-            self.edit_sent = run.edit;
-            self.opening = false;
+            self.chat_edits.edit_sent = run.edit;
+            self.chat_open.loading = false;
             let follow = super::super::transcript::near_bottom(&self.scroll);
             let shown = self.project_gateway_entries(&binding.state, run.key, cx);
             if follow && shown.grew {
@@ -439,6 +446,8 @@ impl Workspace {
                         self.open_page_block(&page, true, cx);
                     }
                 }
+                // The count covers the frame that draws the answer.
+                window.on_next_frame(|window, _| window.on_next_frame(|_, _| crate::measure::renders::reply_ended()));
                 self.measure_answered(turn, success, window, cx);
             }
             if let Some(edit) = run.restore_edit {
@@ -459,7 +468,7 @@ impl Workspace {
             self.await_first_token(window, cx);
         } else {
             // The entries may change while no run shows: the next projection applies every message.
-            self.chat_projected = None;
+            self.chat_run.projected = None;
             streamed = false;
         }
         if streamed
@@ -467,7 +476,7 @@ impl Workspace {
                 == (
                     self.sessions.len(),
                     self.current.clone(),
-                    self.asking,
+                    self.chat_turns.asking,
                     self.title.clone(),
                     self.entries.len(),
                 )
@@ -486,10 +495,10 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return false;
         }
-        let Some(key) = self.chat_execution_at else {
+        let Some(key) = self.chat_run.at else {
             return false;
         };
-        let binding = self.chat_execution.as_ref().expect("current execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let mut state = binding.state.borrow_mut();
         let Some(run) = state.runs.get_mut(&key) else {
             return false;
@@ -530,7 +539,7 @@ impl Workspace {
             // A successful authoritative read takes over after the terminal receipt was presented.
             // Future navigation/edits must read Gateway instead of resurrecting an old completed model.
             state.runs.remove(&key);
-            self.chat_execution_at = None;
+            self.chat_run.at = None;
         }
         cx.notify();
         true
@@ -539,10 +548,10 @@ impl Workspace {
         if !self.chat_binding_current(cx) {
             return false;
         }
-        let Some(key) = self.chat_execution_at else {
+        let Some(key) = self.chat_run.at else {
             return false;
         };
-        let binding = self.chat_execution.as_ref().expect("execution").clone();
+        let binding = self.chat_run.binding.as_ref().expect("execution").clone();
         let stopped = binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
             let Some(mut run) = state.runs.remove(&key) else {

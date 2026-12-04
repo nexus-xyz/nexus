@@ -17,7 +17,7 @@ mod browse;
 pub(super) mod browser;
 #[cfg(test)]
 mod interaction_tests;
-mod view;
+pub(super) mod view;
 
 use super::Workspace;
 use browser::{BrowserEvent, Fetch, FolderBrowser};
@@ -109,31 +109,20 @@ impl Workspace {
         cx.notify();
     }
 
-    fn project_dialog_busy(&self) -> bool {
+    fn project_dialog_busy(&self, cx: &App) -> bool {
         let Some(dialog) = &self.project_dialog else {
             return false;
         };
-        dialog.adding
-            || self.cloning()
-            || self
-                .server_folder
-                .as_ref()
-                .is_some_and(|form| form.adding || form.cloning())
+        dialog.adding || self.clones.busy(cx)
     }
 
     /// Opens Add a project on `machine` (None: this computer), on its folder field.
     pub(super) fn open_project_dialog(&mut self, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cloning()
-            || self
-                .server_folder
-                .as_ref()
-                .is_some_and(|form| form.adding || form.cloning())
-        {
+        if self.clones.busy(cx) {
             return;
         }
         let restore = window.focused(cx);
-        self.clone_form = None;
-        self.server_folder = None;
+        self.clones.clear();
         self.overlay.close_launch_menu();
         let controls = std::array::from_fn(|_| cx.focus_handle());
         self.project_dialog = Some(ProjectDialog {
@@ -153,7 +142,7 @@ impl Workspace {
     }
 
     pub(super) fn close_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_dialog_busy() {
+        if self.project_dialog_busy(cx) {
             return;
         }
         self.drop_project_dialog(window, cx);
@@ -165,8 +154,7 @@ impl Workspace {
                 restore.focus(window, cx);
             }
         }
-        self.clone_form = None;
-        self.server_folder = None;
+        self.clones.clear();
         cx.notify();
     }
 
@@ -231,7 +219,7 @@ impl Workspace {
 
     /// Switches the dialog to Folder or Clone, keeping the computer.
     fn project_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_dialog_busy() {
+        if self.project_dialog_busy(cx) {
             return;
         }
         let Some(dialog) = &self.project_dialog else {
@@ -242,12 +230,12 @@ impl Workspace {
         match mode {
             Mode::Folder if no_browser => self.new_folder_browser(window, cx),
             Mode::Clone if self.project_target_ready(machine.as_deref(), true) => match &machine {
-                None if self.clone_form.is_none() => self.open_clone_form(false, window, cx),
+                None if self.clones.form().is_none() => self.open_clone_form(false, window, cx),
                 Some(machine) => {
-                    if self.server_folder.is_none() {
+                    if self.clones.server().is_none() {
                         self.open_server_folder(machine, false, window, cx);
                     }
-                    if self.server_folder.as_ref().is_some_and(|form| form.clone.is_none()) {
+                    if self.clones.server().is_some_and(|form| form.read(cx).clone.is_none()) {
                         self.open_server_clone(window, cx);
                     }
                 }
@@ -261,7 +249,7 @@ impl Workspace {
             .map(|dialog| dialog.source.clone())
             .unwrap_or_default();
         if mode == Mode::Clone && !source.is_empty() {
-            if let Some(input) = self.clone_source() {
+            if let Some(input) = self.clone_source(cx) {
                 if input.read(cx).value().is_empty() {
                     input.update(cx, |input, cx| input.set_value(source, window, cx));
                 }
@@ -276,10 +264,11 @@ impl Workspace {
     }
 
     /// The Repository field of the open clone form, on this computer or a server.
-    fn clone_source(&self) -> Option<Entity<InputState>> {
-        self.clone_form.as_ref().map(|form| form.source.clone()).or_else(|| {
-            self.server_folder
-                .as_ref()
+    fn clone_source(&self, cx: &App) -> Option<Entity<InputState>> {
+        self.clones.form().map(|form| form.read(cx).source.clone()).or_else(|| {
+            self.clones
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| form.source.clone())
         })
@@ -314,13 +303,15 @@ impl Workspace {
                 .map(|browser| vec![browser.read(cx).input.clone()])
                 .unwrap_or_default(),
             (false, Mode::Clone) => self
-                .clone_form
-                .as_ref()
+                .clones
+                .form()
+                .map(|form| form.read(cx))
                 .map(|form| vec![form.source.clone(), form.parent.clone()])
                 .unwrap_or_default(),
             (true, Mode::Clone) => self
-                .server_folder
-                .as_ref()
+                .clones
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| vec![form.source.clone(), form.parent.clone()])
                 .unwrap_or_default(),
@@ -328,7 +319,7 @@ impl Workspace {
     }
 
     fn toggle_project_computers(&mut self, cx: &mut Context<Self>) {
-        if self.project_dialog_busy() {
+        if self.project_dialog_busy(cx) {
             return;
         }
         if let Some(dialog) = &mut self.project_dialog {
@@ -343,10 +334,10 @@ impl Workspace {
     }
 
     fn choose_project_computer(&mut self, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_dialog_busy() {
+        if self.project_dialog_busy(cx) {
             return;
         }
-        let source = self.clone_source().map(|input| input.read(cx).value().to_string());
+        let source = self.clone_source(cx).map(|input| input.read(cx).value().to_string());
         let Some(dialog) = &mut self.project_dialog else {
             return;
         };
@@ -359,8 +350,7 @@ impl Workspace {
             dialog.machine = machine;
             dialog.browser = None;
             dialog._browser_events = None;
-            self.clone_form = None;
-            self.server_folder = None;
+            self.clones.clear();
         }
         self.project_mode(mode, window, cx);
     }
@@ -369,10 +359,11 @@ impl Workspace {
         let Some(dialog) = &self.project_dialog else {
             return;
         };
-        if self.project_dialog_busy()
+        if self.project_dialog_busy(cx)
             || self
-                .server_folder
-                .as_ref()
+                .clones
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .is_some_and(|clone| dialog.mode == Mode::Clone && clone.uncertain)
             || !self.project_target_ready(dialog.machine.as_deref(), dialog.mode == Mode::Clone)
@@ -616,7 +607,7 @@ impl Workspace {
             });
             handles[index].focus(window, cx);
             cx.stop_propagation();
-        } else if key.key == "enter" && !self.project_dialog_busy() {
+        } else if key.key == "enter" && !self.project_dialog_busy(cx) {
             if let Some(control) = dialog.controls.iter().position(|handle| handle.is_focused(window)) {
                 match control {
                     COMPUTER => self.toggle_project_computers(cx),
@@ -641,7 +632,7 @@ impl Workspace {
             return vec![];
         };
         let mut handles = vec![dialog.controls[CLOSE].clone()];
-        if self.project_dialog_busy() {
+        if self.project_dialog_busy(cx) {
             return handles;
         }
         handles.extend([

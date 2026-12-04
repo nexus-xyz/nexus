@@ -127,7 +127,7 @@ impl Workspace {
                                         button.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             let Some(runs) = this.runs(&thread) else {
-                                                this.refuse_read_only();
+                                                this.refuse_read_only(cx);
                                                 cx.notify();
                                                 return;
                                             };
@@ -146,7 +146,8 @@ impl Workspace {
                                                         if let View::Code(view) = &mut this.view {
                                                             view.moving.remove(&stop_key);
                                                         }
-                                                        this.composer_note = Some(error.into());
+                                                        this.composer
+                                                            .edit(cx, |composer, _| composer.note = Some(error.into()));
                                                     }
                                                     cx.notify();
                                                 });
