@@ -44,7 +44,7 @@ impl GatewayBackend {
                 .find(|holder| holder.id == device && holder.id != trusted.me.id)
                 .and_then(|holder| holder.keys.signing)
         };
-        let trusted = self.directory().await.ok()?;
+        let trusted = self.directory_cached().await.ok()?;
         if let Some(key) = find(&trusted) {
             return Some(key);
         }

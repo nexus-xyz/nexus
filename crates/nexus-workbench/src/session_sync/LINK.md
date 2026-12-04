@@ -186,8 +186,12 @@ zero-based number the history uses. A `watch` whose `after` is past the last eve
 `control` reasons are `control_off`, `not_allowed`, `policy`, `not_ready`, `ended` and `unavailable`.
 `command.state` reasons are `invalid_action`, `unknown_thread`, `duplicate`, `uncertain`, `unavailable` and `refused`.
 
-The directory and the organization settings are cached in `session_sync/gateway/cache.rs`.
+The device link and its host read a cached directory (`session_sync/gateway/cache.rs`).
+It stands 10 minutes, and a device it does not know reads it again.
 While a phone is linked, the directory is read again at least once a minute, and each linked phone is checked again
 against it, so a phone revoked elsewhere is dropped within a minute.
+The mailbox never uses that cache: each read of commands or requests, each key preparation and each presence verifies
+a directory read from Gateway, so a revocation takes effect at the next read.
+The organization's settings, which carry the content policy, stand one minute.
 
 `legacy_mailbox` is `Config::legacy_mailbox`; `NEXUS_LEGACY_MAILBOX=0` turns the mailbox loops off.

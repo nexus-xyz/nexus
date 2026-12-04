@@ -201,8 +201,6 @@ pub trait Backend: Send + Sync {
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
     /// elsewhere is dropped within a minute.
     fn link_peers(&self, _linked: bool) {}
-    /// Drops the cached directory and organization settings: the next read asks Gateway.
-    fn refresh_directory(&self) {}
 }
 
 /// Who this computer is on the device link, for [`Backend::link_access`].

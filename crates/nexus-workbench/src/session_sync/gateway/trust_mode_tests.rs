@@ -89,10 +89,8 @@ impl Fixture {
         }
     }
 
-    /// Gateway lists `devices` now, and this computer's cached directory is read again (its age ran out).
     fn list(&self, devices: Value) {
         *self.listing.devices.lock().expect("devices") = devices;
-        self.backend.refresh_directory();
     }
 }
 

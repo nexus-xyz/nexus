@@ -1,7 +1,13 @@
 //! The device directory (`GET /v1/devices`) and the organization's settings (`GET /v1/orgs/settings`), kept between
-//! reads. An answer is read again after [`MAX_AGE`], or after [`LINKED_MAX_AGE`] for the directory while a phone is
-//! linked, when a device the cache does not know signs something, and when this computer changes trust itself. No pass
-//! reads them again on its own.
+//! reads.
+//!
+//! The directory's cache serves only the device link and its host's bookkeeping (who this computer is, whether a phone
+//! may link). Every fresh read refreshes it. It stands [`MAX_AGE`], or [`LINKED_MAX_AGE`] while a phone is linked, and a
+//! device it does not know reads it again. The mailbox, key preparation and presence never use it: they verify a
+//! directory read from Gateway each time, so a revocation made on another device takes effect at their next read.
+//!
+//! The settings carry the content policy, so they stand only [`SETTINGS_MAX_AGE`]: an organization that keeps content
+//! on the computer is followed within a minute by uploads and by the link's watches.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,10 +15,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// How long an answer stands.
+/// How long the directory's answer stands for the device link.
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(10 * 60);
-/// How long the directory stands while a phone is linked: a phone revoked elsewhere is dropped within it.
+/// How long it stands while a phone is linked: a phone revoked elsewhere is dropped within it.
 pub(crate) const LINKED_MAX_AGE: Duration = Duration::from_secs(60);
+/// How long the organization's settings stand.
+pub(crate) const SETTINGS_MAX_AGE: Duration = Duration::from_secs(60);
+/// The shortest time between two reads an unknown device asks for.
+pub(crate) const UNKNOWN_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -49,22 +59,11 @@ impl Cache {
     }
 
     pub(crate) fn settings(&self) -> Option<Value> {
-        fresh(&self.settings, MAX_AGE)
+        fresh(&self.settings, SETTINGS_MAX_AGE)
     }
 
     pub(crate) fn keep_settings(&self, answer: &Value) {
         keep(&self.settings, answer);
-    }
-
-    /// Both answers are read again next time.
-    pub(crate) fn forget(&self) {
-        *self.devices.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    /// Only the directory is read again next time.
-    pub(crate) fn forget_devices(&self) {
-        *self.devices.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     pub(crate) fn linked(&self, linked: bool) {
@@ -83,23 +82,25 @@ impl Cache {
     }
 }
 
-/// The shortest time between two reads an unknown device asks for.
-pub(crate) const UNKNOWN_EVERY: Duration = Duration::from_secs(30);
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn answers_stand_until_forgotten() {
+    fn answers_stand_while_fresh() {
         let cache = Cache::default();
-        assert!(cache.devices().is_none());
+        assert!(cache.devices().is_none() && cache.settings().is_none());
         cache.keep_devices(&serde_json::json!({"devices": []}));
         cache.keep_settings(&serde_json::json!({"sessionContent": "user"}));
         assert!(cache.devices().is_some() && cache.settings().is_some());
-        cache.forget_devices();
-        assert!(cache.devices().is_none() && cache.settings().is_some());
-        cache.forget();
-        assert!(cache.settings().is_none());
+        assert!(
+            SETTINGS_MAX_AGE <= Duration::from_secs(60),
+            "the content policy is followed within a minute"
+        );
+        assert!(cache.may_refresh());
+        assert!(
+            !cache.may_refresh(),
+            "an unknown device reads the directory at most every 30 s"
+        );
     }
 }

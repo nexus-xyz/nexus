@@ -155,8 +155,11 @@ struct PairPayload {
 }
 impl GatewayBackend {
     async fn listed(&self) -> Result<Vec<DirectoryDevice>> {
-        let answer = self.devices().await?;
-        self.note_trust(&answer);
+        let answer = self.devices_now().await?;
+        self.listed_in(&answer)
+    }
+    fn listed_in(&self, answer: &Value) -> Result<Vec<DirectoryDevice>> {
+        self.note_trust(answer);
         serde_json::from_value(answer["devices"].clone()).map_err(|_| INVALID.into())
     }
     /// This device's id as Gateway lists it, whether or not its trust verifies here.
@@ -165,6 +168,9 @@ impl GatewayBackend {
     }
     async fn own_device(&self) -> Result<(Vec<DirectoryDevice>, String)> {
         let listed = self.listed().await?;
+        self.own_in(listed)
+    }
+    fn own_in(&self, listed: Vec<DirectoryDevice>) -> Result<(Vec<DirectoryDevice>, String)> {
         let id = listed
             .iter()
             .filter(|d| {
@@ -236,8 +242,11 @@ impl Transport for GatewayBackend {
             if self.computer_scope.tenant_id.is_empty() {
                 return Err(INVALID.into());
             }
-            let (listed, id) = self.own_device().await?;
-            let trusted = self.directory().await.is_ok();
+            // This computer's own record, which the device link's host reads every few seconds: from the cached
+            // directory. Nothing here opens another device's command or request.
+            let answer = self.devices_cached().await?;
+            let (listed, id) = self.own_in(self.listed_in(&answer)?)?;
+            let trusted = self.directory_cached().await.is_ok();
             let name = listed
                 .iter()
                 .find(|d| d.id == id)
@@ -294,25 +303,14 @@ impl Transport for GatewayBackend {
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
         Box::pin(async move {
             thread_path(computer)?;
-            let mut trusted = self.directory().await?;
+            let trusted = self.directory().await?;
             let page = self
                 .client
                 .get(&format!("/v1/computers/{computer}/requests/inbox"))
                 .await
                 .map_err(|e| refusal(&e))?;
-            let rows = page["requests"].as_array().ok_or(INVALID)?;
-            let unknown = rows.iter().take(20).any(|row| {
-                row["state"] == "queued"
-                    && row["envelope"]["senderDeviceId"]
-                        .as_str()
-                        .is_some_and(|sender| !trusted.holders.iter().any(|h| h.id == sender))
-            });
-            // A sender the cached directory does not know reads it again.
-            if unknown && let Some(again) = self.directory_again().await {
-                trusted = again?;
-            }
             let mut result = Vec::new();
-            for row in rows.iter().take(20) {
+            for row in page["requests"].as_array().ok_or(INVALID)?.iter().take(20) {
                 if row["state"] != "queued" {
                     continue;
                 }
@@ -525,8 +523,6 @@ impl Transport for GatewayBackend {
                 .post(&format!("/v1/devices/{}/approve", p.sender), body)
                 .await
                 .map_err(|e| refusal(&e))?;
-            // A trust change made here: the next read names the phone.
-            self.cache.forget_devices();
             Ok(())
         })
     }
