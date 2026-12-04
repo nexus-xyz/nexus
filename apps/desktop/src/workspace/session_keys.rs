@@ -131,7 +131,7 @@ impl Workspace {
     pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        // Recent is drawn above the projects: its sessions with no project come first.
+        // The default section is drawn above the projects: the sessions with no project come first.
         let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
             let kept = self.filter_kept(sb);
             (kept.loose, kept.projects)

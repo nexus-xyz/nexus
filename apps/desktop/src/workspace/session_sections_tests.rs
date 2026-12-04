@@ -59,6 +59,26 @@ fn with_no_sections_nothing_moves() {
 }
 
 #[test]
+fn a_session_with_no_folder_goes_to_the_default_section_unless_moved() {
+    let gateway = project("gateway");
+    let mut empty = project("empty");
+    empty.empty_workspace = true;
+    let (a, loose, moved) = (session("a", None), session("loose", None), session("moved", None));
+    let mut groups = Groups::default();
+    let week = groups.add_section("Release week", 1);
+    groups.ensure_default_section("General");
+    groups.file_in_section("moved", Some(&week));
+    let (filed, rest) = split(&groups, vec![(&gateway, vec![&a]), (&empty, vec![&loose, &moved])]);
+    assert_eq!(filed[0].section.id, week);
+    assert_eq!(ids(&filed[0].sessions), ["moved"], "the person's own section wins");
+    assert_eq!(filed[1].section.id, crate::project_groups::DEFAULT_SECTION);
+    assert_eq!(ids(&filed[1].sessions), ["loose"]);
+    // The empty workspace is no project.
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0].0.id, "gateway");
+}
+
+#[test]
 fn a_linked_session_goes_where_its_family_goes() {
     let gateway = project("gateway");
     let (lead, child, grandchild, orphan) = (

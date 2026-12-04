@@ -183,6 +183,8 @@ pub enum OrchCode {
     Off,
     /// The session is in Plan only.
     PlanMode,
+    Sandboxed,
+    RestartRequired,
     DepthLimit,
     /// Too many active children of this parent, or active linked sessions in all.
     ChildrenLimit,

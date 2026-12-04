@@ -254,6 +254,8 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
                 .groups
                 .sections()
                 .iter()
+                // The person's own: the default section is always under them.
+                .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
                 .map(|section| section.name.clone())
                 .collect::<Vec<_>>()
         })
@@ -340,6 +342,7 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
                 .groups
                 .sections()
                 .iter()
+                .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
                 .map(|section| section.id.clone())
                 .collect::<Vec<_>>()
         })

@@ -33,6 +33,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     terminal,
                     ..Default::default()
                 }),
+                ..Default::default()
             },
         );
         let builtin_reads = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");

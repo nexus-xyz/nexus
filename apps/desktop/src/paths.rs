@@ -361,19 +361,6 @@ pub fn save_last_appearance_dark(dark: bool) {
     });
 }
 
-/// Whether the sidebar's Recent group is folded to its newest sessions (`recentFolded`). Open by default.
-pub fn recent_folded() -> bool {
-    stored_setting("recentFolded")
-        .and_then(|folded| folded.as_bool())
-        .unwrap_or(false)
-}
-
-pub fn save_recent_folded(folded: bool) {
-    update_app_settings(|stored| {
-        stored.insert("recentFolded".into(), Value::Bool(folded));
-    });
-}
-
 /// Whether a page comment of the page's owner goes to Nexus too (`sendCommentsToNexus`): the comment composer's Send to
 /// Nexus check, as the person last left it. Checked until they uncheck it.
 pub fn send_comments_to_nexus() -> bool {

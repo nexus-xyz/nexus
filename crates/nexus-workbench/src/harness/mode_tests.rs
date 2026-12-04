@@ -179,18 +179,44 @@ fn every_agents_mode_settings() {
         }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
-            let mut expected = vec![("modeId", mode_id)];
+            let sandboxed = forced || run.sandbox;
+            let mut launch = vec![("modeId", mode_id)];
             if let Some(permission) = permission {
-                expected.push(("toolPermission", permission));
+                launch.push(("toolPermission", permission));
             }
-            if forced || run.sandbox {
-                expected.push(("--sandbox", "on"));
+            if sandboxed {
+                launch.push(("--sandbox", "on"));
             }
-            assert_eq!(
-                harness(SessionAgent::Antigravity).mode_settings(mode, &run),
-                settings(&expected),
-                "{mode:?} {case}"
-            );
+            for tools in [None, Some((false, false)), Some((true, true))] {
+                let facts = RunFacts {
+                    app_tools: tools.map(|(crew, terminal)| crate::orchestra::Toolsets {
+                        crew,
+                        report: true,
+                        terminal,
+                        ..Default::default()
+                    }),
+                    ..run
+                };
+                let mut expected = launch.clone();
+                if tools.is_some() {
+                    expected.push(("nexus_app tools", permission.unwrap_or(mode_id)));
+                }
+                if sandboxed || tools.is_some() {
+                    let (crew, terminal) = tools.unwrap_or_default();
+                    let status = |offered| match (sandboxed, offered) {
+                        (true, _) => "unavailable in the sandbox",
+                        (false, true) => "offered",
+                        (false, false) => "unavailable",
+                    };
+                    expected.push(("Terminal tools", status(terminal)));
+                    expected.push(("Subsession tools", status(crew)));
+                }
+                assert_eq!(
+                    harness(SessionAgent::Antigravity).mode_settings(mode, &facts),
+                    settings(&expected),
+                    "{mode:?} {facts:?}"
+                );
+            }
             // The same flags reach agy's command line.
             let line = crate::harness::antigravity::args(mode, run.sandbox, run.auto_offered);
             assert_eq!(

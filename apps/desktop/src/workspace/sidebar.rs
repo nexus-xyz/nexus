@@ -192,10 +192,6 @@ pub(super) struct Sidebar {
     pub(super) aside_fold_motion: std::collections::HashMap<crate::code::Aside, super::folder_motion::Transition>,
     /// Each history head's icon-to-chevron reveal under the pointer (`sidebar_history.rs`), keyed by the group.
     pub(super) history_hover_motion: std::collections::HashMap<&'static str, super::folder_motion::Transition>,
-    /// How far the Sessions group is opened: 12, Show more's 50, or all (`sessions_list.rs`).
-    pub(super) sessions_step: super::sessions_list::Step,
-    /// The Sessions group is folded to its newest four (`recentFolded`, kept on this computer).
-    pub(super) recent_folded: bool,
 }
 
 impl Sidebar {
@@ -233,8 +229,6 @@ impl Sidebar {
             open_aside: Default::default(),
             aside_fold_motion: Default::default(),
             history_hover_motion: Default::default(),
-            sessions_step: Default::default(),
-            recent_folded: crate::paths::recent_folded(),
         }
     }
 
@@ -600,12 +594,9 @@ impl Workspace {
                                     .map(IntoElement::into_any_element),
                             );
                         }
-                        // Then the sidebar's order: one group per project, and Recents (the chats in no project, and
-                        // the sessions in the empty workspace) under them, shown only when it has rows.
+                        // Then the sidebar's order: the sections, then one group per project. The chats in no project
+                        // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
                         groups.push(self.render_projects(sb, palette, window, cx).into_any_element());
-                        if self.account_gateway().is_some() {
-                            groups.extend(self.render_recent(sb, palette, window, cx));
-                        }
                         // The sessions put aside close the projects they come from; the servers start a section of
                         // their own under a hairline (`sidebar_history.rs`, `sidebar_machines.rs`).
                         if !self.filtering(sb) {
@@ -782,8 +773,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sessions in the empty workspace (a session with no project) that Recent lists: all but the snoozed and
-    /// settled ones (the one on screen stays).
+    /// The sessions in the empty workspace (a session with no project) the sidebar lists, in the default section unless
+    /// the person moved them: all but the snoozed and settled ones (the one on screen stays).
     pub(super) fn loose_sessions(&self) -> Vec<&code::CodeSession> {
         let now = code::now_ms();
         self.projects
@@ -797,133 +788,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Recents: the chats in no project and the sessions in the empty workspace, newest first (`sessions_list.rs`),
-    /// under the projects. Agent runs in a project, cloud ones too, are in their projects, not here. A search shows
-    /// every matching chat here, filed or not. As the canon's Recents, the group shows only when it has rows, or an
-    /// error to show.
-    fn render_recent(
-        &self,
-        sb: &Sidebar,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        use super::sessions_list::{self, Link, Step};
-        let now = code::now_ms();
-        let filtering = self.filtering(sb) && !self.project_filter_open(sb);
-        let matches: Vec<RecentRow> = if filtering {
-            let kept = self.filter_kept(sb);
-            recent_rows(kept.chats, kept.loose)
-        } else {
-            let chats = self
-                .sessions
-                .iter()
-                .filter(|session| self.chat_project(&session.id).is_none())
-                .collect();
-            recent_rows(chats, self.loose_sessions())
-        };
-        let total = matches.len();
-        let ready = self.sessions_loaded && (self.sessions_error.is_none() || !self.sessions.is_empty());
-        // The head folds only when folding hides a session; with four or fewer it is a plain title.
-        let foldable = ready && !filtering && sessions_list::foldable(total);
-        let folded = sb.recent_folded && foldable;
-        let (shown, link) = sessions_list::shown(total, filtering, sb.recent_folded, sb.sessions_step);
-        let open = |row: &RecentRow| match row {
-            RecentRow::Chat(chat) => {
-                matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
-            }
-            RecentRow::Code(session) => matches!(&self.view, View::Code(open) if open.id == session.id),
-        };
-        // Folded, the open chat stays in sight even when it is older than the four.
-        let kept_open = folded
-            .then(|| matches.iter().skip(shown).find(|row| open(row)).copied())
-            .flatten();
-        let hidden = total - shown - usize::from(kept_open.is_some());
-        let head = group_head(tr("Recents"), palette).id("recent-head").gap(px(4.));
-        let head = if foldable {
-            head.cursor_pointer()
-                .hover(|style| style.text_color(palette.foreground))
-                .on_click(sb.on(|sb, _, _, cx| {
-                    sb.recent_folded = !sb.recent_folded;
-                    crate::paths::save_recent_folded(sb.recent_folded);
-                    cx.notify();
-                }))
-                .child(super::disclosure("recent-disclosure", !folded, palette.faint))
-                // Folded, the head says how many sessions wait behind it.
-                .when(folded && hidden > 0, |head| {
-                    head.child(div().flex_1()).child(hint(format!("+{hidden}"), palette))
-                })
-                .into_any_element()
-        } else {
-            head.into_any_element()
-        };
-        let group = v_flex().child(head);
-        if let Some(error) = self.sessions_error.clone()
-            && self.sessions.is_empty()
-        {
-            // The Gateway's own words stay on hover; the line says what failed and offers the retry.
-            let retry = div()
-                .id("sessions-retry")
-                .cursor_pointer()
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(account) = this.account_gateway() {
-                        account.list_sessions();
-                    }
-                    cx.notify();
-                }))
-                .child(note(tr("Couldn't load your sessions. Try again"), palette.destructive));
-            return Some(group.child(retry).into_any_element());
-        }
-        // Loading, or nothing in no project: no head, as the projects' own groups carry the list.
-        if !self.sessions_loaded || matches.is_empty() {
-            return None;
-        }
-        let listed = matches.iter().take(shown).copied().chain(kept_open);
-        let headed = sessions_list::headed(total, filtering, sb.recent_folded);
-        let mut last_age = None;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for entry in listed {
-            if headed {
-                let age = sessions_list::local_age(entry.at_ms(), now);
-                if last_age != Some(age) {
-                    rows.push(age_heading(age.label(), palette).into_any_element());
-                    last_age = Some(age);
-                }
-            }
-            let row = match entry {
-                RecentRow::Chat(chat) => self.render_chat_row(sb, chat, false, now, palette, cx),
-                // Depth 1 draws it at Recent's 8px, as a chat's row, not at a project's 24px.
-                RecentRow::Code(session) => {
-                    self.render_session_row_at(sb, session, 1, false, None, now, palette, window, cx)
-                }
-            };
-            rows.push(self.filter_cursor_mark(sb, row, &entry.open(), palette));
-        }
-        let group = group.children(rows).when_some(link, |group, link| {
-            group.child(
-                h_flex()
-                    .id("all-sessions")
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(crate::tokens::radius::CONTROL))
-                    .text_xs()
-                    .text_color(palette.faint)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.foreground))
-                    .on_click(sb.on(move |sb, _, _, cx| {
-                        sb.sessions_step = match link {
-                            Link::ShowMore => Step::More,
-                            Link::AllSessions => Step::All,
-                        };
-                        cx.notify();
-                    }))
-                    .child(link.label()),
-            )
-        });
-        Some(group.into_any_element())
-    }
-
     /// Code projects and their sessions (`WorkbenchSidebar`).
     /// A project row folds its sessions and shows session and menu actions on hover.
     fn render_projects(
@@ -934,6 +798,84 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now_ms = code::now_ms();
+        let filtering = self.filtering(sb);
+        let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
+            // A search finds snoozed and settled sessions in place, and folds nothing. The sessions with no folder it
+            // found go to the default section with the empty workspace's.
+            let kept = self.filter_kept(sb);
+            let mut listed = kept.projects;
+            if let Some(empty) = self.projects.iter().find(|project| project.empty_workspace)
+                && !kept.loose.is_empty()
+            {
+                listed.push((empty, kept.loose));
+            }
+            listed
+        } else {
+            // A cloud session stays in its repository's project whatever its machine does: asleep, it keeps the rows
+            // last read from its machine, with a moon on each (`cloud_session_mark`). The empty workspace's sessions
+            // go to the default section (`session_sections::split`).
+            self.projects
+                .iter()
+                .map(|project| {
+                    // The open session stays in its project while it is on screen, as the Nexus app keeps it, unless it
+                    // is settled: that one stays under "Settled" (`CodeSession::shown_aside`).
+                    let active = project
+                        .sessions
+                        .iter()
+                        .filter(|session| {
+                            let open = matches!(&self.view, View::Code(open) if open.id == session.id);
+                            session.shown_aside(now_ms, open).is_none()
+                        })
+                        .collect();
+                    (project, active)
+                })
+                .collect()
+        };
+        // The sessions the person moved into a section show there, over the projects, and leave their projects' lists
+        // and counts (`session_sections.rs`). A search drops a project whose found sessions all went to a section.
+        let found_empty: std::collections::HashSet<&str> = listed
+            .iter()
+            .filter(|(_, sessions)| sessions.is_empty())
+            .map(|(project, _)| project.id.as_str())
+            .collect();
+        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        if filtering {
+            listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
+        }
+        // The chats in no project are in the default section too, where Recents listed them.
+        let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
+            Vec::new()
+        } else if filtering && !self.project_filter_open(sb) {
+            self.filter_kept(sb).chats
+        } else if filtering {
+            Vec::new()
+        } else {
+            self.sessions
+                .iter()
+                .filter(|session| self.chat_project(&session.id).is_none())
+                .collect()
+        };
+        let nothing_found =
+            listed.is_empty() && chats.is_empty() && filed.iter().all(|filed| filed.sessions.is_empty());
+        let sections = self.render_sections(sb, filed, chats, filtering, now_ms, palette, window, cx);
+        let group = self.render_project_groups(sb, listed, filtering, nothing_found, now_ms, palette, window, cx);
+        // The sections sit over the projects (board S1).
+        v_flex().children(sections).child(group)
+    }
+
+    /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
+    #[allow(clippy::too_many_arguments)]
+    fn render_project_groups(
+        &self,
+        sb: &Sidebar,
+        listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)>,
+        filtering: bool,
+        nothing_found: bool,
+        now_ms: i64,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let group = v_flex().child(
             h_flex()
                 .group("projects-head")
@@ -973,7 +915,7 @@ impl Workspace {
         } else {
             self.render_cloud_projects(sb, palette, cx)
         };
-        // The empty workspace is no project: its sessions are in Recent.
+        // The empty workspace is no project: its sessions are in the default section.
         let no_projects = self.projects.iter().all(|project| project.empty_workspace);
         if no_projects
             && self.groups.groups.projects.is_empty()
@@ -993,33 +935,8 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
                 );
         }
-        let filtering = self.filtering(sb);
         let group = group.children(new_field);
-        let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
-            // A search finds snoozed and settled sessions in place, and folds nothing.
-            self.filter_kept(sb).projects
-        } else {
-            // A cloud session stays in its repository's project whatever its machine does: asleep, it keeps the rows
-            // last read from its machine, with a moon on each (`cloud_session_mark`).
-            self.projects
-                .iter()
-                .filter(|project| !project.empty_workspace)
-                .map(|project| {
-                    // The open session stays in its project while it is on screen, as the Nexus app keeps it, unless it
-                    // is settled: that one stays under "Settled" (`CodeSession::shown_aside`).
-                    let active = project
-                        .sessions
-                        .iter()
-                        .filter(|session| {
-                            let open = matches!(&self.view, View::Code(open) if open.id == session.id);
-                            session.shown_aside(now_ms, open).is_none()
-                        })
-                        .collect();
-                    (project, active)
-                })
-                .collect()
-        };
-        if filtering && listed.is_empty() {
+        if filtering && nothing_found {
             return group
                 .child(note(tr("No projects or sessions found"), palette.muted))
                 .child(note(tr("Try another name or branch."), palette.faint))
@@ -1030,18 +947,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                 );
         }
-        // The sessions the person moved into a section show there, over the projects, and leave their projects' lists
-        // and counts (`session_sections.rs`). A search drops a project whose found sessions all went to a section.
-        let found_empty: std::collections::HashSet<&str> = listed
-            .iter()
-            .filter(|(_, sessions)| sessions.is_empty())
-            .map(|(project, _)| project.id.as_str())
-            .collect();
-        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
-        if filtering {
-            listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
-        }
-        let sections = self.render_sections(sb, filed, filtering, now_ms, palette, window, cx);
         // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
         // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
         let gateway_view = self.gateway_view(cx);
@@ -1566,10 +1471,7 @@ impl Workspace {
         } else {
             self.render_local_offer_foot(palette, cx)
         };
-        // The sections sit over the projects (board S1).
-        v_flex()
-            .children(sections)
-            .child(group.children(projects).children(cloud).children(offer))
+        group.children(projects).children(cloud).children(offer)
     }
 
     pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
@@ -2237,18 +2139,7 @@ pub(super) fn state_slot(mark: Option<AnyElement>) -> AnyElement {
     mark.unwrap_or_else(|| div().size(px(MARK)).flex_none().into_any_element())
 }
 
-/// An age heading in the Sessions list (Today, This week, Older): the web's `.wb-age`, smaller than a group's title.
-fn age_heading(label: &'static str, palette: Palette) -> impl IntoElement {
-    div()
-        .h(px(24.))
-        .pt(px(8.))
-        .px(px(8.))
-        .text_size(px(11.))
-        .text_color(palette.faint)
-        .child(label)
-}
-
-/// A section's head, as Pinned and Recents (canon `head()`): 32px high, 10px under what is above it, the row's text
+/// A section's head, as Pinned's (canon `head()`): 32px high, 10px under what is above it, the row's text
 /// size at medium weight.
 pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Div {
     let title: SharedString = title.into();

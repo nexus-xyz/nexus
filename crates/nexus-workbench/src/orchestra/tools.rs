@@ -771,6 +771,7 @@ mod tests {
                 "Claude Code",
                 "Codex",
                 "Nexus",
+                "Antigravity",
                 #[cfg(feature = "opencode")]
                 "OpenCode",
                 #[cfg(feature = "grok")]

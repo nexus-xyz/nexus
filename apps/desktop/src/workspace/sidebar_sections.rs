@@ -34,7 +34,7 @@ use crate::code::{CodeSession, Status};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
-use crate::project_groups::{Section, section_key};
+use crate::project_groups::{DEFAULT_SECTION, Section, section_key};
 
 /// A section's name being edited in its head. `new`: the section was just made, so Esc takes it away again while it
 /// is empty.
@@ -382,29 +382,50 @@ impl Workspace {
                             .child(rename)
                             .child(up)
                             .child(down)
-                            .child(menu_divider(palette))
-                            .child(delete),
+                            // The default section holds the sessions with no folder: it stays.
+                            .when(id != DEFAULT_SECTION, |menu| {
+                                menu.child(menu_divider(palette)).child(delete)
+                            }),
                     ),
             )
             .with_priority(1),
         )
     }
-    /// The sections, top first, each with its rows. A search shows only the sections it found sessions in.
+    /// The sections, top first, each with its rows. A search shows only the sections it found sessions in. The default
+    /// section (`project_groups::DEFAULT_SECTION`) also lists `chats`, the chats in no project, and, as Recents did,
+    /// shows only when it has rows or a failed read of the chats to say.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
         &self,
         sb: &Sidebar,
         filed: Vec<Filed<'_>>,
+        chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
         now_ms: i64,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let mut chats = Some(chats);
+        let chats_failed =
+            self.sessions_error.is_some() && self.sessions.is_empty() && self.account_gateway().is_some();
         filed
             .into_iter()
-            .filter(|filed| !filtering || !filed.sessions.is_empty())
-            .map(|filed| self.render_section(sb, filed, filtering, now_ms, palette, window, cx))
+            .filter_map(|filed| {
+                let default = filed.section.id == DEFAULT_SECTION;
+                let chats = if default {
+                    chats.take().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let empty = filed.sessions.is_empty() && chats.is_empty();
+                let hide = if default {
+                    empty && !chats_failed
+                } else {
+                    filtering && empty
+                };
+                (!hide).then(|| self.render_section(sb, filed, chats, filtering, now_ms, palette, window, cx))
+            })
             .collect()
     }
 
@@ -413,6 +434,7 @@ impl Workspace {
         &self,
         sb: &Sidebar,
         filed: Filed<'_>,
+        chats: Vec<&crate::model::SessionSummary>,
         filtering: bool,
         now_ms: i64,
         palette: Palette,
@@ -490,6 +512,36 @@ impl Workspace {
                 .collect();
             super::session_tree::nest(rows, palette)
         });
+        // The default section's chats, newest first under its sessions, as Recents listed them: five unless the list is
+        // expanded or searched, and the open one always.
+        let (chat_rows, hidden_chats) = self.section_chat_rows(sb, chats, filtering || expanded, now_ms, palette, cx);
+        let chat_count = chat_rows.len();
+        let hidden = hidden + hidden_chats;
+        let chat_rows = expansion.visible().then_some(chat_rows).unwrap_or_default();
+        // The chats that didn't read say so, with the retry, where Recents said it.
+        let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
+            .then(|| self.sessions_error.clone().filter(|_| self.sessions.is_empty()))
+            .flatten()
+            .map(|error| {
+                // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+                div()
+                    .id("sessions-retry")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.5))
+                    .text_color(palette.destructive)
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(account) = this.account_gateway() {
+                            account.list_sessions();
+                        }
+                        cx.notify();
+                    }))
+                    .child(tr("Couldn't load your sessions. Try again"))
+            });
         let show_more = (hidden > 0).then(|| {
             let id = section.id.clone();
             show_more_link(format!("section-show-more-{id}"), palette)
@@ -500,7 +552,7 @@ impl Workspace {
                 .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
         });
         // An empty section says how to fill it, in one quiet line (board M2).
-        let empty = active.is_empty().then(|| {
+        let empty = (active.is_empty() && chat_count == 0 && chats_failed.is_none()).then(|| {
             div()
                 .px(px(8.))
                 .pt(px(4.))
@@ -530,8 +582,14 @@ impl Workspace {
             std::time::Instant::now(),
             cx.reduce_motion(),
         ) - sb.hold.shortfall(&key, moment);
-        let height = rows_height + if active.is_empty() || hidden > 0 { ROW } else { 0. };
-        let contents = v_flex().flex_none().children(rows).children(foot);
+        let empty_line = active.is_empty() && chat_count == 0;
+        let height = rows_height + ROW * chat_count as f32 + if empty_line || hidden > 0 { ROW } else { 0. };
+        let contents = v_flex()
+            .flex_none()
+            .children(rows)
+            .children(chat_rows)
+            .children(chats_failed)
+            .children(foot);
         let sessions = expansion.draw(
             div().flex_none().child(contents),
             format!("section-sessions-{}", section.id),
@@ -707,6 +765,37 @@ impl Workspace {
             }
             _ => head.into_any_element(),
         }
+    }
+
+    /// The rows of the chats `chats` in a section, newest first, and how many more wait under "Show N more": all of them
+    /// with `all`, else five and the open one.
+    fn section_chat_rows(
+        &self,
+        sb: &Sidebar,
+        mut chats: Vec<&crate::model::SessionSummary>,
+        all: bool,
+        now_ms: i64,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, usize) {
+        // Stable: chats keep their own order among equal times.
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
+        let open = |chat: &crate::model::SessionSummary| {
+            matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
+        };
+        let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
+        let (shown, hidden) = super::sessions_list::limited(&keep, all);
+        let rows = chats
+            .into_iter()
+            .zip(shown)
+            .filter(|(_, shown)| *shown)
+            .map(|(chat, _)| {
+                let row = self.render_chat_row(sb, chat, false, now_ms, palette, cx);
+                let open = super::sidebar_filter::Open::Chat(chat.id.clone());
+                self.filter_cursor_mark(sb, row, &open, palette)
+            })
+            .collect();
+        (rows, hidden)
     }
 
     /// Which top rows of a list (a project's or a section's) show, and how many hide under "Show N more": five, each

@@ -314,8 +314,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
-  const latest = useRef({ saved, core });
-  latest.current = { saved, core };
+  const latest = useRef({ saved, core, artifacts });
+  latest.current = { saved, core, artifacts };
   // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
   setSignedInUi(saved ? uiOf(saved) : undefined);
 
@@ -337,19 +337,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInStatus,
       signIn,
       async signOut() {
-        const { saved } = latest.current;
+        const { saved, artifacts } = latest.current;
         // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
         // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
         if (saved) watch.retire(saved.token);
         // This phone takes no more push for this sign-in, while its token still works.
-        await revokePushDevice();
+        await revokePushDevice(artifacts);
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
         await forget(null);
       },
       async switchOrg(key) {
-        const { saved, core } = latest.current;
+        const { saved, core, artifacts } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
         forgetCaches();
@@ -365,6 +365,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // The old token would stay valid until it expires; nothing uses it any more. A request that was in flight on
         // it gets a 401 once it is revoked: that must not sign the person out of the organization they just chose.
         watch.retire(saved.token);
+        // Gateway keeps a push device for each organization. The old one's goes while its token still works, so this
+        // phone takes push only for the organization it is in; the new sign-in registers its own (`use-push.ts`).
+        await revokePushDevice(artifacts);
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),

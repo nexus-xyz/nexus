@@ -181,9 +181,31 @@ impl Groups {
     }
 }
 
+/// The default section's id: the section the sessions with no folder (the empty workspace's, and the chats in no
+/// project) go to, where Recents listed them. The person can rename it and move it, not delete it.
+pub const DEFAULT_SECTION: &str = "default";
+
 // Making, naming, moving and deleting a section: the session menu's Move to section and the section's own menu
 // (`sidebar_sections.rs`).
 impl Groups {
+    /// Adds the default section ([`DEFAULT_SECTION`]) named `name`, under the others, when it is not there yet. True
+    /// when it was added.
+    pub fn ensure_default_section(&mut self, name: &str) -> bool {
+        if self.sections.iter().any(|section| section.id == DEFAULT_SECTION) {
+            return false;
+        }
+        self.sections.push(Section {
+            id: DEFAULT_SECTION.to_string(),
+            name: name.trim().to_string(),
+        });
+        true
+    }
+
+    /// The default section, when it is there.
+    pub fn default_section(&self) -> Option<&Section> {
+        self.sections.iter().find(|section| section.id == DEFAULT_SECTION)
+    }
+
     /// Adds a section named `name` at the top, and returns its id.
     pub fn add_section(&mut self, name: &str, now_ms: i64) -> String {
         let mut stamp = now_ms;
@@ -250,8 +272,11 @@ impl Groups {
     }
 
     /// Deletes section `id`. Its sessions go back to their projects, at the place they had there: a project's order
-    /// keeps the sessions it lent to a section. Answers what Undo needs to put it back.
+    /// keeps the sessions it lent to a section. Answers what Undo needs to put it back. The default section stays.
     pub fn remove_section(&mut self, id: &str) -> Option<RemovedSection> {
+        if id == DEFAULT_SECTION {
+            return None;
+        }
         let at = self.sections.iter().position(|section| section.id == id)?;
         let section = self.sections.remove(at);
         let sessions = self.section_sessions(id);
@@ -501,6 +526,22 @@ mod tests {
         // An older file has no sections.
         std::fs::write(&file, r#"{"org":{"projects":[],"filed":{}}}"#).unwrap();
         assert!(load_at(&file, "org").unwrap().sections().is_empty());
+    }
+
+    #[test]
+    fn the_default_section_is_added_once_under_the_others_and_never_deleted() {
+        let mut groups = Groups::default();
+        let mine = groups.add_section("Mine", 1);
+        assert!(groups.ensure_default_section(" General "));
+        assert!(!groups.ensure_default_section("Other"), "added once");
+        let ids: Vec<_> = groups.sections().iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [mine.as_str(), DEFAULT_SECTION], "under the person's own");
+        assert_eq!(groups.default_section().map(|s| s.name.as_str()), Some("General"));
+        let later = groups.add_section("Later", 2);
+        assert_eq!(groups.sections()[0].id, later, "a new section still shows on top");
+        assert!(groups.rename_section(DEFAULT_SECTION, "Inbox"), "it renames");
+        assert!(groups.remove_section(DEFAULT_SECTION).is_none(), "it stays");
+        assert!(groups.default_section().is_some());
     }
 
     #[test]
