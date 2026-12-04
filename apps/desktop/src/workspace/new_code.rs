@@ -962,7 +962,7 @@ impl Workspace {
         }
         self.visit(Place::NewCode);
         self.reset_chat(cx);
-        self.set_view(View::NewCode);
+        self.set_view(View::NewCode, cx);
         // The project's cloud default is set by what opened it (`cloud_default.rs`).
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;

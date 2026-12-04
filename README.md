@@ -255,7 +255,9 @@ GitHub marks each `kit-*` release as a prerelease, which sets it apart from the 
 
 ## Contributing
 
-We welcome bug reports, fixes and features. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+We welcome bug reports, fixes and features. Anyone may open a pull request.
+Only members of Nexus (the [nexus-xyz](https://github.com/nexus-xyz) organization on GitHub) merge them.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md). [RELEASING.md](RELEASING.md) says how each artifact is released.
 To report a security problem, follow [SECURITY.md](SECURITY.md).

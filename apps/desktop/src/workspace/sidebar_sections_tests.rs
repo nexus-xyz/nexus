@@ -411,7 +411,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
         // The person sends: the start holds the section until the session is made, wherever they go meanwhile.
         workspace.hold_section_start("draft-section");
-        workspace.set_view(crate::workspace::View::Chat);
+        workspace.set_view(crate::workspace::View::Chat, cx);
         workspace.on_code_events(
             vec![CodeEvent::Created {
                 draft: "draft-section".into(),
@@ -453,7 +453,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
     // Opened from a section's + and left before sending: the next session goes to its project.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.new_session_in_section(&week, window, cx);
-        workspace.set_view(crate::workspace::View::Chat);
+        workspace.set_view(crate::workspace::View::Chat, cx);
         assert_eq!(workspace.groups.section_pending, None);
         workspace.hold_section_start("draft-left");
         workspace.on_code_events(
