@@ -1,80 +1,122 @@
 import { existsSync, readFileSync } from "node:fs";
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { describe, expect, it } from "vitest";
-import { NoiseInitiator } from "./noise";
-import { FrameReader, fromBase64, linkAuthMessage, linkPrologue } from "./protocol";
+import { type LinkSocket, openDeviceLink } from "./device-link";
+import { NoiseInitiator, NoiseResponder } from "./noise";
+import { base64, frameObject, FrameReader, fromBase64, linkAuthMessage, linkPrologue, readHello } from "./protocol";
 
 /**
- * The shared fixture the computer side generates with fixed keys (`handshake-v1.fixture.json`), replayed by the
- * phone's code. Skipped until the file is in the tree. Field names are read in snake_case or camelCase:
- *
- * - `prologue` (hex), or `scope` / top-level `gatewayOrigin`, `tenantId`, `personId`, `computerId`;
- * - the phone's ephemeral secret (`phone_ephemeral`, `init_ephemeral`) and the handshake hash (`handshake_hash`);
- * - `messages`: in order, each `{ from: "phone" | "computer", payload?: hex, ciphertext: hex }`, the first two being
- *   the handshake; a transport message's payload is the link's plaintext (flag byte, then JSON);
- * - optionally the computer's Ed25519 public key (`computer_signing_key`, hex or base64): the computer's `auth` is
- *   then verified as the phone verifies it.
+ * The shared fixture the computer side makes with fixed keys and ephemerals (`handshake-v1.fixture.json`, written by
+ * the computer's `nexus-link` fixture test), replayed byte for byte by the phone's code: the prologue, both Noise
+ * messages, the handshake hash, both `auth` messages and every transport message. Skipped while the file is absent.
  */
 const FIXTURE = new URL("./handshake-v1.fixture.json", import.meta.url);
-const present = existsSync(FIXTURE);
 
-type Fields = Record<string, unknown>;
+type Sealed = { from: "phone" | "computer"; json: string; plaintext: string; ciphertext: string; signedBytes?: string };
+type Device = { deviceId: string; signingSeed: string; signingKey: string; ephemeralSecret: string; ephemeralPublic: string };
+interface Fixture {
+  protocol: string;
+  binding: { gatewayOrigin: string; tenantId: string; personId: string; computerId: string };
+  prologue: string;
+  phone: Device;
+  computer: Device;
+  handshake: { message1: string; message2: string; hash: string };
+  auth: { computer: Sealed; phone: Sealed };
+  transport: Sealed[];
+}
+
 const hex = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (byte) => parseInt(byte, 16));
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-const camel = (name: string) => name.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
 
-function pick(fields: Fields | undefined, ...names: string[]): unknown {
-  for (const name of names) {
-    for (const key of [name, camel(name)]) if (fields && fields[key] !== undefined) return fields[key];
-  }
-  return undefined;
-}
+describe.skipIf(!existsSync(FIXTURE))("the computer's handshake fixture", () => {
+  const fixture = existsSync(FIXTURE) ? (JSON.parse(readFileSync(FIXTURE, "utf8")) as Fixture) : (undefined as never);
 
-function bytes(value: unknown, what: string): Uint8Array {
-  if (typeof value !== "string") throw new Error(`The fixture has no ${what}.`);
-  if (/^[0-9a-f]*$/i.test(value) && value.length % 2 === 0) return hex(value);
-  const decoded = fromBase64(value);
-  if (!decoded) throw new Error(`The fixture's ${what} is neither hex nor base64.`);
-  return decoded;
-}
+  it("has the prologue, keys and ephemerals the contract derives", () => {
+    expect(fixture.protocol).toBe("Noise_NN_25519_ChaChaPoly_SHA256");
+    expect(toHex(linkPrologue(fixture.binding))).toBe(fixture.prologue);
+    for (const device of [fixture.phone, fixture.computer]) {
+      expect(base64(ed25519.getPublicKey(hex(device.signingSeed)))).toBe(device.signingKey);
+      expect(toHex(x25519.getPublicKey(hex(device.ephemeralSecret)))).toBe(device.ephemeralPublic);
+    }
+  });
 
-describe.skipIf(!present)("the computer's handshake fixture", () => {
-  it("replays on the phone's side byte for byte", () => {
-    const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as Fields;
-    const scope = (pick(fixture, "scope") as Fields | undefined) ?? fixture;
-    const prologue = pick(fixture, "prologue") !== undefined
-      ? bytes(pick(fixture, "prologue"), "prologue")
-      : linkPrologue({ gatewayOrigin: String(pick(scope, "gateway_origin")), tenantId: String(pick(scope, "tenant_id")), personId: String(pick(scope, "person_id")), computerId: String(pick(scope, "computer_id")) });
-    const phone = pick(fixture, "phone") as Fields | undefined;
-    const ephemeral = bytes(pick(fixture, "phone_ephemeral", "init_ephemeral") ?? pick(phone, "ephemeral"), "phone ephemeral");
-    const messages = pick(fixture, "messages") as Fields[];
-    expect(Array.isArray(messages) && messages.length >= 2).toBe(true);
+  it("replays the handshake, both auth messages and every transport message", () => {
+    const prologue = hex(fixture.prologue);
+    const phone = new NoiseInitiator(prologue, { ephemeral: hex(fixture.phone.ephemeralSecret) });
+    const computer = new NoiseResponder(prologue, { ephemeral: hex(fixture.computer.ephemeralSecret) });
 
-    const initiator = new NoiseInitiator(prologue, { ephemeral });
-    const first = initiator.writeMessage1(messages[0]!.payload ? bytes(messages[0]!.payload, "payload") : undefined);
-    expect(toHex(first)).toBe(toHex(bytes(pick(messages[0], "ciphertext", "frame"), "message 1")));
-    const { transport } = initiator.readMessage2(bytes(pick(messages[1], "ciphertext", "frame"), "message 2"));
-    expect(toHex(transport.handshakeHash)).toBe(toHex(bytes(pick(fixture, "handshake_hash"), "handshake hash")));
+    const one = phone.writeMessage1();
+    expect(toHex(one)).toBe(fixture.handshake.message1);
+    computer.readMessage1(one);
+    const two = computer.writeMessage2();
+    expect(toHex(two.message)).toBe(fixture.handshake.message2);
+    const { transport } = phone.readMessage2(hex(fixture.handshake.message2));
+    expect(toHex(transport.handshakeHash)).toBe(fixture.handshake.hash);
+    expect(toHex(two.transport.handshakeHash)).toBe(fixture.handshake.hash);
 
-    const computerKey = pick(fixture, "computer_signing_key") ?? pick(pick(fixture, "computer") as Fields | undefined, "signing_key", "public_key");
+    // The computer's auth: the signed bytes, its signature with the computer's key, and the message as it arrives.
+    const computerAuth = fixture.auth.computer;
+    expect(toHex(linkAuthMessage("computer", transport.handshakeHash))).toBe(computerAuth.signedBytes);
+    const opened = transport.decrypt(hex(computerAuth.ciphertext));
+    expect(toHex(opened)).toBe(computerAuth.plaintext);
+    const auth = new FrameReader().push(opened)!;
+    expect(auth).toEqual(JSON.parse(computerAuth.json));
+    expect(auth).toMatchObject({ type: "auth", device: fixture.computer.deviceId, computer: fixture.binding.computerId });
+    expect(ed25519.verify(fromBase64(auth.sig as string)!, hex(computerAuth.signedBytes!), fromBase64(fixture.computer.signingKey)!)).toBe(true);
+
+    // The phone's auth: the same bytes and signature (Ed25519 is deterministic), framed and sealed as the phone does.
+    const phoneAuth = fixture.auth.phone;
+    const signedBytes = linkAuthMessage("phone", transport.handshakeHash);
+    expect(toHex(signedBytes)).toBe(phoneAuth.signedBytes);
+    const sig = base64(ed25519.sign(signedBytes, hex(fixture.phone.signingSeed)));
+    const [plaintext, ...more] = frameObject({ type: "auth", device: fixture.phone.deviceId, sig });
+    expect(more).toEqual([]);
+    expect(toHex(plaintext!)).toBe(phoneAuth.plaintext);
+    expect(toHex(transport.encrypt(plaintext!))).toBe(phoneAuth.ciphertext);
+
+    // Then each direction in order: the phone's messages seal to the fixture's bytes, the computer's open to its JSON.
     const reader = new FrameReader();
-    // Each direction has its own counter, so only the order within one direction matters. Without `from`, transport
-    // messages alternate phone first, as cacophony's do.
-    for (const [index, message] of messages.slice(2).entries()) {
-      const from = pick(message, "from", "direction") ?? (index % 2 === 0 ? "phone" : "computer");
-      const ciphertext = bytes(pick(message, "ciphertext", "frame"), "transport message");
-      if (from === "phone") {
-        // The phone's own messages: encrypting the fixture's plaintext gives its exact bytes.
-        expect(toHex(transport.encrypt(bytes(pick(message, "payload", "plaintext"), "phone payload")))).toBe(toHex(ciphertext));
-        continue;
-      }
-      const plaintext = transport.decrypt(ciphertext);
-      if (pick(message, "payload", "plaintext") !== undefined) expect(toHex(plaintext)).toBe(toHex(bytes(pick(message, "payload", "plaintext"), "computer payload")));
-      const object = reader.push(plaintext);
-      if (object?.type === "auth" && computerKey !== undefined) {
-        const signature = fromBase64(String(object.sig));
-        expect(signature && ed25519.verify(signature, linkAuthMessage("computer", transport.handshakeHash), bytes(computerKey, "computer signing key"))).toBe(true);
+    for (const message of fixture.transport) {
+      if (message.from === "phone") {
+        const [frame, ...rest] = frameObject(JSON.parse(message.json) as object);
+        expect(rest).toEqual([]);
+        expect(toHex(frame!)).toBe(message.plaintext);
+        expect(toHex(transport.encrypt(frame!))).toBe(message.ciphertext);
+      } else {
+        const frame = transport.decrypt(hex(message.ciphertext));
+        expect(toHex(frame)).toBe(message.plaintext);
+        expect(reader.push(frame)).toEqual(JSON.parse(message.json));
       }
     }
+    expect(transport.counts).toEqual({ sent: 3, received: 4 });
+  });
+
+  it("opens a link with the phone's own code from the fixture's frames", async () => {
+    const sent: string[] = [];
+    const socket: LinkSocket & { readyState: number } = {
+      readyState: 0, onopen: null, onerror: null, onclose: null, onmessage: null,
+      send: (data) => { sent.push(toHex(data instanceof Uint8Array ? data : new Uint8Array(data))); },
+      close: () => { socket.readyState = 3; },
+    };
+    const deliver = (frame: string) => socket.onmessage?.({ data: hex(frame).buffer } as never);
+    const opening = openDeviceLink({
+      socket,
+      scope: fixture.binding,
+      phone: { deviceId: fixture.phone.deviceId, sign: async (message) => ed25519.sign(message, hex(fixture.phone.signingSeed)) },
+      computer: { runnerDeviceId: fixture.computer.deviceId, signingKey: fromBase64(fixture.computer.signingKey)! },
+      verify: async (key, message, signature) => ed25519.verify(signature, message, key),
+      ephemeral: hex(fixture.phone.ephemeralSecret),
+    });
+    socket.readyState = 1;
+    socket.onopen?.({} as never);
+    expect(sent).toEqual([fixture.handshake.message1]);
+    deliver(fixture.handshake.message2);
+    deliver(fixture.auth.computer.ciphertext);
+    deliver(fixture.transport[0]!.ciphertext);
+    const link = await opening;
+    expect(sent).toEqual([fixture.handshake.message1, fixture.auth.phone.ciphertext]);
+    expect(link.hello).toEqual(readHello(JSON.parse(fixture.transport[0]!.json) as Record<string, unknown>));
+    expect(link.hello.direct).toEqual(["ws://192.168.1.20:49152/v1/link"]);
+    link.close();
   });
 });
