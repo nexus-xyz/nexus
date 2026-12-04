@@ -166,7 +166,7 @@ pub async fn run(
     port: u16,
     chosen: Arc<dyn Fn(u16) + Send + Sync>,
     urls: watch::Sender<Vec<String>>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
     let gate = Arc::new(Semaphore::new(HALF_OPEN));
     let rate = Arc::new(Mutex::new(Rate::default()));
@@ -211,7 +211,7 @@ pub async fn run(
         });
         tokio::select! {
             _ = tokio::time::sleep(RESCAN) => {}
-            _ = stop.wait_for(|stopped| *stopped) => break,
+            () = crate::stopped(&stop) => break,
         }
     }
     for task in served.values() {

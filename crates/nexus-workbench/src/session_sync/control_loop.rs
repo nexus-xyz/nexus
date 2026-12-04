@@ -136,6 +136,11 @@ impl ThreadControl {
         }
     }
 
+    /// The run's workbench thread.
+    pub fn local(&self) -> &str {
+        &self.local
+    }
+
     /// Whether Gateway took the run's last lease.
     pub fn ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)

@@ -174,7 +174,7 @@ impl Hub {
         self: Arc<Self>,
         dir: &Path,
         reply: Arc<dyn Fn(u64, Message) + Send + Sync>,
-        mut stop: watch::Receiver<bool>,
+        stop: watch::Receiver<bool>,
     ) -> io::Result<()> {
         private_dir(dir)?;
         let path = dir.join(SOCKET_FILE);
@@ -185,7 +185,7 @@ impl Hub {
         loop {
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,
-                _ = stop.wait_for(|stopped| *stopped) => break,
+                () = crate::stopped(&stop) => break,
             };
             let Ok((stream, _)) = accepted else { continue };
             if !stream.peer_cred().is_ok_and(|cred| cred.uid() == me) {

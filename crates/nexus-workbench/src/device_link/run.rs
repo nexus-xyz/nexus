@@ -60,7 +60,7 @@ impl Api {
     pub async fn run_device_link_until_shutdown(&self) {
         let wb = self.workbench().clone();
         let Some(dir) = wb.link_dir() else { return };
-        let mut stop = wb.inner.session_sync_stop.subscribe();
+        let stop = wb.inner.session_sync_stop.subscribe();
         loop {
             if *stop.borrow() {
                 return;
@@ -74,7 +74,7 @@ impl Api {
             }
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN * 2) => {}
-                _ = stop.wait_for(|stopped| *stopped) => return,
+                () = nexus_link::stopped(&stop) => return,
             }
         }
     }
@@ -136,9 +136,9 @@ impl Computer for ThreadRun {
                 return;
             };
             let (identity, trust) = (backend.identity(), backend.device_trust());
-            let on = self.wb.store().control_enabled_in(identity, trust).unwrap_or(false)
-                && self.performer.ready()
-                && self.wb.control_policy_allows(backend.as_ref()).await;
+            // Bound first: the store's guard is not held across the policy read.
+            let switch = self.wb.store().control_enabled_in(identity, trust).unwrap_or(false);
+            let on = switch && self.performer.ready() && self.wb.control_policy_allows(backend.as_ref()).await;
             self.wb
                 .control_commands_once(backend.as_ref(), on, Some(&target.sync_id), self.performer.as_ref())
                 .await;
@@ -182,7 +182,7 @@ impl Workbench {
                 .await;
             tokio::select! {
                 _ = tokio::time::sleep(AGAIN) => {}
-                _ = stop.wait_for(|stopped| *stopped) => return,
+                () = nexus_link::stopped(&stop) => return,
             }
         }
     }
@@ -247,7 +247,7 @@ impl Workbench {
                     }
                     continue;
                 }
-                _ = stop.wait_for(|stopped| *stopped) => break,
+                () = nexus_link::stopped(&stop) => break,
             };
             let (peer, device) = (delivery.peer, delivery.device);
             match delivery.message {

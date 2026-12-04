@@ -11,8 +11,11 @@ use tokio::task::AbortHandle;
 
 use super::host::Host;
 
-/// How often a linked phone is checked again against the directory and the switch, and its "last seen" kept.
-const RECHECK: Duration = Duration::from_secs(60);
+/// How often a link looks whether the host still keeps it.
+const LOOK: Duration = Duration::from_secs(5);
+/// Every this many looks (a minute), the phone is checked again against the directory and the switch, and its "last
+/// seen" kept.
+const RECHECK_LOOKS: u32 = 12;
 
 impl Host {
     pub(super) async fn serve_peer(self: Arc<Self>, opened: Opened) {
@@ -50,18 +53,26 @@ impl Host {
             return self.forget(peer);
         }
         let mut watches: HashMap<String, AbortHandle> = HashMap::new();
-        let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + RECHECK, RECHECK);
+        let mut look = tokio::time::interval_at(tokio::time::Instant::now() + LOOK, LOOK);
+        let mut looks: u32 = 0;
         loop {
             let message = tokio::select! {
                 message = inbox.recv() => match message {
                     Some(message) => message,
                     None => break,
                 },
-                _ = recheck.tick() => {
-                    seen(&wb);
-                    if self.phone_key(&device).await.is_none() {
-                        // Revoked, Remote control off, or no longer granted: the link ends.
+                _ = look.tick() => {
+                    // The host let this phone go: another account, or Remote control off.
+                    if !self.peers.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&peer) {
                         break;
+                    }
+                    looks = looks.wrapping_add(1);
+                    if looks.is_multiple_of(RECHECK_LOOKS) {
+                        seen(&wb);
+                        if self.phone_key(&device).await.is_none() {
+                            // Revoked, or no longer granted: the link ends.
+                            break;
+                        }
                     }
                     continue;
                 }

@@ -32,6 +32,13 @@ pub fn legacy_mailbox(env: &dyn Fn(&str) -> Option<String>) -> bool {
         .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
+/// Whether a link host runs for the store at `store`: another process holds the lock in its `link/` folder.
+pub fn host_running(store: &std::path::Path) -> bool {
+    store
+        .parent()
+        .is_some_and(|dir| nexus_link::local::held(&dir.join(LINK_DIR)))
+}
+
 impl Workbench {
     /// Whether the mailbox loops run beside the link ([`crate::Config::legacy_mailbox`]).
     pub fn legacy_mailbox(&self) -> bool {

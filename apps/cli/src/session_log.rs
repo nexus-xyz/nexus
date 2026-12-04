@@ -32,7 +32,7 @@ use nexus_client::local_agents::agents::local;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::cli_log::{CliRun, CliThread};
 use nexus_workbench::event::{SessionAgent, TurnStatus, Via, WbEvent};
-use nexus_workbench::session_sync::{Backend, GatewayBackend, KeyStore};
+use nexus_workbench::session_sync::{Backend, GatewayBackend, KeyStore, control_records};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
 use serde_json::Value;
@@ -384,7 +384,12 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
         stopped.clone(),
     )
     .await;
-    let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, stopped));
+    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it.
+    let link = control::Link {
+        dir: control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR),
+        computer: control_records::serve_store(&start.dir),
+    };
+    let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, link, stopped));
     let mut tail: Option<Tail> = None;
     let mut refused = None;
     let finish = loop {

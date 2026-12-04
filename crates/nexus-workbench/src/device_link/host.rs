@@ -132,7 +132,7 @@ impl Host {
     }
 
     /// Runs the host until `stop`. The caller holds the computer's lock in `dir`.
-    pub(crate) async fn run(self: Arc<Self>, dir: PathBuf, mut stop: watch::Receiver<bool>) {
+    pub(crate) async fn run(self: Arc<Self>, dir: PathBuf, stop: watch::Receiver<bool>) {
         self.state_once().await;
         self.computer.started().await;
         let refresh = async {
@@ -166,7 +166,7 @@ impl Host {
             }
         };
         tokio::select! {
-            _ = stop.wait_for(|stopped| *stopped) => {}
+            () = nexus_link::stopped(&stop) => {}
             () = refresh => {}
             () = gateway => {}
             () = direct => {}

@@ -20,3 +20,10 @@ pub mod gateway;
 pub mod local;
 pub mod message;
 pub mod noise;
+
+/// Done when `stop` turns true or its sender is gone. A unit future, so a `select!` arm holds no watch guard and the
+/// task stays `Send`.
+pub async fn stopped(stop: &tokio::sync::watch::Receiver<bool>) {
+    let mut stop = stop.clone();
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
