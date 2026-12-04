@@ -168,6 +168,8 @@ pub(super) struct Sidebar {
     pub(super) project_show_all: std::collections::HashSet<String>,
     /// Sections (`sidebar_sections.rs`) whose list is expanded past the default five rows, by the section's id.
     pub(super) section_show_all: std::collections::HashSet<String>,
+    /// Each section head's ⋯ sliding in on hover, as a project head's actions do (`sidebar_sections.rs`).
+    pub(super) section_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -214,6 +216,7 @@ impl Sidebar {
             folded_projects: Default::default(),
             project_show_all: Default::default(),
             section_show_all: Default::default(),
+            section_hover_motion: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),
@@ -2240,6 +2243,11 @@ fn age_heading(label: &'static str, palette: Palette) -> impl IntoElement {
 /// size at medium weight.
 pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Div {
     let title: SharedString = title.into();
+    group_head_frame(palette).child(title)
+}
+
+/// A group head with no title yet: a section's puts its name or name field in it, then its ⋯.
+pub(super) fn group_head_frame(palette: Palette) -> Div {
     h_flex()
         .h(px(ROW))
         .mt(px(10.))
@@ -2248,7 +2256,6 @@ pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Di
         .text_size(px(ROW_TEXT))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.foreground)
-        .child(title)
 }
 
 /// The word for a session's state while it works or waits on the person: the hover card and the Agents tab's side

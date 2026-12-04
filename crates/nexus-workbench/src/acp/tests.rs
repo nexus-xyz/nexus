@@ -106,6 +106,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
         ],
         remote: vec!["docs".into(), "jira".into()],
         left_out: vec!["local-db".into()],
+        ..SessionMcp::default()
     };
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()

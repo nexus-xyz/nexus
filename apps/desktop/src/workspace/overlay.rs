@@ -35,6 +35,8 @@ pub(super) enum Overlay {
     PanelMenu,
     /// A sidebar project's menu (Pin, Archive), by the project's id.
     ProjectMenu(String),
+    /// A section's menu (Rename, Move up, Move down, Delete section), by the section's id (`sidebar_sections.rs`).
+    SectionMenu(String),
     /// A Code session's menu, from its row or the top bar.
     SessionMenu(SessionMenu),
     /// The open chat's "More actions" menu.
@@ -234,6 +236,7 @@ slots! {
     by_ref {
         OrgMenu(OrgMenu): org_menu, org_menu_mut, close_org_menu;
         ProjectMenu(String): project_menu, project_menu_mut, close_project_menu;
+        SectionMenu(String): section_menu, section_menu_mut, close_section_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
         CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;

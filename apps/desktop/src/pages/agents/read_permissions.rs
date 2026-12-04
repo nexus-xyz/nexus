@@ -2,7 +2,6 @@
 //! `~/.gemini/config/config.json` (`userSettings.globalPermissionGrants`), previews the exact
 //! `mcp(nexus/...)` rules that will be added, and writes or removes them on confirmation.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -18,20 +17,10 @@ use crate::palette::Palette;
 /// `mcp(nexus/<tool>)` permission rule, sorted and deduplicated.
 /// Excludes `ask` because it spends model budget and can create chat sessions.
 pub(super) fn nexus_read_only_rules() -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for tool in nexus_client::mcp::tools() {
-        if tool.is_read_only() {
-            names.insert(tool.name);
-        }
-    }
-    for def in nexus_agent_memory::tools::definitions() {
-        if def["annotations"]["readOnlyHint"] == true
-            && let Some(name) = def["name"].as_str()
-        {
-            names.insert(name.to_string());
-        }
-    }
-    names.into_iter().map(|name| format!("mcp(nexus/{name})")).collect()
+    nexus_workbench::mcp_servers::nexus_tools_safe_without_approval()
+        .into_iter()
+        .map(|name| format!("mcp(nexus/{name})"))
+        .collect()
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {
@@ -333,18 +322,7 @@ impl ReadPermissions {
                 ))
         });
 
-        let list = v_flex()
-            .id("agents-antigravity-reads-list")
-            .w_full()
-            .min_w(px(0.))
-            .max_h(px(180.))
-            .overflow_y_scroll()
-            .gap(px(2.))
-            .font_family(ui::MONO)
-            .text_size(px(11.5))
-            .line_height(px(17.))
-            .text_color(palette.muted)
-            .children(shown_rules.iter().map(|rule| div().min_w(px(0.)).child(rule.clone())));
+        let list = tool_list("agents-antigravity-reads-list", shown_rules, palette);
 
         let actions: Option<AnyElement> = if adding {
             let count = status.missing.len();
@@ -430,6 +408,21 @@ impl ReadPermissions {
                 ),
         )
     }
+}
+
+pub(super) fn tool_list(id: &'static str, rules: &[String], palette: Palette) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .w_full()
+        .min_w(px(0.))
+        .max_h(px(180.))
+        .overflow_y_scroll()
+        .gap(px(2.))
+        .font_family(ui::MONO)
+        .text_size(px(11.5))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .children(rules.iter().map(|rule| div().min_w(px(0.)).child(rule.clone())))
 }
 
 impl Render for ReadPermissions {

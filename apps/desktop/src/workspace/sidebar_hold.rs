@@ -316,7 +316,11 @@ impl Workspace {
             || cx.has_active_drag()
             || match &self.overlay {
                 Some(
-                    Overlay::ProjectMenu(_) | Overlay::RowMenu(_) | Overlay::AddGroupMenu | Overlay::LocalHeadMenu,
+                    Overlay::ProjectMenu(_)
+                    | Overlay::SectionMenu(_)
+                    | Overlay::RowMenu(_)
+                    | Overlay::AddGroupMenu
+                    | Overlay::LocalHeadMenu,
                 ) => true,
                 Some(Overlay::SessionMenu(menu)) => !menu.in_title,
                 _ => false,

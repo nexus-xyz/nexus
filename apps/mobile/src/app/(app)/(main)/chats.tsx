@@ -1,10 +1,11 @@
 import type { ChatSessionSummary } from "@nexus/kit";
+import * as Clipboard from "expo-clipboard";
 import { Stack, router, useFocusEffect, useIsFocused, type Href } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { spokenAgo } from "@/ago";
-import { useCore, useStored } from "@/auth";
+import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CLOUD_ON } from "@/cloud-on";
@@ -19,7 +20,7 @@ import { NavIcon, NavRow, SessionMark } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
-import { RowMenu } from "@/row-menu";
+import { RowMenu, type RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
@@ -33,6 +34,9 @@ const AGENT_MARKS = new Map<string, string>([
   ["claude", "anthropic/claude"], ["claude-code", "anthropic/claude"],
   ["codex", "openai/codex"], ["nexus", "nexus/auto"], ["gemini-cli", "google/gemini"],
 ]);
+
+/** A row's action that opens a sheet waits for the long-press menu to close: iOS's context menu, Android's sheet. */
+const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /** A row's second line: what it does now, and when it last moved ("Working · 3 minutes ago", "Yesterday"). */
 const when = (state: RowState, at: string) => {
@@ -50,6 +54,7 @@ const when = (state: RowState, at: string) => {
  */
 export default function Sessions() {
   const core = useCore();
+  const { uiLink } = useAuth();
   const theme = useTheme();
   const focused = useIsFocused();
   const toast = useToast();
@@ -61,7 +66,7 @@ export default function Sessions() {
   const [agent, setAgent] = useState<string | null>(null);
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
-  const [menu, setMenu] = useState<ChatSessionSummary | null>(null);
+  const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
   const cloud = useCloudRows(core, focused);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
@@ -89,6 +94,21 @@ export default function Sessions() {
       text: `Archived “${chat.title || "Untitled"}”`, icon: "archive", haptic: "success",
       action: { label: "Undo", onPress: () => { void update(false).catch(failed); } },
     }), failed);
+  };
+  const copyLink = (link: string) => Clipboard.setStringAsync(link).then(
+    () => toast({ text: "Link copied", icon: "link" }),
+    () => toast({ text: "Couldn’t copy the link.", haptic: "error" }),
+  );
+  // Rename and Delete go on in the chat's sheet, once the long-press menu has closed.
+  const openStep = (chat: ChatSessionSummary, start: "rename" | "delete") => setTimeout(() => setMenu({ chat, start }), AFTER_ROW_MENU_MS);
+  const chatActions = (chat: ChatSessionSummary): RowAction[] => {
+    const link = uiLink?.(`/sessions/${chat.id}`);
+    return [
+      { key: "rename", label: "Rename", icon: { ios: "pencil", android: "edit" }, onPress: () => openStep(chat, "rename") },
+      ...(link ? [{ key: "copy", label: "Copy link", icon: { ios: "link", android: "link" }, onPress: () => void copyLink(link) } satisfies RowAction] : []),
+      { key: "archive", label: "Archive", icon: { ios: "archivebox", android: "archive" }, onPress: () => archive(chat) },
+      { key: "delete", label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => openStep(chat, "delete") },
+    ];
   };
   const filtered = scope === "mine" || agent !== null;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
@@ -119,6 +139,11 @@ export default function Sessions() {
       ...(pin ? [{ key: "pin", icon: "pin" as const, color: theme.swipeMore, ...pin }] : []),
       ...(chat ? [{ key: "archive", label: "Archive", icon: "archive" as const, color: theme.swipeArchive, onPress: () => archive(chat) }] : []),
     ];
+    // The drawer's menu, on a long press only: Pin, then a chat's Rename, Copy link, Archive and Delete.
+    const actions: RowAction[] = [
+      ...(pin ? [{ key: "pin", icon: { ios: "pin", android: "push_pin" }, ...pin } satisfies RowAction] : []),
+      ...(chat ? chatActions(chat) : []),
+    ];
     const draw = (onLongPress?: () => void) => (
       <NavRow
         leading={<NavIcon name={chat ? "comment" : "agents"} />}
@@ -128,17 +153,15 @@ export default function Sessions() {
         onPress={() => open(sessionHref(item))}
         onLongPress={onLongPress}
         accessibilityLabel={[title, sessionDetail(item, history.titles), second].filter(Boolean).join(", ")}
-        accessibilityActions={pin ? [{ name: "pin", label: pin.label }] : undefined}
-        onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "pin") pin?.onPress(); }}
+        accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
+        onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
       />
     );
     return (
       <View style={{ backgroundColor: theme.grouped }}>
         <SwipeActions actions={swipe}>
           <View style={{ backgroundColor: theme.grouped }}>
-            {chat ? draw(() => { haptic("longPress"); setMenu(chat); }) : (
-              <RowMenu title={title} actions={pin ? [{ key: "pin", icon: { ios: "pin", android: "push_pin" }, ...pin }] : []}>{draw}</RowMenu>
-            )}
+            <RowMenu title={title} actions={actions}>{draw}</RowMenu>
           </View>
         </SwipeActions>
       </View>
@@ -241,7 +264,8 @@ export default function Sessions() {
         <SheetRow label="Archived sessions" onPress={() => { haptic("tap"); setOptions(false); router.push("/archived"); }} />
       </ScrollView>
     </Sheet>
-    <ChatMenu chat={menu} pin={menu ? pinAction({ source: "chat", id: menu.id }) : undefined} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh} onError={history.refresh} />
+    <ChatMenu chat={menu?.chat ?? null} start={menu?.start} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh}
+      onError={() => { history.refresh(); toast({ text: "Couldn’t do that.", haptic: "error" }); }} />
   </>;
 }
 

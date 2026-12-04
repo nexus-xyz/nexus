@@ -13,6 +13,7 @@ fn session_mcp() -> SessionMcp {
         servers: vec![json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]})],
         remote: vec!["docs".into()],
         left_out: vec!["local-db".into()],
+        ..SessionMcp::default()
     }
 }
 

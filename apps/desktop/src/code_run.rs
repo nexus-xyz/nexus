@@ -790,10 +790,15 @@ impl CodeRunner {
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
-        let workbench = {
+        let machine = Arc::new(GpuiMachine {
+            host: host.clone(),
+            home,
+        });
+        let api = {
             let _entered = runtime.enter();
-            Workbench::new(store, host.clone(), config)?
+            Arc::new(Api::open(store, host.clone(), config, machine)?)
         };
+        let workbench = api.workbench().clone();
         // This app owns the store: its hooks run here, and a failed one shows a notification. Tests never read the
         // person's own hooks.
         #[cfg(not(test))]
@@ -809,11 +814,6 @@ impl CodeRunner {
             log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
-        let machine = Arc::new(GpuiMachine {
-            host: host.clone(),
-            home,
-        });
-        let api = Arc::new(Api::new(workbench.clone(), machine));
         // The pull request watch runs with the store, as the sessions do.
         if loops.pull_watch {
             crate::pr_watch::start(workbench.clone(), &runtime);
@@ -1205,6 +1205,14 @@ impl CodeRunner {
     /// Settings changed the worktree folders or the branch prefix: new sessions use them. Sessions already made keep
     /// theirs.
     pub fn apply_settings(&self, settings: &nexus_desktop_core::settings::Settings) {
+        self.apply_settings_to(settings, crate::machines::get());
+    }
+
+    fn apply_settings_to(
+        &self,
+        settings: &nexus_desktop_core::settings::Settings,
+        machines: Arc<crate::machines::Machines>,
+    ) {
         let workbench = self.api.workbench();
         let (worktrees, reviews) = worktree_roots(&home(), settings);
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
@@ -1224,18 +1232,26 @@ impl CodeRunner {
             log::warn!("branch prefix: {error}");
         }
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
-        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
-        self.hand_server_mcp_servers(settings.mcp_servers.clone());
+        let allow_reads = settings.opencode_allows_mcp_reads();
+        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
+        self.hand_server_mcp_servers(machines, settings.mcp_servers.clone(), allow_reads);
         self.hand_accounts(settings);
     }
 
     /// Settings' MCP servers, with their keychain values, to every server reached over SSH: its agents get them the
     /// next time they start, as this build's own do. Never to a cloud machine (`machines::server_tools`).
-    fn hand_server_mcp_servers(&self, servers: Vec<nexus_desktop_core::settings::McpServer>) {
+    fn hand_server_mcp_servers(
+        &self,
+        machines: Arc<crate::machines::Machines>,
+        servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
+    ) {
         self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            if let Ok(handed) = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await {
-                crate::machines::get().hand_mcp_servers(handed);
+            if let Ok(handed) =
+                tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await
+            {
+                machines.hand_mcp_servers(handed);
             }
         });
     }
@@ -1264,11 +1280,12 @@ impl CodeRunner {
     fn hand_mcp_servers(
         &self,
         servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let remote = self.api.remote().cloned()?;
         Some(self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await;
+            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await;
             let Ok(handed) = handed else {
                 return;
             };
@@ -2228,7 +2245,10 @@ impl GpuiHost {
         }
         // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
         let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(&crate::mcp::session_servers(&settings));
+        sign_in["mcp"] = crate::mcp::for_service(
+            &crate::mcp::session_servers(&settings),
+            settings.opencode_allows_mcp_reads(),
+        );
         // Settings' plan accounts: the service's new sessions start on them, as this build's own.
         sign_in["accounts"] = json!(account_choices(&settings));
         Some(sign_in)
@@ -2250,7 +2270,7 @@ impl GpuiHost {
             };
             let settings = crate::desktop_settings::load();
             Some(json!({
-                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings)),
+                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings), settings.opencode_allows_mcp_reads()),
                 "accounts": account_choices(&settings),
             }))
         })
@@ -2387,6 +2407,9 @@ impl Host for GpuiHost {
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        crate::desktop_settings::load().opencode_allows_mcp_reads()
     }
     fn update_recovery_identity(&self) -> Option<String> {
         self.token().as_deref().map(nexus_desktop_core::secrets::marker)
@@ -2583,7 +2606,7 @@ impl Host for GpuiHost {
                     client_agent.local_install_command()
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
             let in_session = nexus_workbench::mcp_servers::in_session(request.agent);
             let offers_tools = nexus_workbench::harness::harness(request.agent).app_tools().offered() || in_session;
             let launch_env = agent_env();
@@ -2646,6 +2669,7 @@ impl Host for GpuiHost {
                 Default::default()
             };
             let mut values = crate::mcp::values(&servers);
+            let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
             // Nexus's own tools, under this app's sign-in, unless Settings has a server named nexus.
             if offers_tools
                 && let Ok(exe) = std::env::current_exe()
@@ -2667,6 +2691,7 @@ impl Host for GpuiHost {
                     &request.thread_id,
                     request.memory_sharing,
                 );
+                app_servers.nexus = true;
                 servers.insert(0, server);
                 values.extend(own);
             }
@@ -2685,6 +2710,7 @@ impl Host for GpuiHost {
                     &browser_token,
                 )
             {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -2740,6 +2766,7 @@ impl Host for GpuiHost {
                             &launch_token,
                             &session,
                         )
+                        .with_app_servers(app_servers)
                     })
                     .unwrap_or_else(|| nexus_workbench::mcp_servers::SessionMcp::unstarted(&session)),
                 // The servers that did not start, for the session's notice.

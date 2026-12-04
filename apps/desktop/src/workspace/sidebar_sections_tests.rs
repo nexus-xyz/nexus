@@ -262,6 +262,102 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![project(
+            "gateway",
+            vec![session("one", "gateway"), session("two", "gateway")],
+        )],
+    );
+    // "week" is added last, so it is on top: [week, bugs].
+    let (bugs, week) = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let bugs = groups.add_section("Bugs", 1);
+        let week = groups.add_section("Release week", 2);
+        groups.file_in_section("one", Some(&week));
+        groups.file_in_section("two", Some(&week));
+        groups.set_session_order(
+            &crate::project_groups::section_key(&week),
+            vec!["two".into(), "one".into()],
+        );
+        workspace.toggle_section_menu(&week, cx);
+        (bugs, week)
+    });
+    cx.run_until_parked();
+    // ⋯ and its menu, drawn as the board's: Rename, Move up (off on the top section), Move down, Delete section.
+    assert!(cx.debug_bounds(format!("section-more-{week}").leak()).is_some());
+    for item in ["rename", "move-up", "move-down", "delete"] {
+        let selector = format!("section-{item}-{week}").leak();
+        assert!(cx.debug_bounds(selector).is_some(), "{item} is in the menu");
+    }
+    let order = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .groups
+                .groups
+                .sections()
+                .iter()
+                .map(|section| section.id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    // Move up on the top section does nothing; Move down takes it under Bugs.
+    workspace.update_in(cx, |workspace, _, cx| workspace.move_section(&week, true, cx));
+    assert_eq!(order(&workspace, cx), [week.clone(), bugs.clone()]);
+    workspace.update_in(cx, |workspace, _, cx| workspace.move_section(&week, false, cx));
+    cx.run_until_parked();
+    assert_eq!(order(&workspace, cx), [bugs.clone(), week.clone()]);
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.overlay.section_menu().is_none()),
+        "the menu closes"
+    );
+    assert!(top(cx, format!("section-{bugs}").leak()) < top(cx, format!("section-{week}").leak()));
+    // Rename edits the name in the head.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.begin_section_rename(&week, false, window, cx);
+        let input = workspace
+            .org_scope
+            .project_ui
+            .section_renaming
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| input.set_value("Ship week", window, cx));
+        workspace.finish_section_rename(false, cx);
+    });
+    // Delete: no session goes; they are back in their project, and Undo puts the section back as it was.
+    let notice = workspace.update_in(cx, |workspace, _, cx| workspace.delete_section(&week, cx));
+    cx.run_until_parked();
+    assert_eq!(order(&workspace, cx), std::slice::from_ref(&bugs));
+    assert!(
+        top(cx, "code-one-title") > top(cx, "project-gateway"),
+        "back in its project"
+    );
+    assert!(cx.debug_bounds("project-count-gateway").is_some());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_notice_action(notice.expect("a notice with Undo"), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(order(&workspace, cx), [bugs, week.clone()]);
+    workspace.read_with(cx, |workspace, _| {
+        let groups = &workspace.groups.groups;
+        assert_eq!(groups.sections()[1].name, "Ship week");
+        assert_eq!(groups.section_sessions(&week).len(), 2);
+        assert_eq!(
+            groups.session_order(&crate::project_groups::section_key(&week)),
+            ["two", "one"]
+        );
+    });
+    assert!(
+        top(cx, "code-one-title") < top(cx, "project-gateway"),
+        "in its section again"
+    );
+}
+
+#[gpui_kit::test]
 fn an_empty_section_says_how_to_fill_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);

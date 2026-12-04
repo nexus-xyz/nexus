@@ -1,10 +1,8 @@
 //! OpenCode sessions use the shared ACP protocol with OpenCode's provider configuration.
 //!
 //! The picker's controls map to what OpenCode's ACP server offers. The model is its `model` option. The reasoning level
-//! is its `effort` option, whose levels are the picked model's variants. Plan only is its `plan` agent, which
-//! `session/set_mode` switches to at any time. The other modes are permission rules that OpenCode reads only as it
-//! starts ([`with_mode`]), so a running session goes back from Plan only to the mode it started in, and changes to
-//! another only by starting again.
+//! is its `effort` option, whose levels are the picked model's variants. Plan only uses its `plan` agent.
+//! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
 
 use std::borrow::Cow;
 #[cfg(feature = "opencode")]
@@ -23,11 +21,16 @@ use super::{
 use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+#[cfg(feature = "opencode")]
+use crate::mcp_servers::SessionMcp;
+use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
+
+use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
-#[cfg(feature = "opencode")]
-const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
+pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
+
+pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::Default,
@@ -55,8 +58,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
         accepts_unreported_opening: false,
-        // Plan only always switches live: its agent changes nothing, whatever rules the session started with.
-        at_start: |started, mode| mode != PermissionMode::Plan && rules(started) != rules(mode),
+        at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
@@ -70,9 +72,10 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
     }),
     tool_presentation: None,
-    mcp_tool_name: None,
-    mcp_tool_output: None,
+    mcp_tool_name: Some(opencode_mcp::tool_name),
+    mcp_tool_output: Some(opencode_mcp::tool_output),
     wait_for_tool_kind: false,
+    mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -85,8 +88,6 @@ fn agent_of(mode: PermissionMode) -> Option<&'static str> {
     }
 }
 
-/// OpenCode's `permission` rules for a mode: what it asks before. Plan only keeps Ask first's rules, since its agent
-/// changes nothing. OpenCode asks before `.env` files whatever these say.
 fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
     let (edit, rest) = match mode {
         PermissionMode::Default | PermissionMode::Plan | PermissionMode::Auto => ("ask", "ask"),
@@ -101,15 +102,46 @@ fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
     ]
 }
 
-/// The config `mode` adds for OpenCode: its permission rules and the agent it opens on.
+/// Subagents use the global rules from launch, even when the plan agent has stricter rules.
+fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
+    rules(started) != rules(mode)
+}
+
+pub(super) fn mcp_effect(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Auto => "ask",
+        PermissionMode::Plan => "deny",
+        PermissionMode::BypassPermissions => "allow",
+    }
+}
+
 #[cfg(feature = "opencode")]
-fn mode_config(mode: PermissionMode) -> Map<String, Value> {
-    let permission: Map<String, Value> = rules(mode)
+fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map<String, Value> {
+    let mut permission: Map<String, Value> = rules(mode)
         .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
+    let toolsets_permission = |mode| {
+        let mut rules = opencode_mcp::permissions(mcp, mode, allow_reads);
+        if mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal) {
+            rules.insert("bash".into(), json!("deny"));
+        }
+        rules
+    };
+    permission.extend(toolsets_permission(mode));
+    // A session opened in Plan only can switch live to Ask first.
+    let build_mode = if mode == PermissionMode::Plan {
+        PermissionMode::Default
+    } else {
+        mode
+    };
+    let agents = json!({
+        "plan": {"permission": toolsets_permission(PermissionMode::Plan)},
+        "build": {"permission": toolsets_permission(build_mode)},
+    });
     let mut config = Map::new();
     config.insert("permission".into(), Value::Object(permission));
+    config.insert("agent".into(), agents);
     if let Some(agent) = agent_of(mode) {
         config.insert("default_agent".into(), Value::String(agent.into()));
     }
@@ -117,9 +149,10 @@ fn mode_config(mode: PermissionMode) -> Map<String, Value> {
 }
 
 /// Puts `mode`'s config into the launch's `OPENCODE_CONFIG_CONTENT`, keeping what the launch already put there (Gateway's
-/// provider). OpenCode merges it over the person's own config, so its rules win over theirs for these tools.
+/// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
+/// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode) {
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -128,7 +161,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode) {
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode));
+    config.extend(mode_config(mode, mcp, allow_reads));
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -218,11 +251,47 @@ impl Harness for Opencode {
         false
     }
 
-    fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
+    fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
+        let terminal = run.app_tools.is_some_and(|tools| tools.terminal);
         let mut settings: Vec<(&'static str, String)> = rules(mode)
             .into_iter()
-            .map(|(tool, effect)| (tool, effect.to_owned()))
+            .map(|(tool, effect)| {
+                (
+                    tool,
+                    if tool == "bash" && terminal { "deny" } else { effect }.to_owned(),
+                )
+            })
             .collect();
+        let mcp = mcp_effect(mode);
+        settings.push(("MCP tools", mcp.into()));
+        let reads = if run.opencode_mcp_reads == Some(true) {
+            "allow"
+        } else {
+            mcp
+        };
+        if run.opencode_mcp_reads.is_some() {
+            settings.push(("Built-in read-only MCP tools", reads.into()));
+        }
+        #[cfg(feature = "opencode")]
+        if let Some(tools) = run.app_tools {
+            settings.push(("nexus_app read and result tools", reads.into()));
+            let allowed: Vec<_> = if reads == "allow" {
+                opencode_mcp::app_allows(tools, PermissionMode::Plan, true).collect()
+            } else {
+                Vec::new()
+            };
+            if !allowed.is_empty() {
+                settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
+            }
+            if tools.terminal {
+                let commands = match mode {
+                    PermissionMode::Plan => "blocked",
+                    mode if mode.allows_unasked() => "run directly",
+                    _ => "the Terminal tab asks",
+                };
+                settings.push(("Terminal commands", commands.into()));
+            }
+        }
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));
         }
@@ -231,6 +300,10 @@ impl Harness for Opencode {
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &MODES
+    }
+
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(current, next)
     }
 
     fn default_mode(&self) -> PermissionMode {
@@ -281,8 +354,28 @@ impl Harness for Opencode {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        let mut session = session_servers(servers, values);
+        session.strip_inherited_fence = true;
+        // Code Mode and permission rules must use the same server namespace.
+        let conflicts = |name: &str| opencode_mcp::app_server_name(name);
+        session.remote.retain(|name| {
+            if conflicts(name) {
+                session.invalid_names.push(name.clone());
+                false
+            } else {
+                true
+            }
+        });
+        session.launchable.retain(|name, server| {
+            if !name.is_ascii() || conflicts(name) {
+                session.invalid_names.push(name.clone());
+                return false;
+            }
+            server.inherited = InheritedEnv::NoCredentialsOrFence;
+            true
+        });
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(
@@ -295,7 +388,7 @@ impl Harness for Opencode {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp
     }
 
     fn mcp_status(&self) -> McpStatus {
@@ -324,95 +417,5 @@ impl Harness for Opencode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(feature = "opencode")]
-    fn config(env: &HashMap<String, String>) -> Value {
-        serde_json::from_str(env.get(CONFIG_VAR).expect("config")).expect("json")
-    }
-
-    #[cfg(feature = "opencode")]
-    #[test]
-    fn each_mode_sends_its_permission_rules_and_agent() {
-        let mut env = HashMap::new();
-        with_mode(&mut env, PermissionMode::Default);
-        assert_eq!(
-            config(&env),
-            json!({
-                "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask", "external_directory": "ask"},
-                "default_agent": "build",
-            })
-        );
-        with_mode(&mut env, PermissionMode::AcceptEdits);
-        assert_eq!(config(&env)["permission"]["edit"], "allow");
-        assert_eq!(config(&env)["permission"]["bash"], "ask");
-        with_mode(&mut env, PermissionMode::BypassPermissions);
-        assert_eq!(
-            config(&env)["permission"],
-            json!({"edit": "allow", "bash": "allow", "webfetch": "allow", "external_directory": "allow"})
-        );
-        with_mode(&mut env, PermissionMode::Plan);
-        assert_eq!(config(&env)["default_agent"], "plan");
-        assert_eq!(config(&env)["permission"]["edit"], "ask");
-    }
-
-    #[cfg(feature = "opencode")]
-    #[test]
-    fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
-        let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
-        let mut env = HashMap::from([(CONFIG_VAR.to_string(), gateway.to_string())]);
-        with_mode(&mut env, PermissionMode::AcceptEdits);
-        let config = config(&env);
-        assert_eq!(config["enabled_providers"], json!(["nexus"]));
-        assert_eq!(config["model"], "nexus/zai/glm-5.3");
-        assert_eq!(config["permission"]["edit"], "allow");
-        // A config that is not a JSON object is replaced, not merged.
-        let mut env = HashMap::from([(CONFIG_VAR.to_string(), "not json".to_string())]);
-        with_mode(&mut env, PermissionMode::Default);
-        assert_eq!(config_keys(&env), ["default_agent", "permission"]);
-    }
-
-    #[cfg(feature = "opencode")]
-    fn config_keys(env: &HashMap<String, String>) -> Vec<String> {
-        let mut keys: Vec<String> = config(env).as_object().expect("object").keys().cloned().collect();
-        keys.sort();
-        keys
-    }
-
-    #[test]
-    fn plan_switches_live_and_the_rule_modes_need_a_new_start() {
-        let modes = ACP_PROFILE.modes.expect("modes");
-        assert_eq!((modes.requested)(PermissionMode::Plan, None), Some("plan"));
-        assert_eq!((modes.requested)(PermissionMode::AcceptEdits, None), Some("build"));
-        assert_eq!((modes.requested)(PermissionMode::Auto, None), None);
-        assert!(!(modes.at_start)(PermissionMode::Default, PermissionMode::Plan));
-        assert!(!(modes.at_start)(PermissionMode::Plan, PermissionMode::Default));
-        assert!(!(modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Plan));
-        assert!(!(modes.at_start)(
-            PermissionMode::BypassPermissions,
-            PermissionMode::Plan
-        ));
-        // Back from Plan only, the session runs the rules it started with: only its own mode is live.
-        assert!(!(modes.at_start)(
-            PermissionMode::AcceptEdits,
-            PermissionMode::AcceptEdits
-        ));
-        assert!((modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Default));
-        assert!((modes.at_start)(PermissionMode::Default, PermissionMode::AcceptEdits));
-        assert!((modes.at_start)(
-            PermissionMode::AcceptEdits,
-            PermissionMode::BypassPermissions
-        ));
-    }
-
-    #[test]
-    fn reasoning_levels_are_opencodes_variant_ids() {
-        let levels = ACP_PROFILE.levels.expect("levels");
-        assert_eq!(levels.option, "effort");
-        assert_eq!((levels.value)(Effort::Disabled), Some("none"));
-        assert_eq!((levels.value)(Effort::Xhigh), Some("xhigh"));
-        assert_eq!((levels.value)(Effort::Max), Some("max"));
-        assert_eq!((levels.value)(Effort::Ultra), None);
-    }
-}
+#[path = "opencode_tests.rs"]
+mod tests;

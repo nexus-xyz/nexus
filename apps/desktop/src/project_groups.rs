@@ -55,7 +55,6 @@ pub struct Section {
 }
 
 /// A section as it was before it was deleted, for Undo: where it stood, the sessions it held and their order.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemovedSection {
     pub at: usize,
@@ -182,9 +181,8 @@ impl Groups {
     }
 }
 
-// Making, naming, moving and deleting a section: the session menu's Move to section and the section's own menu call
-// these (the next changes in this stack); only the tests do yet.
-#[allow(dead_code)]
+// Making, naming, moving and deleting a section: the session menu's Move to section and the section's own menu
+// (`sidebar_sections.rs`).
 impl Groups {
     /// Adds a section named `name` at the top, and returns its id.
     pub fn add_section(&mut self, name: &str, now_ms: i64) -> String {

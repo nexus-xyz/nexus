@@ -467,6 +467,7 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
     let view = s
         .workbench
         .schedule_for(&lead.id, ask.clone())
+        .await
         .unwrap_or_else(|e| panic!("{e}"));
     // Never above the session that asked, on its project, with its route.
     assert_eq!(view.schedule.permission_mode, PermissionMode::Default);
@@ -480,7 +481,7 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         ..ask
     };
     assert_eq!(
-        s.workbench.schedule_for(&lead.id, bad).err().map(|e| e.code),
+        s.workbench.schedule_for(&lead.id, bad).await.err().map(|e| e.code),
         Some(OrchCode::BadInput)
     );
 
@@ -519,18 +520,19 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         max_runs_per_day: None,
         catch_up: None,
     };
-    let schedule = |agent| {
+    let schedule = async |agent| {
         s.workbench
             .schedule_for(&lead.id, ask(agent))
+            .await
             .unwrap_or_else(|e| panic!("{e}"))
             .schedule
     };
-    let own = schedule(None);
+    let own = schedule(None).await;
     assert_eq!(
         (own.agent, own.model.as_deref()),
         (SessionAgent::Claude, Some("claude-opus-5-5"))
     );
-    let codex = schedule(Some(SessionAgent::Codex));
+    let codex = schedule(Some(SessionAgent::Codex)).await;
     assert_eq!(
         (codex.agent, codex.model, codex.via),
         (SessionAgent::Codex, None, Via::Nexus)
@@ -539,6 +541,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let refused = s
         .workbench
         .schedule_for(&lead.id, ask(Some(SessionAgent::Antigravity)))
+        .await
         .err()
         .map(|e| e.code);
     assert_eq!(refused, Some(OrchCode::AgentNotAllowed));
@@ -546,7 +549,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         agents: nexus_workbench::SubsessionAgents::all(),
         ..Default::default()
     });
-    let agy = schedule(Some(SessionAgent::Antigravity));
+    let agy = schedule(Some(SessionAgent::Antigravity)).await;
     assert_eq!(
         (agy.agent, agy.model, agy.via),
         (SessionAgent::Antigravity, None, Via::Subscription)
@@ -566,6 +569,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let refused = s
         .workbench
         .schedule_for(&lead.id, ask(Some(SessionAgent::Codex)))
+        .await
         .err()
         .unwrap_or_else(|| panic!("scheduled another agent"));
     assert_eq!(refused.code, OrchCode::AgentNotAllowed);
@@ -577,7 +581,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         refused.message
     );
     assert_eq!(
-        schedule(None).agent,
+        schedule(None).await.agent,
         SessionAgent::Claude,
         "its own agent still schedules"
     );

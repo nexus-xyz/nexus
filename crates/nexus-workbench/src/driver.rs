@@ -385,6 +385,10 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// The capability checked for the installed binary before configuring the app's HTTP server.
+    fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
+    /// Evidence that a run's authenticated MCP server was asked for its tools.
+    fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
@@ -451,6 +455,8 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
     let run = RunFacts {
         sandbox,
         auto_offered: auto,
+        opencode_mcp_reads: None,
+        app_tools: None,
     };
     harness(agent).args(start, &run)
 }

@@ -950,6 +950,7 @@ impl Workbench {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
+        summary.opencode_mcp_reads = self.live_opencode_mcp_reads(&summary.id);
         (summary.crew_paused, summary.crew_spend_trip) = self.crew_pause(summary);
         summary.crew_tripped = summary.crew_spend_trip.is_some();
         let running = self.running_work(&summary.id);

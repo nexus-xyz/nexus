@@ -27,6 +27,8 @@ pub enum NoticeDo {
     RestoreCommands(Entity<crate::side::shared_terminals::SharedTerminals>, Vec<String>),
     /// Undo: put back what the dropped sessions changed (`session_drop_undo.rs`).
     UndoDrop(Vec<super::session_drop_undo::DropUndo>),
+    /// Undo: put a deleted section back, with its sessions (`sidebar_sections.rs`).
+    RestoreSection(crate::project_groups::RemovedSection),
     ForceDelete {
         session: String,
         title: String,
@@ -424,13 +426,14 @@ impl Workspace {
         self.notices.update(cx, |notices, cx| notices.dismiss_delete(cx));
     }
 
-    fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.notices.update(cx, |notices, cx| notices.take_action(id, cx)) {
             Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
             Some(NoticeDo::RestoreCommands(source, ids)) => {
                 source.update(cx, |source, cx| source.undo_delete(ids, cx));
             }
             Some(NoticeDo::UndoDrop(undo)) => self.undo_drop(undo, cx),
+            Some(NoticeDo::RestoreSection(removed)) => self.restore_section(removed, cx),
             Some(NoticeDo::ForceDelete { session, title }) => {
                 let dismiss = cx.focus_handle();
                 window.focus(&dismiss, cx);

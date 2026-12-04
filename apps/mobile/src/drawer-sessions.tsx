@@ -24,6 +24,8 @@ import { font, mono, text, useTheme } from "@/theme";
 
 /** A project shows this many sessions until Show more. */
 const PROJECT_ROWS = 5;
+/** A row's action that opens a sheet waits for the long-press menu to close: iOS's context menu, Android's sheet. */
+const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /**
  * The drawer's sessions, grouped as the desktop's sidebar groups them (`drawer-groups.ts`): Pinned, your sections,
@@ -102,7 +104,6 @@ export function DrawerSessions({
     storage.save(value);
     setLayout({ storage, value });
   };
-  const [menu, setMenu] = useState<{ storage: typeof storage; session: UnifiedSession } | null>(null);
   const [sectionPicker, setSectionPicker] = useState<{ core: typeof core; storage: typeof storage; session: UnifiedSession } | null>(null);
   const [sectionName, setSectionName] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ storage: typeof storage; session: UnifiedSession } | null>(null);
@@ -110,7 +111,6 @@ export function DrawerSessions({
   const deletingRef = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const deleteTarget = confirmation?.storage === storage ? confirmation.session : null;
-  const selectedMenu = menu?.storage === storage ? menu.session : null;
   const moving = sectionPicker?.core === core && sectionPicker.storage === storage ? sectionPicker.session : null;
   const deleteCopy = async () => {
     if (!deleteTarget || deletingRef.current) return;
@@ -167,7 +167,7 @@ export function DrawerSessions({
   const targetNames = new Set(sections.map(({ name }) => name));
   const dragScope = useMemo(() => ({}), [core, storage]);
   const drag = useDrawerSectionDrag({
-    scope: dragScope, enabled: drawerOpen && !selectedMenu && !moving,
+    scope: dragScope, enabled: drawerOpen && !moving,
     targetNames, scroll: drawerScroll, head, foot, onLock: onDragLock,
     onDrop: (key, name) => {
       const session = filtered.find((candidate) => candidate.source === "chat" && sessionKey(candidate) === key);
@@ -205,8 +205,7 @@ export function DrawerSessions({
       onPress: () => {
         haptic("tap");
         const selection = { core, storage, session };
-        if (selectedMenu) setSectionPicker(selection);
-        else setTimeout(() => setSectionPicker(selection), Platform.OS === "ios" ? 400 : 250);
+        setTimeout(() => setSectionPicker(selection), AFTER_ROW_MENU_MS);
       },
     };
     const rowActions = [pin, moveTo];
@@ -218,8 +217,7 @@ export function DrawerSessions({
         haptic("tap");
         setDeleteError("");
         const next = { storage, session };
-        if (selectedMenu) setConfirmation(next);
-        else setTimeout(() => setConfirmation(next), Platform.OS === "ios" ? 400 : 250);
+        setTimeout(() => setConfirmation(next), AFTER_ROW_MENU_MS);
       },
     }];
   };
@@ -235,7 +233,8 @@ export function DrawerSessions({
     const state = rowState(session, titles);
     const word = stateWord(state);
     // The row is what the session is (code or a chat), its title, and its mark on the right while it works or needs
-    // you. VoiceOver says the state, or the age at rest.
+    // you. VoiceOver says the state, or the age at rest. Its actions open on a long press only; VoiceOver lists them as
+    // the row's actions.
     const draw = (onLongPress?: () => void) => (
       <NavRow
         leading={<NavIcon name={session.source === "chat" ? "comment" : "agents"} />}
@@ -245,6 +244,8 @@ export function DrawerSessions({
         onPress={() => onOpen(session)}
         onLongPress={onLongPress}
         accessibilityLabel={[title, sessionDetail(session, titles), word ?? spokenAgo(session.updatedAt)].join(", ")}
+        accessibilityActions={rowActions.map(({ key, label }) => ({ name: key, label }))}
+        onAccessibilityAction={({ nativeEvent }) => rowActions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
       />
     );
     return (
@@ -256,15 +257,8 @@ export function DrawerSessions({
             return [];
           })}>
             {/* The drawer's colour on the row itself, so Pin and Archive stay hidden under it until the swipe. */}
-            <View style={[styles.rowWithActions, { backgroundColor: theme.sidebar }]}>
-              <View style={styles.rowBody}>
-                <RowMenu title={title} actions={rowActions}>{draw}</RowMenu>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Actions for ${title}`}
-                style={({ pressed }) => [styles.rowAction, pressed && { backgroundColor: theme.sidebarRow }]}
-                onPress={() => { haptic("tap"); setMenu({ storage, session }); }}>
-                <Icon name="more" size={15} color={theme.muted} />
-              </Pressable>
+            <View style={{ backgroundColor: theme.sidebar }}>
+              <RowMenu title={title} actions={rowActions}>{draw}</RowMenu>
             </View>
           </SwipeActions>
         </View>
@@ -385,20 +379,12 @@ export function DrawerSessions({
       {groups.recent.map(entry)}
       {!filtered.length && !cloud.length && !loading && !error ? <Text style={[styles.note, { color: theme.muted }]}>Your sessions show here.</Text> : null}
       {sessions.length || cloud.length ? <NavRow leading={null} label={<Text style={[styles.more, { color: theme.muted }]}>View all</Text>} accessibilityLabel="View all sessions" accessibilityHint="Filter and search every session" onPress={onSeeAll} /> : null}
-      <Sheet visible={selectedMenu !== null || moving !== null || deleteTarget !== null} onClose={() => {
+      <Sheet visible={moving !== null || deleteTarget !== null} onClose={() => {
         if (deletingRef.current) return;
-        setMenu(null);
         setConfirmation(null);
         closeSectionPicker();
       }}>
         <ScrollView style={{ maxHeight: height * 0.6 }} keyboardShouldPersistTaps="handled">
-        {selectedMenu ? <>
-          <SheetTitle>{sessionTitle(selectedMenu, titles)}</SheetTitle>
-          {actions(selectedMenu).map((action) => (
-            <SheetRow key={action.key} label={action.label} tone={action.destructive ? "danger" : "normal"}
-              onPress={() => { setMenu(null); action.onPress(); }} />
-          ))}
-        </> : null}
         {moving ? sectionName === null ? <>
           <SheetTitle>Move to section</SheetTitle>
           {organization.sections.map(({ name }) => <SheetRow key={name} label={name} onPress={() => move(moving, name)} />)}

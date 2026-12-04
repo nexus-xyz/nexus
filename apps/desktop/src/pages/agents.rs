@@ -8,6 +8,7 @@
 
 mod accounts;
 mod computer_setup;
+mod opencode_reads;
 mod plans_off;
 mod read_permissions;
 mod sandbox;
@@ -62,6 +63,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
     }
     let sandbox = cx.new(|cx| sandbox::Sandbox::new(ctx.clone(), cx));
     let read_permissions = cx.new(read_permissions::ReadPermissions::new);
+    let opencode_reads = cx.new(|cx| opencode_reads::OpencodeReads::new(ctx.clone(), cx));
     let view = cx.new(|cx| {
         cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         // A sign-in finished in a terminal: read it when the window comes back to the front.
@@ -78,6 +80,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             code_input,
             sandbox,
             read_permissions,
+            opencode_reads,
             ctx,
             access: if account.is_some() {
                 Load::Loading
@@ -415,6 +418,7 @@ struct AgentsPage {
     sandbox: Entity<sandbox::Sandbox>,
     /// Antigravity's read-only Nexus MCP allow list, a row of its section.
     read_permissions: Entity<read_permissions::ReadPermissions>,
+    opencode_reads: Entity<opencode_reads::OpencodeReads>,
     /// The agent whose update runs. One at a time: two npm installs at once can clash.
     updating: Option<String>,
     /// The last failed update: (agent, text).
@@ -783,9 +787,15 @@ impl AgentsPage {
             )
             .into_any_element()
         });
-        let is_antigravity = plan_agent(&entry.agent) == Some(SessionAgent::Antigravity);
-        let sandbox_row = is_antigravity.then(|| self.sandbox.clone().into_any_element());
-        let read_permissions_row = is_antigravity.then(|| self.read_permissions.clone().into_any_element());
+        let agent = SessionAgent::parse(&entry.agent);
+        let sandbox_row = (agent == Some(SessionAgent::Antigravity)).then(|| self.sandbox.clone().into_any_element());
+        let read_permissions_row = if agent == Some(SessionAgent::Antigravity) {
+            Some(self.read_permissions.clone().into_any_element())
+        } else if agent == Some(SessionAgent::Opencode) {
+            Some(self.opencode_reads.clone().into_any_element())
+        } else {
+            None
+        };
         let card = ui::group(
             [
                 Some(pays_row.into_any_element()),

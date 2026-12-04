@@ -8,15 +8,26 @@
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::MenuTrigger as _;
+use super::code_dock::{menu_box, menu_divider};
+use super::folder_motion::Transition;
+use super::notice_host::NoticeDo;
+use super::overlay::Overlay;
 use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{ROW, SESSION_INDENT, Sidebar, group_head};
+use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
+use gpui_kit::assets::IconName as Lucide;
+
+/// The section head's ⋯, one small button wide (board H3).
+const ACTION: f32 = 22.;
+/// The section menu's width, as the board draws it.
+const MENU_WIDTH: f32 = 240.;
 use super::{View, Workspace};
 use crate::code::{CodeSession, Status};
 use crate::i18n::tr;
@@ -132,6 +143,129 @@ impl Workspace {
         }
         cx.notify();
     }
+
+    /// ⋯ on a section's head: opens its menu, or closes it.
+    pub(super) fn toggle_section_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.overlay.section_menu().is_some_and(|open| open == id) {
+            self.overlay.close_section_menu();
+        } else {
+            self.open_overlay(Overlay::SectionMenu(id.to_string()));
+        }
+        cx.notify();
+    }
+
+    /// Move up or Move down in a section's menu: one place among the sections.
+    pub(super) fn move_section(&mut self, id: &str, up: bool, cx: &mut Context<Self>) {
+        self.overlay.close_section_menu();
+        if self.groups.groups.move_section(id, up) {
+            self.save_groups();
+        }
+        cx.notify();
+    }
+
+    /// Delete section: no session goes with it. Each goes back to its project, at its place there, so it asks nothing,
+    /// and the notice offers Undo (board E2). Answers the notice's id.
+    pub(super) fn delete_section(&mut self, id: &str, cx: &mut Context<Self>) -> Option<u64> {
+        self.overlay.close_section_menu();
+        self.finish_section_rename(true, cx);
+        let removed = self.groups.groups.remove_section(id);
+        cx.notify();
+        let removed = removed?;
+        self.save_groups();
+        let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
+        Some(self.show_notice(
+            text,
+            Some(("Undo", NoticeDo::RestoreSection(removed))),
+            nexus_desktop_core::notice::UNDO,
+            cx,
+        ))
+    }
+
+    /// Undo on a deleted section's notice: it comes back in its place, with its sessions in their order.
+    pub(super) fn restore_section(&mut self, removed: crate::project_groups::RemovedSection, cx: &mut Context<Self>) {
+        self.groups.groups.restore_section(removed);
+        self.save_groups();
+        cx.notify();
+    }
+
+    /// A section's menu, drawn as the session menu is (no icons, groups cut by a line) and anchored under the head's
+    /// right edge as a project's menu is (board H3): Rename, Move up, Move down, then Delete section.
+    fn render_section_menu(&self, section: &Section, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = section.id.clone();
+        let sections = self.groups.groups.sections();
+        let at = sections.iter().position(|one| one.id == id).unwrap_or_default();
+        let (first, last) = (at == 0, at + 1 >= sections.len());
+        let item = |key: &str, label: SharedString| {
+            let selector = format!("section-{key}-{id}");
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .h(px(30.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|style| super::menu_item_hover(style, palette))
+                .child(div().flex_1().truncate().child(label))
+        };
+        // Move up on the top section, or Move down on the last, does nothing: shown, but off.
+        let step = |key: &str, label: SharedString, off: bool, up: bool| {
+            let row = item(key, label);
+            if off {
+                row.opacity(0.4)
+                    .cursor_default()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+            } else {
+                let id = id.clone();
+                row.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.move_section(&id, up, cx);
+                }))
+            }
+        };
+        let rename = item("rename", tr("Rename")).on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.overlay.close_section_menu();
+                this.begin_section_rename(&id, false, window, cx);
+            }
+        }));
+        let up = step("move-up", tr("Move up"), first, true);
+        let down = step("move-down", tr("Move down"), last, false);
+        let delete = item("delete", tr("Delete section"))
+            .text_color(palette.destructive)
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.delete_section(&id, cx);
+                }
+            }));
+        div().absolute().right_0().top(px(ROW)).child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.), px(2.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        menu_box(SharedString::from(format!("section-menu-{id}")), MENU_WIDTH, palette)
+                            .text_size(px(ROW_TEXT))
+                            .font_weight(FontWeight::NORMAL)
+                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.overlay.close_section_menu();
+                                cx.notify();
+                            }))
+                            .child(rename)
+                            .child(up)
+                            .child(down)
+                            .child(menu_divider(palette))
+                            .child(delete),
+                    ),
+            )
+            .with_priority(1),
+        )
+    }
     /// The sections, top first, each with its rows. A search shows only the sections it found sessions in.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
@@ -238,7 +372,7 @@ impl Workspace {
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
         let target = || Target::Section(section.id.clone());
-        let head = self.render_section_head(section, palette);
+        let head = self.render_section_head(sb, section, palette, cx);
         // The head takes a dropped session, and so does the foot under the rows, as a project's do.
         let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
         let foot = v_flex().flex_none().children(show_more).children(empty);
@@ -254,30 +388,106 @@ impl Workspace {
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
-    /// (board M2). A section just made arrives over `motion::arrive`.
-    fn render_section_head(&self, section: &Section, palette: Palette) -> AnyElement {
-        let selector = format!("section-{}", section.id);
+    /// (board M2). A section just made arrives over `motion::arrive`. On hover its ⋯ slides in, one button wide, as a
+    /// project head's actions do (board H3); ⋯ or a right-click opens its menu.
+    fn render_section_head(
+        &self,
+        sb: &Sidebar,
+        section: &Section,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = section.id.clone();
+        let selector = format!("section-{id}");
         let renaming = self
             .org_scope
             .project_ui
             .section_renaming
             .as_ref()
-            .filter(|renaming| renaming.id == section.id);
-        let head = match renaming {
-            Some(renaming) => group_head(SharedString::default(), palette).child(
-                div()
-                    .id("section-rename")
-                    .debug_selector(|| "section-rename".into())
-                    .flex_1()
-                    .min_w(px(0.))
-                    // A click in the field edits it, and goes no further.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&renaming.input).appearance(false)),
-            ),
-            None => group_head(section.name.clone(), palette),
-        }
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector);
+            .filter(|renaming| renaming.id == id);
+        let name = match renaming {
+            Some(renaming) => div()
+                .id("section-rename")
+                .debug_selector(|| "section-rename".into())
+                .flex_1()
+                .min_w(px(0.))
+                // A click in the field edits it, and goes no further.
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(Input::new(&renaming.input).appearance(false))
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .child(section.name.clone())
+                .into_any_element(),
+        };
+        let menu_open = self.overlay.section_menu().map(String::as_str) == Some(id.as_str());
+        let more = small_button(
+            SharedString::from(format!("section-more-{id}")),
+            Lucide::Ellipsis,
+            palette,
+        )
+        .debug_selector({
+            let id = id.clone();
+            move || format!("section-more-{id}")
+        })
+        .menu_trigger(
+            menu_open,
+            cx,
+            {
+                let id = id.clone();
+                move |this| this.overlay.section_menu().map(String::as_str) == Some(id.as_str())
+            },
+            {
+                let id = id.clone();
+                move |this, _, cx| this.toggle_section_menu(&id, cx)
+            },
+        );
+        // While its menu is open, ⋯ stays out, as a project's actions do.
+        let reveal = if menu_open {
+            Transition::settled(1.)
+        } else {
+            sb.section_hover_motion.get(&id).copied().unwrap_or_default()
+        };
+        let actions = reveal.draw(
+            div().flex_none().overflow_hidden().child(more),
+            format!("section-actions-{id}"),
+            move |frame, value| {
+                // The row gap closes with it, so a name runs to the edge while ⋯ is away.
+                frame.w(px(ACTION * value)).ml(px(-8. * (1. - value))).opacity(value)
+            },
+        );
+        let head = group_head_frame(palette)
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .relative()
+            .gap(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .hover(|style| style.bg(palette.hover))
+            .on_hover({
+                let id = id.clone();
+                sb.on(move |sb, hovered: &bool, _, cx| {
+                    sb.section_hover_motion
+                        .entry(id.clone())
+                        .or_default()
+                        .retarget(if *hovered { 1. } else { 0. }, motion::UI);
+                    cx.notify();
+                })
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let id = id.clone();
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_overlay(Overlay::SectionMenu(id.clone()));
+                    cx.notify();
+                })
+            })
+            .child(name)
+            .child(actions)
+            .when(menu_open, |head| {
+                head.child(self.render_section_menu(section, palette, cx))
+            });
         match renaming {
             Some(renaming) if renaming.new => {
                 motion::arrive(head, SharedString::from(format!("section-arrive-{}", section.id)), 4.)
