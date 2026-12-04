@@ -274,10 +274,25 @@ pub struct Attachment {
     lines: mpsc::Sender<Line>,
 }
 
+/// Sends a run's answers to the host, from any task.
+#[derive(Clone)]
+pub struct Replier(mpsc::Sender<Line>);
+
+impl Replier {
+    /// Sends `message` to the phone on link `peer`.
+    pub fn send(&self, peer: u64, message: Message) -> bool {
+        self.0.try_send(Line::Send { peer, message }).is_ok()
+    }
+}
+
 impl Attachment {
     /// Sends `message` to the phone on link `peer`.
     pub fn send(&self, peer: u64, message: Message) -> bool {
         self.lines.try_send(Line::Send { peer, message }).is_ok()
+    }
+
+    pub fn replier(&self) -> Replier {
+        Replier(self.lines.clone())
     }
 
     /// Names the threads this run owns now.

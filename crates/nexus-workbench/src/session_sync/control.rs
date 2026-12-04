@@ -649,6 +649,18 @@ impl Performer for Desktop<'_> {
     }
 }
 
+/// The desktop's runner, owned, for the device link's tasks.
+pub(crate) struct OwnedDesktop(pub(crate) Workbench);
+
+impl Performer for OwnedDesktop {
+    fn ready(&self) -> bool {
+        true
+    }
+    fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.0.perform_control(local, waited, action))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CONTROLLED_RECENTLY_MS, ControlledFrom, ago};

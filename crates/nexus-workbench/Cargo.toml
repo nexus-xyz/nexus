@@ -50,6 +50,8 @@ base64 = "=0.22.1"
 url = "=2.5.9"
 # Session sync's Gateway adapter (src/session_sync/gateway.rs): the HTTP client and the crypto core (`e2e`).
 nexus-client = { path = "../nexus-client" }
+# The device link's wire and transports (src/device_link/, session_sync/LINK.md).
+nexus-link = { path = "../nexus-link" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # The coding agents and their facts: a session agent's `coding()` (src/event.rs).
 nexus-agent-memory = { path = "../nexus-agent-memory" }
