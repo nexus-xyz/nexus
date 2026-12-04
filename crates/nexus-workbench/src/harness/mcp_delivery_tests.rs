@@ -57,7 +57,7 @@ fn lists_each_agents_mcp_delivery() {
         #[cfg(feature = "cursor")]
         (Cursor, NotOffered, false, AppTools::NotOffered),
         #[cfg(feature = "opencode")]
-        (Opencode, NotOffered, false, AppTools::NotOffered),
+        (Opencode, Session(values[BUILTIN].clone()), false, AppTools::AcpHttp),
         #[cfg(feature = "grok")]
         (Grok, Session(values[BUILTIN].clone()), false, AppTools::NotOffered),
     ];

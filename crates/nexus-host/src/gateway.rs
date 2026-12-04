@@ -501,6 +501,9 @@ impl Host for HeadlessHost {
     fn antigravity_sandbox(&self) -> bool {
         crate::local::antigravity_sandbox()
     }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
+    }
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
@@ -676,9 +679,9 @@ impl Host for HeadlessHost {
                     client_agent.entry().install.command
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
-            let offers_tools =
-                behavior.app_tools().offered() || nexus_workbench::mcp_servers::in_session(request.agent);
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
+            let in_session_mcp = nexus_workbench::mcp_servers::in_session(request.agent);
+            let offers_tools = behavior.app_tools().offered() || in_session_mcp;
             let launch_env = agent_env(&shell);
             let launch_home = launch_env.get("HOME").cloned();
             let auto =
@@ -754,8 +757,10 @@ impl Host for HeadlessHost {
             {
                 env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-            // Before the files: with it, Codex hands the fence to the person's own MCP servers too.
-            env.extend(fence_env.iter().cloned());
+            // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
+            if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
+                env.extend(fence_env.iter().cloned());
+            }
             // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
             // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
             files.apply(
@@ -778,6 +783,7 @@ impl Host for HeadlessHost {
                     &gateway,
                     &token,
                     request.memory_sharing,
+                    &fence_env,
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -790,12 +796,13 @@ impl Host for HeadlessHost {
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
                 app_names = launched.names;
+                session_mcp = launched.session;
             }
             // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
             // the remote servers it skipped.
             let configured_mcp = (request.agent != SessionAgent::Nexus && offers_tools)
                 .then(|| {
-                    if nexus_workbench::mcp_servers::in_session(request.agent) {
+                    if in_session_mcp {
                         return session_mcp.names();
                     }
                     let mut names = app_names;

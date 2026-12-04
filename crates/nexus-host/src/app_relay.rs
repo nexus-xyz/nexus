@@ -46,7 +46,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -323,8 +323,12 @@ impl AppTools {
         *lock(&self.servers) = servers;
     }
 
+    pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
+        lock(&self.servers).opencode_allow_mcp_reads
+    }
+
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = lock(&self.servers).clone();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -352,6 +356,7 @@ impl AppTools {
         gateway: &str,
         token: &str,
         memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
             return Launched::default();
@@ -363,22 +368,29 @@ impl AppTools {
         let Handed {
             mut servers,
             mut values,
+            ..
         } = lock(&self.servers).clone();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        let mut app_servers = mcp_servers::AppServers::default();
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
+            if mcp_servers::launcher_strips_fence(agent) {
+                mcp_servers::with_fence(&mut server, &mut own, fence);
+            }
             if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
+            app_servers.nexus = true;
             servers.insert(0, server);
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -399,7 +411,7 @@ impl AppTools {
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
                 let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
-                mcp_servers::session_entries(&program, &address, &token, &session)
+                mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
             _ => mcp_servers::SessionMcp {
@@ -556,6 +568,7 @@ mod tests {
                 "https://gw",
                 "test-token",
                 Default::default(),
+                &[],
             );
             assert!(launch.args.is_empty());
             assert!(launch.env.is_empty());
@@ -579,6 +592,11 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test"}]),
             json!({"db": {"DB_TOKEN": "fixture-secret"}}),
         ));
+        let fence = [
+            (nexus_client::fence::SESSION_VAR.into(), "cs_test".into()),
+            (nexus_client::fence::TOKEN_VAR.into(), "5".into()),
+        ];
+        assert!(!mcp_servers::launcher_strips_fence(SessionAgent::Antigravity));
         let launch = tools.launch(
             SessionAgent::Antigravity,
             "thread",
@@ -587,6 +605,7 @@ mod tests {
             "https://gw",
             "test-token",
             Default::default(),
+            &fence,
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
         assert_eq!(launch.session.remote, ["docs"]);
@@ -608,10 +627,25 @@ mod tests {
             let reply = app_socket::relay(&tools_relay.address(), &request, REPLY_WAIT).expect("reply");
             serde_json::from_str::<Value>(&reply).expect("json")
         };
-        assert_eq!(ask("db")["result"]["env"]["DB_TOKEN"], "fixture-secret");
+        let db = ask("db");
+        assert_eq!(db["result"]["env"]["DB_TOKEN"], "fixture-secret");
         let nexus = ask("nexus");
         assert_eq!(nexus["result"]["args"], json!(["--mcp"]));
         assert_eq!(nexus["result"]["env"]["NEXUS_MCP_TOKEN"], "test-token");
+        for reply in [db, nexus] {
+            let server = nexus_workbench::mcp_launch::answer(&reply.to_string()).expect("launchable");
+            let command = nexus_workbench::mcp_launch::command(
+                &server,
+                fence.iter().map(|(name, value)| (name.into(), value.into())),
+            );
+            for (name, _) in &fence {
+                assert!(!server.env.contains_key(name));
+                assert!(
+                    command.get_envs().all(|(key, _)| key != std::ffi::OsStr::new(name)),
+                    "{name} must pass through from the agent's environment"
+                );
+            }
+        }
         tools_relay.end_run("run");
         assert_eq!(ask("db")["error"]["message"], INVALID);
     }
@@ -662,6 +696,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         assert_eq!(names, vec!["nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
@@ -713,6 +748,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         assert_eq!(names, vec!["nexus".to_string(), "db".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
@@ -737,6 +773,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         assert!(
             codex
@@ -755,6 +792,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         assert_eq!(mine.names, vec!["Nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&mine.args);
@@ -778,7 +816,8 @@ mod tests {
                     "ns_4",
                     "https://gw",
                     "nx_tok",
-                    Default::default()
+                    Default::default(),
+                    &[],
                 )
                 .names,
             vec!["nexus".to_string(), BROWSER.to_string()]
@@ -802,6 +841,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         let config = claude_config(&args);
         assert_eq!(
@@ -864,6 +904,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         assert_eq!(mine.names, vec!["nexus".to_string(), "Nexus_Browser".to_string()]);
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
@@ -893,6 +934,7 @@ mod tests {
             "https://gw",
             "nx_tok",
             Default::default(),
+            &[],
         );
         let config = claude_config(&args);
         let servers = config["mcpServers"].as_object().expect("servers");

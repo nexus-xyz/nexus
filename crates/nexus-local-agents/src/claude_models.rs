@@ -100,6 +100,7 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
             id: id.into(),
             name: entry.get("displayName").and_then(Value::as_str).unwrap_or(id).into(),
             efforts,
+            synthetic_default: false,
             resolved_id: entry
                 .get("resolvedModel")
                 .and_then(Value::as_str)
@@ -114,6 +115,20 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_native_default_alias_keeps_following_the_account_default() {
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/claude-2.1.328-fast-mode.jsonl");
+        let response = serde_json::from_str(fixture.lines().next().expect("initialize response"))
+            .expect("Claude catalog response");
+        let models = parse(&response).expect("model catalog");
+        let default = models
+            .iter()
+            .find(|model| model.id == "default")
+            .expect("Claude default");
+        assert_eq!(default.resolved_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(crate::model_alias::resolve(&models, "default", false), Ok("default"));
+    }
 
     #[test]
     fn reads_new_models_and_alias_capabilities_without_a_name_allowlist() {

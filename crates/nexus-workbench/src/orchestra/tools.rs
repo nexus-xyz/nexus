@@ -1,7 +1,7 @@
 //! The linked-session tools: their names, their input schemas, and each one a
 //! thin adapter over the core ([`Workbench::start_child`], [`Workbench::message_child`], [`Workbench::wait_children`],
 //! [`Workbench::list_children`], [`Workbench::stop_child`]), and the schedule tools over [`crate::schedules::agents`]. The caller is always the grant's session. A refusal is a
-//! tool result with `isError` and `{"code", "message"}`, never a JSON-RPC error.
+//! tool result with `isError` and `{"code", "message"}`, plus `candidates` for `unknown_model`.
 
 use std::time::Duration;
 
@@ -25,6 +25,12 @@ pub const MESSAGE: &str = "message_session";
 pub const REPORT: &str = "report_to_parent";
 pub const WAIT: &str = "wait_sessions";
 pub const LIST: &str = "list_sessions";
+
+/// Deliver a result or arrange its delivery within the grant's session scope.
+#[cfg(feature = "opencode")]
+pub(crate) fn delivers_result(tool: &str) -> bool {
+    matches!(tool, WAIT | SUBSCRIBE | REPORT)
+}
 pub const SUBSCRIBE: &str = "subscribe_session";
 pub const STOP: &str = "stop_session";
 pub const HANDOFF: &str = "handoff_session";
@@ -32,6 +38,11 @@ pub const ARCHIVE: &str = "archive_session";
 pub const SCHEDULE: &str = "schedule_session";
 pub const SCHEDULES: &str = "list_schedules";
 pub const UNSCHEDULE: &str = "cancel_schedule";
+
+const MODEL_DESCRIPTION: &str = concat!(
+    "Use a model ID or short name, or omit it to use this session's model for the same ",
+    "agent and the agent's default otherwise."
+);
 
 /// The tools, in the order `tools/list` gives them.
 pub const NAMES: [&str; 12] = [
@@ -129,7 +140,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
                     "prompt": {"type": "string", "description": "The subsession's first message: the whole task, 1 to 32000 characters."},
                     "title": {"type": "string", "description": "A short name for the subsession, at most 80 characters."},
-                    "model": {"type": "string", "description": "The model; default: this session's model for the same agent, else the agent's default."},
+                    "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
@@ -233,7 +244,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "agent": {"type": "string", "enum": agents, "description": "The agent the new session runs."},
                     "prompt": {"type": "string", "description": "The handoff: the new session's first message, 1 to 32000 characters."},
                     "title": {"type": "string", "description": "At most 80 characters; default: this session's title."},
-                    "model": {"type": "string", "description": "Default: this session's model for the same agent, else the agent's default."},
+                    "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."}
                 },
                 "required": ["agent", "prompt"],
@@ -287,7 +298,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "The days to run on: 0 is Sunday, 6 is Saturday."},
                     "time": {"type": "string", "description": "The local time on those days, HH:MM (24-hour)."},
                     "agent": {"type": "string", "enum": agents, "description": "Any agent above, on this session's route or the person's own sign-in to it. Default: this session's agent."},
-                    "model": {"type": "string", "description": "Default: this session's model for the same agent, else the agent's default."},
+                    "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers."},
                     "max_runs_per_day": {"type": "integer", "minimum": 1, "maximum": 48, "default": 12},
@@ -408,11 +419,13 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
                            "was_running": was_running})
             })
         }),
-        SCHEDULE => schedule_args(args).and_then(|request| {
-            workbench
+        SCHEDULE => match schedule_args(args) {
+            Ok(request) => workbench
                 .schedule_for(caller, request)
-                .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string())))
-        }),
+                .await
+                .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))),
+            Err(error) => Err(error),
+        },
         SCHEDULES => workbench
             .schedules_for(caller)
             .and_then(|views| serde_json::to_value(views).map_err(|e| OrchError::from(e.to_string()))),
@@ -432,8 +445,8 @@ fn is_cloud(workbench: &Workbench, caller: &str, child: &str) -> bool {
     workbench.cloud_child(caller, child).ok().flatten().is_some()
 }
 
-/// A `tools/call` result: the answer as JSON text, or the refusal as `{"code", "message"}` with `isError`. A Gateway
-/// refusal's `code` is Gateway's own (`depth_limit`, `fan_out_limit`, `session_ended`).
+/// A `tools/call` refusal has `isError` and JSON text with `code` and `message`, plus `candidates` for `unknown_model`.
+/// A Gateway refusal uses Gateway's code.
 pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
     match answer {
         Ok(value) => text_result(value.to_string(), false),
@@ -442,7 +455,7 @@ pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
             message,
             ..
         }) => text_result(json!({"code": code, "message": message}).to_string(), true),
-        Err(error) => text_result(json!({"code": error.code, "message": error.message}).to_string(), true),
+        Err(error) => text_result(json!(error).to_string(), true),
     }
 }
 
@@ -753,8 +766,18 @@ mod tests {
         }
         let start = tools[0]["description"].as_str().expect("start description");
         assert!(start.starts_with("Starts a subsession: another session, a direct child of this one,"));
+        let nesting = join_agents(
+            &[
+                "Claude Code",
+                "Codex",
+                "Nexus",
+                #[cfg(feature = "opencode")]
+                "OpenCode",
+            ],
+            "or",
+        );
         assert!(
-            start.contains("A Claude Code, Codex or Nexus subsession can start subsessions of its own"),
+            start.contains(&format!("A {nesting} subsession can start subsessions of its own")),
             "{start}"
         );
     }

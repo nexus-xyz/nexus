@@ -27,7 +27,7 @@ use super::artifact_media::{self, ArtifactMedia};
 use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
-use super::page_comment_card::{CardEvent, CardOn, PageCommentCard};
+use super::page_comment_card::{self as comment_card, CardAt, CardEvent, CardOn, PageCommentCard};
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
 use super::side_pane::Tool;
@@ -80,6 +80,12 @@ pub(super) struct PagePanel {
     /// The comment card open over the page (`page_comment_card.rs`).
     card: Option<(Entity<PageCommentCard>, Subscription)>,
     _title: Option<Subscription>,
+}
+
+/// The comments list's width in a pane `pane_width` wide: the card's, or the pane less its insets when narrower.
+pub(super) fn list_width(pane_width: f32) -> f32 {
+    let inset = super::page_comments::POPOVER_INSET;
+    super::page_comments::POPOVER_WIDTH.min(pane_width - 2. * inset).max(0.)
 }
 
 /// What a try of a page loads, and what its failure report names.
@@ -869,10 +875,14 @@ impl Workspace {
     ) -> Option<(Entity<PageCommentsRail>, Subscription)> {
         let gateway = self.account_gateway()?;
         let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
-        let heard = cx.subscribe(&rail, |this, rail, event: &RailEvent, cx| {
+        let heard = cx.subscribe_in(&rail, window, |this, rail, event: &RailEvent, window, cx| {
             if let RailEvent::Asked { session, instruction } = event {
                 return this.open_board_chat(session.clone(), instruction.clone(), cx);
             }
+            if let RailEvent::Open(id) = event {
+                return this.open_comment_card(CardOn::Thread(id.clone()), CardAt::List, window, cx);
+            }
+            let rail = rail.clone();
             let Some(panel) = this
                 .page
                 .as_mut()
@@ -949,7 +959,7 @@ impl Workspace {
                 match point {
                     Some(at) => {
                         rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
-                        self.open_comment_card(CardOn::Draft, at, window, cx);
+                        self.open_comment_card(CardOn::Draft, CardAt::Point(at.0, at.1), window, cx);
                     }
                     None => {
                         panel.comments_shown = true;
@@ -970,7 +980,7 @@ impl Workspace {
             Message::OpenThread(id, point) => {
                 rail.update(cx, |rail, cx| rail.open_thread(id.clone(), cx));
                 match point {
-                    Some(at) => self.open_comment_card(CardOn::Thread(id), at, window, cx),
+                    Some((x, y)) => self.open_comment_card(CardOn::Thread(id), CardAt::Point(x, y), window, cx),
                     None => panel.comments_shown = true,
                 }
             }
@@ -980,12 +990,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open the comment card on `on`, at `at` in the page's pixels, in place of one already open.
-    fn open_comment_card(&mut self, on: CardOn, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the comment card on `on`, at `at`, in place of one already open.
+    fn open_comment_card(&mut self, on: CardOn, at: CardAt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.page else { return };
         let Some((rail, _)) = &panel.comments else { return };
-        let rail = rail.clone();
-        let card = cx.new(|cx| PageCommentCard::new(rail, on, at, window, cx));
+        let (rail, title) = (rail.clone(), panel.title.clone());
+        let card = cx.new(|cx| PageCommentCard::new(rail, on, at, title, window, cx));
         let closed = cx.subscribe(&card, |this, card, event: &CardEvent, cx| match event {
             CardEvent::Close => {
                 if let Some(panel) = &mut this.page
@@ -1008,7 +1018,7 @@ impl Workspace {
             return;
         };
         rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
-        self.open_comment_card(CardOn::Draft, (x, y), window, cx);
+        self.open_comment_card(CardOn::Draft, CardAt::Point(x, y), window, cx);
     }
 
     /// Show the open page's comments, or hide them.
@@ -1254,30 +1264,66 @@ impl Workspace {
         )
     }
 
-    /// The page and, while shown, its comments: a rail beside it, or a drawer over it when the Workbench is narrower
-    /// than [`comments_rail::DRAWER_BELOW`], so the page keeps its width.
-    fn with_comments(&self, panel: &PagePanel, pane_width: f32, page: AnyElement, palette: Palette) -> AnyElement {
-        let Some((rail, _)) = panel.comments.as_ref().filter(|_| panel.comments_shown) else {
+    /// The page and, while shown, its comments list: one popover over the page at its top right, the same in every
+    /// Workbench width, as Claude's. Full view only gives the page more room. A thread opened from a row has its card
+    /// beside the list.
+    fn with_comments(
+        &self,
+        panel: &PagePanel,
+        pane_width: f32,
+        page: AnyElement,
+        palette: Palette,
+        cx: &App,
+    ) -> AnyElement {
+        let list = panel
+            .comments
+            .as_ref()
+            .filter(|(rail, _)| panel.comments_shown && rail.read(cx).available())
+            .map(|(rail, _)| rail.clone());
+        let card = panel
+            .card
+            .as_ref()
+            .filter(|(card, _)| card.read(cx).at() == CardAt::List)
+            .map(|(card, _)| card.clone());
+        if list.is_none() && card.is_none() {
             return page;
-        };
-        if pane_width >= comments_rail::DRAWER_BELOW {
-            return h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .items_stretch()
-                .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(page))
+        }
+        let inset = comments_rail::POPOVER_INSET;
+        let width = list_width(pane_width);
+        // The wrapper only places the popover: it has no hitbox, so the page below the popover keeps its clicks. The
+        // popover takes the mouse, so a click in its field does not also reach the page, and it has the card's ground,
+        // so the page does not read through it.
+        let list = list.map(|rail| {
+            div()
+                .absolute()
+                .top(px(inset))
+                .bottom(px(inset))
+                .right(px(inset))
+                .w(px(width))
+                .flex()
+                .flex_col()
                 .child(
                     div()
-                        .w(px(comments_rail::RAIL_WIDTH))
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(palette.border)
-                        .child(rail.clone()),
+                        .debug_selector(|| "page-comments-list".into())
+                        .flex()
+                        .flex_col()
+                        .max_h_full()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .rounded(px(crate::tokens::radius::MODAL))
+                        .occlude()
+                        .floating_ground(crate::tokens::radius::MODAL, palette.menu, true, &palette)
+                        .border_1()
+                        .border_color(palette.menu_ring())
+                        .shadow(palette.pop_drop())
+                        .child(rail),
                 )
-                .into_any_element();
-        }
-        // The drawer floats over the page: it takes the mouse, so a click in its field does not also reach the page and
-        // give the page the keys, and it has the floating ground, so the page does not read through it.
+        });
+        // Left of the list where the pane has room for both; over the page's left in a narrow one.
+        let card = card.map(|card| {
+            let left = (pane_width - inset - width - inset - comment_card::CARD_WIDTH).max(inset);
+            div().absolute().top(px(inset)).left(px(left)).child(card)
+        });
         div()
             .relative()
             .flex_1()
@@ -1285,21 +1331,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(page)
-            .child(
-                div()
-                    .debug_selector(|| "page-comments-drawer".into())
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(comments_rail::DRAWER_WIDTH.min(pane_width)))
-                    .occlude()
-                    .floating_ground(0., palette.menu, false, &palette)
-                    .border_l_1()
-                    .border_color(palette.border)
-                    .shadow(palette.pop_drop())
-                    .child(rail.clone()),
-            )
+            .children(list)
+            .children(card)
             .into_any_element()
     }
 
@@ -1321,7 +1354,13 @@ impl Workspace {
                 .size_full()
                 .child(header)
                 .children(board_bar)
-                .child(self.with_comments(panel, pane_width, self.render_page_content(panel, palette, cx), palette))
+                .child(self.with_comments(
+                    panel,
+                    pane_width,
+                    self.render_page_content(panel, palette, cx),
+                    palette,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -1350,17 +1389,21 @@ impl Workspace {
                         )
                 });
                 // Beside the click that opened it, kept inside the window.
-                let card = panel.card.as_ref().filter(|_| commentable).map(|(card, _)| {
-                    let (x, y) = card.read(cx).at();
-                    div().absolute().top_0().left_0().child(
-                        deferred(
-                            anchored()
-                                .position_mode(AnchoredPositionMode::Local)
-                                .position(point(px(x + 14.), px(y - 10.)))
-                                .snap_to_window_with_margin(px(8.))
-                                .child(card.clone()),
-                        )
-                        .with_priority(1),
+                let card = panel.card.as_ref().filter(|_| commentable).and_then(|(card, _)| {
+                    let CardAt::Point(x, y) = card.read(cx).at() else {
+                        return None;
+                    };
+                    Some(
+                        div().absolute().top_0().left_0().child(
+                            deferred(
+                                anchored()
+                                    .position_mode(AnchoredPositionMode::Local)
+                                    .position(point(px(x + 14.), px(y - 10.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(card.clone()),
+                            )
+                            .with_priority(1),
+                        ),
                     )
                 });
                 div()
@@ -1508,3 +1551,7 @@ mod comments_e2e_tests;
 #[cfg(test)]
 #[path = "page_comment_card_e2e_tests.rs"]
 mod card_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_composer_e2e_tests.rs"]
+mod composer_e2e_tests;
