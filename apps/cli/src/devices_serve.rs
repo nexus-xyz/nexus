@@ -303,7 +303,7 @@ fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
     let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
-    set_granted_control(ours, identity, wanted)
+    set_granted_control(ours, identity, trust, wanted)
 }
 
 /// The line for a session the phone started, with how to open it here.

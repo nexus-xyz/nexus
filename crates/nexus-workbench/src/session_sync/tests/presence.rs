@@ -127,7 +127,9 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
     f.backend.controls.store(true, Ordering::SeqCst);
     let me = f.backend.identity.clone();
     *f.backend.controllers.lock().expect("controllers") = vec!["dev_phone".into(), "dev_laptop".into()];
-    f.wb.store().control_grant(&me, "dev_phone").expect("connected here");
+    f.wb.store()
+        .control_grant(&me, DeviceTrust::Approvals, "dev_phone")
+        .expect("connected here");
     f.wb.set_code_control(false).expect("off");
     let controllers = || f.wb.code_control().expect("settings").controllers;
     let row = |id: &str, connected_here: bool, allowed: bool| Controller {
@@ -148,7 +150,9 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
         [row("dev_phone", true, true), row("dev_laptop", false, true)]
     );
     // Scoped to the phones connected here (`nexus devices serve`).
-    f.wb.store().set_granted_control(&me, true).expect("scoped");
+    f.wb.store()
+        .set_granted_control(&me, DeviceTrust::Approvals, true)
+        .expect("scoped");
     assert_eq!(
         controllers(),
         [row("dev_phone", true, true), row("dev_laptop", false, false)]

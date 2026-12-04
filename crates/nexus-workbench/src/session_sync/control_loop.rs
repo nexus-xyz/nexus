@@ -74,9 +74,14 @@ pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, 
 
 /// The CLI service's Remote control (`nexus devices serve`): the CLI's switch, scoped to the phones this computer
 /// granted. Under approvals only a granted device may control it, as the desktop's pairing preview scopes it. Under
-/// Gateway's trust any of the person's trusted devices may, as on the desktop. A write happens only on a change.
-pub fn set_granted_control(store: &crate::store::Store, identity: &super::Identity, enabled: bool) -> Result<()> {
-    store.set_granted_control(identity, enabled)
+/// Gateway's trust any of the person's trusted devices may, as on the desktop. A device revoked here may not, in either.
+pub fn set_granted_control(
+    store: &crate::store::Store,
+    identity: &super::Identity,
+    trust: super::DeviceTrust,
+    enabled: bool,
+) -> Result<()> {
+    store.set_granted_control(identity, trust, enabled)
 }
 
 /// The devices this computer granted control, oldest first: the phones a connection code approved
@@ -85,7 +90,7 @@ pub fn device_grants(store: &crate::store::Store, identity: &super::Identity) ->
     store.control_grants(identity)
 }
 
-/// Takes a device's grant back. Answers whether it had one.
+/// Takes a device's grant back and revokes it on this computer, in either trust. Answers whether it had a grant.
 pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<bool> {
     store.control_revoke(identity, device_id)
 }

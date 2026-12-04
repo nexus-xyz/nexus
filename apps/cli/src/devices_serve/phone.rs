@@ -10,7 +10,8 @@
 //! `list` shows every trusted device that can control this computer, from the person's devices (`GET /v1/devices`): not
 //! revoked, not this computer. Each says whether it was connected here, when it last had something run here (every
 //! runner's record, `control_records`) and when it was last seen (`GET /v1/devices/presence`, none on an older Gateway).
-//! A device connected here that is no longer trusted shows too, so `revoke` can take its grant back.
+//! A device connected here that is no longer trusted shows too. `revoke` takes any listed device's control of this
+//! computer back, in either trust.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -293,16 +294,27 @@ fn revoke(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
     };
     let identity = crate::phone_control::identity(&cmd.core, &cmd.config.url)?;
     let places = Places::of(cmd.ctx);
-    let removed = places.store().is_file()
-        && revoke_device_grant(&Store::open(&places.store()).map_err(CliError::new)?, &identity, target)
+    let granted = places.store().is_file()
+        && device_grants(&Store::open(&places.store()).map_err(CliError::new)?, &identity)
+            .map_err(CliError::new)?
+            .iter()
+            .any(|id| id == target);
+    // Under Gateway's trust, or with Phone control on for every device, a device needs no grant here: any device `list`
+    // shows is revoked on this computer too.
+    let revoked = granted || phones(cmd)?.0.iter().any(|row| s(row, "id") == Some(target));
+    if revoked {
+        std::fs::create_dir_all(&places.dir)
+            .map_err(|error| CliError::new(format!("Could not open {}: {error}", places.dir.display())))?;
+        revoke_device_grant(&Store::open(&places.store()).map_err(CliError::new)?, &identity, target)
             .map_err(CliError::new)?;
-    if cmd.json {
-        return Ok(cmd.print(&json!({ "device": target, "revoked": removed })));
     }
-    if !removed {
+    if cmd.json {
+        return Ok(cmd.print(&json!({ "device": target, "revoked": revoked })));
+    }
+    if !revoked {
         return Err(CliError::hint(
-            format!("{target} is not connected to this computer."),
-            "`nexus devices phone list` shows which devices are connected here.",
+            format!("{target} cannot control this computer."),
+            "`nexus devices phone list` shows which devices can control this computer.",
         )
         .into());
     }
