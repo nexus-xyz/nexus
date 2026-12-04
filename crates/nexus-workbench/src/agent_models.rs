@@ -48,17 +48,20 @@ impl Workbench {
                 return unchanged();
             };
             let complete = nexus_local_agents::agents::local(coding).models_are_complete(entry.info.version.as_deref());
-            match model_alias::resolve(models, name, complete) {
+            // No `if let` guard: the workspace's rust-version is 1.94, and the CLI and host releases build on it.
+            let refreshed = match model_alias::resolve(models, name, complete) {
                 Ok(id) => return Ok(Some(id.to_string())),
                 Err(UnknownModel::NoMatch(_)) if !complete => return unchanged(),
-                Err(UnknownModel::NoMatch(_))
-                    if can_refresh && let Some(refreshed) = cache.refresh_unknown(agent, &entry).await =>
-                {
-                    entry = refreshed;
-                    can_refresh = false;
+                Err(error @ UnknownModel::NoMatch(_)) if can_refresh => {
+                    match cache.refresh_unknown(agent, &entry).await {
+                        Some(refreshed) => refreshed,
+                        None => return Err(model_refusal(agent, tool, name, error)),
+                    }
                 }
                 Err(error) => return Err(model_refusal(agent, tool, name, error)),
-            }
+            };
+            entry = refreshed;
+            can_refresh = false;
         }
     }
 }
