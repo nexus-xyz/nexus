@@ -51,6 +51,7 @@ pub struct TestHost {
     pub nexus: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
+    pub antigravity_program: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
     pub opencode_allow_mcp_reads: AtomicBool,
@@ -129,6 +130,12 @@ impl Host for TestHost {
             request.agent,
             self.nexus.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         ) {
+            (SessionAgent::Antigravity, _) => self
+                .antigravity_program
+                .lock()
+                .expect("Antigravity fixture")
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(program)),
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };

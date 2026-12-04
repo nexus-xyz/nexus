@@ -9,13 +9,14 @@
 //! it loads a line of `FAKE_AGY_DIR/loads`, and each start's `OPENCODE_DISABLE_PROJECT_CONFIG` a line of
 //! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
+//! Set `FAKE_AGY_VERSION` to report an ACP version without advertising MCP capabilities.
 
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
-#[path = "fake-agy/grok_app.rs"]
-mod grok_app;
+#[path = "fake-agy/app_http.rs"]
+mod app_http;
 
 /// The JSON-RPC id of the one approval it asks for at a time.
 const ASK: &str = "agy-ask";
@@ -31,7 +32,7 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
-    let mut grok_app = None;
+    let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
     let cursor_dir = std::env::var("FAKE_CURSOR_DIR").ok();
     let cursor = cursor_dir.is_some();
@@ -50,6 +51,7 @@ fn main() {
         let _ = writeln!(file, "{line}");
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let agy_version = std::env::var("FAKE_AGY_VERSION").ok();
     if grok {
         assert!(std::env::var_os("XAI_API_KEY").is_none());
         assert_eq!(std::env::var("GROK_DISABLE_API_KEY_AUTH").as_deref(), Ok("true"));
@@ -177,6 +179,12 @@ fn main() {
                     }))),
                 }
             }
+            // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
+            Some("initialize") if let Some(version) = &agy_version => say(answer(json!({
+                "protocolVersion": 1,
+                "agentInfo": { "name": "fake agy", "version": version },
+                "agentCapabilities": { "loadSession": true },
+            }))),
             Some("initialize") => say(answer(json!({
                 "protocolVersion": 1,
                 "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
@@ -225,16 +233,26 @@ fn main() {
                         "modes": null,
                     })));
                     if std::env::var_os("FAKE_GROK_APP_TOOLS").is_some() {
-                        let app = grok_app::App::new(&params["mcpServers"], params["_meta"]["autoMode"] == true);
+                        let app = app_http::App::new(&params["mcpServers"], params["_meta"]["autoMode"] == true);
                         app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
                         let listed = app.request("tools/list", json!({}));
                         append("app-tools", &listed.to_string());
                         say(json!({"jsonrpc":"2.0","method":"_x.ai/mcp/server_status","params":{
                             "sessionId":session,"name":"nexus_app","status":"ready"
                         }}));
-                        grok_app = Some(app);
+                        app_tools = Some(app);
                     }
                     continue;
+                }
+                if agy_version.is_some() {
+                    append("session-meta", &params["_meta"].to_string());
+                    if std::env::var_os("FAKE_AGY_APP_TOOLS").is_some() {
+                        let app = app_http::App::new(&params["mcpServers"], false);
+                        app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
+                        let listed = app.request("tools/list", json!({}));
+                        append("app-tools", &listed.to_string());
+                        app_tools = Some(app);
+                    }
                 }
                 let available: Vec<Value> = modes.iter().map(|mode| json!({ "id": mode, "name": mode })).collect();
                 let options: Vec<Value> = modes
@@ -311,8 +329,8 @@ fn main() {
                     .and_then(|text| text.lines().next())
                     .unwrap_or_default()
                     .to_string();
-                if let Some(app) = &grok_app
-                    && let Some((tool, args)) = grok_app::call(&text)
+                if let Some(app) = &app_tools
+                    && let Some((tool, args)) = app_http::call(&text)
                 {
                     let name = format!("nexus_app__{tool}");
                     let call = json!({
@@ -323,7 +341,7 @@ fn main() {
                         let mut started = call;
                         started["sessionUpdate"] = json!("tool_call");
                         say(update(started));
-                        say(update(grok_app::run(app, tool, args, &append)));
+                        say(update(app_http::run(app, tool, args, &append)));
                         say(end(&id, &text, "end_turn"));
                     } else {
                         say(
@@ -334,6 +352,18 @@ fn main() {
                         );
                         waiting = Some((id, text));
                     }
+                } else if app_tools.is_some() && text == "list terminal" {
+                    let call = json!({
+                        "toolCallId":"app-terminal", "kind":"other", "name":"mcp_nexus_app_terminal_list",
+                        "title":"Run mcp_nexus_app_terminal_list", "rawInput":{}
+                    });
+                    say(
+                        json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
+                        "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
+                            {"optionId":"allow","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}
+                        ]}}),
+                    );
+                    waiting = Some((id, text));
                 } else if text.split_whitespace().any(|word| word == "run") {
                     let call = json!({ "toolCallId": "call-ls", "kind": "execute", "title": "ls", "status": "pending", "rawInput": { "command": "ls" } });
                     let options = if grok {
@@ -386,10 +416,28 @@ fn main() {
                     }
                     assert_eq!(selected, Some("allow-once"));
                 }
-                if let Some(app) = &grok_app
-                    && let Some((tool, args)) = grok_app::call(&text)
+                if let Some(app) = &app_tools
+                    && let Some((tool, args)) = app_http::call(&text)
                 {
-                    say(update(grok_app::run(app, tool, args, &append)));
+                    say(update(app_http::run(app, tool, args, &append)));
+                    say(end(&prompt, &text, "end_turn"));
+                    continue;
+                }
+                if text == "list terminal"
+                    && let Some(app) = &app_tools
+                {
+                    if !matches!(selected, Some("allow" | "allow-once")) {
+                        say(end(&prompt, &text, "cancelled"));
+                        continue;
+                    }
+                    let result = app.request("tools/call", json!({"name":"terminal_list","arguments":{}}));
+                    assert_eq!(result["isError"], false);
+                    append("app-call", &result.to_string());
+                    say(update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-terminal",
+                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"terminal_list","server_name":"nexus_app",
+                        "output":{"OkayOutput":"Terminal history read"}}}),
+                    ));
                     say(end(&prompt, &text, "end_turn"));
                     continue;
                 }

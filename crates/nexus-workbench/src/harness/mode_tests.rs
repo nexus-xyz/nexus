@@ -191,6 +191,32 @@ fn every_agents_mode_settings() {
                 settings(&expected),
                 "{mode:?} {case}"
             );
+            for terminal in [false, true] {
+                let facts = RunFacts {
+                    app_tools: Some(crate::orchestra::Toolsets {
+                        crew: true,
+                        report: true,
+                        terminal,
+                        ..Default::default()
+                    }),
+                    ..run
+                };
+                let mut with_tools = expected.clone();
+                with_tools.push(("nexus_app tools", permission.unwrap_or(mode_id)));
+                with_tools.push((
+                    "Terminal tools",
+                    match (forced || run.sandbox, terminal) {
+                        (true, _) => "unavailable in the sandbox",
+                        (false, true) => "offered",
+                        (false, false) => "unavailable",
+                    },
+                ));
+                assert_eq!(
+                    harness(SessionAgent::Antigravity).mode_settings(mode, &facts),
+                    settings(&with_tools),
+                    "{mode:?} {facts:?}"
+                );
+            }
             // The same flags reach agy's command line.
             let line = crate::harness::antigravity::args(mode, run.sandbox, run.auto_offered);
             assert_eq!(

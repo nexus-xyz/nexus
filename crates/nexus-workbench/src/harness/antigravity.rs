@@ -17,10 +17,11 @@ use super::{
     LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
     PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{AppHttp, AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
+use crate::orchestra::Toolsets;
 use crate::plans;
 
 /// Shown once on a new session or mode switch to Auto or Full access when agy does not offer ACP `auto`: agy's cloud
@@ -39,6 +40,26 @@ fn full_access_follows_account_policy(mode: PermissionMode, auto_offered: Option
 
 /// The sign-in agy offers for a personal Google account.
 const SIGN_IN: &str = "oauth-personal";
+const SANDBOX_FLAG: &str = "--sandbox";
+const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
+
+static APP_HTTP: AppHttp = AppHttp {
+    prepare: |_, spawn| {
+        Box::pin(async {
+            let probe = super::acp_http::probe_spawn(spawn);
+            super::acp_http::check_http(&probe)
+                .await
+                .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
+        })
+    },
+    // agy accepts authenticated HTTP servers without advertising the ACP capability.
+    supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
+    terminal_allowed: |spawn| !spawn.args.iter().any(|arg| arg == SANDBOX_FLAG),
+    shell: "run_command",
+    shell_disabled_at_launch: false,
+    discovery_notification: None,
+    shell_aliases: &[],
+};
 
 /// How long agy stays silent, with no tool call running and no approval open, before a turn it started itself counts
 /// as ended: agy says nothing when such a turn ends ([`Protocol::quiet`]).
@@ -62,7 +83,7 @@ fn thought_level(effort: Effort) -> Option<&'static str> {
 pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<String> {
     let mut args = Vec::new();
     if sandboxed(mode, sandbox, auto) {
-        args.push("--sandbox".to_string());
+        args.push(SANDBOX_FLAG.to_string());
     }
     if let Some(permission) = tool_permission(mode, auto) {
         args.push("--settings".to_string());
@@ -81,11 +102,13 @@ const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you n
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
-pub(crate) fn instructions() -> String {
-    Antigravity
-        .instructions()
-        .text()
-        .replace(PAGE_CARD_LINE, PAGE_LINK_LINE)
+pub(crate) fn instructions(tools: Option<Toolsets>) -> String {
+    let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::Bare, tools)
+        .replace(PAGE_CARD_LINE, PAGE_LINK_LINE);
+    if tools.is_some_and(|tools| tools.terminal) {
+        text.push_str("\n\nPrefer terminal_run to run_command for shell commands.");
+    }
+    text
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
@@ -96,8 +119,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
-    app_http: None,
-    meta: |_, _, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    app_http: Some(&APP_HTTP),
+    meta: |_, _, tools| json!({ "antigravity": { "systemPrompt": { "append": instructions(tools) } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -305,8 +328,21 @@ impl Harness for Antigravity {
         if let Some(permission) = tool_permission(mode, run.auto_offered) {
             settings.push(("toolPermission", permission.to_string()));
         }
-        if sandboxed(mode, run.sandbox, run.auto_offered) {
-            settings.push(("--sandbox", "on".to_string()));
+        let sandbox = sandboxed(mode, run.sandbox, run.auto_offered);
+        if sandbox {
+            settings.push((SANDBOX_FLAG, "on".into()));
+        }
+        if let Some(tools) = run.app_tools {
+            let policy = tool_permission(mode, run.auto_offered).unwrap_or(acp_mode_id(mode, run.auto_offered));
+            settings.push(("nexus_app tools", policy.into()));
+            let terminal = if sandbox {
+                "unavailable in the sandbox"
+            } else if tools.terminal {
+                "offered"
+            } else {
+                "unavailable"
+            };
+            settings.push(("Terminal tools", terminal.into()));
         }
         ModeSettings(settings)
     }
@@ -393,7 +429,7 @@ impl Harness for Antigravity {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {

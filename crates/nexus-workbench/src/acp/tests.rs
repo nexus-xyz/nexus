@@ -5,6 +5,7 @@ use crate::harness::{
 };
 use nexus_agents::Antigravity;
 
+mod antigravity_app;
 mod grok;
 mod levels;
 
@@ -327,7 +328,7 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
     let append = new["_meta"]["antigravity"]["systemPrompt"]["append"]
         .as_str()
         .unwrap_or_default();
-    assert_eq!(append, crate::harness::antigravity::instructions());
+    assert_eq!(append, crate::harness::antigravity::instructions(None));
     // agy forwards no tool answer to the app: it prints the page's link, which the app shows as a card.
     assert!(append.contains("`View it:`") && !append.contains("you need not print its link"));
     assert_ne!(append, crate::driver::session_tool_instructions());

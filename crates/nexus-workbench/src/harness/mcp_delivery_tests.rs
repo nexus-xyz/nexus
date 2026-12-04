@@ -81,7 +81,7 @@ fn lists_each_agents_mcp_delivery() {
                 disallow_native_shell: false,
             },
         ),
-        (Antigravity, Session(antigravity_env), false, AppDelivery::NotOffered),
+        (Antigravity, Session(antigravity_env), false, AppDelivery::AcpHttp),
         #[cfg(feature = "cursor")]
         (Cursor, NotOffered, false, AppDelivery::NotOffered),
         #[cfg(feature = "opencode")]
