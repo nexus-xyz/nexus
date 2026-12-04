@@ -57,6 +57,7 @@ fn producer() -> Arc<Live> {
     let agent = SessionAgent::Claude;
     Arc::new(Live {
         saved_provider: false,
+        started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),
         created: Mutex::default(),
         identity: Some("person-a".into()),

@@ -593,6 +593,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             pull_requests: Vec::new(),
             pending: None,
             capabilities: None,
+            started_mode: None,
             parent_thread_id: None,
             source_thread_id: None,
             side_chat: false,

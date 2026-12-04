@@ -14,6 +14,9 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+#[path = "fake-agy/grok_app.rs"]
+mod grok_app;
+
 /// The JSON-RPC id of the one approval it asks for at a time.
 const ASK: &str = "agy-ask";
 const GROK_MODELS: [(&str, &str); 2] = [("grok-build", "Grok Build"), ("grok-alt", "Grok Alt")];
@@ -28,6 +31,7 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
+    let mut grok_app = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
     let cursor_dir = std::env::var("FAKE_CURSOR_DIR").ok();
     let cursor = cursor_dir.is_some();
@@ -137,9 +141,11 @@ fn main() {
                 if std::env::var_os("FAKE_GROK_KEY").is_some() {
                     methods.push(json!({"id": "xai.api_key"}));
                 }
-                say(answer(
-                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "agentInfo": {"version": "1.0.97-fixture"}, "authMethods": methods}),
-                ));
+                say(answer(json!({"protocolVersion": 1, "agentCapabilities": {
+                        "loadSession": true,
+                        "mcpCapabilities": {"http": true},
+                        "_meta":{"x.ai/hooks":{"blockingEvents":["pre_tool_use"],"decisions":["deny"]}}
+                    }, "agentInfo": {"version": "1.0.100-fixture"}, "authMethods": methods})));
             }
             Some("_x.ai/billing") if grok => {
                 append("billing", "request");
@@ -218,6 +224,16 @@ fn main() {
                         ],
                         "modes": null,
                     })));
+                    if std::env::var_os("FAKE_GROK_APP_TOOLS").is_some() {
+                        let app = grok_app::App::new(&params["mcpServers"], params["_meta"]["autoMode"] == true);
+                        app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
+                        let listed = app.request("tools/list", json!({}));
+                        append("app-tools", &listed.to_string());
+                        say(json!({"jsonrpc":"2.0","method":"_x.ai/mcp/server_status","params":{
+                            "sessionId":session,"name":"nexus_app","status":"ready"
+                        }}));
+                        grok_app = Some(app);
+                    }
                     continue;
                 }
                 let available: Vec<Value> = modes.iter().map(|mode| json!({ "id": mode, "name": mode })).collect();
@@ -295,7 +311,30 @@ fn main() {
                     .and_then(|text| text.lines().next())
                     .unwrap_or_default()
                     .to_string();
-                if text.split_whitespace().any(|word| word == "run") {
+                if let Some(app) = &grok_app
+                    && let Some((tool, args)) = grok_app::call(&text)
+                {
+                    let name = format!("nexus_app__{tool}");
+                    let call = json!({
+                        "toolCallId": "app-tool", "kind": "other", "title": name,
+                        "rawInput": {"variant": "UseTool", "tool_name": name, "tool_input": args}
+                    });
+                    if app.auto {
+                        let mut started = call;
+                        started["sessionUpdate"] = json!("tool_call");
+                        say(update(started));
+                        say(update(grok_app::run(app, tool, args, &append)));
+                        say(end(&id, &text, "end_turn"));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
+                            "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
+                                {"optionId":"always-allow","kind":"allow_always"},{"optionId":"allow-once","kind":"allow_once"}
+                            ]}}),
+                        );
+                        waiting = Some((id, text));
+                    }
+                } else if text.split_whitespace().any(|word| word == "run") {
                     let call = json!({ "toolCallId": "call-ls", "kind": "execute", "title": "ls", "status": "pending", "rawInput": { "command": "ls" } });
                     let options = if grok {
                         json!([{"optionId":"always-allow","kind":"allow_always"}, {"optionId":"allow-once","kind":"allow_once"},
@@ -346,6 +385,13 @@ fn main() {
                         continue;
                     }
                     assert_eq!(selected, Some("allow-once"));
+                }
+                if let Some(app) = &grok_app
+                    && let Some((tool, args)) = grok_app::call(&text)
+                {
+                    say(update(grok_app::run(app, tool, args, &append)));
+                    say(end(&prompt, &text, "end_turn"));
+                    continue;
                 }
                 let allowed = matches!(selected, Some("allow" | "allow-once"));
                 let status = if allowed { "completed" } else { "failed" };

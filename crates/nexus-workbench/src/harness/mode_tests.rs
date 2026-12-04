@@ -103,17 +103,27 @@ fn every_agents_mode_settings() {
             );
         }
         #[cfg(feature = "grok")]
-        for (mode, expected) in [
-            (M::Default, &[("modeId", "ask")][..]),
-            (M::Plan, &[("modeId", "plan")][..]),
-            (M::Auto, &[("modeId", "ask"), ("autoMode", "true")][..]),
-            (M::AcceptEdits, &[][..]),
-            (M::BypassPermissions, &[][..]),
+        for (mode, id, auto, app, terminal) in [
+            (M::Default, "ask", "false", "ask", "Grok and the Terminal tab ask"),
+            (M::Plan, "plan", "false", "ask", "blocked"),
+            (M::Auto, "ask", "true", "Grok Auto-review", "Grok Auto-review"),
         ] {
-            assert_eq!(
-                harness(SessionAgent::Grok).mode_settings(mode, &run),
-                settings(expected)
-            );
+            let mut expected = vec![("modeId", id), ("yoloMode", "false"), ("autoMode", auto)];
+            let grok = harness(SessionAgent::Grok);
+            assert_eq!(grok.mode_settings(mode, &run), settings(&expected));
+            let facts = RunFacts {
+                app_tools: Some(crate::orchestra::Toolsets {
+                    terminal: true,
+                    ..Default::default()
+                }),
+                ..run
+            };
+            expected.extend([("nexus_app", app), ("Terminal commands", terminal)]);
+            assert_eq!(grok.mode_settings(mode, &facts), settings(&expected));
+        }
+        #[cfg(feature = "grok")]
+        for mode in [M::AcceptEdits, M::BypassPermissions] {
+            assert_eq!(harness(SessionAgent::Grok).mode_settings(mode, &run), settings(&[]));
         }
         #[cfg(feature = "opencode")]
         for (mode, [edit, rest, mcp], agent) in [
@@ -225,7 +235,45 @@ fn every_agent_has_a_supported_default_mode() {
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
+        let no_auto_reason = match agent {
+            #[cfg(feature = "cursor")]
+            SessionAgent::Cursor => Some("Cursor has no Auto mode: use Agent or Plan."),
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => {
+                Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
+            }
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => None,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Antigravity | SessionAgent::Nexus => None,
+        };
+        assert_eq!(harness.no_auto_reason(), no_auto_reason, "{agent:?}");
         assert!(expected.contains(&harness.default_mode()), "{agent:?}");
+    }
+}
+
+#[test]
+fn restart_policy_matches_every_acp_mode_mapping() {
+    for agent in SessionAgent::ALL {
+        let profile = match agent {
+            SessionAgent::Antigravity => antigravity::ACP_PROFILE,
+            #[cfg(feature = "cursor")]
+            SessionAgent::Cursor => cursor::ACP_PROFILE,
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => opencode::ACP_PROFILE,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => grok::ACP_PROFILE,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => continue,
+        };
+        let mapping = profile.modes.expect("ACP mode mapping");
+        for started in EVERY_MODE {
+            for next in EVERY_MODE {
+                assert_eq!(
+                    (mapping.at_start)(started, next),
+                    harness(agent).mode_change_requires_restart(started, next),
+                    "{agent:?} started in {started:?}, switching to {next:?}"
+                );
+            }
+        }
     }
 }
 

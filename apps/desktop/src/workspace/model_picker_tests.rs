@@ -785,12 +785,17 @@ fn an_organization_switch_stops_the_open_chats_running_answer(cx: &mut TestAppCo
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.chat_turns.turn += 1;
         workspace.chat_turns.asking = Some(workspace.chat_turns.turn);
-        workspace.entries = vec![
+        let entries = vec![
             crate::workspace::Entry::user(1, "question".into()),
             crate::workspace::Entry::answer(2, "half an", true, cx),
         ];
+        workspace.open_chat.set_entries(entries);
         workspace.cancel_live_chats();
-        let answer = workspace.entries.last().expect("the answer stays on screen");
+        let answer = workspace
+            .open_chat
+            .entries()
+            .last()
+            .expect("the answer stays on screen");
         assert!(workspace.chat_turns.asking.is_none());
         assert!(!answer.streaming, "the answer must not keep showing Thinking");
         assert!(answer.stopped, "the answer shows as stopped, as after Stop");

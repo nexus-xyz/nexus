@@ -1013,6 +1013,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    started_mode: PermissionMode,
     /// Antigravity's launch arguments as this run started ([`harness::antigravity::args`]); empty for the other agents.
     antigravity_args: Vec<String>,
     recovery_identity: String,
@@ -3052,7 +3053,7 @@ impl Workbench {
             return Err("Write a first message for the agent.".into());
         }
         check_images(&new.images)?;
-        driver::check_mode(new.agent, new.permission_mode)?;
+        driver::check_mode(new.agent, new.permission_mode, None)?;
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }
@@ -3101,6 +3102,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
                 source_thread_id: None,
                 side_chat: false,
@@ -3563,6 +3565,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 // A fork is the person's own session, whatever its source was; it remembers that source only to send
                 // its result back.
                 parent_thread_id: None,
@@ -5077,6 +5080,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            started_mode: run.mode,
             antigravity_args,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
             scope: record.scope.clone(),
@@ -5774,6 +5778,7 @@ impl Workbench {
             live.state().last_activity = Instant::now();
         }
         match out {
+            Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
                     self.change(thread_id, |record| {
@@ -7398,7 +7403,7 @@ impl Workbench {
                 })?
             {
                 // A mode the running driver must refuse gives its descendants the same ceiling.
-                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                if harness::harness(live.agent).mode_change_requires_restart(live.started_mode, mode) {
                     lowered = None;
                 }
                 patch.permission_mode = None;

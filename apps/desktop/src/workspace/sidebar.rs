@@ -170,6 +170,10 @@ pub(super) struct Sidebar {
     pub(super) section_show_all: std::collections::HashSet<String>,
     /// Each section head's ⋯ sliding in on hover, as a project head's actions do (`sidebar_sections.rs`).
     pub(super) section_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
+    /// Sections the person folded in the sidebar, by the section's id, kept as `folded_projects` is.
+    pub(super) folded_sections: std::collections::HashSet<String>,
+    /// Each section's fold, drawn as a project's (`project_fold_motion`).
+    pub(super) section_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -217,6 +221,8 @@ impl Sidebar {
             project_show_all: Default::default(),
             section_show_all: Default::default(),
             section_hover_motion: Default::default(),
+            folded_sections: Default::default(),
+            section_fold_motion: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),
@@ -1222,6 +1228,7 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            this.groups.section_pending = None;
                             this.open_new_in_gateway(&lead, ready.clone(), window, cx);
                         }))
                 }
@@ -1254,6 +1261,8 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            // A project's "+" files nothing in a section, even with New session open from one's.
+                            this.groups.section_pending = None;
                             this.open_new_code_in(id.clone(), window, cx);
                         }))
                     })
@@ -2246,11 +2255,14 @@ pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Di
     group_head_frame(palette).child(title)
 }
 
+/// The gap over a group head, between it and the list above.
+pub(super) const HEAD_GAP: f32 = 10.;
+
 /// A group head with no title yet: a section's puts its name or name field in it, then its ⋯.
 pub(super) fn group_head_frame(palette: Palette) -> Div {
     h_flex()
         .h(px(ROW))
-        .mt(px(10.))
+        .mt(px(HEAD_GAP))
         .pl(px(8.))
         .pr(px(4.))
         .text_size(px(ROW_TEXT))

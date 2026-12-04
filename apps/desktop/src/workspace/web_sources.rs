@@ -51,7 +51,12 @@ fn tile(letter: char, palette: Palette) -> Div {
 impl Workspace {
     /// Opens or closes answer `entry`'s sources list.
     fn toggle_sources(&mut self, entry: usize, cx: &mut Context<Self>) {
-        if let Some(answer) = self.entries.iter_mut().find(|answer| answer.id == entry) {
+        if let Some(answer) = self
+            .open_chat
+            .entries_mut()
+            .iter_mut()
+            .find(|answer| answer.id == entry)
+        {
             answer.sources_open = !answer.sources_open;
             cx.notify();
         }

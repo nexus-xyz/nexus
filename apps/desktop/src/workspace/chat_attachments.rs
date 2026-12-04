@@ -127,7 +127,7 @@ impl Workspace {
             return;
         };
         let Some(session) = self.current.as_deref() else { return };
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = self.open_chat.entries_mut().iter_mut().find(|entry| entry.id == id) else {
             return;
         };
         if !matches!(entry.attachment_load, Load::Failed(_)) {

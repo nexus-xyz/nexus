@@ -42,11 +42,13 @@ pub(crate) enum CardOn {
     Thread(String),
 }
 
-/// Where the card opens: at a point in the page's pixels (a click, a pin, a selection), or beside the comments list,
-/// for a thread opened from its row.
+/// Where the card opens, in the page's pixels: beside a click or a pin (on its left near the pane's right edge), under a
+/// doc's selection, or beside the comments list, for a thread opened from its row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CardAt {
     Point(f32, f32),
+    /// 8 px under the end of a selection at this point.
+    Under(f32, f32),
     List,
 }
 

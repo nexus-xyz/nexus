@@ -8,6 +8,7 @@
 
 pub mod grant;
 pub mod http;
+pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 mod list_projects;
 pub mod tools;
 
@@ -165,7 +166,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             None
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
-        AppTools::AcpHttp => Some(json!({
+        AppTools::AcpHttp(_) => Some(json!({
             "type": "http",
             "name": SERVER,
             "url": url,
@@ -322,7 +323,11 @@ impl Workbench {
         }
         let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
         let report = summary.parent_thread_id.is_some();
-        let terminal = self.config().terminal;
+        let terminal = self.config().terminal
+            && match tools {
+                AppTools::AcpHttp(profile) => (profile.terminal_allowed)(spawn),
+                _ => true,
+            };
         if !crew && !report && !terminal {
             return;
         }
@@ -348,27 +353,18 @@ impl Workbench {
                 return;
             }
         }
-        if tools == AppTools::AcpHttp {
-            use crate::harness::opencode_launch;
-            let config = spawn.clone();
-            let roots = self.inner.host.opencode_config_roots(&spawn.env);
-            let checked = tokio::task::spawn_blocking(move || opencode_launch::check_app_config(&config, &roots))
-                .await
-                .unwrap_or_else(|_| {
-                    Err("Nexus skipped its app tools because it could not check the OpenCode config.".into())
-                });
-            if let Err(text) = checked {
-                notice(text);
-                return;
-            }
-            let Some(probe) = opencode_launch::check_http(spawn).await else {
-                notice(opencode_launch::HTTP_UNCHECKED.into());
-                return;
+        if let AppTools::AcpHttp(profile) = tools {
+            let probe = match (profile.prepare)(self.inner.host.as_ref(), spawn).await {
+                Ok(probe) => probe,
+                Err(text) => {
+                    notice(text);
+                    return;
+                }
             };
-            let supported = probe.supported;
+            let supported = (profile.supports)(probe.supported, probe.version.as_deref());
             live.protocol().app_http_capability(probe);
             if !supported {
-                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+                notice(crate::acp::app_http_unavailable(harness(summary.agent).label()));
                 return;
             }
         }
@@ -517,6 +513,27 @@ mod tests {
         assert_eq!(bare.env["NO_PROXY"], "127.0.0.1");
         assert_eq!(bare.env["no_proxy"], "127.0.0.1");
         assert_eq!(bare.args.last().map(String::as_str), Some("app-server"));
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_gets_the_http_server_and_keeps_the_token_out_of_the_spawn() {
+        let grant = grant();
+        let mut grok = spawn(&["agent", "--no-leader", "stdio"], &[("NO_PROXY", "corp.test")]);
+        let server = inject(&mut grok, SessionAgent::Grok, &grant, 4123).expect("ACP HTTP entry");
+        assert_eq!(
+            server,
+            json!({
+                "type": "http",
+                "name": SERVER,
+                "url": format!("http://127.0.0.1:4123/mcp/{}", grant.agent_id),
+                "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+            })
+        );
+        assert_eq!(grok.args, ["agent", "--no-leader", "stdio"]);
+        assert!(!grok.env.values().any(|value| value.contains(&grant.token)));
+        assert_eq!(grok.env["NO_PROXY"], "corp.test,127.0.0.1");
+        assert_eq!(grok.env["no_proxy"], "corp.test,127.0.0.1");
     }
 
     #[test]

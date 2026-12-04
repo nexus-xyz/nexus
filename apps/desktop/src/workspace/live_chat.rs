@@ -125,7 +125,8 @@ impl Workspace {
     /// An attachment read belongs to its original entry, even when a running chat leaves the screen, or a chat left
     /// keeps its entries (`kept_chats.rs`).
     pub(super) fn chat_entry_mut(&mut self, id: usize) -> Option<&mut Entry> {
-        self.entries
+        self.open_chat
+            .entries_mut()
             .iter_mut()
             .chain(
                 self.chat_turns
@@ -156,10 +157,10 @@ impl Workspace {
             draft: self.detach_draft(),
             id: self.current.clone(),
             title: self.title.clone(),
-            entries: std::mem::take(&mut self.entries),
+            entries: self.open_chat.take_entries(),
             model: self.model.clone(),
             choices,
-            archived: self.chat_archived,
+            archived: self.open_chat.archived(),
             running: true,
             queue_key,
             sent: self.chat_queue.sent.take(),
@@ -219,7 +220,7 @@ impl Workspace {
             if let Some(account) = self.account_gateway() {
                 account.stop(turn);
             }
-            if let Some(entry) = self.entries.last_mut() {
+            if let Some(entry) = self.open_chat.entries_mut().last_mut() {
                 entry.streaming = false;
                 entry.stopped = true;
             }
@@ -290,11 +291,10 @@ impl Workspace {
                     self.chat_turns.turn += 1;
                     run.turn = self.chat_turns.turn;
                     run.running = true;
-                    self.next_entry += 1;
-                    run.entries
-                        .push(Entry::user(self.next_entry, item.text.clone()).with_attachments(item.payload.clone()));
-                    self.next_entry += 1;
-                    run.entries.push(Entry::answer(self.next_entry, "", true, cx));
+                    run.entries.push(
+                        Entry::user(self.open_chat.next_id(), item.text.clone()).with_attachments(item.payload.clone()),
+                    );
+                    run.entries.push(Entry::answer(self.open_chat.next_id(), "", true, cx));
                     account.ask(
                         run.turn,
                         run.id.clone(),
@@ -337,13 +337,13 @@ impl Workspace {
         }
         self.current = run.id;
         self.title = run.title;
-        self.entries = run.entries;
+        self.open_chat.set_entries(run.entries);
         self.chat_turns.asking = run.running.then_some(turn);
         self.model = run.model;
         self.choices.team = Some(run.choices.team.unwrap_or_default());
         self.choices.web_search = Some(run.choices.web_search);
         self.choices.session_web_search = Some(run.choices.web_search);
-        self.chat_archived = run.archived;
+        self.open_chat.set_archived(run.archived);
         self.chat_queue.sent = run.sent;
         self.chat_edits.edit_sent = run.edit;
         self.chat_open.loading = false;

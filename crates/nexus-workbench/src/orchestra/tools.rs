@@ -773,6 +773,8 @@ mod tests {
                 "Nexus",
                 #[cfg(feature = "opencode")]
                 "OpenCode",
+                #[cfg(feature = "grok")]
+                "Grok",
             ],
             "or",
         );

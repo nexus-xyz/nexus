@@ -39,6 +39,16 @@ const MODES: [PermissionMode; 4] = [
     PermissionMode::Plan,
 ];
 
+static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
+    prepare: super::opencode_launch::check,
+    terminal_allowed: |_| true,
+    shell: "Bash",
+    shell_aliases: &[],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: true,
+    discovery_notification: None,
+};
+
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
@@ -47,7 +57,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
-    meta: |_, _| json!({}),
+    app_http: Some(&APP_HTTP),
+    meta: |_, _, _| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -298,6 +309,10 @@ impl Harness for Opencode {
         ModeSettings(settings)
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &MODES
     }
@@ -388,7 +403,7 @@ impl Harness for Opencode {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::AcpHttp
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {

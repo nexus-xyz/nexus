@@ -199,7 +199,8 @@ impl Workspace {
 
     /// The last chat answer was refused for a missing key.
     fn chat_waits_for_key(&self) -> bool {
-        self.entries
+        self.open_chat
+            .entries()
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| crate::pay_notice::missing_key(error).is_some())

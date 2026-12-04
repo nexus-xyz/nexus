@@ -23,7 +23,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `cursor-agent login` in a terminal"),
     gateway_provider: None,
-    meta: |_, _| json!({}),
+    app_http: None,
+    meta: |_, _, _| json!({}),
     modes: Some(ModeMapping {
         native: mode_id,
         observed: |id| match id {
@@ -173,6 +174,10 @@ impl Harness for Cursor {
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
         ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        Some("Cursor has no Auto mode: use Agent or Plan.")
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {

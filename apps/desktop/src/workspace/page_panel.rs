@@ -40,6 +40,8 @@ use crate::palette::Palette;
 use crate::web::{WebEvent, WebView};
 
 actions!(workspace, [TogglePageFullView]);
+// Alt+C: the open page's comment mode (`page_header.rs`).
+actions!(workspace, [TogglePageCommentMode]);
 
 pub(super) struct PagePanel {
     title: SharedString,
@@ -79,7 +81,27 @@ pub(super) struct PagePanel {
     selection: Option<(Anchor, (f32, f32))>,
     /// The comment card open over the page (`page_comment_card.rs`).
     card: Option<(Entity<PageCommentCard>, Subscription)>,
+    /// Comment mode: the page takes no clicks, and a click or a drag comments (`page_doc_comments.js`). Per page, as
+    /// the person last left it there.
+    comment_mode: bool,
+    /// When the person last saw the comments (`paths::comments_seen`), for the header's unread dot.
+    comments_seen: Option<String>,
+    /// The thread whose pin the pointer is over, and the pin's top right: its preview shows there.
+    pin_preview: Option<(String, (f32, f32))>,
     _title: Option<Subscription>,
+}
+
+/// The open page's comments as the header's button shows them (`page_header.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CommentsState {
+    /// The open threads, once read.
+    pub(super) open: Option<usize>,
+    /// Whether the list shows.
+    pub(super) shown: bool,
+    /// Whether comment mode is on.
+    pub(super) mode: bool,
+    /// Whether someone else wrote since the person last saw the comments.
+    pub(super) unread: bool,
 }
 
 /// The comments list's width in a pane `pane_width` wide: the card's, or the pane less its insets when narrower.
@@ -199,6 +221,9 @@ impl PagePanel {
             comments_shown: false,
             selection: None,
             card: None,
+            comment_mode: false,
+            comments_seen: None,
+            pin_preview: None,
             _title: None,
         }
     }
@@ -527,6 +552,8 @@ impl Workspace {
             .and_then(|page| self.page_comments_rail(page, shown_version(frame.version_key.as_deref()), window, cx));
         self.keep_shown_page(cx);
         let named = frame.title.as_deref().is_some_and(|title| !title.trim().is_empty());
+        let comment_mode = comments.is_some() && page_id.as_deref().is_some_and(crate::paths::comment_mode);
+        let comments_seen = page_id.as_deref().and_then(crate::paths::comments_seen);
         self.page = Some(PagePanel {
             title: frame.title.filter(|_| named).unwrap_or_else(|| "Page".into()).into(),
             link,
@@ -549,6 +576,9 @@ impl Workspace {
             comments_shown: false,
             selection: None,
             card: None,
+            comment_mode,
+            comments_seen,
+            pin_preview: None,
             _title: Some(title),
         });
         self.note_session_page();
@@ -639,7 +669,7 @@ impl Workspace {
                         this.side.toggle_page_full();
                         cx.notify();
                     }
-                    Some(Message::Escape) if this.side.leave_page_full() => cx.notify(),
+                    Some(Message::Escape) => this.page_escape(cx),
                     Some(Message::Ready(kind)) => {
                         // A design zooms with a touchpad pinch; a deck does not take one.
                         source.update(cx, |view, _| view.set_pinch_zoom(kind == Kind::Design));
@@ -664,9 +694,12 @@ impl Workspace {
                         message @ (Message::Pin { .. }
                         | Message::PinCancel
                         | Message::OpenThread(..)
-                        | Message::Selection(_)),
+                        | Message::Selection(_)
+                        | Message::QuotePick(..)
+                        | Message::PinHover(..)
+                        | Message::PinLeave(_)),
                     ) => this.page_comment_message(message, window, cx),
-                    Some(Message::Escape) | None => {}
+                    None => {}
                 },
                 WebEvent::LoadFailed(status) if !reported_on_event.swap(true, Ordering::Relaxed) => {
                     this.report_frame_failure(
@@ -857,6 +890,9 @@ impl Workspace {
             comments_shown: false,
             selection: None,
             card: None,
+            comment_mode: false,
+            comments_seen: None,
+            pin_preview: None,
             _title: None,
         });
         self.find_page_item();
@@ -901,8 +937,8 @@ impl Workspace {
                     if !rail.read(cx).available() {
                         panel.comments_shown = false;
                     }
-                    let scripts = rail.read(cx).page_scripts();
-                    this.run_in_page(scripts, cx);
+                    this.see_page_comments(cx);
+                    this.draw_comments_in_page(cx);
                 }
             }
             cx.notify();
@@ -912,11 +948,19 @@ impl Workspace {
 
     /// The open page's comments: whether the header shows the Comments button, how many threads are open, and
     /// whether the rail shows. None for a page without comments for you.
-    pub(super) fn page_comments_state(&self, cx: &App) -> Option<(Option<usize>, bool)> {
+    pub(super) fn page_comments_state(&self, cx: &App) -> Option<CommentsState> {
         let panel = self.page.as_ref()?;
         let (rail, _) = panel.comments.as_ref()?;
         let rail = rail.read(cx);
-        rail.available().then(|| (rail.open_count(), panel.comments_shown))
+        let unread = rail
+            .newest_from_others()
+            .is_some_and(|newest| panel.comments_seen.as_deref() < Some(newest.as_str()));
+        rail.available().then(|| CommentsState {
+            open: rail.open_count(),
+            shown: panel.comments_shown,
+            mode: panel.comment_mode,
+            unread,
+        })
     }
 
     /// Run `scripts` in the open page, in order, for what they do: its answers are not read.
@@ -935,13 +979,25 @@ impl Workspace {
         });
     }
 
-    /// The open page's rail draws its threads in the page: a page that loaded or loaded again has none yet.
+    /// The open page's rail draws its threads in the page, in comment mode or not: a page that loaded or loaded again
+    /// has none yet, and its mode is off.
     fn draw_comments_in_page(&mut self, cx: &mut Context<Self>) {
-        let Some((rail, _)) = self.page.as_ref().and_then(|panel| panel.comments.as_ref()) else {
-            return;
-        };
-        let scripts = rail.read(cx).page_scripts();
+        let scripts = self.page_comment_scripts(cx);
         self.run_in_page(scripts, cx);
+    }
+
+    /// What [`Self::draw_comments_in_page`] runs: the mode first, then the threads' pins and marks.
+    fn page_comment_scripts(&self, cx: &App) -> Vec<String> {
+        let Some(panel) = self.page.as_ref() else {
+            return Vec::new();
+        };
+        let Some((rail, _)) = panel.comments.as_ref() else {
+            return Vec::new();
+        };
+        let rail = rail.read(cx);
+        let mut scripts = vec![page_canvas::comment_mode(panel.comment_mode && rail.available())];
+        scripts.extend(rail.page_scripts());
+        scripts
     }
 
     /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
@@ -985,9 +1041,124 @@ impl Workspace {
                 }
             }
             Message::Selection(selection) => panel.selection = selection,
+            Message::QuotePick(anchor, (x, y)) => {
+                panel.selection = None;
+                rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
+                self.open_comment_card(CardOn::Draft, CardAt::Under(x, y), window, cx);
+            }
+            // A pin's preview, unless its thread's card is open already.
+            Message::PinHover(id, at) => {
+                let open = panel
+                    .card
+                    .as_ref()
+                    .is_some_and(|(card, _)| *card.read(cx).on() == CardOn::Thread(id.clone()));
+                panel.pin_preview = (!open && rail.read(cx).thread(&id).is_some()).then_some((id, at));
+            }
+            Message::PinLeave(id) => {
+                if panel.pin_preview.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                    panel.pin_preview = None;
+                }
+            }
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Esc from the page: it closes the card or the preview, then leaves comment mode, then full view.
+    fn page_escape(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if panel.card.take().is_some() || panel.pin_preview.take().is_some() {
+            return cx.notify();
+        }
+        if panel.comment_mode {
+            return self.toggle_page_comment_mode(cx);
+        }
+        if self.side.leave_page_full() {
+            cx.notify();
+        }
+    }
+
+    /// Turn comment mode on or off for the open page, and remember it for that page. Opening the list does not turn
+    /// it on: only the header's bubble and Alt+C.
+    pub(super) fn toggle_page_comment_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some((rail, _)) = panel.comments.as_ref().filter(|(rail, _)| rail.read(cx).available()) else {
+            return;
+        };
+        let rail = rail.clone();
+        panel.comment_mode = !panel.comment_mode;
+        panel.pin_preview = None;
+        panel.selection = None;
+        if !panel.comment_mode {
+            // A card on a point or a passage picked in the mode goes with it.
+            if panel
+                .card
+                .as_ref()
+                .is_some_and(|(card, _)| card.read(cx).at() != CardAt::List)
+            {
+                panel.card = None;
+            }
+            rail.update(cx, |rail, cx| rail.clear_anchor(cx));
+        }
+        if let Some(page) = &panel.page_id {
+            crate::paths::save_comment_mode(page, panel.comment_mode);
+        }
+        self.see_page_comments(cx);
+        self.draw_comments_in_page(cx);
+        cx.notify();
+    }
+
+    /// The person sees the open page's comments (the list or comment mode is on): the unread dot goes until someone
+    /// else writes again.
+    fn see_page_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if !(panel.comments_shown || panel.comment_mode) {
+            return;
+        }
+        let (Some((rail, _)), Some(page)) = (&panel.comments, &panel.page_id) else {
+            return;
+        };
+        let Some(newest) = rail.read(cx).newest_from_others() else {
+            return;
+        };
+        if panel.comments_seen.as_deref() < Some(newest.as_str()) {
+            crate::paths::save_comments_seen(page, &newest);
+            panel.comments_seen = Some(newest);
+        }
+    }
+
+    /// A pin's preview: its thread's row, as the list draws it, beside the pin.
+    fn render_pin_preview(&self, panel: &PagePanel, palette: Palette, cx: &App) -> Option<AnyElement> {
+        let (id, (x, y)) = panel.pin_preview.as_ref()?;
+        let (rail, _) = panel.comments.as_ref()?;
+        let thread = rail.read(cx).thread(id)?;
+        let row = v_flex()
+            .debug_selector(|| "page-pin-preview".into())
+            .w(px(comment_card::CARD_WIDTH))
+            .p(px(12.))
+            .gap(px(6.))
+            .rounded(px(crate::tokens::radius::CARD))
+            .floating_ground(crate::tokens::radius::CARD, palette.menu, true, &palette)
+            .border_1()
+            .border_color(palette.menu_ring())
+            .shadow(palette.pop_drop())
+            .children(comments_rail::row_parts(thread, div(), palette));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(
+                    deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(*x), px(*y)))
+                            .child(div().px(px(8.)).child(row)),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Open the comment card on `on`, at `at`, in place of one already open.
@@ -1029,6 +1200,7 @@ impl Workspace {
         if panel.comments_shown {
             rail.update(cx, |rail, cx| rail.reload(cx));
         }
+        self.see_page_comments(cx);
         cx.notify();
     }
 
@@ -1146,6 +1318,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.toggle_page_full_view(window, cx);
+    }
+
+    /// Alt+C: the open page's comment mode, while the page is on screen (on Artifacts, or read from the Library).
+    pub(super) fn on_toggle_page_comment_mode(
+        &mut self,
+        _: &TogglePageCommentMode,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side_tool() == Tool::Artifacts || self.library_reading() {
+            self.toggle_page_comment_mode(cx);
+        }
     }
 
     /// The person confirmed the board ask in the bar: Gateway opens a chat of theirs on the page (Nexus UI's
@@ -1388,24 +1572,31 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
                         )
                 });
-                // Beside the click that opened it, kept inside the window.
                 let card = panel.card.as_ref().filter(|_| commentable).and_then(|(card, _)| {
-                    let CardAt::Point(x, y) = card.read(cx).at() else {
-                        return None;
+                    let placed = match card.read(cx).at() {
+                        // Beside the click or pin: 14 px right of it, or as far left of it where the window has no
+                        // room on the right (the anchor switches sides, and the padding keeps the gap either way).
+                        CardAt::Point(x, y) => anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(x), px(y - 10.)))
+                            .child(div().px(px(14.)).child(card.clone())),
+                        // 8 px under the selection's end, kept inside the window.
+                        CardAt::Under(x, y) => anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px((x - 40.).max(8.)), px(y + 8.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(card.clone()),
+                        CardAt::List => return None,
                     };
                     Some(
-                        div().absolute().top_0().left_0().child(
-                            deferred(
-                                anchored()
-                                    .position_mode(AnchoredPositionMode::Local)
-                                    .position(point(px(x + 14.), px(y - 10.)))
-                                    .snap_to_window_with_margin(px(8.))
-                                    .child(card.clone()),
-                            )
-                            .with_priority(1),
-                        ),
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .child(deferred(placed).with_priority(1)),
                     )
                 });
+                let preview = self.render_pin_preview(panel, palette, cx);
                 div()
                     .relative()
                     .flex_1()
@@ -1415,6 +1606,7 @@ impl Workspace {
                     .child(view.clone())
                     .children(over)
                     .children(comment)
+                    .children(preview)
                     .children(card)
                     .into_any_element()
             }
@@ -1555,3 +1747,7 @@ mod card_e2e_tests;
 #[cfg(test)]
 #[path = "page_comment_composer_e2e_tests.rs"]
 mod composer_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_mode_e2e_tests.rs"]
+mod mode_e2e_tests;

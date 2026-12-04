@@ -121,7 +121,8 @@ fn actual_stream_keeps_its_side_and_partial_but_rebuilds_native_entities_after_p
     cx.run_until_parked();
     let old_answer = old.read_with(cx, |workspace, _| {
         workspace
-            .entries
+            .open_chat
+            .entries()
             .last()
             .expect("answer")
             .answer
@@ -144,7 +145,7 @@ fn actual_stream_keeps_its_side_and_partial_but_rebuilds_native_entities_after_p
     fresh.read_with(cx, |workspace, _| {
         assert_eq!(workspace.current.as_deref(), Some("a"));
         assert_eq!(workspace.chat_turns.asking, Some(a.turn));
-        let answer = workspace.entries.last().expect("fresh answer");
+        let answer = workspace.open_chat.entries().last().expect("fresh answer");
         assert_eq!(answer.streamed, "before while closed");
         assert_ne!(
             answer.answer.as_ref().expect("fresh native answer").entity_id(),
@@ -165,7 +166,10 @@ fn actual_stream_keeps_its_side_and_partial_but_rebuilds_native_entities_after_p
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, _| {
         assert!(workspace.chat_turns.asking.is_none());
-        assert_eq!(workspace.entries.last().expect("final answer").streamed, "final");
+        assert_eq!(
+            workspace.open_chat.entries().last().expect("final answer").streamed,
+            "final"
+        );
     });
 }
 
@@ -222,7 +226,8 @@ fn unnamed_created_and_asked_receipts_dispatch_queued_follow_up_once_while_no_wi
         assert_eq!(workspace.chat_turns.asking, Some(b.turn));
         assert_eq!(
             workspace
-                .entries
+                .open_chat
+                .entries()
                 .iter()
                 .filter(|entry| entry.text.as_ref() == "B")
                 .count(),
@@ -286,7 +291,7 @@ fn stop_without_terminal_event_holds_queue_and_send_now_resumes_exactly_one_foll
     assert_eq!(probe.asks().len(), 1);
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.chat_turns.asking.is_none());
-        assert!(workspace.entries.last().expect("stopped answer").stopped);
+        assert!(workspace.open_chat.entries().last().expect("stopped answer").stopped);
         assert!(workspace.chat_queue.queues.get("a").expect("held queue").held());
     });
     workspace.update_in(cx, |workspace, window, cx| workspace.resume_chat_queue(window, cx));

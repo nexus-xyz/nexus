@@ -175,7 +175,7 @@ impl Workspace {
                 }
                 found
             }
-            View::Chat => chat_artifacts(self.entries.iter().filter_map(|entry| entry.page.as_ref())),
+            View::Chat => chat_artifacts(self.open_chat.entries().iter().filter_map(|entry| entry.page.as_ref())),
             _ => Vec::new(),
         }
     }

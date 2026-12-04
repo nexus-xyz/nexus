@@ -607,7 +607,8 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
-        self.set_view(View::Code(view));
+        self.hold_section_start(&draft);
+        self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true

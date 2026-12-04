@@ -101,7 +101,7 @@ use gpui_kit::*;
 
 use crate::workspace::{
     AskAboutNexus, FindChat, NewErrand, NewTerminal, OpenAssistant, OpenSettings, StashPrompt, SwitchAccount,
-    ToggleChatBrowser, ToggleSidebar,
+    ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -175,6 +175,14 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             },
             SwitchAccount,
             Some("Workspace"),
+        ),
+        // The open page's comment mode, as Claude's artifacts take Alt+C (`workspace/page_header.rs`). A text box keeps
+        // the key: Option+C types ç on a Mac, and Ctrl+Alt is AltGr elsewhere.
+        KeyBinding::new("alt-c", TogglePageCommentMode, Some("Workspace")),
+        KeyBinding::new(
+            "alt-c",
+            gpui_kit::Unbind("workspace::TogglePageCommentMode".into()),
+            Some("Workspace > Input"),
         ),
     ];
     if canon {

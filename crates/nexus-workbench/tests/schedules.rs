@@ -500,6 +500,39 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn scheduling_opencode_in_auto_lists_the_available_modes() {
+    let s = setup("schedule-opencode-no-auto", Limits::default());
+    let mut new = new_root(&s.project, "Lead");
+    new.permission_mode = PermissionMode::BypassPermissions;
+    let lead = root(&s, new).await;
+    let request = AgentSchedule {
+        prompt: "Check the build".into(),
+        title: None,
+        when: When::Interval { minutes: 30 },
+        agent: Some(SessionAgent::Opencode),
+        model: None,
+        permission_mode: Some(PermissionMode::Auto),
+        max_runs_per_day: None,
+        catch_up: None,
+    };
+    let refused = s
+        .workbench
+        .schedule_for(&lead.id, request)
+        .await
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(refused.code, OrchCode::BadInput);
+    assert_eq!(
+        refused.message,
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default or acceptEdits."
+    );
+    assert!(s.workbench.schedules().expect("schedules").is_empty());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A schedule for another agent takes that agent's default model, never the caller's, and an agent Gateway has no
 /// route for runs on the person's own sign-in, once the person turns it on. With "Enable cross-agent subsessions" off,
 /// another agent is refused.

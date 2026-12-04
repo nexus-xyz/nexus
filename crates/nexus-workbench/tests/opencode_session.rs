@@ -7,6 +7,9 @@ use nexus_workbench::NewThread;
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, Via, WbEvent};
 use support::*;
 
+const NO_AUTO: &str = "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+    The modes it offers here: permission_mode plan or default or acceptEdits.";
+
 #[tokio::test]
 async fn opencode_runs_a_turn_over_acp_and_waits_for_the_persons_approval() {
     let s = setup("opencode-approval", Default::default());
@@ -50,8 +53,43 @@ async fn opencode_refuses_a_mode_it_cannot_enforce() {
         })
         .await
         .expect_err("OpenCode has no Auto mode");
-    assert_eq!(error.to_string(), "OpenCode does not offer this permission mode.");
+    assert_eq!(error.to_string(), NO_AUTO);
     assert!(!s.host.memory.join("args").exists());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_running_opencode_session_refuses_a_patch_to_auto() {
+    let s = setup("opencode-live-no-auto", Default::default());
+    let session = s
+        .workbench
+        .create_thread(NewThread {
+            agent: SessionAgent::Opencode,
+            via: Via::Subscription,
+            provider: None,
+            permission_mode: PermissionMode::Default,
+            orchestration: false,
+            ..new_root(&s.project, "run ls")
+        })
+        .await
+        .expect("OpenCode session");
+    approval(&s.workbench, &session.id).await;
+    assert!(s.workbench.is_live(&session.id));
+    let error = s
+        .workbench
+        .update(
+            &session.id,
+            nexus_workbench::ThreadPatch {
+                permission_mode: Some(PermissionMode::Auto),
+                ..Default::default()
+            },
+        )
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(error.to_string(), NO_AUTO);
+    let saved = thread(&s.workbench, &session.id);
+    assert_eq!(saved.permission_mode, PermissionMode::Default);
+    assert!(saved.pending.is_none());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -298,6 +336,7 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
         .unwrap_or_else(|e| panic!("{e}"));
     let switched = settled(&s.workbench, &session.id).await;
     assert_eq!(switched.permission_mode, PermissionMode::Default);
+    assert_eq!(switched.started_mode, Some(PermissionMode::Plan));
     assert_eq!(modes_taken(&s), ["plan", "build"]);
     let shown = s.workbench.runs_as(&switched);
     assert_eq!(shown["bash"], "deny");
@@ -333,6 +372,15 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert_eq!(config["default_agent"], "build");
     assert_eq!(config["permission"]["bash"], "deny");
     assert_eq!(config["permission"]["nexus_app_*"], "allow");
+
+    let before = modes_taken(&s);
+    s.workbench
+        .update(&session.id, patch(PermissionMode::Plan))
+        .expect("request a switch to Plan");
+    let refused = settled(&s.workbench, &session.id).await;
+    assert_eq!(refused.permission_mode, PermissionMode::BypassPermissions);
+    assert_eq!(refused.started_mode, Some(PermissionMode::BypassPermissions));
+    assert_eq!(modes_taken(&s), before);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -4362,7 +4362,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    // Quarantine owner: GitHub goerll. Expires 2026-12-11.
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/47354305223/job/145114626617 (Windows)
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Flaky: on Windows CI the first worktree was not made within 10 s; passes on Linux and macOS"
+    )]
     fn new_sessions_start_from_main_unless_a_base_is_picked() {
         let scope = format!("{GATEWAY}|org-main-base");
         let (data, project) = store_with_a_repository("main-base");
@@ -4384,7 +4390,11 @@ mod tests {
         .expect("the store opens")
         .expect("free, so taken");
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
-        assert!(wait_for(Duration::from_secs(10), || branches(&runner).len() == 1));
+        assert!(
+            wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
+            "no worktree yet: {:?}",
+            sessions_held(&runner)
+        );
         let first = sessions_held(&runner).pop().unwrap().worktree.unwrap();
         assert_eq!(first.base, "origin/main");
         assert!(!Path::new(&first.path).join("feature.txt").exists());

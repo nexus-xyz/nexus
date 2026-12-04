@@ -56,10 +56,13 @@ impl Workbench {
             return Ok(());
         };
         let injected = live.state().grant.as_ref().is_some_and(|g| g.toolsets.terminal);
-        // An agent the app gives no tools runs every command in its own shell, by design: recorded, not a bypass.
+        // Some agents keep their native shell even when they receive the Terminal tools.
         let harness = harness(live.agent);
-        let app_tools = harness.app_tools();
-        let own_shell = !app_tools.offered() || app_tools == crate::harness::AppTools::AcpHttp && !injected;
+        let own_shell = match harness.app_tools() {
+            crate::harness::AppTools::NotOffered => true,
+            crate::harness::AppTools::AcpHttp(profile) => !injected || !profile.shell_disabled_at_launch,
+            _ => false,
+        };
         let code = if own_shell {
             "agent_own_shell".to_string()
         } else if !self.config().terminal {
@@ -77,6 +80,7 @@ impl Workbench {
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
         let reason = match code.as_str() {
+            "agent_own_shell" if injected => format!("{} ran this command in its own shell.", harness.label()),
             "agent_own_shell" => format!(
                 "{} has no shared terminal yet, so it runs commands in its own shell.",
                 harness.label()

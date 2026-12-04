@@ -45,10 +45,7 @@ fn grok_delivers_local_servers_through_the_session_launcher() {
     let servers = [db, remote, off, builtin, browser];
 
     assert!(mcp_servers::in_session(SessionAgent::Grok));
-    assert!(
-        !Grok.app_tools().offered(),
-        "Grok uses its own shell instead of the shared terminal"
-    );
+    assert!(matches!(Grok.app_tools(), AppTools::AcpHttp(_)));
     assert_eq!(
         mcp_servers::launch(SessionAgent::Grok, &servers, &values),
         (vec![], vec![])

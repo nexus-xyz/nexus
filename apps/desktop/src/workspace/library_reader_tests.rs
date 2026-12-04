@@ -39,7 +39,7 @@ fn library(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
         workspace.library.lists = Some(Ok(lists));
-        workspace.set_view(View::Library);
+        workspace.set_view(View::Library, cx);
         workspace.visit(Place::Library);
         workspace
     });

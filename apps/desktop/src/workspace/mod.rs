@@ -174,6 +174,7 @@ pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod artifact_media;
 mod artifact_switcher;
 mod notice_host;
+mod open_chat;
 mod opencode_rows;
 mod org_menu;
 mod org_scope;
@@ -288,6 +289,7 @@ mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
 mod sign_in_parts;
+mod sign_in_view;
 mod slash;
 mod stacked_replies;
 mod start_blockers;
@@ -359,6 +361,7 @@ actions!(workspace, [OpenAssistant, AskAboutNexus]);
 actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
+pub use page_panel::TogglePageCommentMode;
 pub use side_pane::{
     NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
@@ -490,6 +493,7 @@ pub(crate) fn settings_path_is_native(path: &str) -> bool {
     settings_registry::resolve(path).is_some()
 }
 
+#[derive(Clone)]
 pub(super) enum Auth {
     /// The saved sign-in is not read yet (a slow keychain at startup, or another Gateway): the startup shell
     /// (`startup.rs`), never the sign-in card.
@@ -615,10 +619,9 @@ pub struct Workspace {
     /// Where a closed Code session menu returns the focus, and its custom snooze field.
     session_anchor: Option<session_menu::SessionAnchor>,
     custom_snooze: Option<session_menu::CustomSnooze>,
-    /// The open chat's share sheet, its title being edited in the top bar, and whether it is archived.
+    /// The open chat's share sheet and its title being edited in the top bar.
     chat_share: Option<Entity<chat_share::ChatShare>>,
     chat_rename: Option<(Entity<InputState>, Subscription)>,
-    chat_archived: bool,
     /// What the sidebar's "Archived" group holds.
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
@@ -641,9 +644,8 @@ pub struct Workspace {
     /// The open session; `None` is a new chat, made on its first message.
     current: Option<String>,
     title: SharedString,
-    entries: Vec<Entry>,
-    /// The next entry's id, so an entry keeps its animation and hover group when others come and go.
-    next_entry: usize,
+    /// The open chat's entries, the next entry's id and whether it is archived (`open_chat.rs`).
+    open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
@@ -731,9 +733,6 @@ pub struct Workspace {
     navigation_scroll: Option<navigation::ScrollRestore>,
     #[cfg(test)]
     navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
-    /// The sidebar collapsing onto the sign-in card, by its run (`startup.rs`); None once signed in.
-    sign_in_collapse: Option<usize>,
-    sign_in_collapses: usize,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -758,7 +757,8 @@ pub struct Workspace {
     /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
     /// (`last_place.rs`).
     last_place_waiting: Option<last_place::Waiting>,
-    sign_in_form: Option<sign_in::SignInForm>,
+    /// The sign-in page's view: its form and the sidebar's collapse onto it (`sign_in_view.rs`).
+    sign_in: sign_in::SignInSlot,
     /// First-run onboarding: its saved state, the flow on screen and the welcome mark (`onboarding.rs`).
     onboarding: onboarding::Onboarding,
     /// What a prompt link asked for that could not be used, under the New session composer.
@@ -1193,7 +1193,6 @@ impl Workspace {
             custom_snooze: None,
             chat_share: None,
             chat_rename: None,
-            chat_archived: false,
             archived_chats: None,
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
@@ -1208,8 +1207,7 @@ impl Workspace {
             sessions_error: None,
             current: None,
             title: "New chat".into(),
-            entries: Vec::new(),
-            next_entry: 0,
+            open_chat: open_chat::OpenChat::default(),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1274,8 +1272,6 @@ impl Workspace {
             navigation_scroll: None,
             #[cfg(test)]
             navigation_place_sink: None,
-            sign_in_collapse: None,
-            sign_in_collapses: 0,
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -1297,7 +1293,7 @@ impl Workspace {
             last_place_waiting: None,
             link_note: None,
             stash_menu: Default::default(),
-            sign_in_form: Some(sign_in::SignInForm::new(&sign_in_url, window, cx)),
+            sign_in: sign_in::SignInSlot::new(&sign_in_url, window, cx),
             plan_probe: Default::default(),
             auto_route: Default::default(),
             _code_poll: code_poll,
@@ -1319,7 +1315,7 @@ impl Workspace {
         }
         // Signed out at launch: the workspace's sidebar collapses onto the sign-in card (`startup.rs`).
         if matches!(workspace.auth, Auth::SignedOut { .. }) {
-            workspace.collapse_to_sign_in();
+            workspace.collapse_to_sign_in(cx);
         }
         // Signed in at launch: a first-run flow left half way resumes (`onboarding.rs`).
         if matches!(workspace.auth, Auth::SignedIn) {
@@ -1365,7 +1361,7 @@ impl Workspace {
             return;
         }
         if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
-            live_chat::update_entries(&mut self.entries, &event, cx);
+            live_chat::update_entries(self.open_chat.entries_mut(), &event, cx);
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
         let streamed = matches!(event, Event::Delta { .. });
@@ -1437,7 +1433,7 @@ impl Workspace {
                         }
                         warm_chat::Apply::Metadata => {
                             if let Ok(chat) = chat {
-                                transcript::fill_meta(&mut self.entries, &chat.messages);
+                                transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages);
                             }
                         }
                         warm_chat::Apply::Ignore => {}
@@ -1459,7 +1455,7 @@ impl Workspace {
                     self.onboarding_after_sign_in();
                 } else {
                     let before = std::mem::replace(&mut self.auth, Auth::SignedIn);
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // What waited on a Nexus sign-in goes on once this sign-in's account is read (`nexus_sign_in.rs`).
                 self.setup.signed_in = true;
@@ -1744,7 +1740,7 @@ impl Workspace {
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // The next sign-in opens the home, as the Nexus app's does.
                 crate::paths::forget_last_place();
@@ -1819,24 +1815,33 @@ impl Workspace {
             Event::Opened(Ok(chat))
                 if self.current.as_deref() == Some(chat.id.as_str())
                     && !self.chat_open.loading
-                    && !self.entries.is_empty() =>
+                    && !self.open_chat.entries().is_empty() =>
             {
-                if self.chat_turns.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
+                if self.chat_turns.asking.is_none()
+                    && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
+                {
                     cx.notify();
                 }
             }
             Event::Opened(Ok(chat)) if self.current.as_deref() == Some(chat.id.as_str()) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
-                self.chat_archived = chat.archived;
+                self.open_chat.set_archived(chat.archived);
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
-                if !self.chat_open.kept.matches(&chat.id, &chat.messages, &self.entries) {
-                    self.entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
+                if !self
+                    .chat_open
+                    .kept
+                    .matches(&chat.id, &chat.messages, self.open_chat.entries())
+                {
+                    let entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
+                    self.open_chat.set_entries(entries);
                 }
-                self.chat_open.kept.shown(&chat.id, chat.messages, &self.entries);
+                self.chat_open
+                    .kept
+                    .shown(&chat.id, chat.messages, self.open_chat.entries());
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
@@ -2096,7 +2101,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
         self.models.clear();
         self.model = None;
         self.reset_chat(cx);
@@ -2727,6 +2732,8 @@ impl Workspace {
                         // Started from a sidebar project with no repository: the session is filed there.
                         self.file_new_chat(&id);
                     }
+                    // Started from a section's "+": it goes in that section, even with New session opened again since.
+                    self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id) {
                         self.rename_draft(&draft, &id, cx);
                     }
@@ -2885,7 +2892,8 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
+        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(view, cx);
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3094,7 +3102,6 @@ impl Workspace {
                     page.focus_composer(window, cx);
                 });
                 self.show_page(id, page.into(), cx);
-                self.sync_assistant(cx);
             }
             None => self.start_new_session(window, cx),
         }
@@ -3107,7 +3114,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.native_page = Some((id, view));
-        self.set_view(View::Page(id));
+        self.set_view(View::Page(id), cx);
         self.title = id.label().into();
         cx.notify();
     }
@@ -3162,9 +3169,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reset_chat(&mut self, cx: &mut App) {
+    fn reset_chat(&mut self, cx: &mut Context<Self>) {
         self.clear_chat(cx);
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
     }
 
     /// What `reset_chat` leaves behind, without choosing the next view.
@@ -3172,7 +3179,9 @@ impl Workspace {
         // The composer passes to another conversation: its rows start at rest there.
         self.composer
             .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
-        self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
+        let mut leaving = self.open_chat.take_entries();
+        self.chat_open.kept.leave(self.current.as_deref(), &mut leaving);
+        self.open_chat.set_entries(leaving);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
@@ -3185,7 +3194,7 @@ impl Workspace {
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
         self.title = SharedString::default();
-        self.entries.clear();
+        self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
         self.chat_edits.rewind_edit = false;
         self.chat_edits.edit_sent = None;
@@ -3198,7 +3207,7 @@ impl Workspace {
         self.overlay.close_session_menu();
         self.overlay.close_chat_menu();
         self.chat_rename = None;
-        self.chat_archived = false;
+        self.open_chat.set_archived(false);
         self.overlay.close_launch_menu();
         self.reset_chat_choices();
     }
@@ -3286,15 +3295,12 @@ impl Workspace {
         self.chat_turns.asking = Some(turn);
         self.notice = None;
         self.suggestion = None;
-        self.next_entry += 1;
-        self.entries.push(
-            Entry::user(self.next_entry, prompt.clone())
+        self.open_chat.push_new(|id| {
+            Entry::user(id, prompt.clone())
                 .with_attachments(attachments.clone())
-                .arriving(),
-        );
-        self.next_entry += 1;
-        self.entries
-            .push(Entry::answer(self.next_entry, "", true, cx).arriving());
+                .arriving()
+        });
+        self.open_chat.push_new(|id| Entry::answer(id, "", true, cx).arriving());
         let accepted = self.launch_gateway_chat(prompt, attachments, cx);
         if !accepted {
             self.mark_gateway_revoked(cx);
@@ -3332,7 +3338,7 @@ impl Workspace {
             // Gateway made the session, and maybe stored part of the answer.
             account.list_sessions();
         }
-        if let Some(entry) = self.entries.last_mut() {
+        if let Some(entry) = self.open_chat.entries_mut().last_mut() {
             entry.streaming = false;
             entry.stopped = true;
         }
@@ -3348,8 +3354,7 @@ impl Workspace {
         messages
             .into_iter()
             .map(|message| {
-                self.next_entry += 1;
-                let mut entry = Entry::from_message(self.next_entry, message, cx);
+                let mut entry = Entry::from_message(self.open_chat.next_id(), message, cx);
                 self.restore_chat_attachments(&mut entry, cx);
                 entry
             })
@@ -3358,13 +3363,13 @@ impl Workspace {
 
     /// Ask the question of a failed answer again, in place of both.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.chat_turns.asking.is_some() || self.entries.len() < 2 {
+        if self.chat_turns.asking.is_some() || self.open_chat.entries().len() < 2 {
             return;
         }
         if !self.ensure_gateway_execution(cx) {
             return;
         }
-        let asked = &self.entries[self.entries.len() - 2];
+        let asked = &self.open_chat.entries()[self.open_chat.entries().len() - 2];
         if !asked.attachment_load.ready() {
             self.notice = Some(
                 "Wait for this message's attachments to load, or use Retry attachments before asking again.".into(),
@@ -3373,7 +3378,7 @@ impl Workspace {
             return;
         }
         let (question, attachments) = (asked.text.to_string(), asked.attachments.clone());
-        self.entries.truncate(self.entries.len() - 2);
+        self.open_chat.truncate(self.open_chat.entries().len() - 2);
         self.ask(question, attachments, cx);
     }
 
@@ -4259,8 +4264,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // The Assistant's page stays, and knows whether the person looks at it.
-            self.sync_assistant(cx);
             // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
             // machine too, as a server's notifications name it.
             let on_screen = match &self.view {
@@ -4291,9 +4294,6 @@ impl Render for Workspace {
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it.
         self.sync_side(window, cx);
-        if due {
-            self.sync_auto_preview(window, cx);
-        }
         if due {
             // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
             self.sync_workbench_navigation(window, cx);
@@ -4395,6 +4395,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
+            .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))
             .on_action(cx.listener(Self::on_side_tool_2))
             .on_action(cx.listener(Self::on_side_tool_3))

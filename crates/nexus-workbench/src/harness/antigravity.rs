@@ -96,7 +96,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
-    meta: |_, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    app_http: None,
+    meta: |_, _, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -308,6 +309,10 @@ impl Harness for Antigravity {
             settings.push(("--sandbox", "on".to_string()));
         }
         ModeSettings(settings)
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {

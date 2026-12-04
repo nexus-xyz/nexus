@@ -23,11 +23,10 @@ pub struct AgentSchedule {
 
 impl Workbench {
     /// The calling session, in the signed-in organization.
-    fn caller_summary(&self, caller: &str) -> Result<crate::event::ThreadSummary, OrchError> {
+    fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
         self.reader()
             .thread(caller)?
             .filter(|record| self.in_scope(&record.scope))
-            .map(|record| record.summary)
             .ok_or_else(|| {
                 OrchError::new(
                     OrchCode::OrgMismatch,
@@ -41,7 +40,9 @@ impl Workbench {
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
     /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
-        let summary = self.caller_summary(caller)?;
+        let record = self.schedule_caller(caller)?;
+        let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
+        let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);
         let same_agent = agent == summary.agent;
         if !same_agent && self.config().cross_agent_off {
@@ -51,11 +52,8 @@ impl Workbench {
             ));
         }
         self.subsession_agent_allowed(agent)?;
-        let mode = request
-            .permission_mode
-            .unwrap_or(summary.permission_mode)
-            .lower(summary.permission_mode);
-        if let Some(refusal) = mode_refusal(agent, mode, summary.permission_mode) {
+        let mode = request.permission_mode.unwrap_or(ceiling).lower(ceiling);
+        if let Some(refusal) = mode_refusal(agent, mode, ceiling) {
             return Err(OrchError::new(OrchCode::BadInput, refusal));
         }
         if let Some(model) = self
@@ -63,6 +61,12 @@ impl Workbench {
             .await?
         {
             request.model = Some(model);
+        }
+        let current = self.schedule_caller(caller)?;
+        let ceiling = self.check_plan_mutation(&current, "schedule sessions")?;
+        let mode = mode.lower(ceiling);
+        if let Some(refusal) = mode_refusal(agent, mode, ceiling) {
+            return Err(OrchError::new(OrchCode::BadInput, refusal));
         }
         let input = ScheduleInput {
             project_id: summary.project_id.clone(),
@@ -90,7 +94,7 @@ impl Workbench {
 
     /// The schedules on the caller's project.
     pub fn schedules_for(&self, caller: &str) -> Result<Vec<ScheduleView>, OrchError> {
-        let project = self.caller_summary(caller)?.project_id;
+        let project = self.schedule_caller(caller)?.summary.project_id;
         Ok(self
             .schedules()?
             .into_iter()
@@ -100,7 +104,7 @@ impl Workbench {
 
     /// Deletes a schedule an agent added on the caller's project.
     pub fn unschedule_for(&self, caller: &str, id: &str) -> Result<(), OrchError> {
-        let project = self.caller_summary(caller)?.project_id;
+        let project = self.schedule_caller(caller)?.summary.project_id;
         let schedule = self
             .schedule_in_scope(id)
             .ok()

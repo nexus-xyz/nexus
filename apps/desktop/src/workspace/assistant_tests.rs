@@ -104,12 +104,9 @@ fn row(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> RowState {
     workspace.update(cx, |workspace, _| workspace.assistant.row)
 }
 
-/// Leave the Assistant for the Inbox, as the window draws it: the page learns the person left.
+/// Leave the Assistant for the Inbox. The window does not draw: the change of view tells the page the person left.
 fn leave(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_inbox(window, cx);
-        workspace.sync_assistant(cx);
-    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_inbox(window, cx));
     cx.run_until_parked();
 }
 
