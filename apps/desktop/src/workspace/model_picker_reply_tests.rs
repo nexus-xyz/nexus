@@ -113,9 +113,9 @@ fn a_linked_model_refusal_is_shown_after_a_permission_cycle(cx: &mut TestAppCont
         .send(Err("This session can't use the model's default level.".into()))
         .unwrap();
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.composer.note.as_deref(),
+            workspace.composer.state(cx).note.as_deref(),
             Some("This session can't use the model's default level.")
         );
     });
@@ -219,7 +219,7 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
     updates.take().1.send(Err("Model refused.".into())).unwrap();
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
-        assert_eq!(workspace.composer.note.as_deref(), Some("Model refused."));
+        assert_eq!(workspace.composer.state(cx).note.as_deref(), Some("Model refused."));
         workspace.archived_code = vec![session.clone()];
         assert!(matches!(&workspace.view, View::Code(view) if view.id == ID));
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
@@ -227,7 +227,7 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
     updates.take().1.send(Ok(Value::Null)).unwrap();
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
-        assert!(workspace.composer.note.is_none());
+        assert!(workspace.composer.state(cx).note.is_none());
         workspace.archived_code = vec![session];
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         workspace.view = View::NewCode;
@@ -238,5 +238,5 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
         .send(Err("Model refused after navigation.".into()))
         .unwrap();
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| assert!(workspace.composer.note.is_none()));
+    workspace.read_with(cx, |workspace, cx| assert!(workspace.composer.state(cx).note.is_none()));
 }

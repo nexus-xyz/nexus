@@ -12,7 +12,7 @@ import { CLOUD_ON } from "./cloud-on";
 export const GROUPS: Record<NotificationGroup, { label: string; detail?: string }> = {
   my_sessions: { label: "Your sessions", detail: "A cloud session that needs you, finished or failed" },
   usage_and_billing: { label: "Usage and billing", detail: "Refused calls, credits, the free start, payments, and members who ask about billing" },
-  requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, and skill reviews" },
+  requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, skill reviews and connector requests" },
   automations_and_integrations: { label: "Automations and integrations", detail: "Rejected provider keys and the GitHub App" },
   account_and_security: { label: "Account and security", detail: "Who joined, and security changes" },
 };
@@ -38,6 +38,9 @@ const KINDS: Record<string, KindLook> = {
   "requests.member_joined": { icon: "members", where: "Members" },
   "requests.skill_promotion_requested": { icon: "skill", where: "Skills" },
   "requests.skill_promotion_decided": { icon: "skill", where: "Skills" },
+  // A member asks to use a connector that is off: an admin decides, and the member hears the answer.
+  "requests.connector_requested": { icon: "connector", where: "Integrations", attention: true },
+  "requests.connector_request_decided": { icon: "connector", where: "Integrations" },
   // Nexus waits for you to confirm or deny a write: Nexus UI's approval page decides it.
   "requests.approval_waiting": { icon: "shield", where: "Approvals", attention: true },
   "security.changed": { icon: "shield", where: "Security" },
@@ -98,6 +101,7 @@ export type Target =
   | "/audit"
   | "/keys"
   | "/repositories"
+  | "/integrations"
   | { pathname: "/cloud-sessions/[id]"; params: Record<string, string> }
   | { web: string };
 
@@ -162,6 +166,8 @@ export function itemTarget(item: Pick<NotificationItem, "sources"> & Partial<Pic
       return "/repositories";
     case "approval":
       return { web: `/app/approvals/${encodeURIComponent(source.approvalId)}` };
+    case "connector_request":
+      return "/integrations";
     default:
       return undefined;
   }

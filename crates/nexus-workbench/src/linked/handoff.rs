@@ -35,8 +35,8 @@ impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
-    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); a
-    /// paused tree (`paused`); past the tree's starts (`starts_limit`).
+    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an
+    /// agent the person turned off for subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`).
     pub async fn hand_off(&self, caller_id: &str, hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
@@ -114,6 +114,7 @@ impl Workbench {
         if c.archived {
             return refuse(OrchCode::BadInput, "This session is already archived.");
         }
+        self.subsession_agent_allowed(hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));

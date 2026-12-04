@@ -237,6 +237,20 @@ impl ClientTransport for GatewayBackend {
             Ok(json!({"computers":computers,"serverTime":crate::now_ms()}))
         })
     }
+    fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<c::ListRemoval>> {
+        Box::pin(async move {
+            thread_path(&computer)?;
+            match self.client.delete(&format!("/v1/computers/{computer}")).await {
+                Ok(_) => Ok(c::ListRemoval::Removed),
+                Err(error) => match &error {
+                    nexus_client::Error::Core(core) => {
+                        c::ListRemoval::from_refusal(core.status, core.code.as_deref()).ok_or_else(|| refusal(&error))
+                    }
+                    _ => Err(refusal(&error)),
+                },
+            }
+        })
+    }
     fn seal_request(
         &self,
         computer: String,

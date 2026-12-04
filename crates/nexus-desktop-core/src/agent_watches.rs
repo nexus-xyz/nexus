@@ -7,6 +7,8 @@
 //! - A watch starts by asking. The chat answers a notice (`topic: "watches"`, `state: "proposed"`) that carries the
 //!   proposal ([`notice_proposal`]). Nothing is kept until Keep: `POST /agent/watches` with [`Proposal::keep_body`].
 //! - The API answers 503 `watches_off` while it keeps none, and an older API 404: both read as [`Read::Off`].
+//! - Nexus keeps no quiet hours: the device's Focus or Do Not Disturb silences it. A watch's `quietHours` is read
+//!   nowhere, present or not, and a change never sends it.
 
 use chrono::{DateTime, Local, Utc};
 use serde_json::{Map, Value, json};
@@ -125,7 +127,6 @@ pub struct Watch {
     pub cadence: Cadence,
     pub until: String,
     pub tells: Vec<Channel>,
-    pub quiet_hours: bool,
     pub paused: bool,
     pub since: String,
     pub said: String,
@@ -150,7 +151,6 @@ pub struct Proposal {
     pub cadence: Cadence,
     pub days: u32,
     pub tells: Vec<Channel>,
-    pub quiet_hours: bool,
 }
 
 fn iso(value: &Value) -> Option<String> {
@@ -248,7 +248,6 @@ pub fn watch_of(value: &Value) -> Option<Watch> {
         cadence: Cadence::of(value.get("cadence")?.as_str()?)?,
         until: iso(value.get("until")?)?,
         tells: channels_of(value.get("tells")?)?,
-        quiet_hours: value.get("quietHours")?.as_bool()?,
         paused: value.get("paused")?.as_bool()?,
         since: iso(value.get("since")?)?,
         said: text(value.get("said")?, 8_000)?,
@@ -336,7 +335,6 @@ pub fn proposal_of(value: &Value) -> Option<Proposal> {
         cadence: Cadence::of(value.get("cadence")?.as_str()?)?,
         days: days as u32,
         tells,
-        quiet_hours: value.get("quietHours")?.as_bool()?,
     })
 }
 
@@ -363,7 +361,8 @@ impl Proposal {
             "cadence": self.cadence.word(),
             "days": self.days,
             "tells": self.tells.iter().map(|channel| channel.word()).collect::<Vec<_>>(),
-            "quietHours": self.quiet_hours,
+            // The agent API still reads this strictly, and it changes nothing. Drop it once the API no longer asks.
+            "quietHours": false,
         })
         .to_string();
         (body.len() <= BODY_MAX).then_some(body)
@@ -385,7 +384,6 @@ pub struct Change {
     pub days: Option<u32>,
     pub every: Option<bool>,
     pub tells: Option<Vec<Channel>>,
-    pub quiet_hours: Option<bool>,
     pub paused: Option<bool>,
 }
 
@@ -413,9 +411,6 @@ impl Change {
                 "tells".into(),
                 json!(tells.iter().map(|channel| channel.word()).collect::<Vec<_>>()),
             );
-        }
-        if let Some(quiet) = self.quiet_hours {
-            fields.insert("quietHours".into(), json!(quiet));
         }
         if let Some(paused) = self.paused {
             fields.insert("paused".into(), json!(paused));
@@ -659,6 +654,24 @@ mod tests {
         );
         assert!(
             matches!(detail_read(200, Some(&json!({ "watch": pull(), "history": [{ "x": 1 }] }))), Read::Ok(Detail { history, .. }) if history.is_empty())
+        );
+    }
+
+    #[test]
+    fn keeps_no_quiet_hours_whether_the_api_sends_them_or_not() {
+        let without = |mut value: Value| {
+            value.as_object_mut().expect("an object").remove("quietHours");
+            value
+        };
+        assert!(watch_of(&without(pull())).is_some(), "an API without the field");
+        assert_eq!(watch_of(&pull()), watch_of(&without(pull())));
+        let proposed = json!({ "target": { "kind": "issue", "repo": "a/b", "number": 3 }, "every": false, "said": "x", "cadence": "daily", "days": 7, "tells": ["push"], "quietHours": true });
+        let proposal = proposal_of(&proposed).expect("a proposal");
+        assert_eq!(Some(&proposal), proposal_of(&without(proposed)).as_ref());
+        let kept: Value = serde_json::from_str(&proposal.keep_body().expect("a keep body")).expect("json");
+        assert_eq!(
+            kept["quietHours"], false,
+            "the API still reads it, and it changes nothing"
         );
     }
 

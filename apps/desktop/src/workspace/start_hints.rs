@@ -147,7 +147,7 @@ impl Workspace {
                             this.composer
                                 .text
                                 .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                            this.composer.empty = false;
+                            this.composer.edit(cx, |composer, _| composer.empty = false);
                             this.focus_composer(window, cx);
                             cx.notify();
                         }))

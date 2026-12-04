@@ -68,6 +68,7 @@ fn expired_pairing(cx: &mut TestAppContext) -> Expired<'_> {
         },
         key: Load::Ready(Key::new(key)),
         devices: Load::Ready(devices),
+        last_seen: Default::default(),
         name: cx.new(|cx| InputState::new(window, cx)),
         code: cx.new(|cx| InputState::new(window, cx)),
         found: None,

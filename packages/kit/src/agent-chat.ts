@@ -44,7 +44,6 @@ import {
   type AgentProjectView,
 } from "./agent-projects";
 import { INTRO_PATH, INTRO_SEEN_PATH, introOf, type AgentIntroRead } from "./agent-intro";
-import { PROACTIVITY_PATH, proactivityRead, type AgentProactivityRead, type ProactivityChange } from "./agent-proactivity";
 import { CONTEXT_PATH, contextViewOf, MODEL_PATH, modelBody, modelViewOf, type AgentContextRef, type AgentContextView, type AgentModelView } from "./agent-composer";
 import { connectorName, connectorPurpose } from "./connector-names";
 import { PAUSE_PATH, pauseViewOf, PRIVACY_PATH, privacyViewOf, REVOKE_PATH, revokeResultOf, type AgentPauseView, type AgentPrivacyView, type AgentRevokeResult } from "./agent-privacy";
@@ -1261,23 +1260,6 @@ export function createAgentClient(options: AgentClientOptions) {
       if (!response.ok) return { kind: "failed", failure: failureFrom(response.status, body) };
       const view = approvalsViewOf(body);
       return view ? { kind: "view", view } : { kind: "failed", failure: { status: 502 } };
-    },
-
-    /** `GET /agent/proactivity` (A10, `agent-proactivity.ts`): the dial, quiet hours and the kinds turned off; `off` on a 404. */
-    async proactivity(signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, { method: "GET", headers: headers({ accept: "application/json" }), signal });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
-    },
-
-    /** `PUT /agent/proactivity`: sets each field the change holds (`null` resets it). The answer is the setting as it is now. */
-    async setProactivity(change: ProactivityChange, signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, {
-        method: "PUT",
-        headers: headers({ "content-type": "application/json", accept: "application/json" }),
-        body: JSON.stringify(change),
-        signal,
-      });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
     },
 
     /**

@@ -1671,7 +1671,7 @@ impl Workspace {
         self.overlay.close_project_menu();
         match self.runs(&id) {
             Some(runs) => runs.update_project(id, pinned, archived),
-            None => self.refuse_read_only(),
+            None => self.refuse_read_only(cx),
         }
         cx.notify();
     }

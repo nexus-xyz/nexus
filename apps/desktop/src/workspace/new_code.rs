@@ -926,7 +926,7 @@ impl Workspace {
         }
         let untouched = self.composer.text.read(cx).value().trim().is_empty()
             && self.draft.is_empty()
-            && self.composer.attaching == 0
+            && self.composer.state(cx).attaching == 0
             && self.overlay.launch_menu().is_none();
         let plain = self.new_session_plain();
         if untouched && self.code_form.plain != plain {
@@ -959,7 +959,7 @@ impl Workspace {
             return;
         }
         self.visit(Place::NewCode);
-        self.reset_chat();
+        self.reset_chat(cx);
         self.set_view(View::NewCode);
         // The project's cloud default is set by what opened it (`cloud_default.rs`).
         self.cloud_ui.project = None;
@@ -1593,7 +1593,7 @@ impl Workspace {
             return;
         }
         let Some(runner) = &self.runner else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         };
@@ -1657,8 +1657,8 @@ impl Workspace {
             self.choose_worktree(window, cx);
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Project) {
-            self.drop_idle_menu_clone();
-            self.drop_idle_menu_server_folder();
+            self.drop_idle_menu_clone(cx);
+            self.drop_idle_menu_server_folder(cx);
             // A list that failed or had no GitHub sign-in is read again: GitHub may be connected since.
             if !self.is_local() && !matches!(self.github_picks(), Some(Ok(_))) {
                 self.load_cloud_repos(window, cx);
@@ -1722,7 +1722,8 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
-        self.composer.picker.who_pays_open = None;
+        self.composer
+            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -1947,7 +1948,7 @@ impl Workspace {
             .w_full()
             .px(px(4.))
             .gap(px(2.))
-            .when(self.composer.layout.control_icons, |line| line.flex_wrap())
+            .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(branch_chip)
@@ -2116,8 +2117,8 @@ impl Workspace {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
             (None, Some(server)) => {
-                self.drop_idle_menu_clone();
-                self.drop_idle_menu_server_folder();
+                self.drop_idle_menu_clone(cx);
+                self.drop_idle_menu_server_folder(cx);
                 self.open_overlay(Overlay::LaunchMenu(LaunchMenu::Project));
                 self.open_server_folder_in_menu(server, false, window, cx);
             }
@@ -2227,7 +2228,7 @@ impl Workspace {
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(|project| project.machine.clone());
         let server = self
-            .server_folder_in_menu()
+            .server_folder_in_menu(cx)
             .map(str::to_string)
             .or(picked_machine)
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
@@ -2324,7 +2325,7 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer.layout.chat_icons;
+        let compact = self.composer.state(cx).layout.chat_icons;
         let models = self.agent_catalog(form.agent);
         // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
         let model: SharedString = if let Some(model) = form.selected_server_model() {
@@ -2724,31 +2725,31 @@ impl Workspace {
 
     /// The model panel's list, with the same readiness and catalog guards as selection, and how many of its rows are
     /// favorites (listed first, under their own heading).
-    pub(super) fn launch_panel(&self) -> super::code_picker::Panel<SessionAgent> {
+    pub(super) fn launch_panel(&self, cx: &App) -> super::code_picker::Panel<SessionAgent> {
         super::code_picker::panel_rows(
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
             self.nexus_session_agent(),
             &self.code_form.favorites(),
-            &self.composer.picker.query,
-            self.composer.picker.browse,
+            &self.composer.state(cx).picker.query,
+            self.composer.state(cx).picker.browse,
         )
     }
 
-    pub(super) fn launch_rows(&self) -> Vec<LaunchRow> {
-        self.launch_panel().rows
+    pub(super) fn launch_rows(&self, cx: &App) -> Vec<LaunchRow> {
+        self.launch_panel(cx).rows
     }
 
     /// The calm panel's "All models" row, after the favorites: the cursor is on it.
-    pub(super) fn cursor_on_all_models(&self) -> bool {
-        let panel = self.launch_panel();
-        panel.calm && self.composer.picker.cursor == panel.rows.len()
+    pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
+        let panel = self.launch_panel(cx);
+        panel.calm && self.composer.state(cx).picker.cursor == panel.rows.len()
     }
 
     /// "All models": the panel lists every model, by source.
     pub(super) fn browse_all_models(&mut self, cx: &mut Context<Self>) {
-        self.composer.picker.browse = true;
-        self.sync_model_rows();
+        self.composer.edit(cx, |composer, _| composer.picker.browse = true);
+        self.sync_model_rows(cx);
         cx.notify();
     }
 
@@ -2830,7 +2831,7 @@ impl Workspace {
     pub(super) fn pick_model_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
         let open =
             self.overlay.launch_menu() == Some(LaunchMenu::Model) || self.dock_menu_is(super::code_dock::Menu::Model);
-        if !open || !self.can_pick_launch_row(&row) || !self.launch_rows().contains(&row) {
+        if !open || !self.can_pick_launch_row(&row) || !self.launch_rows(cx).contains(&row) {
             return;
         }
         if matches!(self.view, View::Chat) {
@@ -2856,7 +2857,7 @@ impl Workspace {
             self.refresh_picker_harness(cx);
         }
         self.reset_model_search(window, cx);
-        self.composer.picker.browse = false;
+        self.composer.edit(cx, |composer, _| composer.picker.browse = false);
         let (agent, model) = self.picked_pair();
         let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
         let picked = LaunchRow {
@@ -2867,9 +2868,11 @@ impl Workspace {
                 self.listed_pick(agent, model.as_deref())
             },
         };
-        self.composer.picker.cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
-        self.composer.picker.cursor_on_open = true;
-        self.reveal_model_cursor();
+        let cursor = self.launch_rows(cx).iter().position(|row| *row == picked).unwrap_or(0);
+        self.composer.edit(cx, |composer, _| composer.picker.cursor = cursor);
+        self.composer
+            .edit(cx, |composer, _| composer.picker.cursor_on_open = true);
+        self.reveal_model_cursor(cx);
     }
 
     /// Ctrl+1 to Ctrl+9 on the new-session screen: the favorite at that place. Whether the key was one.
@@ -2925,9 +2928,9 @@ impl Workspace {
         }
         let session = self.session_pick();
         let plain = self.chat_picker();
-        let panel = self.launch_panel();
+        let panel = self.launch_panel(cx);
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let searching = !self.composer.picker.query.trim().is_empty();
+        let searching = !self.composer.state(cx).picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
                 .flex_none()
@@ -2947,7 +2950,7 @@ impl Workspace {
                 .child(text)
         };
         // The calm panel lists the favorites and "All models"; the agents that can't run here wait for browsing.
-        let missing = self.missing_panel_rows();
+        let missing = self.missing_panel_rows(cx);
         let mut list = v_flex().p(px(6.)).gap(px(1.));
         // A search that finds only agents that can't run here lists them with no "No model matches." over them.
         if rows.is_empty() && !(searching && !missing.is_empty()) {
@@ -2985,7 +2988,7 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .hover(|style| super::code_dock::menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_auto_any(window, cx)))
+                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
                     .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
                     .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
@@ -3007,7 +3010,7 @@ impl Workspace {
                 last = Some(source);
             }
             let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
-            let cursor = ix == self.composer.picker.cursor;
+            let cursor = ix == self.composer.state(cx).picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
             let shortcut = favorite.then_some(ix).filter(|ix| *ix < 9).map(|ix| {
                 let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -3026,12 +3029,12 @@ impl Workspace {
                     .text_size(px(13.))
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.composer.picker.cursor != ix {
-                            this.composer.picker.cursor = ix;
+                        if this.composer.state(cx).picker.cursor != ix {
+                            this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_model_row(pick_row.clone(), window, cx)))
+                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
                     .child(maker_mark(agent_maker(row.agent), 13., palette))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(self.row_name(row)))
                     .when_some(runs_by, |item, agent| {
@@ -3062,7 +3065,7 @@ impl Workspace {
         }
         // Calm: "All models" opens the browse groups.
         if calm {
-            let cursor = self.composer.picker.cursor == rows.len();
+            let cursor = self.composer.state(cx).picker.cursor == rows.len();
             list = list.child(
                 h_flex()
                     .id("launch-all-models")
@@ -3076,8 +3079,10 @@ impl Workspace {
                     .text_color(palette.muted)
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if !this.cursor_on_all_models() {
-                            this.composer.picker.cursor = this.launch_rows().len();
+                        if !this.cursor_on_all_models(cx) {
+                            let all_models = this.launch_rows(cx).len();
+                            this.composer
+                                .edit(cx, |composer, _| composer.picker.cursor = all_models);
                             cx.notify();
                         }
                     }))
@@ -3093,7 +3098,7 @@ impl Workspace {
                 .child(div().h(px(6.)).flex_none())
                 .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
         }
-        let at_missing = self.missing_at_cursor(rows.len(), &missing);
+        let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
         let enter = match at_missing {
             Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
             Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
@@ -3112,7 +3117,7 @@ impl Workspace {
             .child("↑↓ move")
             .child(enter)
             .child("esc close");
-        let detail = match rows.get(self.composer.picker.cursor) {
+        let detail = match rows.get(self.composer.state(cx).picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
                 Some(self.render_gateway_detail(row.clone(), palette, cx))
             }
@@ -3164,10 +3169,9 @@ impl Workspace {
                                     .border_color(palette.border)
                                     .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(13.))
-                                            .child(Input::new(&self.composer.picker.search).appearance(false)),
+                                        div().flex_1().text_size(px(13.)).child(
+                                            Input::new(&self.composer.state(cx).picker.search).appearance(false),
+                                        ),
                                     ),
                             )
                             .child(
@@ -3179,7 +3183,7 @@ impl Workspace {
                                         list.id("launch-model-list")
                                             .size_full()
                                             .overflow_y_scroll()
-                                            .track_scroll(&self.composer.picker.scroll),
+                                            .track_scroll(&self.composer.state(cx).picker.scroll),
                                     )
                                     .child(bottom_fade(palette.menu)),
                             )
@@ -3294,8 +3298,8 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.code_form.toggle_favorite(&star_row);
-                            this.sync_model_rows();
-                            this.reveal_model_cursor();
+                            this.sync_model_rows(cx);
+                            this.reveal_model_cursor(cx);
                             cx.notify();
                         }))
                         // Amber only when starred; otherwise a faint outline.
@@ -3750,7 +3754,7 @@ impl Workspace {
                                     .w_full()
                                     .gap(px(8.))
                                     .children(self.render_usage_warning(palette, cx))
-                                    .child(self.render_composer(palette, cx))
+                                    .child(self.composer.element())
                                     .into_any_element(),
                             }),
                     )
@@ -4802,6 +4806,7 @@ mod tests {
             model: Some("gpt-5-codex".into()),
             mode: None,
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         assert_eq!(form.agent, SessionAgent::Codex);
         // The project's model, on the model's own default effort.
@@ -4861,6 +4866,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::AcceptEdits),
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         form.remember();
         assert_eq!(form.remembered["agent"], "claude");
