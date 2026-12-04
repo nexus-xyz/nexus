@@ -122,6 +122,7 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
         true,
         |config| Config {
             orchestra_timing: timing(),
+            subsession_agents: nexus_workbench::SubsessionAgents::all(),
             ..config
         },
         |store, host, config| {
