@@ -148,7 +148,7 @@ mod tests {
     use crate::web::keys::{COMMAND, CONTROL, SHIFT};
     use gpui_kit::Keystroke;
 
-    fn stroke(text: &str, typed: Option<&str>) -> Keystroke {
+    fn stroke(text: &'static str, typed: Option<&str>) -> Keystroke {
         Keystroke {
             key_char: typed.map(Into::into),
             ..Keystroke::parse(text).unwrap()
