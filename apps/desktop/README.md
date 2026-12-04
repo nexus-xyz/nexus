@@ -340,11 +340,12 @@ and installs it only when the package's minisign signature checks against the pu
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexus employees) and beta
-(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
-signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
-install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
-key is broken sends you to that page too, not to the stable download page.
+(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). Settings › App's Update channel picks Stable or
+Beta, and a beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release. Each feed is
+checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than it. Nexus
+employees follow the internal channel and get no choice. A version without the choice refuses a beta: install a beta by
+hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
+sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
 - Windows: the installer runs silently with `/UPDATE` after the app quits, then starts the new version.

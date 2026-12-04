@@ -1,0 +1,154 @@
+use super::*;
+use crate::{Coordinator, Disabled, Failure, unverified_channel};
+
+const STABLE: &str = "0.11.4";
+const BETA: &str = "0.12.0-beta.1";
+const INTERNAL: &str = "0.11.5-internal.7";
+
+const ALL: Keys<'static> = Keys {
+    own: Some("own"),
+    stable: Some("stable"),
+    beta: Some("beta"),
+};
+
+#[test]
+fn the_choice_is_stored_by_name() {
+    for choice in [ChannelChoice::Stable, ChannelChoice::Beta] {
+        assert_eq!(ChannelChoice::parse(choice.name()), Some(choice));
+    }
+    for other in ["", "internal", "Beta", " beta"] {
+        assert_eq!(ChannelChoice::parse(other), None, "{other:?}");
+    }
+}
+
+/// Stable reads stable only. Beta reads the beta and stable. Without a choice, a build follows its own channel.
+#[test]
+fn each_choice_reads_its_feeds() {
+    use Channel::{Beta, Stable};
+    for (chosen, installed, feeds) in [
+        (None, STABLE, &[Stable][..]),
+        (None, BETA, &[Beta, Stable][..]),
+        (Some(ChannelChoice::Beta), STABLE, &[Beta, Stable][..]),
+        (Some(ChannelChoice::Beta), BETA, &[Beta, Stable][..]),
+        (Some(ChannelChoice::Stable), STABLE, &[Stable][..]),
+        (Some(ChannelChoice::Stable), BETA, &[Stable][..]),
+    ] {
+        let channel = ChannelChoice::of(chosen, installed).channel();
+        assert_eq!(channel.feeds(), feeds, "{chosen:?} on {installed}");
+    }
+    // A beta build needs no Gateway check: the choice alone decides. Other builds still ask Gateway first.
+    assert_eq!(Channel::fixed(BETA, None), Some(Beta));
+    assert_eq!(Channel::fixed(BETA, Some(ChannelChoice::Beta)), Some(Beta));
+    assert_eq!(Channel::fixed(BETA, Some(ChannelChoice::Stable)), Some(Stable));
+    for chosen in [None, Some(ChannelChoice::Stable), Some(ChannelChoice::Beta)] {
+        assert_eq!(Channel::fixed(STABLE, chosen), None);
+        assert_eq!(Channel::fixed(INTERNAL, chosen), None);
+    }
+}
+
+/// A person who is not staff reads the channel they chose. An internal build still reports why its updates stopped.
+#[test]
+fn without_staff_access_a_public_build_follows_the_choice() {
+    let refused = Failure::new("employee_access_required", "Use a Nexus account.", false);
+    assert_eq!(
+        unverified_channel(STABLE, Some(ChannelChoice::Beta), refused.clone()),
+        Ok(Channel::Beta)
+    );
+    assert_eq!(unverified_channel(STABLE, None, refused.clone()), Ok(Channel::Stable));
+    assert_eq!(
+        unverified_channel(BETA, Some(ChannelChoice::Stable), refused.clone()),
+        Ok(Channel::Stable)
+    );
+    assert_eq!(
+        unverified_channel(INTERNAL, Some(ChannelChoice::Beta), refused.clone()),
+        Err(refused)
+    );
+}
+
+/// A beta tester keeps the beta after a stable release passes their build: a beta build saves the choice it follows.
+#[test]
+fn a_beta_build_keeps_the_beta_once_chosen() {
+    assert_eq!(ChannelChoice::to_keep(None, BETA), Some(ChannelChoice::Beta));
+    assert_eq!(ChannelChoice::to_keep(Some(ChannelChoice::Stable), BETA), None);
+    assert_eq!(ChannelChoice::to_keep(Some(ChannelChoice::Beta), BETA), None);
+    assert_eq!(ChannelChoice::to_keep(None, STABLE), None);
+    assert_eq!(ChannelChoice::to_keep(None, INTERNAL), None);
+}
+
+#[test]
+fn the_line_says_when_a_beta_moves_to_stable() {
+    assert_eq!(
+        ChannelChoice::Stable.line(BETA),
+        "You move to stable at the next stable release newer than 0.12.0-beta.1."
+    );
+    assert_eq!(ChannelChoice::Stable.line(STABLE), "Stable releases only.");
+    for installed in [STABLE, BETA] {
+        assert_eq!(
+            ChannelChoice::Beta.line(installed),
+            "Betas and stable releases. You get whichever is newer."
+        );
+    }
+}
+
+/// Each feed is checked with its own channel's keys, whatever the person chose: no key checks another channel's feed.
+#[test]
+fn each_feed_is_checked_with_its_own_keys() {
+    use Channel::{Beta, Internal, Stable};
+    let (own, stable, beta) = (Some("own"), Some("stable"), Some("beta"));
+    let keys = |own, stable, beta| Keys { own, stable, beta };
+    // Stable and internal builds carry the stable keys as their own, for both of those feeds.
+    for build in [Stable, Internal] {
+        assert_eq!(keys(own, None, beta).of(Stable, Some(build)), own);
+        assert_eq!(ALL.of(Stable, Some(build)), stable);
+        assert_eq!(ALL.of(Internal, Some(build)), own);
+    }
+    // A stable build checks the beta feed with the beta keys only, and skips it in a build without them.
+    assert_eq!(ALL.of(Beta, Some(Stable)), beta);
+    assert_eq!(keys(own, stable, None).of(Beta, Some(Stable)), None);
+    assert_eq!(keys(own, stable, Some(" ")).of(Beta, Some(Stable)), None);
+    // An internal build never reads the beta feed.
+    assert_eq!(ALL.of(Beta, Some(Internal)), None);
+    // A beta build checks its feed with the beta keys and stable with the stable keys only.
+    assert_eq!(ALL.of(Beta, Some(Beta)), beta);
+    assert_eq!(keys(own, stable, None).of(Beta, Some(Beta)), own);
+    assert_eq!(ALL.of(Stable, Some(Beta)), stable);
+    assert_eq!(keys(own, None, beta).of(Stable, Some(Beta)), None);
+    assert_eq!(keys(own, Some(" "), beta).of(Stable, Some(Beta)), None);
+    assert_eq!(ALL.of(Internal, Some(Beta)), None);
+    assert_eq!(ALL.of(Stable, None), None);
+}
+
+/// Settings shows the choice to everyone but staff, on a build that can check both feeds.
+#[test]
+fn settings_offers_the_choice_where_it_applies() {
+    let snapshot = |installed: &str| Coordinator::new(installed.into(), None, 0).snapshot;
+    assert_eq!(
+        ChannelChoice::offered(&snapshot(STABLE), None, ALL),
+        Some(ChannelChoice::Stable)
+    );
+    assert_eq!(
+        ChannelChoice::offered(&snapshot(STABLE), Some(ChannelChoice::Beta), ALL),
+        Some(ChannelChoice::Beta)
+    );
+    assert_eq!(
+        ChannelChoice::offered(&snapshot(BETA), None, ALL),
+        Some(ChannelChoice::Beta)
+    );
+    assert_eq!(
+        ChannelChoice::offered(&snapshot(BETA), Some(ChannelChoice::Stable), ALL),
+        Some(ChannelChoice::Stable)
+    );
+    // Staff follow the internal channel: on an internal build, and on a stable build once Gateway verified them.
+    assert_eq!(ChannelChoice::offered(&snapshot(INTERNAL), None, ALL), None);
+    let mut staff = snapshot(STABLE);
+    staff.channel = Some(Channel::Internal);
+    assert_eq!(ChannelChoice::offered(&staff, Some(ChannelChoice::Beta), ALL), None);
+    // A build that cannot check the beta feed, or a beta build that cannot check stable, offers nothing.
+    let no_beta = Keys { beta: None, ..ALL };
+    assert_eq!(ChannelChoice::offered(&snapshot(STABLE), None, no_beta), None);
+    let no_stable = Keys { stable: None, ..ALL };
+    assert_eq!(ChannelChoice::offered(&snapshot(BETA), None, no_stable), None);
+    // An updater that is off has nothing to choose.
+    let managed = Coordinator::new(STABLE.into(), Some(Disabled::Managed), 0).snapshot;
+    assert_eq!(ChannelChoice::offered(&managed, None, ALL), None);
+}

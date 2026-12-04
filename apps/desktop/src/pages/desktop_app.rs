@@ -6,7 +6,9 @@
 //! Keep agents running applies at the next start in both apps, or at Restart now (`service.rs`). Open the browser when
 //! the agent starts a server applies at once in both apps (`side::browser::auto_preview`). Updates show here as
 //! in the Nexus app's
-//! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update.
+//! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update. Below
+//! them, the update channel: Stable or Beta (`updates::set_channel`). Nexus staff follow the internal channel and get
+//! no choice.
 //!
 //! It also holds what the other "This computer" pages share: a read or write off the UI thread, and the line that
 //! says why they are read-only.
@@ -19,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::prefs::Slot;
 use nexus_desktop_core::settings::Settings;
-use nexus_desktop_updates::Phase;
+use nexus_desktop_updates::{ChannelChoice, Phase};
 
 use super::{DeviceCtx, palette, row, ui};
 use crate::palette::Palette;
@@ -398,10 +400,37 @@ impl DesktopAppPage {
                 ),
                 palette,
             ))
+            .children(
+                self.update_channel(palette, cx)
+                    .map(|(line, control)| ui::setting("Update channel", line, control, palette)),
+            )
             .child(ui::note(
                 "You choose when to restart. Nexus won't interrupt running agents without confirmation.",
                 palette,
             ))
+    }
+
+    /// The update channel as a segmented control, Stable or Beta, and the line that says what the choice means for this
+    /// build. None where the choice does not apply (`updates::channel_choice`).
+    fn update_channel(&self, palette: Palette, cx: &mut Context<Self>) -> Option<(String, AnyElement)> {
+        let picked = crate::updates::channel_choice()?;
+        let installed = self.updates.as_ref()?.installed_version.clone();
+        let choices = [(ChannelChoice::Stable, "Stable"), (ChannelChoice::Beta, "Beta")];
+        let control = ui::tabs(palette).children(choices.map(|(choice, label)| {
+            let id = SharedString::from(format!("app-update-channel-{}", choice.name()));
+            ui::tab(id, label, picked == choice, palette).when(picked != choice, |tab| {
+                tab.on_click(cx.listener(move |_, _, _, cx| {
+                    off_thread(
+                        cx,
+                        move || crate::updates::set_channel(choice),
+                        |this, result, _| {
+                            this.update_error = result.err().map(Into::into);
+                        },
+                    );
+                }))
+            })
+        }));
+        Some((picked.line(&installed), control.into_any_element()))
     }
 
     /// The page's first card: this build, its version and its updates in one row.
@@ -428,36 +457,44 @@ impl DesktopAppPage {
             Some(parts) => (parts.status, Some(parts.controls), parts.error),
             None => (None, None, None),
         };
+        let channel = self.update_channel(palette, cx).map(|(line, control)| {
+            v_flex()
+                .child(ui::card_rule(palette))
+                .child(ui::setting_row("Update channel", line, control, palette))
+        });
         v_flex()
             .child(
-                ui::card_frame(palette).mt(px(20.)).child(
-                    ui::card_row()
-                        .min_h(px(64.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(40.))
-                                .rounded(px(10.))
-                                .bg(palette.primary)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.primary_foreground)
-                                .child("N"),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(2.))
-                                .child(name)
-                                .child(ui::setting_detail(detail, palette)),
-                        )
-                        .children(status.map(|(text, dot)| ui::status(text, dot, palette)))
-                        .children(controls),
-                ),
+                ui::card_frame(palette)
+                    .mt(px(20.))
+                    .child(
+                        ui::card_row()
+                            .min_h(px(64.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(40.))
+                                    .rounded(px(10.))
+                                    .bg(palette.primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.primary_foreground)
+                                    .child("N"),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(name)
+                                    .child(ui::setting_detail(detail, palette)),
+                            )
+                            .children(status.map(|(text, dot)| ui::status(text, dot, palette)))
+                            .children(controls),
+                    )
+                    .children(channel),
             )
             .children(error.map(|error| ui::error_line(error, palette).mt(px(8.))))
     }
