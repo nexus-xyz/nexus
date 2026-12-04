@@ -1,6 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LinkError, LinkReplyError, type LinkSocket, openDeviceLink } from "./device-link";
+import { endReason, openLinkTransport, LinkError, LinkReplyError, type LinkSocket, openDeviceLink } from "./device-link";
 import { NoiseResponder, type NoiseTransport } from "./noise";
 import { base64, directUrl, frameObject, FrameReader, fromBase64, gatewayOrigin, linkAuthMessage, linkGatewayProofMessage, linkPrologue, MAX_LINK_CHUNK, rfc3339 } from "./protocol";
 import { linkConnectHeaders } from "./gateway-leg";
@@ -99,10 +99,39 @@ describe("openDeviceLink", () => {
     const peer = computer();
     const link = await open(peer);
     expect(link.open).toBe(true);
-    expect(link.hello).toEqual({ type: "hello", name: "Studio", generation: 3, capabilities: ["projects"], direct: ["ws://192.168.1.20:41234/v1/link"], serverTime: "2026-12-04T10:00:00Z" });
+    expect(link.hello).toEqual({ type: "hello", name: "Studio", generation: 3, capabilities: ["projects"], direct: ["ws://192.168.1.20:41234/v1/link"], serverTime: "2026-12-04T10:00:00Z", features: [] });
+    // The phone offers resume; this computer does not, so sections 4 and 5 apply unchanged.
+    expect(peer.received[0]).toMatchObject({ features: ["resume"] });
+    expect(peer.received[0]).not.toHaveProperty("resume");
     expect(peer.received[0]).toMatchObject({ type: "auth", device: "phone-1" });
     link.close();
     expect(link.open).toBe(false);
+  });
+
+  it("asks to resume in auth, hears the computer's bye, and answers a probe", async () => {
+    const peer = computer({ onMessage: (message, self) => { if (message.type === "ping") self.send({ type: "pong", t: message.t }); } });
+    const link = await openLinkTransport({
+      socket: peer.socket, scope,
+      phone: { deviceId: "phone-1", sign: async (message) => ed25519.sign(message, phoneKey.secretKey) },
+      computer: { runnerDeviceId: "runner-1", signingKey: computerKey.publicKey },
+      verify, resume: { session: "abc", n: 9 },
+    });
+    expect(peer.received[0]).toMatchObject({ type: "auth", features: ["resume"], resume: { session: "abc", n: 9 } });
+    await expect(link.probe(500)).resolves.toBe(true);
+    const ended = new Promise<LinkError>((resolve) => link.onEnd(resolve));
+    peer.send({ type: "bye", reason: "computer_sleeping" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    peer.socket.onclose?.({ code: 4002 } as never);
+    const error = await ended;
+    expect(error.detail).toMatchObject({ bye: "computer_sleeping", code: 4002 });
+    expect(endReason(error)).toBe("computer_sleeping");
+  });
+
+  it("reads an HTTP refusal's status from the platform's error", async () => {
+    const socket: LinkSocket = { readyState: 0, onopen: null, onerror: null, onclose: null, onmessage: null, send() {}, close() {} };
+    const opening = openLinkTransport({ socket, scope, phone: { deviceId: "p", sign: async () => new Uint8Array(64) }, computer: { runnerDeviceId: "r", signingKey: new Uint8Array(32) }, verify });
+    socket.onerror?.({ message: "Expected HTTP 101 response but was '409 Conflict'" } as never);
+    await expect(opening).rejects.toMatchObject({ kind: "refused", detail: { status: 409 } });
   });
 
   it("refuses a computer that signs with another key, names another device or another computer", async () => {

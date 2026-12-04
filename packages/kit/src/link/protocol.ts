@@ -151,7 +151,43 @@ export interface LinkHello {
   direct: string[];
   /** The computer's clock, RFC 3339, when it sent the hello. */
   serverTime?: string;
+  /** Section 10: the features the computer offers (`resume`). */
+  features: string[];
+  /** The link session's id (base64url), when the computer offers `resume`. */
+  session?: string;
+  /** Whether the computer resumed the session the phone asked for. */
+  resumed?: boolean;
+  /** On a resume: the highest message number the computer processed from the phone. */
+  n?: number;
 }
+
+/** Section 10's feature: link sessions that survive a dropped connection. */
+export const RESUME = "resume";
+
+/**
+ * Why the computer closes a link on purpose (`bye`), and the close codes that stand for them when no `bye` came.
+ * The phone trusts `bye` over a close code: the relay could forge a code, not a `bye` inside the link.
+ */
+export type ByeReason = "replaced" | "revoked" | "remote_control_off" | "policy" | "computer_sleeping" | "shutting_down" | "signed_out";
+export const CLOSE_CODES: Record<number, ByeReason | "protocol"> = {
+  4000: "protocol",
+  4001: "replaced",
+  4002: "revoked",
+  4003: "remote_control_off",
+  4004: "policy",
+  4005: "computer_sleeping",
+  4006: "shutting_down",
+};
+/** The relay's own close codes. */
+export const RELAY_CLOSE_CODES: Record<number, "host_replaced" | "access_ended" | "gateway_restart" | "host_timeout"> = {
+  1000: "host_replaced",
+  1008: "access_ended",
+  1012: "gateway_restart",
+  1013: "host_timeout",
+};
+
+/** Messages that carry no number (section 10.2). */
+export const UNNUMBERED = new Set(["auth", "hello", "ping", "pong", "ack", "bye"]);
 
 export type CommandState = "claimed" | "completed" | "rejected";
 
@@ -200,7 +236,13 @@ export function readHello(value: Record<string, unknown>): LinkHello {
   const direct = Array.isArray(value.direct) ? value.direct.map(directUrl).filter((entry): entry is string => !!entry).slice(0, 16) : [];
   const generation = typeof value.generation === "number" && Number.isSafeInteger(value.generation) ? value.generation : 0;
   const serverTime = text(value.serverTime, 64);
-  return { type: "hello", name: text(value.name, 160) ?? "", generation, capabilities, direct, ...(serverTime ? { serverTime } : {}) };
+  const features = Array.isArray(value.features) ? value.features.map((entry) => text(entry, 64)).filter((entry): entry is string => !!entry).slice(0, 64) : [];
+  const session = text(value.session, 64);
+  const n = typeof value.n === "number" && Number.isSafeInteger(value.n) && value.n >= 0 ? value.n : undefined;
+  return {
+    type: "hello", name: text(value.name, 160) ?? "", generation, capabilities, direct, ...(serverTime ? { serverTime } : {}), features,
+    ...(session ? { session } : {}), ...(typeof value.resumed === "boolean" ? { resumed: value.resumed } : {}), ...(n !== undefined ? { n } : {}),
+  };
 }
 
 export function readControl(value: Record<string, unknown>): LinkControl | undefined {
