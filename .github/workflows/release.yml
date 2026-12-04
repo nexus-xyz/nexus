@@ -132,7 +132,7 @@ jobs:
       # an internal build and a requested rehearsal.
       tag: ${{ steps.request.outputs.tag }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -345,7 +345,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
       CEF_PATH: ${{ github.workspace }}/apps/desktop/target/cef
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
@@ -367,7 +367,7 @@ jobs:
           fi
       - name: Check out Nexus's icons
         if: needs.plan.outputs.publish == 'true' && matrix.platform != 'macos'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nexus-xyz/nexus-brand
           ssh-key: ${{ secrets.BRAND_ASSETS_KEY }}
@@ -436,7 +436,7 @@ jobs:
     env:
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
@@ -497,7 +497,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       # main as the request saw it: the script is this workflow's own, not a build's.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check the environment
@@ -596,7 +596,7 @@ jobs:
       # The commit the files were built from: a request's commit, or the tag's.
       COMMIT: ${{ needs.plan.outputs.candidate || github.sha }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
@@ -687,7 +687,7 @@ jobs:
           fi
       - name: Check out Nexus's icons
         if: needs.plan.outputs.publish == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nexus-xyz/nexus-brand
           ssh-key: ${{ secrets.BRAND_ASSETS_KEY }}
@@ -919,7 +919,7 @@ jobs:
       COMMIT: ${{ needs.plan.outputs.candidate || github.sha }}
     steps:
       # The tree of the release, for install.sh and the release-notes script. Nothing here builds it.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false

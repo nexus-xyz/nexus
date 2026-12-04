@@ -94,7 +94,7 @@ jobs:
       # `cli-v<version>`, which a release's `release` job creates on the commit before it uploads.
       tag: ${{ steps.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -224,7 +224,7 @@ jobs:
       ZIG_VERSION: 0.15.2
       CARGO_ZIGBUILD_VERSION: 0.24.0
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.commit }}
@@ -308,7 +308,7 @@ jobs:
       contents: read
     steps:
       # The scripts at the run's own commit, as `release` runs them.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: apps/cli/release
@@ -382,7 +382,7 @@ jobs:
 
       # The scripts and the keys at the run's own commit on main, never at an older `sha`: SIGNING_PUB must match the
       # KMS key the environment names today.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
