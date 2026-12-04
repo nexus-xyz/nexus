@@ -640,10 +640,8 @@ pub struct Workspace {
     backdrop_motion: backdrop::Motion,
     /// The chat list and the archived chats (`chat_sessions.rs`).
     chat_sessions: chat_sessions::ChatSessions,
-    /// The open session; `None` is a new chat, made on its first message.
-    current: Option<String>,
-    title: SharedString,
-    /// The open chat's entries, the next entry's id and whether it is archived (`open_chat.rs`).
+    /// The open chat's id and the title over the main area, its entries, the next entry's id and whether it is
+    /// archived (`open_chat.rs`).
     open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
@@ -1203,9 +1201,7 @@ impl Workspace {
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
             chat_sessions: chat_sessions::ChatSessions::default(),
-            current: None,
-            title: "New chat".into(),
-            open_chat: open_chat::OpenChat::default(),
+            open_chat: open_chat::OpenChat::new("New chat".into()),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1404,7 +1400,7 @@ impl Workspace {
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(cx),
                             Event::ChatRead { id, .. }
-                                if self.current.as_deref() == Some(id.as_str()) && self.chat_turns.asking.is_none() =>
+                                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() =>
                             {
                                 self.read_chat(id)
                             }
@@ -1423,7 +1419,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if self.current.as_deref() == Some(id.as_str()) && self.chat_turns.asking.is_none() {
+                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() {
                     match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
                             self.chat_open.loading = true;
@@ -1565,11 +1561,11 @@ impl Workspace {
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
-                    && self.current.is_some()
+                    && self.open_chat.id().is_some()
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.current.is_none();
+                let idle = matches!(self.view, View::Chat) && self.open_chat.id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1808,9 +1804,7 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.current.as_deref() == Some(chat.id.as_str())
-                    && !self.chat_open.loading
-                    && !self.open_chat.entries().is_empty() =>
+                if self.open_chat.is(&chat.id) && !self.chat_open.loading && !self.open_chat.entries().is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
                     && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
@@ -1818,7 +1812,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Event::Opened(Ok(chat)) if self.current.as_deref() == Some(chat.id.as_str()) => {
+            Event::Opened(Ok(chat)) if self.open_chat.is(&chat.id) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
                 self.open_chat.set_archived(chat.archived);
@@ -1849,10 +1843,10 @@ impl Workspace {
             Event::Created { turn, id, title } if self.chat_turns.asking == Some(turn) => {
                 let draft_owner = self.draft_owner(cx);
                 self.chat_queue_named(&id);
-                self.current = Some(id.clone());
+                self.open_chat.made(id.clone());
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
-                self.title = title.clone().into();
+                self.open_chat.set_title(title.clone().into());
                 self.chat_sessions.add_first(SessionSummary {
                     id,
                     title,
@@ -1892,13 +1886,13 @@ impl Workspace {
                 }
                 self.chat_turns.asking = None;
                 // Once, read-only: the stored message has the model, cost and tokens the stream did not carry.
-                if let Some(id) = self.current.clone() {
+                if let Some(id) = self.open_chat.id().map(String::from) {
                     self.read_chat(id);
                 }
                 // Gateway orders the list by activity and may have renamed the session.
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
-                    if let Some(id) = self.current.clone() {
+                    if let Some(id) = self.open_chat.id().map(String::from) {
                         account.suggest(id);
                     }
                     // The answer's spend can bring the free start's end near.
@@ -1921,7 +1915,7 @@ impl Workspace {
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
-                if self.current.as_deref() == Some(session.as_str()) && self.chat_turns.asking.is_none() {
+                if self.open_chat.is(&session) && self.chat_turns.asking.is_none() {
                     self.suggestion = Some(suggestion.into());
                 }
             }
@@ -2587,7 +2581,7 @@ impl Workspace {
                     && !view.is_draft()
                     && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
                 {
-                    this.title = title.into();
+                    this.open_chat.set_title(title.into());
                 }
                 this.sync_working();
                 if std::mem::take(&mut this.code_refresh_again) {
@@ -2877,7 +2871,7 @@ impl Workspace {
         self.visit(Place::Code(id.to_string()), cx);
         self.reset_chat(cx);
         // A cloud session not read yet (its machine sleeps) is known by the title Gateway keeps.
-        self.title = self
+        let title: SharedString = self
             .session_by_id(id)
             .map(|session| session.title.clone())
             .or_else(|| {
@@ -2887,6 +2881,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
+        self.open_chat.set_title(title);
         let view = View::Code(CodeView::new(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
@@ -3110,7 +3105,7 @@ impl Workspace {
         self.reset_chat(cx);
         self.native_page = Some((id, view));
         self.set_view(View::Page(id), cx);
-        self.title = id.label().into();
+        self.open_chat.set_title(id.label().into());
         cx.notify();
     }
 
@@ -3174,7 +3169,7 @@ impl Workspace {
         self.composer
             .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
         let mut leaving = self.open_chat.take_entries();
-        self.chat_open.kept.leave(self.current.as_deref(), &mut leaving);
+        self.chat_open.kept.leave(self.open_chat.id(), &mut leaving);
         self.open_chat.set_entries(leaving);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
@@ -3183,11 +3178,10 @@ impl Workspace {
         if !self.detach_live_chat(cx) {
             self.chat_queue_leave();
         }
-        self.current = None;
+        self.open_chat.leave();
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
-        self.title = SharedString::default();
         self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
         self.chat_edits.rewind_edit = false;
@@ -3284,7 +3278,7 @@ impl Workspace {
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
-        self.chat_open.read.mutated(self.current.as_deref());
+        self.chat_open.read.mutated(self.open_chat.id());
         self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
         self.chat_turns.turn = turn;
@@ -3404,7 +3398,7 @@ impl Workspace {
         self.cancel_navigation_restore();
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
         self.groups.pending = None;
-        if !matches!(self.view, View::Chat) || self.current.is_some() {
+        if !matches!(self.view, View::Chat) || self.open_chat.id().is_some() {
             self.visit(Place::Chat(None), cx);
         }
         self.reset_chat(cx);
@@ -3436,14 +3430,14 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        if matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str()) {
+        if matches!(self.view, View::Chat) && self.open_chat.is(&session.id) {
             return;
         }
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.current = Some(session.id.clone());
-        self.title = session.title.clone().into();
+        self.open_chat
+            .show(Some(session.id.clone()), session.title.clone().into());
         self.chat_open.loading = true;
         if self.resume_live_chat(Some(&session.id), window, cx) {
             return;
@@ -3678,9 +3672,7 @@ impl Workspace {
             return;
         }
         if self.chat_share.as_ref().is_some_and(|sheet| {
-            !sheet.read(cx).closed
-                && matches!(self.view, View::Chat)
-                && self.current.as_deref() == Some(&sheet.read(cx).session)
+            !sheet.read(cx).closed && matches!(self.view, View::Chat) && self.open_chat.is(&sheet.read(cx).session)
         }) {
             return;
         }

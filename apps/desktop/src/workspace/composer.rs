@@ -1130,7 +1130,7 @@ impl Workspace {
                 }
             } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
-            } else if self.current.is_some() {
+            } else if self.open_chat.id().is_some() {
                 tr("Reply")
             } else if self.panel {
                 tr("Ask Nexus")

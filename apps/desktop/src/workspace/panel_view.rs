@@ -112,10 +112,10 @@ pub(super) fn greeting(name: &str) -> [String; 2] {
 impl Workspace {
     /// The chat the panel shows, for its next window (`panel.rs`): `None` on a new chat.
     pub(crate) fn panel_chat(&self) -> Option<SessionSummary> {
-        let id = self.current.clone()?;
+        let id = self.open_chat.id().map(String::from)?;
         Some(SessionSummary {
             id,
-            title: self.title.to_string(),
+            title: self.open_chat.title().to_string(),
             day: None,
             at_ms: None,
         })
@@ -158,7 +158,7 @@ impl Workspace {
     fn movable(&self) -> Option<&SessionSummary> {
         movable(
             self.main_chat.as_ref(),
-            self.current.as_deref(),
+            self.open_chat.id(),
             self.chat_turns.asking.is_some(),
         )
     }

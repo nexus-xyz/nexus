@@ -47,7 +47,7 @@ impl Workspace {
         if !matches!(self.view, View::Chat) || self.open_chat.entries().is_empty() || self.chat_turns.asking.is_some() {
             return;
         }
-        let Some(session) = self.current.clone() else {
+        let Some(session) = self.open_chat.id().map(String::from) else {
             return;
         };
         let Some(gateway) = self.account_gateway() else { return };
@@ -70,7 +70,7 @@ impl Workspace {
     pub(super) fn render_chat_share(&self, cx: &App) -> Option<AnyElement> {
         let sheet = self.chat_share.as_ref()?;
         let state = sheet.read(cx);
-        if state.closed || self.current.as_deref() != Some(&state.session) || !matches!(self.view, View::Chat) {
+        if state.closed || self.open_chat.id() != Some(&state.session) || !matches!(self.view, View::Chat) {
             return None;
         }
         Some(sheet.clone().into_any_element())

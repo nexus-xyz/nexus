@@ -58,10 +58,11 @@ impl Workspace {
         let id = thread_id.to_string();
         let fixer = self.fixer(cx);
         let page = cx.new(|cx| PullRequestPage::new(id, locate, on_back, open_other, fixer, cx));
-        self.title = self
+        let title: SharedString = self
             .session_by_id(thread_id)
             .map(|session| session.title.clone().into())
             .unwrap_or_else(|| "Pull request".into());
+        self.open_chat.set_title(title);
         self.set_view(View::Pull(page), cx);
         cx.notify();
     }

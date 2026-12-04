@@ -906,7 +906,9 @@ impl Workspace {
                     None => Scope::Home,
                 }
             }
-            View::Chat if self.current.is_some() => Scope::Chat(self.current.clone().unwrap_or_default()),
+            View::Chat if self.open_chat.id().is_some() => {
+                Scope::Chat(self.open_chat.id().map(String::from).unwrap_or_default())
+            }
             _ => Scope::Home,
         }
     }

@@ -73,7 +73,7 @@ impl Workspace {
             let id = made.map(|made| crate::model::text(&made, "id").unwrap_or_default());
             match id {
                 Ok(id) if !id.is_empty() => {
-                    this.current = Some(id);
+                    this.open_chat.made(id);
                     crate::measure::mark(metrics::SEND);
                     this.ask(PROMPT.into(), Default::default(), cx);
                     this.measure = MeasureStep::First {
@@ -129,7 +129,7 @@ impl Workspace {
             }
             MeasureStep::Second { turn: asked, .. } if asked == turn => {
                 self.measure = MeasureStep::Done;
-                let Some(id) = self.current.clone() else {
+                let Some(id) = self.open_chat.id().map(String::from) else {
                     return crate::measure::finish();
                 };
                 if let Some((first, second)) = crate::measure::seeded_sessions() {
@@ -197,7 +197,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(id) = self.current.clone() else {
+        let Some(id) = self.open_chat.id().map(String::from) else {
             return crate::measure::finish();
         };
         let path = nexus_client::chat::session(&id);

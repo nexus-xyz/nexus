@@ -109,7 +109,7 @@ impl Workspace {
             self.set_view(View::Issues, cx);
         }
         self.overlay.close_person_menu();
-        self.title = "Issues".into();
+        self.open_chat.set_title("Issues".into());
         self.load_issues(cx);
         cx.notify();
     }

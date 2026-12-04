@@ -572,7 +572,7 @@ impl Workspace {
         std::mem::discriminant(&self.view).hash(&mut hasher);
         match &self.view {
             View::Code(view) => view.id.hash(&mut hasher),
-            View::Chat => self.current.hash(&mut hasher),
+            View::Chat => self.open_chat.id().hash(&mut hasher),
             View::Settings(section) => format!("{section:?}").hash(&mut hasher),
             View::Page(page) => format!("{page:?}").hash(&mut hasher),
             _ => {}

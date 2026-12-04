@@ -1389,8 +1389,7 @@ impl Workspace {
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.current = Some(session.id);
-        self.title = session.title.into();
+        self.open_chat.show(Some(session.id), session.title.into());
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }

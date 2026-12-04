@@ -181,7 +181,7 @@ impl Workspace {
         }) else {
             return;
         };
-        let Some(session) = self.current.clone() else {
+        let Some(session) = self.open_chat.id().map(String::from) else {
             return;
         };
         if let Some(edit) = &edit
@@ -235,7 +235,7 @@ impl Workspace {
             }
         };
         let session = chat.id;
-        let same_chat = active && self.current.as_deref() == Some(session.as_str());
+        let same_chat = active && self.open_chat.is(&session);
         let edit = if active {
             self.chat_edits.rewind = None;
             std::mem::take(&mut self.chat_edits.rewind_edit) && same_chat
@@ -267,7 +267,7 @@ impl Workspace {
                 let mut draft = attachments::Draft::default();
                 let problem = attachments::merge(&mut draft, prepared);
                 // The person can leave while thumbnails are prepared too. Restore instead of sending elsewhere.
-                let edit = edit && this.current.as_deref() == Some(session.as_str());
+                let edit = edit && this.open_chat.is(&session);
                 this.give_back(edit, prompt.text, draft, problem, window, cx);
             });
         })

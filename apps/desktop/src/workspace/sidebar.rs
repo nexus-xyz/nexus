@@ -487,7 +487,7 @@ impl Workspace {
             return self.render_settings_nav(*section, palette, window, cx);
         }
         let chat_selected =
-            (matches!(self.view, View::Chat) && self.current.is_none()) || matches!(self.view, View::NewCode);
+            (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         v_flex()

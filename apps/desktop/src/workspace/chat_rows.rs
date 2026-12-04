@@ -65,7 +65,7 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str());
+        let selected = matches!(self.view, View::Chat) && self.open_chat.is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();

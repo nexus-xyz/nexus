@@ -654,7 +654,7 @@ impl Workspace {
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.current.is_some() => {
+            View::Chat if self.open_chat.id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
@@ -914,7 +914,9 @@ impl Workspace {
                 }
             }
             (View::Chat, action) => {
-                let Some(id) = self.current.clone() else { return };
+                let Some(id) = self.open_chat.id().map(String::from) else {
+                    return;
+                };
                 match action {
                     SessionAction::Rename => self.start_chat_rename(window, cx),
                     SessionAction::Archive(archived) => self.set_chat_archived(id, archived, cx),

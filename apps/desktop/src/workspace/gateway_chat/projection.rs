@@ -149,8 +149,8 @@ impl Workspace {
         let run = Run {
             key,
             turn: self.chat_turns.turn,
-            id: self.current.clone(),
-            title: self.title.clone(),
+            id: self.open_chat.id().map(String::from),
+            title: self.open_chat.title().clone(),
             entries: self.open_chat.entries().iter().map(Message::capture).collect(),
             model: self.model.clone(),
             session_web_search: choices.web_search,
@@ -160,7 +160,11 @@ impl Workspace {
             archived: self.open_chat.archived(),
             running: true,
             accepted: false,
-            queue_key: self.current.clone().unwrap_or_else(|| format!("pending-chat:{key}")),
+            queue_key: self
+                .open_chat
+                .id()
+                .map(String::from)
+                .unwrap_or_else(|| format!("pending-chat:{key}")),
             sent: self.chat_queue.sent.clone(),
             edit: self.chat_edits.edit_sent.clone(),
             restore_edit: None,
@@ -373,9 +377,9 @@ impl Workspace {
         // draws again) from a change. A new message, a new or renamed session, or a finished turn draws everything.
         let shown_before = (
             self.chat_sessions.list().len(),
-            self.current.clone(),
+            self.open_chat.id().map(String::from),
             self.chat_turns.asking,
-            self.title.clone(),
+            self.open_chat.title().clone(),
             self.open_chat.entries().len(),
         );
         let mut streamed = run
@@ -388,9 +392,8 @@ impl Workspace {
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
-            let old_id = self.current.clone();
-            self.current = run.id.clone();
-            self.title = run.title;
+            let old_id = self.open_chat.id().map(String::from);
+            self.open_chat.show(run.id.clone(), run.title);
             self.chat_turns.asking = run.running.then_some(run.turn);
             self.chat_turns.turn = run.turn;
             self.model = run.model;
@@ -409,8 +412,8 @@ impl Workspace {
             if shown.streamed {
                 self.measure_delta(run.turn);
             }
-            if old_id != self.current {
-                if let Some(id) = self.current.clone() {
+            if old_id.as_deref() != self.open_chat.id() {
+                if let Some(id) = self.open_chat.id().map(String::from) {
                     self.file_new_chat(&id);
                 }
             }
@@ -428,7 +431,7 @@ impl Workspace {
                     account.list_sessions();
                     account.load_pays();
                 }
-                if let Some(id) = self.current.clone() {
+                if let Some(id) = self.open_chat.id().map(String::from) {
                     self.read_chat(id.clone());
                     if success && let Some(account) = self.account_gateway() {
                         account.suggest(id);
@@ -468,9 +471,9 @@ impl Workspace {
             && shown_before
                 == (
                     self.chat_sessions.list().len(),
-                    self.current.clone(),
+                    self.open_chat.id().map(String::from),
                     self.chat_turns.asking,
-                    self.title.clone(),
+                    self.open_chat.title().clone(),
                     self.open_chat.entries().len(),
                 )
         {

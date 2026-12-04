@@ -103,7 +103,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.set_view(View::Library, cx);
-        self.title = "Artifacts".into();
+        self.open_chat.set_title("Artifacts".into());
         // Artifacts opens ready to search.
         self.focus_page(window, cx);
         // The person came to open an artifact. Prepare while they pick one, under a short intent lease.

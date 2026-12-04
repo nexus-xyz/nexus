@@ -253,7 +253,7 @@ fn authenticated_fixture<'a>(
 }
 fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |this, window, cx| {
-        this.current = Some("saved chat".into());
+        this.open_chat.made("saved chat".into());
         this.chat_open.loading = true;
         this.handle(Event::Opened(Ok(chat())), window, cx);
     });
@@ -316,7 +316,7 @@ fn saved_chat_restores_images_and_files_after_reopening(cx: &mut TestAppContext)
             assert!(this.overlay.image_viewer().is_some(), "restored images open full size");
             this.close_image(cx);
             // Opening another session discards its view; the next iteration must read Gateway again.
-            this.current = Some("another chat".into());
+            this.open_chat.made("another chat".into());
             this.open_chat.clear_entries();
         });
     }
@@ -514,10 +514,10 @@ fn attachment_results_follow_a_chat_that_keeps_running_after_navigation(cx: &mut
         let mut entry = super::Entry::from_message(1, chat().messages.remove(0), cx);
         delayed(&mut entry, &epoch, cx);
         this.open_chat.set_entries(vec![entry]);
-        this.current = Some("saved chat".into());
+        this.open_chat.made("saved chat".into());
         this.chat_turns.asking = Some(1);
         assert!(this.detach_live_chat(cx));
-        this.current = Some("other chat".into());
+        this.open_chat.made("other chat".into());
         this.open_chat
             .set_entries(vec![super::Entry::user(2, "Other prompt".into())]);
     });

@@ -331,7 +331,7 @@ impl Workspace {
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.current.as_deref())).ok()?
+                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.id())).ok()?
             )),
             _ => None,
         }

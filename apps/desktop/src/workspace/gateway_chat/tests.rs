@@ -143,7 +143,7 @@ fn actual_stream_keeps_its_side_and_partial_but_rebuilds_native_entities_after_p
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("a"));
+        assert_eq!(workspace.open_chat.id(), Some("a"));
         assert_eq!(workspace.chat_turns.asking, Some(a.turn));
         let answer = workspace.open_chat.entries().last().expect("fresh answer");
         assert_eq!(answer.streamed, "before while closed");
@@ -222,7 +222,7 @@ fn unnamed_created_and_asked_receipts_dispatch_queued_follow_up_once_while_no_wi
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("new-a"));
+        assert_eq!(workspace.open_chat.id(), Some("new-a"));
         assert_eq!(workspace.chat_turns.asking, Some(b.turn));
         assert_eq!(
             workspace
