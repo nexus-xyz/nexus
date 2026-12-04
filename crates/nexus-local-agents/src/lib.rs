@@ -42,7 +42,7 @@ pub use output::stdout_within;
 mod shell;
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
-    claude_plan, read_claude_account, read_claude_status, read_codex_status,
+    claude_plan, names_model, read_claude_account, read_claude_status, read_codex_status,
 };
 pub use shell::{MissingBinary, bin_variable, find_agent, profile_dir, profile_under, route_variable};
 
@@ -461,24 +461,6 @@ pub fn read_antigravity_status(stdout: &str) -> Login {
 /// The group a session's model belongs to ([`names_model`]).
 pub fn quota_group_of<'a>(groups: &'a [QuotaGroup], model: &str) -> Option<&'a QuotaGroup> {
     groups.iter().find(|group| names_model(&group.models, model))
-}
-
-/// Whether `names` ("Gemini 3.8 Flash", "Claude Opus 4.6") include the model whose `agy` id is `model`
-/// (`gemini-3.8-flash`, `claude-opus-4-6-thinking`): the id starts with a name once both are reduced to letters and
-/// digits.
-pub fn names_model(names: &[String], model: &str) -> bool {
-    let reduce = |text: &str| -> String {
-        text.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let model = reduce(model);
-    !model.is_empty()
-        && names.iter().any(|name| {
-            let name = reduce(name);
-            !name.is_empty() && model.starts_with(&name)
-        })
 }
 
 /// The sign-in check's own browser launchers: no-op `xdg-open` and `open`, first on its `PATH`. Signed out, `agy`'s
@@ -1097,13 +1079,12 @@ mod tests {
             }
         }
 
-        // agy's usage group lists labels like "Orchestrator (Neon)". The ids lack those prefixes and match no group.
         let orchestrators = listed
             .iter()
             .filter(|(id, _)| id.starts_with("gemini-pro-orchestrator"));
         assert_eq!(orchestrators.clone().count(), 3);
         for (id, _) in orchestrators {
-            assert_eq!(quota_group_of(&groups, id), None, "{id}");
+            assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
         }
     }
 

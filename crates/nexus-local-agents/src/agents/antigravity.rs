@@ -39,6 +39,29 @@ pub fn antigravity_login(home: Option<&str>) -> Option<Login> {
         .then_some(Login::ApiKey)
 }
 
+/// Match an agy model ID to a `/usage` label, ignoring punctuation and case.
+/// The `agy-1.5.23-models.stdout` and `agy-1.5.23-usage.json` fixtures pair Orchestrator IDs with their labels.
+pub fn names_model(names: &[String], model: &str) -> bool {
+    let reduce = |text: &str| -> String {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let model = reduce(model);
+    let alias = match model.as_str() {
+        "geminiproorchestratorneon" => Some("orchestratorneon"),
+        "geminiproorchestrator" => Some("orchestratorcarbon"),
+        "geminiproorchestratorargon" => Some("orchestratorargon"),
+        _ => None,
+    };
+    !model.is_empty()
+        && names.iter().any(|name| {
+            let name = reduce(name);
+            !name.is_empty() && (model.starts_with(&name) || alias == Some(name.as_str()))
+        })
+}
+
 impl LocalAgentT for Antigravity {
     fn model_catalog<'a>(
         &self,

@@ -373,6 +373,30 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_orchestrator_reads_the_gemini_limit() {
+        let mut groups = nexus_client::local_agents::read_antigravity_usage(include_str!(
+            "../../nexus-client/tests/fixtures/agy-1.5.23-usage.json"
+        ))
+        .expect("quota groups");
+        // Make the other group's limit tighter so the fallback cannot pass this test.
+        let other = groups
+            .iter_mut()
+            .find(|group| group.name == "Claude and GPT models")
+            .expect("Claude and GPT group");
+        other.buckets[0].remaining = 0.0;
+        let usage = PlanUsage {
+            agent: SessionAgent::Antigravity,
+            limits: crate::plans::antigravity_limits(&groups),
+            ..plan(None)
+        };
+        let allowance = limiting_for(Some(&usage), Some("gemini-pro-orchestrator-neon"), 0);
+        assert_eq!(
+            allowance.map(|allowance| (allowance.limit.label.as_str(), allowance.left)),
+            Some(("5h · Gemini", 31))
+        );
+    }
+
+    #[test]
     fn distinguishes_nexus_gateway_usage_from_each_providers_plan_using_the_observed_route() {
         assert_eq!(
             source(SessionAgent::Claude, Via::Subscription, None),
