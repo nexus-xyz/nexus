@@ -194,6 +194,27 @@ fn text(row: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The most characters a prompt's tool or line shows, as Gateway cuts them.
+pub const PROMPT_CHARS: usize = 280;
+
+/// A prompt's text as the card shows it: no control, bidirectional or zero-width characters, so the line reads in
+/// the order it runs and hides nothing, cut to [`PROMPT_CHARS`] with an ellipsis. `None` when nothing is left.
+fn shown(text: String) -> Option<String> {
+    let clean: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        })
+        .collect();
+    let clean = clean.trim();
+    match clean.char_indices().nth(PROMPT_CHARS) {
+        _ if clean.is_empty() => None,
+        Some((cut, _)) => Some(format!("{}…", &clean[..cut])),
+        None => Some(clean.to_string()),
+    }
+}
+
 /// The prompt as Gateway sends it, or `None` for anything else: a prompt that does not read takes no answer.
 fn prompt_of(value: &Value) -> Option<Prompt> {
     let kind = match value.get("kind").and_then(Value::as_str)? {
@@ -204,8 +225,8 @@ fn prompt_of(value: &Value) -> Option<Prompt> {
     Some(Prompt {
         request_id: text(value, "requestId")?,
         kind,
-        tool: text(value, "tool")?,
-        detail: text(value, "detail"),
+        tool: text(value, "tool").and_then(shown)?,
+        detail: text(value, "detail").and_then(shown),
     })
 }
 
@@ -460,6 +481,34 @@ mod tests {
             row["prompt"] = bad;
             assert_eq!(child_of(&row).expect("a child").prompt, None);
         }
+    }
+
+    #[test]
+    fn a_prompt_shows_no_hidden_or_reordering_characters_and_is_cut() {
+        let row = |detail: &str| {
+            json!({ "id": ID, "title": "T", "agent": "claude", "payer": "nexus", "lifecycle": "needs-you",
+                "prompt": { "requestId": "r1", "kind": "permission", "tool": "Ba\u{200B}sh", "detail": detail } })
+        };
+        let read = child_of(&row("rm -rf \u{202E}txt.\u{202C}build\n")).expect("a child");
+        let prompt = read.prompt.expect("a prompt");
+        assert_eq!(
+            (prompt.tool.as_str(), prompt.detail.as_deref()),
+            ("Bash", Some("rm -rf txt.build"))
+        );
+        let long = child_of(&row(&"a".repeat(PROMPT_CHARS + 5)))
+            .expect("a child")
+            .prompt
+            .expect("a prompt");
+        let detail = long.detail.expect("a line");
+        assert_eq!(
+            (detail.chars().count(), detail.ends_with('…')),
+            (PROMPT_CHARS + 1, true)
+        );
+        let blank = child_of(&row("\u{200B}\u{2066}"))
+            .expect("a child")
+            .prompt
+            .expect("a prompt");
+        assert_eq!(blank.detail, None);
     }
 
     #[test]

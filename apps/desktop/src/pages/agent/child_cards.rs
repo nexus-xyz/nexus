@@ -26,11 +26,12 @@ use crate::palette::Palette;
 
 const POLL: Duration = Duration::from_secs(5);
 
-/// What the open box sends: a message to the child (Tell it…), or the words that answer its question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the open box sends: a message to the child (Tell it…), or the words that answer the question with this
+/// request id, the one the card showed when the box opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Reply {
     Tell,
-    Answer,
+    Answer(String),
 }
 
 /// The conversation's children, the box that is open, and the poll's timer.
@@ -45,6 +46,15 @@ pub struct ChildCards {
 }
 
 impl ChildCards {
+    /// The open prompt of child `id`, while it is still the one with `request`.
+    fn current_prompt(&self, id: &str, request: &str) -> Option<&kids::Prompt> {
+        self.list
+            .iter()
+            .find(|child| child.id == id)
+            .and_then(|child| child.prompt.as_ref())
+            .filter(|prompt| prompt.request_id == request)
+    }
+
     /// The children as they are now, for the view tests.
     #[cfg(test)]
     pub fn list(&self) -> &[Child] {
@@ -76,6 +86,12 @@ impl AgentPage {
                 }
                 if let Some(list) = answer.ok().and_then(|body| kids::children_of(&body)) {
                     this.children.list = list;
+                    // An Answer… box whose question closed or changed closes: it answers only what it showed.
+                    if let Some((id, Reply::Answer(request), _)) = &this.children.telling
+                        && this.children.current_prompt(id, request).is_none()
+                    {
+                        this.children.telling = None;
+                    }
                 }
                 this.children.poll = this.children.list.iter().any(Child::open).then(|| {
                     cx.spawn(async move |this, cx| {
@@ -116,15 +132,13 @@ impl AgentPage {
         }
     }
 
-    /// The person's answer to the open prompt of `id`: Approve (`allow`) or Deny, with words. Nothing for a child
-    /// with no prompt, or an answer the prompt does not take (a question allowed with no words).
-    pub fn answer_child(&mut self, id: &str, allow: bool, words: &str, cx: &mut Context<Self>) -> bool {
+    /// The person's answer to the prompt with `request` that the card showed: Approve (`allow`) or Deny, with words.
+    /// Nothing when that prompt is no longer the child's open one (a poll replaced or closed it), or for an answer
+    /// the prompt does not take (a question allowed with no words): a click answers only what it showed.
+    pub fn answer_child(&mut self, id: &str, request: &str, allow: bool, words: &str, cx: &mut Context<Self>) -> bool {
         let call = self
             .children
-            .list
-            .iter()
-            .find(|child| child.id == id)
-            .and_then(|child| child.prompt.as_ref())
+            .current_prompt(id, request)
             .and_then(|prompt| kids::answer(id, prompt, allow, words));
         let Some((path, body)) = call else {
             return false;
@@ -161,11 +175,11 @@ impl AgentPage {
             return;
         };
         let text = input.read(cx).value().to_string();
-        let sent = match reply {
+        let sent = match &reply {
             Reply::Tell => kids::tell(id, &text)
                 .map(|(path, body)| self.child_call(path, Some(body), cx))
                 .is_some(),
-            Reply::Answer => self.answer_child(id, true, &text, cx),
+            Reply::Answer(request) => self.answer_child(id, request, true, &text, cx),
         };
         if sent {
             input.update(cx, |state, cx| state.set_value("", window, cx));
@@ -262,33 +276,39 @@ impl AgentPage {
             .telling
             .as_ref()
             .filter(|(open, _, _)| *open == id)
-            .map(|(_, reply, input)| (*reply, input.clone()));
-        let prompt =
-            child.prompt.as_ref().map(|prompt| {
-                let question = prompt.kind == kids::PromptKind::Question;
-                let (allow_id, deny_id) = (id.clone(), id.clone());
-                let allow = if question {
-                    ui::button(("child-answer", ix), "Answer…", palette).on_click(
-                        cx.listener(move |this, _, window, cx| this.toggle_box(&allow_id, Reply::Answer, window, cx)),
-                    )
-                } else {
-                    ui::button(("child-approve", ix), "Approve", palette)
-                        .on_click(cx.listener(move |this, _, _, cx| _ = this.answer_child(&allow_id, true, "", cx)))
-                };
-                v_flex()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(palette.foreground)
-                            .child(prompt.line()),
-                    )
-                    .child(h_flex().gap(px(8.)).child(allow).child(
-                        ui::button(("child-deny", ix), "Deny", palette).on_click(
-                            cx.listener(move |this, _, _, cx| _ = this.answer_child(&deny_id, false, "", cx)),
-                        ),
-                    ))
-            });
+            .map(|(_, reply, input)| (reply.clone(), input.clone()));
+        let prompt = child.prompt.as_ref().map(|prompt| {
+            let question = prompt.kind == kids::PromptKind::Question;
+            // Each button answers the prompt it was drawn for, by its request id.
+            let (allow_id, deny_id) = (id.clone(), id.clone());
+            let (allow_request, deny_request) = (prompt.request_id.clone(), prompt.request_id.clone());
+            let allow = if question {
+                ui::button(("child-answer", ix), "Answer…", palette).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.toggle_box(&allow_id, Reply::Answer(allow_request.clone()), window, cx)
+                    },
+                ))
+            } else {
+                ui::button(("child-approve", ix), "Approve", palette).on_click(
+                    cx.listener(move |this, _, _, cx| _ = this.answer_child(&allow_id, &allow_request, true, "", cx)),
+                )
+            };
+            v_flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(palette.foreground)
+                        .child(prompt.line()),
+                )
+                .child(h_flex().gap(px(8.)).child(allow).child(
+                    ui::button(("child-deny", ix), "Deny", palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            _ = this.answer_child(&deny_id, &deny_request, false, "", cx)
+                        }),
+                    ),
+                ))
+        });
         let state = if line == child.word() {
             line
         } else {
@@ -324,7 +344,7 @@ impl AgentPage {
                 let send_id = id.clone();
                 let send = match reply {
                     Reply::Tell => "Send",
-                    Reply::Answer => "Answer",
+                    Reply::Answer(_) => "Answer",
                 };
                 h_flex()
                     .gap(px(8.))

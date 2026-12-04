@@ -392,10 +392,14 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     let taken = "cs_dddddddddddddddddddddddddddddddddddddddd";
     let from = backend.sent.lock().expect("sent").len();
     page.update(cx, |page, cx| {
-        assert!(page.answer_child(id, true, "", cx));
-        assert!(page.answer_child(id, false, "Not on main.", cx));
+        assert!(page.answer_child(id, "r2", true, "", cx));
+        assert!(page.answer_child(id, "r2", false, "Not on main.", cx));
         assert!(
-            !page.answer_child(taken, true, "", cx),
+            !page.answer_child(id, "r1", true, "", cx),
+            "a click answers only the prompt it was drawn for, not one a poll put in its place"
+        );
+        assert!(
+            !page.answer_child(taken, "r2", true, "", cx),
             "a taken-over child relays no prompt"
         );
         page.relay_child(id, false, cx);
