@@ -15,7 +15,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_core::cloud::{self as account, CLAUDE_ACCOUNT, GITHUB_ACCOUNT};
+use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
+use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::settings::Settings;
 
 use super::desktop_app::{off_thread, read_only_note};
@@ -337,7 +338,7 @@ impl CloudPage {
 
     fn save_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let token = self.typed.trim().to_string();
-        if !account::looks_like_setup_token(&token) {
+        if !looks_like_setup_token(&token) {
             return;
         }
         self.token.update(cx, |state, cx| state.set_value("", window, cx));
@@ -503,7 +504,7 @@ impl CloudPage {
     fn render_claude(&self, account: &CloudAccount, palette: Palette, cx: &mut Context<Self>) -> Div {
         let claude = &account.claude;
         let now = now_ms();
-        let valid = account::looks_like_setup_token(&self.typed);
+        let valid = looks_like_setup_token(&self.typed);
         let save = if valid && self.busy.is_none() {
             ui::primary_button(
                 "cloud-claude-save",
@@ -847,6 +848,7 @@ impl Render for CloudPage {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use nexus_desktop_core::cloud as account;
 
     #[test]
     fn a_github_sign_in_error_shows_by_its_step() {

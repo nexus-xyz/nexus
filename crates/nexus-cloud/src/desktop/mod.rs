@@ -61,6 +61,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_credentials::machine_ssh_key::KEY_FILE;
+use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
+use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::activity;
@@ -81,8 +84,7 @@ use crate::link::{CloudLink, PLAYWRIGHT_MCP, Progress, Provision, WAKE_DEADLINE,
 use crate::{Error as CloudError, Machine, Provider, State as ProviderState, wait_ready};
 use gateway::{GatewayCloud, GatewayMachine, Unavailable};
 
-/// The two sign-ins' keychain accounts, their hints and the token check, shared with every desktop shell.
-pub use nexus_desktop_core::cloud::{CLAUDE_ACCOUNT, GITHUB_ACCOUNT, hint, looks_like_setup_token};
+pub use nexus_desktop_core::cloud::hint;
 
 /// The keychain account an older app kept machine `id`'s stop-only key in; removed when the machine is forgotten.
 fn old_stop_account(id: &str) -> String {
@@ -2031,7 +2033,7 @@ impl Inner {
             cloud: Some(CloudSetting {
                 provider: machine.provider.clone(),
                 size: machine.size.clone(),
-                key: dir.join("id_ed25519"),
+                key: dir.join(KEY_FILE),
                 known_hosts: dir.join("known_hosts"),
                 state,
                 error: machine.error.clone().or(error),

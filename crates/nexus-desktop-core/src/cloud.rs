@@ -1,15 +1,7 @@
-//! The two sign-ins a new cloud machine gets from this computer (Settings, Cloud): a Claude setup token and a GitHub
-//! token. The secrets are in the keychain, under [`CLAUDE_ACCOUNT`] and [`GITHUB_ACCOUNT`]; `settings.json`'s `cloud`
-//! keeps only a hint of each and when it was saved ([`CloudAccountSetting`]). Nexus GPUI's Settings, Cloud, saves them
-//! through these.
+//! Desktop keeps the cloud GitHub and Claude sign-ins in the keychain.
+//! `settings.json` keeps their hints and save times.
 
 use crate::settings::{CloudAccountSetting, Settings};
-
-/// The keychain account of the Claude setup token.
-pub const CLAUDE_ACCOUNT: &str = "cloud-claude";
-
-/// The keychain account of the person's GitHub token for the machines.
-pub const GITHUB_ACCOUNT: &str = "cloud-github";
 
 /// A hint of a secret for the webview: its first `head` characters and its last four, never enough to use.
 pub fn hint(secret: &str, head: usize) -> String {
@@ -20,23 +12,6 @@ pub fn hint(secret: &str, head: usize) -> String {
     let start: String = chars[..head].iter().collect();
     let end: String = chars[chars.len() - 4..].iter().collect();
     format!("{start}…{end}")
-}
-
-/// Whether `value` looks like what `claude setup-token` prints.
-pub fn looks_like_setup_token(value: &str) -> bool {
-    let Some(rest) = value.trim().strip_prefix("sk-ant-oat") else {
-        return false;
-    };
-    let mut chars = rest.chars();
-    let two_digits =
-        chars.next().is_some_and(|c| c.is_ascii_digit()) && chars.next().is_some_and(|c| c.is_ascii_digit());
-    let rest = chars.as_str();
-    two_digits
-        && rest.starts_with('-')
-        && rest[1..].len() >= 20
-        && rest[1..]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Why a pasted value is not saved as the Claude setup token.
@@ -82,6 +57,8 @@ pub fn github_cleared(account: &mut CloudAccountSetting) {
 
 #[cfg(test)]
 mod tests {
+    use nexus_credentials::plan_sign_in::looks_like_setup_token;
+
     use super::*;
 
     #[test]
