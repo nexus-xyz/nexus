@@ -364,6 +364,16 @@ pub(super) fn focus(key: &Key, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
+/// Whether any Commands tool waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned Commands tool only then (`sync_returned_commands`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
+}
 pub(super) fn notice(key: &Key, cx: &App) -> Option<String> {
     let id = owner(key, cx)?;
     cx.try_global::<Registry>()?.id(id)?.problem.clone()
@@ -432,7 +442,13 @@ pub(crate) fn revoke_stale(cx: &mut App) {
         .into_iter()
         .filter_map(|(id, guard)| (!guard()).then_some(id))
         .collect::<Vec<_>>();
+    if retired.is_empty() {
+        return;
+    }
     remove_retired(&retired, cx);
+    // Nothing else announces a revoked source, since its guard turns false on its own. The windows draw again, so one
+    // that showed these Commands, or kept their place for them, follows in the next frame.
+    cx.refresh_windows();
 }
 fn remove_retired(ids: &[u64], cx: &mut App) {
     let removed = {

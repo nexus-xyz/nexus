@@ -393,6 +393,16 @@ pub(in crate::workspace) fn return_to_session(key: &Key, cx: &mut App) {
 pub(super) fn retry(owner: u64, cx: &mut App) {
     outputs::retry(owner, cx);
 }
+/// Whether any browser waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned browser only then (`sync_returned_browser`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
+}
 pub(super) fn notice(key: &Key, cx: &App) -> Option<(u64, String, bool)> {
     outputs::notice(key, cx)
 }

@@ -400,6 +400,16 @@ pub(super) fn focus(key: &Key, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
+/// Whether any Files tool waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned Files tool only then (`sync_returned_files`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
+}
 pub(super) fn notice(key: &Key, cx: &App) -> Option<String> {
     cx.try_global::<Registry>()?
         .key(key)
@@ -432,6 +442,15 @@ fn release(entries: Vec<Entry>, cx: &mut App) {
             _ => {}
         }
     }
+}
+/// Closes what a revoked source held. The windows draw again, so one that showed this Files tool, or kept its place for
+/// it, follows in the next frame: nothing else announces the change, since the source's guard turns false on its own.
+fn retired(removed: Vec<Entry>, cx: &mut App) {
+    if removed.is_empty() {
+        return;
+    }
+    release(removed, cx);
+    cx.refresh_windows();
 }
 pub(crate) fn identity_changed(identity: Option<&Identity>, cx: &mut App) {
     if !cx.has_global::<Registry>() {
@@ -482,7 +501,7 @@ pub(crate) fn revoke_stale(cx: &mut App) {
         }
         removed
     };
-    release(removed, cx);
+    retired(removed, cx);
     refresh_completed(cx);
     probe_completed(false, cx);
 }

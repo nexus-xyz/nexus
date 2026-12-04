@@ -20,6 +20,7 @@ use std::{
 };
 mod combined_sources;
 mod combined_tools;
+mod frames;
 mod lifecycle;
 mod refresh;
 mod returns;

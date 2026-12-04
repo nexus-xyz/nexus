@@ -1360,8 +1360,8 @@ impl Workspace {
     /// fields. They run when the Workspace changed or the window draws every view again (`screen`, `render_sync.rs`),
     /// and when a pending session opens here, since that changes the screen in this same frame.
     pub(super) fn follow_side(&mut self, screen: bool, window: &mut Window, cx: &mut Context<Self>) {
-        super::files_detach::revoke_stale(cx);
-        super::commands_detach::revoke_stale(cx);
+        // The detached Files and Commands windows' registries retire a revoked source on their own timer, and every read
+        // of them skips one that is no longer current, so a frame here has nothing to retire.
         self.restore_parked_browsers(window, cx);
         self.sync_returned_browser(window, cx);
         if self.waiting_for_restored_scope() {
