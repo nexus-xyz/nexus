@@ -176,7 +176,7 @@ const text = (value: unknown, max = 4096): string | undefined => (typeof value =
 export function directUrl(value: unknown): string | undefined {
   const url = text(value, 512);
   if (!url) return undefined;
-  const match = /^ws:\/\/(\[[0-9a-f:.%a-z]+\]|[0-9.]+):(\d{1,5})\/v1\/link$/i.exec(url);
+  const match = /^ws:\/\/(\[[0-9a-z:.%]+\]|[0-9.]+):(\d{1,5})\/v1\/link$/i.exec(url);
   if (!match) return undefined;
   const port = Number(match[2]);
   if (port < 1 || port > 65_535) return undefined;
