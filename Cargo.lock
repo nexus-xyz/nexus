@@ -5592,6 +5592,7 @@ dependencies = [
  "hex",
  "nexus-agent-memory",
  "nexus-client",
+ "nexus-credentials",
  "nexus-workbench",
  "nix 0.31.3",
  "opener",

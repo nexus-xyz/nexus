@@ -1,10 +1,8 @@
 //! What a person puts in the host's folder for the agents it starts: `agent.env` (credentials) and `mcp.json` (tools).
 //!
-//! The desktop app provisions Claude's plan sign-in in `<root>/agent.env` and the browser tool in `<root>/mcp.json`.
-//! The host uses the provisioned GitHub token to sign in to `gh`.
-//! These files live outside the host settings for three reasons: the host is a long-lived process, and a
-//! token replaced or removed in the app has to reach the very next session without restarting it; a token passed as an
-//! argument would show in the process list; and a person who set the machine up by hand can use the same files.
+//! Desktop writes the person's Claude token to `<root>/agent.env` and the browser tool to `<root>/mcp.json`.
+//! The files let the next session pick up changes without a host restart or a token in command arguments.
+//! A person who sets up the machine by hand can use the same files.
 //!
 //! Both are read fresh at every agent start ([`AgentFiles::apply`]), never cached.
 //!
@@ -19,17 +17,14 @@
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
-//! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
+//! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
+//!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
 //! Repository resume hooks wait until `agent.env` contains an allowed pair. The hooks receive the host environment
 //! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
 //!
-//! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
-//! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
-//! in with ChatGPT partner program, which Nexus is not part of yet. So on a cloud machine (one with Gateway's
-//! `cloud.json`) Codex runs through Nexus only, and a start on a ChatGPT plan is refused
-//! ([`AgentFiles::launch_refusal`]). When Nexus joins that program, Codex's entry gets its token's variable, and the
-//! rest follows.
+//! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
+//! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is

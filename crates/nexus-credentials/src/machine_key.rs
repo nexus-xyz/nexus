@@ -1,12 +1,10 @@
 //! Gateway mints the key when it creates a machine and revokes it when it deletes the machine.
-//! The host and its agents run as the same OS user, so agents can read the host file.
-//! With machine-token scope off (the default), the key acts as the person except for device changes.
-//! With scope on, the key acts as the person on Gateway's agent routes, including model calls.
-//! Elsewhere, scope limits the key to its own machine and session.
-//! A key that names no machine acts as the person in both modes.
+//! Gateway decides the key's scope. Every agent can read it while agents run as the host's OS user.
+//! Treat the key as acting for the person.
 
 use super::*;
 
+pub const HOST_DIR_ENV: &str = "NEXUS_HOST_DIR";
 pub const CREDENTIALS_FILE: &str = "credentials";
 pub const CREDENTIALS_PATH: &str = "~/.nexus/host/credentials";
 pub const CLI_CONFIG_PATH: &str = "run/nexus-cli.json";
@@ -47,26 +45,25 @@ impl CredentialKind for MachineKey {
                 Holder::Agent,
                 Delivery::ModelSlot {
                     name: ANTHROPIC_AUTH_ENV,
-                    token: ModelToken::MachineFallback,
+                    token: ModelToken::Launch(LaunchToken::MachineFallback),
                 },
             ),
             (
                 Holder::Agent,
                 Delivery::ModelSlot {
                     name: NEXUS_API_KEY_ENV,
-                    token: ModelToken::MachineFallback,
+                    token: ModelToken::MachineFallbackOrNexus,
                 },
             ),
             (
                 Holder::Agent,
-                Delivery::ModelSlot {
+                Delivery::PlanUsageHeader {
                     name: OTEL_LOGS_HEADERS_ENV,
-                    token: ModelToken::MachineFallback,
+                    token: LaunchToken::MachineFallback,
                 },
             ),
             (Holder::Agent, Delivery::Env(OPENCODE_KEY_ENV)),
             (Holder::Agent, Delivery::Env(CLOUD_TOOLS_ENV)),
-            (Holder::Agent, Delivery::Env(NEXUS_API_KEY_ENV)),
         ]
     }
 

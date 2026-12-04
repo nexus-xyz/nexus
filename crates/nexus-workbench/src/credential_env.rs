@@ -15,16 +15,24 @@ use nexus_credentials::{
 const NEXUS_PREFIXES: [&str; 2] = ["NEXUS_MCP_", "NEXUS_BROWSER_"];
 
 const NAMES: &[&str] = &[
+    // The key Claude Code uses for its model calls through Gateway.
     ANTHROPIC_AUTH_ENV,
+    // The key Codex and Nexus's own agent use for model calls.
     NEXUS_API_KEY_ENV,
+    // The bearer for plan usage reports.
     OTEL_LOGS_HEADERS_ENV,
+    // The key OpenCode uses for its model calls.
     machine_key::OPENCODE_KEY_ENV,
+    // The person's Claude plan sign-in.
     plan_sign_in::ANTHROPIC_TOKEN_ENV,
+    // The bearer for the orchestration server.
     loopback_grant::ORCHESTRA_ENV,
+    // The token Claude Code sets for its messaging socket.
     "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
 fn exact_names() -> impl Iterator<Item = &'static str> {
+    // These settings could send Claude Code past Gateway.
     Claude.entry().billing.plan_overrides.iter().chain(NAMES).copied()
 }
 

@@ -5,8 +5,8 @@
 //! [`crate::harness::Nexus`]. [`cloud_agent`] is the one dispatch.
 //!
 //! The cloud machine's SSH setup script, nexus-host's `host_provision` and the app's Cloud screens read
-//! it, so an agent that reaches cloud machines adds its file here instead of a match in each. Paths, file names and
-//! token names come from the credential's `nexus_credentials` definition.
+//! it, so an agent that reaches cloud machines adds its file here instead of a match in each.
+//! Plan sign-in names come from `nexus_credentials`.
 
 use nexus_credentials::Kind;
 
@@ -227,11 +227,22 @@ mod tests {
     }
 
     #[test]
-    fn claude_catalog_and_cloud_use_the_same_plan_sign_in_variable() {
-        assert_eq!(
-            plan_sign_in_env(SessionAgent::Claude),
-            Agent::Claude.entry().sign_in.token_var
-        );
+    fn every_catalogue_entry_matches_its_cloud_plan_sign_in() {
+        for agent in Agent::ALL {
+            let plan = coding_cloud_agent(agent).plan_sign_in();
+            let token_var = agent.entry().sign_in.token_var;
+            if let Some(kind) = plan {
+                assert!(matches!(kind, Kind::PlanSignIn(_)), "{agent:?}: {kind:?}");
+                assert!(
+                    token_var.is_some(),
+                    "{agent:?} has a cloud plan but no catalogue variable"
+                );
+            }
+            assert!(
+                plan.into_iter().flat_map(Kind::env_names).eq(token_var),
+                "{agent:?}: the cloud plan and the catalogue must name the same variable"
+            );
+        }
     }
 
     #[test]

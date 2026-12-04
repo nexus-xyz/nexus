@@ -1,7 +1,9 @@
-//! The person's GitHub token grants the access GitHub gives it. This delivery is due for removal.
+//! The person's GitHub token grants the access GitHub gives it.
 //! Desktop stores the token in its keychain. Its settings store only a hint.
 //! Gateway uses the header for a repository access check and does not retain it.
-//! Host provisioning sends the token to set up GitHub CLI and git.
+//! The host and SSH provisioning paths sign in to GitHub CLI and configure git.
+//! The agents can read and use that login because they run as the host's OS user.
+//! The person can also set GitHub variables in the host's `agent.env` by hand.
 
 use super::*;
 
@@ -19,17 +21,8 @@ impl CredentialKind for PersonGithub {
             (Holder::Device, Delivery::Keychain(KEYCHAIN_ACCOUNT)),
             (Holder::Device, Delivery::Header(TOKEN_HEADER)),
             (Holder::Host, Delivery::Provision),
-            (
-                Holder::Host,
-                Delivery::File {
-                    path: AGENT_ENV_PATH,
-                    mode: PRIVATE_FILE_MODE,
-                    pointer_env: None,
-                },
-            ),
-            (Holder::Agent, Delivery::Env(GH_TOKEN_ENV)),
-            (Holder::Agent, Delivery::Env(GITHUB_TOKEN_ENV)),
             (Holder::Host, Delivery::GhLogin),
+            (Holder::Agent, Delivery::GhLogin),
         ]
     }
 

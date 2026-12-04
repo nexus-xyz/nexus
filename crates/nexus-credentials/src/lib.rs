@@ -80,7 +80,9 @@ impl Kind {
             .deliveries()
             .iter()
             .filter_map(|(_, delivery)| match delivery {
-                Delivery::Env(name) | Delivery::ModelSlot { name, .. } => Some(*name),
+                Delivery::Env(name) | Delivery::ModelSlot { name, .. } | Delivery::PlanUsageHeader { name, .. } => {
+                    Some(*name)
+                }
                 Delivery::File { .. }
                 | Delivery::Memory
                 | Delivery::GitHeader
@@ -101,9 +103,16 @@ pub enum Holder {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ModelToken {
+pub enum LaunchToken {
     Session,
     MachineFallback,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelToken {
+    Launch(LaunchToken),
+    /// Codex uses the machine key as a fallback. Nexus's own cloud agent always uses it.
+    MachineFallbackOrNexus,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,6 +121,10 @@ pub enum Delivery {
     ModelSlot {
         name: &'static str,
         token: ModelToken,
+    },
+    PlanUsageHeader {
+        name: &'static str,
+        token: LaunchToken,
     },
     File {
         path: &'static str,

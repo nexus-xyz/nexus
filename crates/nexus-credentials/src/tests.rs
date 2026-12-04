@@ -50,28 +50,81 @@ fn anthropic_setup_token_is_kept_in_the_device_keychain() {
 }
 
 #[test]
-fn both_kinds_use_the_same_model_slots() {
-    let slots = |kind: Kind, expected| {
+fn the_model_slots_and_plan_usage_header_use_the_launch_token() {
+    use LaunchToken::{MachineFallback, Session};
+    use ModelToken::{Launch, MachineFallbackOrNexus};
+
+    let slots = |kind: Kind| {
         kind.definition()
             .deliveries()
             .iter()
-            .filter_map(|&(holder, delivery)| {
-                if let Delivery::ModelSlot { name, token } = delivery {
-                    assert_eq!(token, expected);
-                    Some((holder, name))
-                } else {
-                    None
-                }
-            })
+            .copied()
+            .filter(|(_, delivery)| matches!(delivery, Delivery::ModelSlot { .. } | Delivery::PlanUsageHeader { .. }))
             .collect::<Vec<_>>()
     };
-    let session = slots(Kind::AgentSession, ModelToken::Session);
-    assert_eq!(session.len(), 3);
-    assert_eq!(slots(Kind::MachineKey, ModelToken::MachineFallback), session);
+    assert_eq!(
+        slots(Kind::AgentSession),
+        [
+            (
+                Holder::Agent,
+                Delivery::ModelSlot {
+                    name: ANTHROPIC_AUTH_ENV,
+                    token: Launch(Session)
+                }
+            ),
+            (
+                Holder::Agent,
+                Delivery::ModelSlot {
+                    name: NEXUS_API_KEY_ENV,
+                    token: Launch(Session)
+                }
+            ),
+            (
+                Holder::Agent,
+                Delivery::PlanUsageHeader {
+                    name: OTEL_LOGS_HEADERS_ENV,
+                    token: Session
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        slots(Kind::MachineKey),
+        [
+            (
+                Holder::Agent,
+                Delivery::ModelSlot {
+                    name: ANTHROPIC_AUTH_ENV,
+                    token: Launch(MachineFallback)
+                }
+            ),
+            (
+                Holder::Agent,
+                Delivery::ModelSlot {
+                    name: NEXUS_API_KEY_ENV,
+                    token: MachineFallbackOrNexus
+                }
+            ),
+            (
+                Holder::Agent,
+                Delivery::PlanUsageHeader {
+                    name: OTEL_LOGS_HEADERS_ENV,
+                    token: MachineFallback
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        Kind::MachineKey
+            .env_names()
+            .filter(|name| *name == NEXUS_API_KEY_ENV)
+            .count(),
+        1
+    );
 }
 
 #[test]
-fn guide_lists_every_hand_out() {
+fn guide_matches_the_catalogue() {
     let (_, guide) = include_str!("../ADDING-CREDENTIALS.md")
         .split_once("<!-- hand-outs:start -->\n")
         .expect("hand-outs start");
@@ -79,7 +132,26 @@ fn guide_lists_every_hand_out() {
     let mut listed = String::new();
     for kind in Kind::ALL {
         writeln!(listed, "- `{}`", kind.as_str()).expect("write kind");
-        for &(holder, delivery) in kind.definition().deliveries() {
+        let definition = kind.definition();
+        let custody = match definition.custody() {
+            Custody::Minted => "minted".into(),
+            Custody::DeviceOnly { keychain_account } => format!("device keychain `{keychain_account}`"),
+        };
+        let lifetime = match definition.lifetime() {
+            Lifetime::UntilRevoked => "until revoked".into(),
+            Lifetime::AtMost(duration) => format!("at most {duration:?}"),
+            Lifetime::SetBy(issuer) => format!("set by {issuer}"),
+            Lifetime::OneRun => "one run".into(),
+            Lifetime::UntilHostTokenRemoved => "until the host token is removed".into(),
+            Lifetime::UntilMachineForgotten => "until Desktop forgets the machine".into(),
+        };
+        let terms = definition
+            .terms()
+            .map_or_else(|| "none".into(), |url| format!("[terms]({url})"));
+        writeln!(listed, "  - Custody: {custody}").expect("write custody");
+        writeln!(listed, "  - Lifetime: {lifetime}").expect("write lifetime");
+        writeln!(listed, "  - Terms: {terms}").expect("write terms");
+        for &(holder, delivery) in definition.deliveries() {
             writeln!(listed, "  - {holder:?}: {}", describe(delivery)).expect("write delivery");
         }
     }
@@ -91,10 +163,13 @@ fn describe(delivery: Delivery) -> String {
         Delivery::Env(name) => format!("env `{name}`"),
         Delivery::ModelSlot { name, token } => {
             let role = match token {
-                ModelToken::Session => "session token",
-                ModelToken::MachineFallback => "machine fallback",
+                ModelToken::Launch(token) => launch_token(token),
+                ModelToken::MachineFallbackOrNexus => "machine fallback for Codex, always the machine key for Nexus",
             };
             format!("model slot `{name}` ({role})")
+        }
+        Delivery::PlanUsageHeader { name, token } => {
+            format!("plan usage header in `{name}` ({})", launch_token(token))
         }
         Delivery::File {
             path,
@@ -114,5 +189,12 @@ fn describe(delivery: Delivery) -> String {
         Delivery::GhLogin => "GitHub CLI login".into(),
         Delivery::Provision => "provisioning request".into(),
         Delivery::SocketHello => "host socket hello".into(),
+    }
+}
+
+fn launch_token(token: LaunchToken) -> &'static str {
+    match token {
+        LaunchToken::Session => "session token",
+        LaunchToken::MachineFallback => "machine fallback",
     }
 }

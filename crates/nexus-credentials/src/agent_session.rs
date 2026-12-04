@@ -13,21 +13,21 @@ impl CredentialKind for AgentSession {
                 Holder::Agent,
                 Delivery::ModelSlot {
                     name: ANTHROPIC_AUTH_ENV,
-                    token: ModelToken::Session,
+                    token: ModelToken::Launch(LaunchToken::Session),
                 },
             ),
             (
                 Holder::Agent,
                 Delivery::ModelSlot {
                     name: NEXUS_API_KEY_ENV,
-                    token: ModelToken::Session,
+                    token: ModelToken::Launch(LaunchToken::Session),
                 },
             ),
             (
                 Holder::Agent,
-                Delivery::ModelSlot {
+                Delivery::PlanUsageHeader {
                     name: OTEL_LOGS_HEADERS_ENV,
-                    token: ModelToken::Session,
+                    token: LaunchToken::Session,
                 },
             ),
         ]
