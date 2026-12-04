@@ -68,6 +68,9 @@ mod new_project_people_view;
 mod new_project_tests;
 mod new_project_view;
 mod permission_queue;
+mod plan_probe;
+#[cfg(test)]
+mod plan_probe_tests;
 mod project_dialog;
 mod project_drag;
 mod project_import_run;
@@ -238,6 +241,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod restart_prompt;
 mod revoked_notice;
 mod session_drag;
 mod session_drag_edge;
@@ -761,26 +765,10 @@ pub struct Workspace {
     link_note: Option<place_links::LinkNote>,
     /// The prompt stash's menu (`stash.rs`).
     stash_menu: stash::StashMenu,
-    /// The plans on this computer, as the usage line under the New session composer reads them, and when.
-    plan_usage: Option<(
-        std::time::Instant,
-        Result<Vec<nexus_workbench::plans::PlanUsage>, String>,
-    )>,
-    /// The agents whose logins on this computer the running reading has not read yet.
-    plan_waiting: Vec<nexus_workbench::event::SessionAgent>,
-    _plan_probe: Option<Task<()>>,
-    plan_usage_host: Option<String>,
-    /// Whether the last probe permitted live checks for visible usage.
-    live_plan_probe_visible: bool,
-    /// When the selected Antigravity session last changed, by its host's clock, as the last plan reading started; None
-    /// when none was selected or its turn ran then.
-    plan_usage_turn: Option<i64>,
-    /// The plan book's `changes` the composer's plans last showed (`plan_book.rs`).
-    plan_book_seen: u64,
+    /// The selected host's plans as the usage line under the New session composer reads them (`plan_probe.rs`).
+    plan_probe: plan_probe::PlanProbe,
     /// What Auto would run for the new session ([`auto_route_preview`]).
     auto_route: auto_route_preview::AutoRoutePreview,
-    /// A server's plans as known: its readings, newest per limit (`nexus_workbench::plan_book`).
-    remote_plan_book: nexus_workbench::plan_book::PlanBook,
     _code_poll: Task<()>,
     /// Moves the working line's elapsed time while a session starts or works.
     _working_tick: Task<()>,
@@ -928,6 +916,7 @@ impl Workspace {
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
+        let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1008,10 +997,7 @@ impl Workspace {
                     }
                     if matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || (matches!(&this.view, View::Code(_) | View::NewCode)
-                            && this.plan_usage.as_ref().is_some_and(|(at, _)| {
-                                at.elapsed() >= Duration::from_secs(60)
-                                    || crate::plan_book::changes() != this.plan_book_seen
-                            }))
+                            && this.plan_probe.stale(crate::plan_book::changes()))
                         || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
@@ -1200,6 +1186,7 @@ impl Workspace {
                 crash_prompt,
                 usage_prompt,
                 outside_prompt,
+                restart_prompt,
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1311,15 +1298,8 @@ impl Workspace {
             link_note: None,
             stash_menu: Default::default(),
             sign_in_form: Some(sign_in::SignInForm::new(&sign_in_url, window, cx)),
-            plan_usage: None,
-            plan_waiting: Vec::new(),
-            _plan_probe: None,
-            plan_usage_host: None,
-            live_plan_probe_visible: false,
-            plan_usage_turn: None,
-            plan_book_seen: 0,
+            plan_probe: Default::default(),
             auto_route: Default::default(),
-            remote_plan_book: Default::default(),
             _code_poll: code_poll,
             _working_tick: working_tick,
             _inbox_polls: [count_poll, list_poll],
@@ -4520,6 +4500,7 @@ impl Render for Workspace {
                     .flatten(),
             )
             .children(self.render_update_restart(palette, cx))
+            .child(self.prompts.restart_prompt.clone())
             .child(self.notices.clone())
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())
