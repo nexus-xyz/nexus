@@ -730,6 +730,36 @@ describe("over a live device link", () => {
     session.setActive(false);
   });
 
+  it("waits for the link of a computer Gateway lists as connected, instead of the mailbox that would refuse it", async () => {
+    // Listed as connected, its presence old, and no link up yet.
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId, asleep: true });
+    const fake = fakeLinks((payload) => ({ version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "sessionSettings", session: sessionSettings } }));
+    let live = false;
+    let opens = true;
+    const listeners = new Set<() => void>();
+    const links = Object.assign(Object.create(null) as object, fake.links, {
+      live: () => live,
+      online: () => true,
+      listed: () => true,
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      ready: vi.fn(async () => { live = opens; return opens; }),
+    }) as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    await session.describe();
+    expect(session.snapshot().settings).toEqual(sessionSettings);
+    expect(fake.requests).toHaveLength(1);
+    expect(run.posts).toEqual([]);
+
+    // The link cannot open: the computer is not reachable from here, and the phone says so instead of posting.
+    live = false;
+    opens = false;
+    await session.describe();
+    expect(session.snapshot().error).toMatch(/couldn't connect to it/);
+    expect(fake.requests).toHaveLength(1);
+    expect(run.posts).toEqual([]);
+  });
+
   it("leaves a change uncertain when the link drops before the answer", async () => {
     const run = await setup({ settings: true, threadId: FIXTURE.threadId });
     let calls = 0;

@@ -488,22 +488,39 @@ export class CodeControlSession {
   private async overLink(slot: Slot, action: CodeAction, signal: AbortSignal): Promise<void> {
     const links = this.links!;
     const computerId = this.computerId!;
-    let id = "";
-    const sent = links.command(computerId, { threadId: this.threadId, action }, (state) => {
+    // The same action again after an unconfirmed send keeps its id: the computer's never-run-twice reservation then
+    // runs it at most once, however often the person sends it.
+    const key = JSON.stringify(action);
+    const kept = this.linkIds[slot]?.key === key ? this.linkIds[slot]!.id : undefined;
+    let id = kept ?? "";
+    const sent = links.command(computerId, { ...(kept ? { id: kept } : {}), threadId: this.threadId, action }, (state) => {
       if (state === "claimed" && !signal.aborted) this.set(slot, { kind: "claimed", id, action });
     });
     id = sent.id;
+    if (sent.sent) this.linkIds[slot] = { key, id };
     try {
       const result = await sent.done;
+      // A result: the computer ran it or refused it, so a new send is a new command.
+      if (this.linkIds[slot]?.id === id) this.linkIds[slot] = undefined;
       if (!signal.aborted) this.set(slot, { kind: result.state, id, action });
     } catch (error) {
       if (signal.aborted) return;
-      // The computer refused before running it: nothing ran, so the draft stays and can be sent again.
-      if (error instanceof LinkReplyError) this.set(slot, { kind: "failed", message: error.message });
-      else if (this.value[slot].kind === "sending") this.set(slot, { kind: "failed", message: "Couldn't reach the computer. Try again." });
-      else this.set(slot, { kind: "unconfirmed", id, action });
+      if (error instanceof LinkReplyError) {
+        // The computer answered with an error for this id: it did not run, and the draft stays.
+        if (this.linkIds[slot]?.id === id) this.linkIds[slot] = undefined;
+        this.set(slot, { kind: "failed", message: error.message });
+      } else if (!sent.sent) {
+        // Nothing went out: safe to send again.
+        this.set(slot, { kind: "failed", message: "Couldn't reach the computer. Try again." });
+      } else {
+        // It went out and no result came back: it may have run. Sending it again reuses this id.
+        this.set(slot, { kind: "unconfirmed", id, action });
+      }
     }
   }
+
+  /** The id of a link command whose result never came, by slot, with the action it carried. */
+  private readonly linkIds: Record<Slot, { key: string; id: string } | undefined> = { delivery: undefined, stop: undefined };
 
   async retry(slot: Slot = "delivery"): Promise<void> {
     const pending = this.pending[slot];

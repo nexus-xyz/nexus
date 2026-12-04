@@ -50,6 +50,8 @@ export const LINK_BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000, 60_000];
 export const DIRECT_TRY_MS = 2000;
 /** A link nobody uses closes after this, so moving between screens does not reopen it. */
 export const LINK_LINGER_MS = 30_000;
+/** How long a request waits for a listed computer's link to open before saying it can't be reached. */
+export const LINK_READY_MS = 8000;
 /** A link that lasted this long counts as working: when it drops, the next opens at once and backoff starts over. */
 const STABLE_MS = 60_000;
 /** How long a replaced relay link may finish what waits on it. */
@@ -121,9 +123,49 @@ export class ComputerLinks {
     return this.status(computerId) === "live";
   }
 
-  /** Online for the phone: a live link, or Gateway lists a live host connection for it. */
+  /**
+   * Online for the phone: a live link, or Gateway lists a live host connection for it and this phone's last attempt
+   * to open a link did not fail. A listed computer this phone cannot reach is not online here.
+   */
   online(computerId: string): boolean {
-    return this.live(computerId) || this.connected.has(computerId);
+    return this.live(computerId) || (this.connected.has(computerId) && this.status(computerId) !== "offline");
+  }
+
+  /** Gateway lists a live host connection for the computer (`GET /v1/computers/connected`). */
+  listed(computerId: string): boolean {
+    return this.connected.has(computerId);
+  }
+
+  /**
+   * Waits up to `timeoutMs` for a live link to the computer, opening one (or trying again now) if needed. `true` once
+   * live; `false` when an attempt failed or the time ran out.
+   */
+  async ready(computerId: string, timeoutMs = LINK_READY_MS): Promise<boolean> {
+    if (this.live(computerId)) return true;
+    const slot = this.slot(computerId);
+    const release = this.acquire(computerId);
+    try {
+      if (slot.status === "offline") {
+        slot.failures = 0;
+        this.connect(slot);
+      }
+      return await new Promise<boolean>((resolve) => {
+        const done = (value: boolean) => {
+          clearTimeout(timer);
+          stop();
+          resolve(value);
+        };
+        const timer = setTimeout(() => done(false), timeoutMs);
+        const stop = this.subscribe(computerId, () => {
+          const status = this.status(computerId);
+          if (status === "live") done(true);
+          else if (status === "offline" || status === "idle") done(false);
+        });
+        if (this.live(computerId)) done(true);
+      });
+    } finally {
+      release();
+    }
   }
 
   /** The computer's `hello`, while a link is live. */
@@ -184,10 +226,13 @@ export class ComputerLinks {
     return link ? link.request(request, options) : Promise.reject(new LinkError("closed"));
   }
 
-  /** A code command over the live link. */
+  /**
+   * A code command over the live link. `sent`: the command's frame went out, so it may run even if no result comes
+   * back; with no live link nothing was sent.
+   */
   command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void) {
     const link = this.liveLink(computerId);
-    if (!link) return { id: input.id ?? "", done: Promise.reject(new LinkError("closed")) as Promise<{ state: "completed" | "rejected"; reason?: string }> };
+    if (!link) return { id: input.id ?? "", sent: false, done: Promise.reject(new LinkError("closed")) as Promise<{ state: "completed" | "rejected"; reason?: string }> };
     return link.command(input, onState);
   }
 

@@ -175,7 +175,15 @@ describe("openDeviceLink", () => {
     expect(states).toEqual(["claimed", "completed"]);
     expect(peer.received.find((message) => message.type === "command")).toEqual({ type: "command", id: sent.id, threadId: "t1", action: { kind: "send", text: "hi" } });
     await expect(link.command({ threadId: "t1", action: { kind: "stop" } }).done).resolves.toMatchObject({ state: "rejected" });
+    expect(sent.sent).toBe(true);
+    // The same id again goes out as the same command: the computer's reservation dedupes it.
+    const again = link.command({ id: sent.id, threadId: "t1", action: { kind: "send", text: "hi" } });
+    expect(again.id).toBe(sent.id);
+    await again.done;
     link.close();
+    const closed = link.command({ threadId: "t1", action: { kind: "stop" } });
+    expect(closed.sent).toBe(false);
+    await expect(closed.done).rejects.toMatchObject({ kind: "closed" });
   });
 
   it("rejects what waits when the link drops, and says why once", async () => {

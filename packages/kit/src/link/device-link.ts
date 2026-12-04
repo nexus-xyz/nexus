@@ -121,8 +121,10 @@ export interface DeviceLink {
   /**
    * A code command (send, stop, approve). `onState` hears each state; the promise resolves with the final one,
    * `completed` or `rejected` (with the computer's reason). A link that ends first rejects: the command may have run.
+   * `sent`: the frame went out (false when the link was already closed). Send the same action again with the same
+   * `id`, and the computer's never-run-twice reservation keeps it from running twice.
    */
-  command(input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
+  command(input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
   /**
    * Follows a session: the backlog after `after`, then live events, its summary when it changes, and its control
    * state. Several listeners on one session share one watch. Returns the unwatch.
@@ -239,8 +241,9 @@ export function openDeviceLink(options: OpenLinkOptions): Promise<DeviceLink> {
     },
     command(input, onState) {
       const id = input.id ?? uuid();
-      const done = track(id, { type: "command", id, threadId: input.threadId, action: input.action }, requestMs, true, onState) as Promise<{ state: "completed" | "rejected"; reason?: string }>;
-      return { id, done };
+      let sent = false;
+      const done = track(id, { type: "command", id, threadId: input.threadId, action: input.action }, requestMs, true, onState, () => { sent = true; }) as Promise<{ state: "completed" | "rejected"; reason?: string }>;
+      return { id, sent, done };
     },
     watch(threadId, after, listener) {
       let watch = watches.get(threadId);
@@ -269,7 +272,7 @@ export function openDeviceLink(options: OpenLinkOptions): Promise<DeviceLink> {
   };
   let hello: LinkHello | undefined;
 
-  function track(id: string, message: object, timeoutMs: number, command: boolean, onState?: Waiter["onState"]): Promise<unknown> {
+  function track(id: string, message: object, timeoutMs: number, command: boolean, onState?: Waiter["onState"], onSent?: () => void): Promise<unknown> {
     if (!link.open) return Promise.reject(new LinkError("closed"));
     if (waiters.has(id)) return Promise.reject(new Error("This request is already waiting for the computer."));
     return new Promise((resolve, reject) => {
@@ -281,6 +284,7 @@ export function openDeviceLink(options: OpenLinkOptions): Promise<DeviceLink> {
       waiters.set(id, { resolve, reject, timer, command, ...(onState ? { onState } : {}) });
       try {
         sendObject(message);
+        onSent?.();
       } catch (error) {
         clearTimeout(timer);
         waiters.delete(id);

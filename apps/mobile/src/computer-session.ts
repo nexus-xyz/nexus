@@ -398,7 +398,17 @@ export class ComputerSession {
     try {
       const known = this.state.computers.some((each) => each.computerId === this.options.computerId) && this.directory.length > 0;
       if (!(this.linked() && known)) await this.refresh();
-      const computer = this.state.computers.find((c) => c.computerId === this.options.computerId);
+      const listed = this.state.computers.find((c) => c.computerId === this.options.computerId);
+      // Gateway lists the computer's link host, but this phone's link is not up yet: wait for it, briefly. The mailbox
+      // is no way round: it refuses a computer whose presence is old, as a link computer's is.
+      const links = this.options.links;
+      if (listed && links && !this.linked() && links.listed(this.options.computerId)) {
+        this.update({ notice: "Connecting to the computer…" });
+        const opened = await links.ready(this.options.computerId);
+        if (generation !== this.generation) return;
+        if (!opened && listed.expiresAt <= this.now()) throw new Error(`${listed.name} is online, but this phone couldn't connect to it. Make sure both are on a network that reaches Nexus, then try again.`);
+      }
+      const computer = listed;
       const reach = computer ? this.reach(computer) : "offline";
       if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
       if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));

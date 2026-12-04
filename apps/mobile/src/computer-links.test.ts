@@ -28,7 +28,7 @@ function harness(options: { direct?: string[]; succeed?: (url: string) => boolea
       hello: { type: "hello", name: "Studio", generation: 1, capabilities: [], direct: url.startsWith("relay") ? options.direct ?? [] : [] },
       get open() { return !link.closed; },
       request: async (request) => ({ via: url, request }),
-      command: (input) => ({ id: "cmd", done: Promise.resolve({ state: "completed" as const }) }),
+      command: () => ({ id: "cmd", sent: true, done: Promise.resolve({ state: "completed" as const }) }),
       watch: (threadId, after, listener) => {
         link.watched.push({ threadId, after });
         watches.set(threadId, listener);
@@ -141,6 +141,28 @@ describe("ComputerLinks", () => {
     vi.advanceTimersByTime(LINK_LINGER_MS);
     expect(h.links[0]!.closed).toBe(true);
     expect(h.manager.status("c1")).toBe("idle");
+  });
+
+  it("counts a listed computer as online only until this phone fails to reach it, and waits for its link on request", async () => {
+    let up = false;
+    const h = harness({ succeed: () => up });
+    h.manager.noteConnected(["c1"]);
+    expect(h.manager.online("c1")).toBe(true);
+    expect(h.manager.listed("c1")).toBe(true);
+    await expect(h.manager.ready("c1", 2000)).resolves.toBe(false);
+    expect(h.manager.status("c1")).toBe("offline");
+    expect(h.manager.online("c1")).toBe(false);
+    up = true;
+    await expect(h.manager.ready("c1", 2000)).resolves.toBe(true);
+    expect(h.manager.online("c1")).toBe(true);
+    await expect(h.manager.request("c1", {})).resolves.toMatchObject({ via: "relay:c1" });
+  });
+
+  it("says a command was not sent when no link is live", () => {
+    const h = harness();
+    const command = h.manager.command("c1", { threadId: "t", action: {} });
+    expect(command.sent).toBe(false);
+    command.done.catch(() => undefined);
   });
 
   it("opens nothing for a computer that is not a destination", async () => {
