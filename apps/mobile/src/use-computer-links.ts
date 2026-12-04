@@ -1,16 +1,17 @@
 /**
  * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket, Gateway's relay leg, the
- * phone's device key, the remembered direct address in the app's store, and the app's foreground. One manager per
- * signed-in client.
+ * phone's device key, the remembered direct address in the app's store, the app's foreground, and network changes
+ * (`expo-network`). One manager per signed-in client.
  */
 import type { CoreClient } from "@nexus/kit";
 import { b64u, fromB64u, sign, signBytes, verifyBytes } from "@nexus/kit/e2e";
 import { gatewayOrigin } from "@nexus/kit/link/protocol";
 import { trustedRunner } from "@nexus/kit/remote-control";
-import { useEffect, useSyncExternalStore } from "react";
+import { addNetworkStateListener } from "expo-network";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { useAuth } from "./auth";
-import { ComputerLinks, type LinkPeerInfo, type LinkStatus } from "./computer-links";
+import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus } from "./computer-links";
 import { computerAccount, verifiedPresence } from "./computers";
 import { openLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow } from "./remote-cache";
@@ -68,8 +69,15 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
   });
   const current = links;
   current.setForeground(AppState.currentState === "active");
-  // Links live only in the foreground: the app closes every one on its way to the background.
+  // Links live only in the foreground: the app closes every one on its way to the background, and resumes them back.
   AppState.addEventListener("change", (state) => current.setForeground(state === "active"));
+  // A new network (Wi-Fi to cellular, a new Wi-Fi) can leave a link dead without a word: check each one.
+  let network: string | undefined;
+  addNetworkStateListener((state) => {
+    const now = `${state.type ?? ""}:${state.isConnected ?? ""}:${state.isInternetReachable ?? ""}`;
+    if (network !== undefined && now !== network && state.isConnected !== false) current.networkChanged();
+    network = now;
+  });
   managers.set(core, links);
   return links;
 }
@@ -101,6 +109,17 @@ export function useComputerLink(computerId: string | undefined): { links?: Compu
     () => "idle" as LinkStatus,
   );
   return { links, status };
+}
+
+/** A computer's link as the screens name it (`direct`, `relay`, `connecting`, `asleep`, `offline`, `error`). */
+export function useComputerLinkState(computerId: string | undefined): LinkState | undefined {
+  const links = useComputerLinks();
+  const key = useSyncExternalStore(
+    (listener) => (links && computerId ? links.subscribe(computerId, listener) : () => {}),
+    () => (links && computerId ? JSON.stringify(links.state(computerId) ?? null) : "null"),
+    () => "null",
+  );
+  return useMemo(() => (JSON.parse(key) as LinkState | null) ?? undefined, [key]);
 }
 
 /** Re-renders on any link's status change and on a new connected list: for lists of computers. */
