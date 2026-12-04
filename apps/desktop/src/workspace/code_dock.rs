@@ -2726,7 +2726,7 @@ pub(super) fn effort_chip(
 }
 
 /// The permission mode's chip after the effort (`composer-foot`'s `mode`): a quiet shield at the agent's default, the
-/// mode's name otherwise, and red with its own icon for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
+/// mode's name otherwise, and only a red icon of its own for the riskiest mode. Its tooltip names the mode, with ⇧Tab.
 pub(super) fn mode_chip(
     id: &'static str,
     agent: SessionAgent,
@@ -2766,9 +2766,15 @@ pub(super) fn mode_chip(
         .aria_label(SharedString::from(mode_tip(name)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(Icon::new(if risky { Lucide::ShieldX } else { Lucide::Shield }).size(px(14.)))
-        .when(!quiet && !compact, |chip| {
+        .when(mode_chip_names(mode, quiet, compact), |chip| {
             chip.child(div().max_w(px(160.)).truncate().child(name))
         })
+}
+
+/// Whether the mode chip writes the mode's name beside its icon. The agent's default mode and a compact composer show
+/// only the icon. So does the riskiest mode: its red icon is the signal, and its tooltip names it.
+pub(super) fn mode_chip_names(mode: PermissionMode, quiet: bool, compact: bool) -> bool {
+    !quiet && !compact && mode != PermissionMode::BypassPermissions
 }
 
 /// The mode chip's tooltip: "Mode · Auto", and the key that cycles it.
