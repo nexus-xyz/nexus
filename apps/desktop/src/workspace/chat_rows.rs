@@ -442,6 +442,27 @@ impl Workspace {
             cx.stop_propagation();
             this.update_project(id.clone(), None, Some(false), cx);
         }));
+        if self.project_delete.as_deref() == Some(project.id.as_str()) {
+            return div()
+                .pl(px(24.))
+                .text_size(px(ROW_TEXT))
+                .child(self.render_project_delete(&project.name, std::slice::from_ref(&project.id), palette, cx))
+                .into_any_element();
+        }
+        let delete = {
+            let id = project.id.clone();
+            small_button(
+                SharedString::from(format!("archived-project-delete-{}", project.id)),
+                Lucide::Trash,
+                palette,
+            )
+            .debug_selector(|| "archived-project-delete".into())
+            .tooltip(|window, cx| Tooltip::new("Delete project").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.ask_delete_project(&id, cx);
+            }))
+        };
         h_flex()
             .id(SharedString::from(format!("archived-project-{}", project.id)))
             .debug_selector(|| "archived-project".into())
@@ -457,6 +478,7 @@ impl Workspace {
             .child(glyph(Lucide::Folder, palette.icon).flex_none().size(px(14.)))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
             .child(unarchive)
+            .child(delete)
             .into_any_element()
     }
 }

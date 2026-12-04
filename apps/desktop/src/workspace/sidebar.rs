@@ -1253,6 +1253,7 @@ impl Workspace {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
                         this.claude_trust.memory.page = false;
+                        this.project_delete = None;
                         this.read_project_menu_trust(&members, cx);
                         this.read_project_menu_memory(&members, cx);
                     })
@@ -1499,6 +1500,7 @@ impl Workspace {
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
             self.claude_trust.memory.page = false;
+            self.project_delete = None;
             self.read_project_menu_trust(ids, cx);
             self.read_project_menu_memory(ids, cx);
         }
@@ -1548,6 +1550,15 @@ impl Workspace {
                     }
                 }))
         };
+        let delete = {
+            let id = project.id.clone();
+            menu_row("project-delete", Lucide::Trash, tr("Delete project"), palette)
+                .debug_selector(|| "project-delete".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ask_delete_project(&id, cx);
+                }))
+        };
         // New section comes first, over a line (board M4): a section is the person's, across projects.
         let new_section = menu_row("project-new-section", Lucide::ListPlus, tr("New section"), palette)
             .debug_selector(|| "project-new-section".into())
@@ -1565,7 +1576,9 @@ impl Workspace {
             this.overlay.close_project_menu();
             cx.notify();
         }));
-        let menu = if self.claude_trust.memory.page {
+        let menu = if self.project_delete.as_deref() == Some(project.id.as_str()) {
+            menu.child(self.render_project_delete(&project.name, ids, palette, cx))
+        } else if self.claude_trust.memory.page {
             menu.child(self.render_project_memory_page(ids, palette, cx))
         } else {
             // New section, then actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
@@ -1577,6 +1590,7 @@ impl Workspace {
                 .child(pin)
                 .child(rename)
                 .child(archive)
+                .child(delete)
                 .when(settings, |menu| {
                     menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
                 })
