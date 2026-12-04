@@ -1033,7 +1033,7 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
                     CodeEvent::ProjectAdded { origin, .. } | CodeEvent::ProjectAddFailed { origin, .. } => {
                         *origin == Some(workspace.entity_id())
                     }
-                    _ => workspace.read(cx).waits_for(&event),
+                    _ => workspace.read(cx).waits_for(&event, cx),
                 })
         });
         for ((id, _, _), events) in open.iter().zip(each.iter_mut()) {

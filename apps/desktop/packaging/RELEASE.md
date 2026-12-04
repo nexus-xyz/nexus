@@ -3,11 +3,14 @@
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
-| Tag | Channel | Folder on downloads.nexus.inc | Signed with |
+Every release is a "Run workflow" on `release.yml`, from `main`. A tag pushed by hand starts nothing: the environments
+take only the branch `main`, so a run on a tag or another branch could read no secret.
+
+| Channel | Its tag, made by the run | Folder on downloads.nexus.inc | Signed with |
 | --- | --- | --- | --- |
-| `v<x.y.z>-beta.<N>` | beta | `desktop-oss/beta/` | the beta key (`updater-keys.txt`, `UPDATER_PRIVATE_KEY`) |
-| `v<x.y.z>` | stable | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
-| `v0.0.0-test.<N>` | rehearsal | none: it publishes nothing | what the environment holds, or a throwaway key |
+| beta | `v<x.y.z>-beta.<N>` | `desktop-oss/beta/` | the beta key (`updater-keys.txt`, `UPDATER_PRIVATE_KEY`) |
+| stable | `v<x.y.z>` | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
+| rehearsal | none | none: it publishes nothing | what `release` holds, or a throwaway key |
 
 A stable or internal install never moves to the beta by itself. It does not read the beta feed, and it refuses a beta
 version. To try the beta, install a beta by hand from this repository's releases. The beta's GitHub release says so too.
@@ -19,28 +22,28 @@ the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older vers
 ## Cut a beta
 
 1. Make sure the commit is on `main` and its checks are green.
-2. Push a tag `v<x.y.z>-beta.<N>` on that commit. A tag ruleset stops anyone from moving or deleting it. Or ask for
-   it: "Run workflow" on `release.yml` with `beta` and that commit's `sha`. The run creates the tag in step 5.
+2. "Run workflow" on `release.yml`, from `main`, with `beta` and that commit's `sha`. The run picks the next
+   `<x.y.z>-beta.<N>` and creates its tag in step 5. A tag ruleset stops anyone from moving or deleting it.
 3. The workflow builds the app and the Nexus host.
 4. The `release` job signs every file in the `release` environment, with no approval.
 5. The `publish` job uploads the version's folder, creates the GitHub prerelease, and then moves the beta feed.
    Installed betas see the new version within a minute.
 
-A published version never changes. To fix a release, tag the next number.
+A published version never changes. To fix a release, release the next number.
 
 Every publishing run's `publish` job queues on one concurrency group, `release-feed`, so two runs never read and move a
-feed at once. GitHub keeps one waiting run per group: if a third tag is pushed while one waits, the waiting one is
+feed at once. GitHub keeps one waiting run per group: if a third run starts while one waits, the waiting one is
 cancelled before it starts. Run it again once the queue is free; nothing of it was published.
 
 ## Cut a stable release
 
 Stable is off until the `release` environment holds `STABLE_UPDATER_PRIVATE_KEY` and the variable
-`GCP_STABLE_SERVICE_ACCOUNT`: until then a `v<x.y.z>` tag builds, then stops at "Check the environment" with nothing
-signed or published.
+`GCP_STABLE_SERVICE_ACCOUNT`: until then a stable run builds, then stops at "Check the environment" with nothing
+published.
 
 1. On `main`, set `version` in `apps/desktop/Cargo.toml` to the new version, newer than `desktop/stable/latest.json`.
-2. Push a tag `v<x.y.z>` with that version on that commit. The `plan` job refuses a tag that does not match. Or ask
-   for it: "Run workflow" on `release.yml` with `stable`. The run creates the tag in its `publish` job.
+2. "Run workflow" on `release.yml`, from `main`, with `stable`. The version is the app's version at that commit,
+   and the run creates the tag `v<x.y.z>` in its `publish` job.
 3. As for a beta, nothing waits for an approval. The `publish` job publishes
    `desktop/stable/<version>/`, the GitHub release, and then moves `desktop/stable/latest.json`, which installed stable
    builds, the one-line installers and the AUR package read.
@@ -51,8 +54,8 @@ If users do not update after a release, `STUCK-UPDATES.md` says how to find out 
 
 The stable folder keeps the layout and headers that Nexus's earlier release used: the same file names, `latest.json`
 laid out the same way (`testdata/stable-0.11.2.json` is its last one, and `test_feed.py` checks it), and
-`Cache-Control: private, no-store, max-age=0` on every object. Do not tag stable here while the earlier, private release
-pipeline still publishes stable: both would write the same folder. The feed only moves
+`Cache-Control: private, no-store, max-age=0` on every object. Do not release stable here while the earlier, private
+release pipeline still publishes stable: both would write the same folder. The feed only moves
 forward and only over the generation it read, so neither can take it back, but a version would come from two places.
 
 ## Release on request
@@ -63,7 +66,7 @@ access to this repository. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the 
 | Channel | What a request does |
 | --- | --- |
 | `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. |
-| `rehearsal` | Builds `0.0.0-test.<run number>` with no environment and no secret. It publishes nothing and keeps the `rehearsal` artifact. |
+| `rehearsal` | Builds `0.0.0-test.<run number>` and signs it in `release`. It publishes nothing and keeps the `rehearsal` artifact. See "Rehearse". |
 | `beta`, `stable` | Builds `<version>-beta.<next N>` or the app's version, as the tag would. The `release` job signs in `release`, with no approval. Then the `publish` job creates the tag and publishes. |
 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
@@ -111,15 +114,16 @@ moves the feed between the read and the write, the write fails and the feed stay
 
 ## Rehearse
 
-Push a tag `v0.0.0-test.<N>` on `main`. The workflow runs every step but the three that publish. It keeps the files as
-the `rehearsal` artifact for three days. Rehearse after a change to the workflow, the keys or the environment.
+"Run workflow" on `release.yml`, from `main`, with `rehearsal`. It builds `0.0.0-test.<run number>` and runs in
+`release` every step but the three that publish. It keeps the files as the `rehearsal` artifact for three days.
+Rehearse after a change to the workflow, the keys or the environment.
 
 A rehearsal needs no secret. For each one that is missing it says so in the run's summary and goes on: without the
 Developer ID the app is signed ad hoc, without the notarization key it is not notarized, and without the updater key
 (or with no key in `updater-keys.txt`) the files are signed with a key made in the run and thrown away. With the bucket
 variables set, it signs in as the beta publisher and reads `desktop-oss/beta/latest.json`, and writes nothing. With
 `STABLE_UPDATER_PRIVATE_KEY` set, it also signs a probe file with it and checks the signature against
-`updater-keys-stable.txt`, so a wrong key or password shows before the first stable tag.
+`updater-keys-stable.txt`, so a wrong key or password shows before the first stable release.
 
 The repository is public: any signed-in GitHub user can download a run's artifacts. A rehearsal's files are signed with
 the live keys once they are set. Their version, `0.0.0-test.<N>`, passes as an update on no channel.
@@ -162,7 +166,7 @@ release. A run that fails before the `publish` job posts nothing; its page shows
 
 The repository variable `NEXUS_DESKTOP_CLIENT_ID` is Nexus's OAuth client for the app. The `build` job reads it, so
 it is a repository variable, not an environment one. Without it, a build signs in as the shared client of builds
-from source, so the `plan` job refuses a beta or stable tag while it is not set. A rehearsal goes on without it.
+from source, so the `plan` job refuses a beta or stable run while it is not set. A rehearsal goes on without it.
 
 The `release` job installs minisign 0.12 from its GitHub release and checks the archive's SHA-256 before it runs it.
 
@@ -205,5 +209,5 @@ The workflow refuses to write a version's folder twice: `SHA256SUMS`, written la
 object is written only if it does not exist yet.
 
 - It stopped before the upload: run the failed job again.
-- It stopped during or after the upload: the feed did not move, so no installed build saw the version. Tag the next
-  number.
+- It stopped during or after the upload: the feed did not move, so no installed build saw the version. Release the
+  next number.

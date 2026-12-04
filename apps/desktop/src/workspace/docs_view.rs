@@ -52,7 +52,7 @@ impl Workspace {
         let same = matches!(self.view, View::Docs) && self.docs.path == path && self.docs.page.is_some();
         self.visit(Place::Docs(path.clone()));
         if !matches!(self.view, View::Docs) {
-            self.reset_chat();
+            self.reset_chat(cx);
             self.set_view(View::Docs);
         }
         self.overlay.close_person_menu();

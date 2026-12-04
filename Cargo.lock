@@ -5735,7 +5735,6 @@ dependencies = [
  "gpui-pre-windows",
  "gtk",
  "hayro",
- "iana-time-zone",
  "image",
  "interprocess",
  "keepawake",

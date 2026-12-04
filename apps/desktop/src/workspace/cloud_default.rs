@@ -138,7 +138,6 @@ impl CloudUi {
         self.on = true;
         self.repo = here.or_else(|| project.repo.clone());
         self.missing = None;
-        self.missing_on = None;
     }
 
     /// Whether the new session starts from the project (`POST /v1/sessions`): Cloud is picked, in a Gateway project
@@ -193,8 +192,13 @@ impl CloudUi {
     }
 
     /// Gateway refused a project start: the session runs on this computer, in the folder here that has the
-    /// repository, else with the offer to clone it. The refusal is not kept as the person's pick.
-    pub(super) fn run_here_after_refusal(&mut self, form: &mut CodeForm, projects: &[CodeProject]) {
+    /// repository, else with the offer to clone it: the repository to offer comes back, for the window to open the
+    /// missing-folder dialog. The refusal is not kept as the person's pick.
+    pub(super) fn run_here_after_refusal(
+        &mut self,
+        form: &mut CodeForm,
+        projects: &[CodeProject],
+    ) -> Option<CloudRepo> {
         let repo = self.repo.clone().filter(|_| self.on);
         self.on = false;
         self.run_picked = true;
@@ -213,10 +217,11 @@ impl CloudUi {
             }
             None => {
                 form.project = None;
-                self.missing = repo;
-                self.missing_on = None;
+                self.missing = None;
+                return repo;
             }
         }
+        None
     }
 }
 

@@ -71,7 +71,7 @@ use nexus_remote::machine::{Backoff, Link, OpenError, Opened, Reached, Remote, S
 use nexus_remote::ssh::{Target, ssh_error};
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::process::async_command;
+use nexus_workbench::process::{async_command, usual_dirs};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -375,7 +375,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            local_gh: PathBuf::from("gh"),
+            local_gh: local_gh(&usual_dirs(std::env::var_os("HOME").map(PathBuf::from).as_deref())),
             backoff: Backoff::default(),
             poll: Duration::from_secs(30),
             sync_fresh: Duration::from_secs(15),
@@ -383,6 +383,17 @@ impl Default for Options {
             wake_wait: WAKE_DEADLINE + Duration::from_secs(120),
         }
     }
+}
+
+/// This computer's `gh`: the first of `dirs` (the usual install folders) that has it, since an app started from the
+/// Dock or Finder does not get the login shell's `PATH` and so misses Homebrew's folder. Else plain `gh`, found on
+/// `PATH`.
+fn local_gh(dirs: &[PathBuf]) -> PathBuf {
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("gh"))
 }
 
 /// How a machine's host is reached.

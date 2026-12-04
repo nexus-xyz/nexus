@@ -23,6 +23,7 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::artifact_media::{self, ArtifactMedia};
 use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
@@ -163,9 +164,53 @@ enum Content {
     Pending,
     /// A page that did not load, twice: the failure card.
     Failed,
+    /// A screenshot or a video the session saved (`artifact_media.rs`).
+    Media(super::artifact_media::ArtifactMedia),
 }
 
 impl PagePanel {
+    /// The Artifacts tab showing `media`, an image or a video: no page, so no versions, Share, comments or Reload.
+    pub(super) fn showing_media(media: super::artifact_media::ArtifactMedia) -> Self {
+        PagePanel {
+            title: crate::code_media::file_name(media.path()).into(),
+            link: None,
+            content: Content::Media(media),
+            block: None,
+            version_key: None,
+            page_id: None,
+            opened_row: None,
+            item: None,
+            shared: false,
+            board_pending: None,
+            board_busy: None,
+            board_error: None,
+            named: true,
+            loading: None,
+            page_shown: true,
+            source: None,
+            retried: false,
+            comments: None,
+            comments_shown: false,
+            selection: None,
+            card: None,
+            _title: None,
+        }
+    }
+
+    pub(super) fn media(&self) -> Option<&super::artifact_media::ArtifactMedia> {
+        match &self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
+    pub(super) fn media_mut(&mut self) -> Option<&mut super::artifact_media::ArtifactMedia> {
+        match &mut self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
     /// Whether this panel shows `view`.
     fn shows(&self, view: &Entity<WebView>) -> bool {
         self.shows_id(view.entity_id())
@@ -221,8 +266,143 @@ fn track_page_event(event: &WebEvent, address: Option<&str>, shown: bool, loaded
 }
 
 impl Workspace {
+    /// Show `path`, an image or a video the open Code session's answer saved, in the Artifacts tab
+    /// (`artifact_media.rs`). The transcript's card may have read it already; else it is read off the UI thread.
+    pub(super) fn open_answer_media(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let super::View::Code(view) = &self.view else {
+            return;
+        };
+        // A server's images are read from it, as the transcript's cards read them; its videos are not on this
+        // computer and say so. None for a server that does not show media.
+        let Some(source) = self.media_source(&view.id) else {
+            return;
+        };
+        let read = view
+            .media
+            .get(path)
+            .filter(|media| !matches!(media, crate::code_media::Media::Loading))
+            .cloned();
+        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        self.keep_shown_page(cx);
+        self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
+        self.side.page_replaced();
+        let path = path.to_string();
+        match read {
+            Some(media) => self.artifact_media_read(&path, media, window, cx),
+            None => {
+                let load = cx.background_executor().spawn(crate::code_media::load(
+                    source,
+                    path.clone(),
+                    artifact_media::kind_of(&path),
+                ));
+                cx.spawn_in(window, async move |this, cx| {
+                    let media = load.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.artifact_media_read(&path, media, window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// `path` was read: show it, if the Artifacts tab still shows it. A video gets its player.
+    fn artifact_media_read(
+        &mut self,
+        path: &str,
+        media: crate::code_media::Media,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.artifact_media().is_none_or(|shown| shown.path() != path) {
+            return;
+        }
+        let player = match &media {
+            crate::code_media::Media::Video { file: Some(file), .. } => match url::Url::from_file_path(file) {
+                Ok(url) => Some(cx.new(|cx| WebView::document(url.as_str(), window, cx))),
+                Err(()) => {
+                    log::warn!("artifact video {}: not a file address", file.display());
+                    None
+                }
+            },
+            _ => None,
+        };
+        let file = self.answer_file(path, &media);
+        if let Some(shown) = self.page.as_mut().and_then(PagePanel::media_mut) {
+            shown.read(media, player, file);
+        }
+        cx.notify();
+    }
+
+    /// Where `path`, read as `media`, is on this computer: a video's own file, else the session folder's, when it is
+    /// there. Looked up once as it is read, not as the tab draws.
+    fn answer_file(&self, path: &str, media: &crate::code_media::Media) -> Option<std::path::PathBuf> {
+        if let crate::code_media::Media::Video { file: Some(file), .. } = media {
+            return Some(file.clone());
+        }
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let folder = self.code.as_ref()?.folder(&view.id).ok()?;
+        let full = folder.path.join(path);
+        full.is_file().then_some(full)
+    }
+
+    /// The image or video the Artifacts tab shows, if it shows one.
+    pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
+        self.page.as_ref()?.media()
+    }
+
+    /// ‹ or ›, and ← →: the session's media item before or after the shown one. The list is read again, so media an
+    /// answer saved since shows too.
+    pub(super) fn step_artifact_media(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
+            return;
+        };
+        let paths = artifact_media::media_paths(&self.session_artifacts());
+        if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
+            self.open_answer_media(&path, window, cx);
+        }
+    }
+
+    /// ← and → step through media while it shows and the Workbench has the keys (in Full view, or after a click in
+    /// the tab): not while typing in the composer. False when they are not the tab's.
+    pub(super) fn artifact_media_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.artifact_media().is_none() || !self.side.showing(Tool::Artifacts) || !self.focus.is_focused(window) {
+            return false;
+        }
+        match key {
+            "left" => self.step_artifact_media(false, window, cx),
+            "right" => self.step_artifact_media(true, window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Full view on media: an image opens in the lightbox, a video maximizes the tab as a page does.
+    pub(super) fn artifact_media_full_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media() else {
+            return;
+        };
+        match shown.kind() {
+            nexus_workbench::inline_media::MediaKind::Image => {
+                if let Some(image) = shown.attachment() {
+                    self.open_image(&[image], 0, cx);
+                }
+            }
+            nexus_workbench::inline_media::MediaKind::Video => self.toggle_page_full_view(window, cx),
+        }
+    }
+
+    /// Whether Full view applies to the shown media: it read.
+    pub(super) fn artifact_media_ready(&self) -> bool {
+        self.artifact_media().is_some_and(ArtifactMedia::ready)
+    }
+
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
-    fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
             return;
         };
@@ -290,6 +470,7 @@ impl Workspace {
             rail.update(cx, |rail, cx| rail.reload(cx));
         }
         self.page = Some(panel);
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -364,6 +545,7 @@ impl Workspace {
             card: None,
             _title: Some(title),
         });
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -875,6 +1057,19 @@ impl Workspace {
         self.page.as_ref().is_some_and(|panel| panel.shared)
     }
 
+    /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
+    fn note_session_page(&mut self) {
+        let Some(id) = self
+            .page
+            .as_ref()
+            .filter(|panel| panel.block.is_some())
+            .and_then(|panel| panel.page_id.clone())
+        else {
+            return;
+        };
+        self.note_page_origin(&id);
+    }
+
     /// Find the open page's item in the Library's lists. A page the lists do not have yet (one a chat just made, or
     /// none read since sign-in) reads them again, and the item shows when they arrive (`library_loaded`).
     fn find_page_item(&mut self) {
@@ -998,7 +1193,7 @@ impl Workspace {
         };
         self.side.leave_page_full();
         self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id);
         self.title = session.title.into();
@@ -1198,6 +1393,7 @@ impl Workspace {
                     .child(page_loading::failed(host, palette, retry))
                     .into_any_element()
             }
+            Content::Media(media) => media.render(self.focus.clone(), palette),
             Content::Text(text, scroll) => div()
                 .id("page-text")
                 .flex_1()

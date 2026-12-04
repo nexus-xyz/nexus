@@ -52,16 +52,18 @@ fn enter_opens_the_fold_and_then_installs_the_agent_in_the_side_terminal(cx: &mu
     let enter = Keystroke::parse("enter").unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
-        assert_eq!(workspace.missing_panel_rows(), vec![MissingRow::Fold(1)]);
+        assert_eq!(workspace.missing_panel_rows(cx), vec![MissingRow::Fold(1)]);
 
         // Enter on the fold opens it.
-        workspace.sync_model_rows();
-        let models = workspace.launch_rows().len();
-        workspace.composer.picker.cursor = models;
+        workspace.sync_model_rows(cx);
+        let models = workspace.launch_rows(cx).len();
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.cursor = models);
         workspace.on_keystroke(&enter, window, cx);
         assert!(workspace.code_form.missing_open);
         assert_eq!(
-            workspace.missing_panel_rows(),
+            workspace.missing_panel_rows(cx),
             vec![MissingRow::Fold(1), MissingRow::Agent(SessionAgent::Codex)]
         );
         assert_eq!(
@@ -71,8 +73,10 @@ fn enter_opens_the_fold_and_then_installs_the_agent_in_the_side_terminal(cx: &mu
         );
 
         // Enter on the agent closes the panel and runs its install in the side pane's Terminal.
-        workspace.sync_model_rows();
-        workspace.composer.picker.cursor = models + 1;
+        workspace.sync_model_rows(cx);
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.cursor = models + 1);
         workspace.on_keystroke(&enter, window, cx);
         assert_eq!(workspace.overlay.launch_menu(), None);
         assert!(workspace.side.open);

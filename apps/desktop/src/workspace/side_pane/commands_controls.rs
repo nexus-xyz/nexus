@@ -51,7 +51,9 @@ impl Workspace {
             return true;
         }
         if detach::reserved(&key, window.window_handle().window_id(), cx) {
-            self.composer.note = Some("Return Commands to this session before starting another command.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Return Commands to this session before starting another command.".into())
+            });
             cx.notify();
             return true;
         }
@@ -76,7 +78,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_commands(window, cx) {
-                        this.composer.note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },

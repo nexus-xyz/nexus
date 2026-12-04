@@ -79,7 +79,9 @@ fn press(
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        workspace.composer.empty = text.is_empty();
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.empty = text.is_empty());
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes(keys);
