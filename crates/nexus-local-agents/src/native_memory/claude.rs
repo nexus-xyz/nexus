@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use nexus_agent_memory::{Entry, NativeEntry, Repository, Scope, markdown, preview};
 
-use crate::agents::claude_project_name;
+use crate::agents::claude_project_dir;
 
 use super::{lock, marked, note_metadata, read as read_file, write as write_file};
 
@@ -14,7 +14,7 @@ const INDEX: &str = "MEMORY.md";
 const EXPORTED_TOPIC: &str = "<!-- nexus-shared-memory:topic -->";
 
 fn folder(home: &Path, checkout: &Path) -> PathBuf {
-    home.join("projects").join(claude_project_name(checkout)).join("memory")
+    claude_project_dir(home, checkout).join("memory")
 }
 
 fn profile_override(home: &Path) -> io::Result<Option<PathBuf>> {
