@@ -15,7 +15,8 @@
 #      `nexus-win32-x64.exe`, a `.sha256` and a `.sig` beside each, the version's `latest.json`, then `SHA256SUMS`
 #      last, as the folder's completion mark. Written once: a run again on the same version uploads nothing.
 #   2. `cli/<channel>/latest.json`, the channel's pointer. It only moves forward.
-#   3. On `stable`, the Homebrew tap's `nexus-cli` formula, when the environment holds the tap App's secrets.
+#   3. On `stable`, the Homebrew tap's `nexus-cli` formula, when the environment holds the tap App's secrets, and the
+#      AUR's `nexus-inc-cli-bin`, when it holds AUR_SSH_PRIVATE_KEY.
 #   4. A GitHub release of the tag, with the version's files as the bucket serves them. Never "Latest": that stays the
 #      desktop app's stable release. A beta is a prerelease.
 # The channel is `stable` for X.Y.Z, and `beta` for a prerelease (X.Y.Z-beta.1).
@@ -41,7 +42,8 @@
 #
 # Environment `cli-release`. Variables: CLI_BUCKET, GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT,
 # CLI_SIGNING_KEY (the KMS key version). Secrets, optional: RELEASE_ENGINE_APP_ID and RELEASE_ENGINE_APP_PRIVATE_KEY
-# (the App that may push to the Homebrew tap). Without them, the tap is not moved and the release still succeeds.
+# (the App that may push to the Homebrew tap), and AUR_SSH_PRIVATE_KEY (the AUR account's SSH key). Without them, the
+# tap or the AUR package is not moved and the release still succeeds.
 #
 # Cost per release: one macOS, one Linux and one Windows build (about 15 runner minutes each), and two short jobs.
 name: cli-release
@@ -560,6 +562,25 @@ jobs:
         env:
           TAP_TOKEN: ${{ steps.tap.outputs.token }}
         run: apps/cli/release/homebrew/update-tap.sh formula "$VERSION"
+
+      # The AUR, stable only. A failure here never fails the release either.
+      - name: AUR credentials
+        id: aur
+        if: env.PUBLISH == 'true' && env.CHANNEL == 'stable'
+        env:
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_AUR" = true ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=AUR not updated::The cli-release environment has no AUR_SSH_PRIVATE_KEY."
+          fi
+      - name: Move the AUR package nexus-inc-cli-bin to ${{ env.VERSION }}
+        if: steps.aur.outputs.present == 'true'
+        continue-on-error: true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: apps/cli/release/aur/update-aur.sh "$VERSION"
 
       # The GitHub release, last: the files and the pointer are out already, so a failure here says so and leaves them.
       # It carries the files the bucket serves, read back by name, so a run again on the version (which signs nothing)
