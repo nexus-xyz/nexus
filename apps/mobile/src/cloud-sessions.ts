@@ -65,6 +65,8 @@ export interface CloudRow {
   failed: boolean;
   /** The machine sleeps, or is gone: no host answers until it wakes. */
   asleep: boolean;
+  /** A subsession: the first session of its tree. Null for a root. */
+  rootId: string | null;
 }
 
 const MACHINE_DOWN: ReadonlySet<CloudMachine["state"]> = new Set(["sleeping", "stopping", "failed", "gone"]);
@@ -97,6 +99,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: (session.state === "running" || session.state === "starting") && !down,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
       asleep: down,
+      rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
     });
   }
   for (const machine of machines) {
@@ -112,9 +115,27 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: !MACHINE_DOWN.has(machine.state),
       failed: machine.state === "failed",
       asleep: MACHINE_DOWN.has(machine.state),
+      rootId: null,
     });
   }
   return rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+/** A root cloud session and its subsessions, newest first. */
+export type CloudTree<T extends Pick<CloudRow, "sessionId" | "rootId">> = { row: T; children: T[] };
+
+/**
+ * `rows` as trees: each subsession under its root, in the rows' order. A subsession whose root is not in `rows` (a
+ * local agent session, or a root left out of the list) stays a tree of its own.
+ */
+export function cloudTrees<T extends Pick<CloudRow, "sessionId" | "rootId">>(rows: readonly T[]): CloudTree<T>[] {
+  const trees = rows.map((row): CloudTree<T> => ({ row, children: [] }));
+  const roots = new Map(trees.flatMap((tree) => !tree.row.rootId && tree.row.sessionId ? [[tree.row.sessionId, tree] as const] : []));
+  return trees.filter((tree) => {
+    const root = tree.row.rootId ? roots.get(tree.row.rootId) : undefined;
+    root?.children.push(tree.row);
+    return !root;
+  });
 }
 
 /** The latest event of a session's history, as far as its row cares. */
