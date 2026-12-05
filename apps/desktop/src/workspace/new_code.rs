@@ -43,6 +43,9 @@ mod who_pays;
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
 
+/// How many models Pinned holds: one per digit, 1 to 9.
+pub(super) const PINNED_MAX: usize = 9;
+
 /// The model panel's size; its list scrolls inside it.
 const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
@@ -645,7 +648,7 @@ impl CodeForm {
         }
     }
 
-    /// The starred models, in the order they were starred: stored as `<agent>/<model id>`, `<agent>/` for the
+    /// The pinned models, in the order they were pinned: stored as `<agent>/<model id>`, `<agent>/` for the
     /// agent's default.
     pub(super) fn favorites(&self) -> Vec<LaunchRow> {
         self.remembered["favorites"]
@@ -664,8 +667,13 @@ impl CodeForm {
             .collect()
     }
 
-    /// Star a model, or unstar it, and remember that.
-    pub(super) fn toggle_favorite(&mut self, row: &LaunchRow) {
+    /// Whether Pinned is full, so a tenth pin is refused. Counts the stored pins, as the web panel does.
+    pub(super) fn pins_full(&self) -> bool {
+        self.remembered["favorites"].as_array().map_or(0, Vec::len) >= PINNED_MAX
+    }
+
+    /// Pin a model, or unpin it, and remember that. Whether it changed: a tenth pin is refused.
+    pub(super) fn toggle_favorite(&mut self, row: &LaunchRow) -> bool {
         let key = format!("{}/{}", row.agent.as_str(), row.model.as_deref().unwrap_or(""));
         if !self.remembered.is_object() {
             self.remembered = json!({});
@@ -675,10 +683,12 @@ impl CodeForm {
             Some(at) => {
                 keys.remove(at);
             }
+            None if keys.len() >= PINNED_MAX => return false,
             None => keys.push(json!(key)),
         }
         self.remembered["favorites"] = json!(keys);
         self.remember();
+        true
     }
 
     /// Whether the organization lets sessions run on a person's own plan (false until Gateway answers).
@@ -2783,13 +2793,13 @@ impl Workspace {
         self.launch_panel(cx).rows
     }
 
-    /// The calm panel's "All models" row, after the favorites: the cursor is on it.
+    /// The calm panel's "More models" row, after the pinned models: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
         let panel = self.launch_panel(cx);
         panel.calm && self.composer.state(cx).picker.cursor == panel.rows.len()
     }
 
-    /// "All models": the panel lists every model, by source.
+    /// "More models": the panel lists every model, by source.
     pub(super) fn browse_all_models(&mut self, cx: &mut Context<Self>) {
         self.composer.edit(cx, |composer, _| composer.picker.browse = true);
         self.sync_model_rows(cx);
@@ -2918,7 +2928,8 @@ impl Workspace {
         self.reveal_model_cursor(cx);
     }
 
-    /// Ctrl+1 to Ctrl+9 on the new-session screen: the favorite at that place. Whether the key was one.
+    /// 1 to 9 (on an empty search) or Ctrl+1 to Ctrl+9 on the new-session screen: the pinned model at that place.
+    /// Whether the key picked one.
     /// The place counts the favorites the panel lists (and badges), not the stored ones, so a favorite whose agent or
     /// model is gone shifts no shortcut.
     pub(super) fn pick_favorite(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2929,12 +2940,65 @@ impl Workspace {
         );
         match listed.get(place) {
             Some(row) => {
-                let row = row.clone();
-                self.pick_launch_row(row, window, cx);
+                self.pick_key_row(row.clone(), window, cx);
                 true
             }
             None => false,
         }
+    }
+
+    /// 0 on the panel with an empty search: Auto. "Auto · any agent" on this computer; on the chat's panel, the Nexus
+    /// agent's Auto row.
+    pub(super) fn pick_auto_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auto = LaunchRow {
+            agent: SessionAgent::Nexus,
+            model: None,
+        };
+        if self.offers_auto_any() {
+            self.pick_auto_any(window, cx);
+        } else if self.launch_rows(cx).contains(&auto) {
+            self.pick_key_row(auto, window, cx);
+        }
+    }
+
+    /// A row a key picked: the open chat's model on the chat's panel, else the new session's.
+    fn pick_key_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Chat) {
+            self.pick_chat_row(row, window, cx);
+        } else {
+            self.pick_launch_row(row, window, cx);
+        }
+    }
+
+    /// Mod+Enter and the pin button: pin the row, or unpin it. The redraw's row sync keeps the cursor on its model.
+    pub(super) fn toggle_pin(&mut self, row: &LaunchRow, cx: &mut Context<Self>) {
+        if self.code_form.toggle_favorite(row) {
+            cx.notify();
+        }
+    }
+
+    /// The pin in a model's details pane: on when the model is pinned. A full Pinned says so instead of pinning.
+    pub(super) fn pin_button(&self, row: LaunchRow, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pinned = self.code_form.favorites().contains(&row);
+        let tip = match (pinned, self.code_form.pins_full()) {
+            (true, _) => "Unpin",
+            (false, true) => "Pinned holds 9 models. Unpin one to add another.",
+            (false, false) => "Pin",
+        };
+        div()
+            .id("launch-detail-pin")
+            .flex_none()
+            .p(px(5.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|style| menu_item_hover(style, palette))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(&row, cx)))
+            .child(Icon::new(Lucide::Pin).size(px(15.)).text_color(if pinned {
+                palette.foreground
+            } else {
+                palette.faint.opacity(0.6)
+            }))
     }
 
     /// Close either Code model menu and return keyboard input to its composer.
@@ -2947,9 +3011,9 @@ impl Workspace {
         self.focus_composer(window, cx);
     }
 
-    /// The model panel: the list on the left, Favorites first and then each installed agent's models, and
-    /// the highlighted row's settings on the right: a star, who pays, the reasoning and the permissions. A new
-    /// session's panel and an open session's share it; a session keeps its agent and has no star or payer.
+    /// The model panel: the list on the left, Pinned first and then each installed agent's models, and
+    /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
+    /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if !self.launch_picker_ready() {
             return v_flex()
@@ -2992,7 +3056,7 @@ impl Workspace {
                 .text_color(palette.faint)
                 .child(text)
         };
-        // The calm panel lists the favorites and "All models"; the agents that can't run here wait for browsing.
+        // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
         let mut list = v_flex().p(px(6.)).gap(px(1.));
         // A search that finds only agents that can't run here lists them with no "No model matches." over them.
@@ -3012,11 +3076,18 @@ impl Workspace {
                         "No agent is installed here."
                     }),
             );
-        } else if session.is_none() && !searching && starred == 0 {
-            list = list
-                .child(heading("Favorites".into()))
-                .child(note("Star a model to keep it here, with a shortcut."));
         }
+        // The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
+        let digit_badge = |digit: String| {
+            div()
+                .flex_none()
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(palette.hover)
+                .text_size(px(11.))
+                .text_color(palette.muted)
+                .child(digit)
+        };
         // Auto picks the agent too: one row above the agents, for a new session with two or more agents Auto routes.
         if session.is_none() && !searching && self.offers_auto_any() {
             let picked = self.code_form.auto_any;
@@ -3034,10 +3105,17 @@ impl Workspace {
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
                     .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
                     .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
+                    .child(digit_badge("0".into()))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
                         slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
                     })),
             );
+        }
+        // Pinned follows Auto, as when it holds models. Empty, it says how to fill it.
+        if !rows.is_empty() && session.is_none() && !searching && starred == 0 {
+            list = list
+                .child(heading("Pinned".into()))
+                .child(note("Pin a model to keep it here, with a digit to pick it."));
         }
         // Browsing lists by source (P32): Your plans, then Gateway. A plan's rows end with the agent that runs them.
         let mut last = None;
@@ -3045,7 +3123,7 @@ impl Workspace {
             let favorite = ix < starred;
             let source = super::code_picker::Source::of(row.agent);
             if favorite && ix == 0 {
-                list = list.child(heading("Favorites".into()));
+                list = list.child(heading("Pinned".into()));
             } else if !favorite && last != Some(source) {
                 list = list.child(heading(source.heading().into()));
             }
@@ -3055,10 +3133,11 @@ impl Workspace {
             let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
             let cursor = ix == self.composer.state(cx).picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
-            let shortcut = favorite.then_some(ix).filter(|ix| *ix < 9).map(|ix| {
-                let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-                format!("{key}{}", ix + 1)
-            });
+            // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
+            let shortcut = favorite
+                .then_some(ix)
+                .filter(|ix| *ix < PINNED_MAX)
+                .map(|ix| (ix + 1).to_string());
             let pick_row = row.clone();
             list = list.child(
                 h_flex()
@@ -3089,24 +3168,13 @@ impl Workspace {
                                 .child(agent),
                         )
                     })
-                    .when_some(shortcut, |item, shortcut| {
-                        item.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .bg(palette.hover)
-                                .text_size(px(11.))
-                                .text_color(palette.muted)
-                                .child(shortcut),
-                        )
-                    })
+                    .when_some(shortcut, |item, shortcut| item.child(digit_badge(shortcut)))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
                         slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
                     })),
             );
         }
-        // Calm: "All models" opens the browse groups.
+        // Calm: "More models" opens the browse groups.
         if calm {
             let cursor = self.composer.state(cx).picker.cursor == rows.len();
             list = list.child(
@@ -3131,7 +3199,7 @@ impl Workspace {
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.browse_all_models(cx)))
                     .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
-                    .child(div().flex_1().child("All models"))
+                    .child(div().flex_1().child("More models"))
                     .child(Icon::new(Lucide::ChevronRight).size(px(13.)).text_color(palette.faint)),
             );
         }
@@ -3159,6 +3227,13 @@ impl Workspace {
             .text_color(palette.faint)
             .child("↑↓ move")
             .child(enter)
+            .when(session.is_none(), |keys| {
+                keys.child(if cfg!(target_os = "macos") {
+                    "⌘↵ pin"
+                } else {
+                    "Ctrl+↵ pin"
+                })
+            })
             .child("esc close");
         let detail = match rows.get(self.composer.state(cx).picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
@@ -3296,9 +3371,7 @@ impl Workspace {
         };
         let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
 
-        // The head: the maker, the model's name and, for a new session, its star.
-        let starred = form.favorites().contains(&row);
-        let star_row = row.clone();
+        // The head: the maker, the model's name and, for a new session, its pin.
         let head = h_flex()
             .gap(px(10.))
             .child(
@@ -3322,35 +3395,7 @@ impl Workspace {
                     .child(self.row_name(&row)),
             )
             .when(!in_session, |head| {
-                head.child(
-                    div()
-                        .id("launch-detail-star")
-                        .flex_none()
-                        .p(px(5.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|style| menu_item_hover(style, palette))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if starred {
-                                "Remove from favorites"
-                            } else {
-                                "Add to favorites"
-                            })
-                            .build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.code_form.toggle_favorite(&star_row);
-                            this.sync_model_rows(cx);
-                            this.reveal_model_cursor(cx);
-                            cx.notify();
-                        }))
-                        // Amber only when starred; otherwise a faint outline.
-                        .child(Icon::new(Lucide::Star).size(px(15.)).text_color(if starred {
-                            star()
-                        } else {
-                            palette.faint.opacity(0.6)
-                        })),
-                )
+                head.child(self.pin_button(row.clone(), palette, cx))
             });
         let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
 
@@ -3973,11 +4018,6 @@ fn menu_beside(side: Side, menu: impl IntoElement) -> impl IntoElement {
 /// How far a menu travels as it opens: away from its chip, so down under it and up over it.
 fn drop_for(side: Side) -> f32 {
     if side.above { -DROP } else { DROP }
-}
-
-/// A favorite's star.
-pub(super) fn star() -> Hsla {
-    rgb(0xf5a524).into()
 }
 
 /// The permission mode's icon in the effort menu's row.

@@ -553,7 +553,9 @@ impl Workspace {
                             matches!(self.view, View::Inbox),
                             palette,
                         )
-                        .when(self.inbox > 0, |row| row.child(count(self.inbox, palette)))
+                        .when(self.inbox_state.unread > 0, |row| {
+                            row.child(count(self.inbox_state.unread, palette))
+                        })
                         .on_click(sb.ask(SidebarEvent::OpenInbox))
                     }))
                     .children(self.account_gateway().is_some().then(|| {

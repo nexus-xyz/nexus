@@ -877,6 +877,22 @@ impl Store {
         self.persistent
     }
 
+    /// Whether this store's own connection refuses writes ([`Store::open_reading`], [`Store::reading`]).
+    pub fn read_only(&self) -> bool {
+        self.db
+            .query_row("pragma query_only", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|on| on != 0)
+    }
+
+    /// SQLite's `data_version` on this store's own connection: it changes when another connection commits a write.
+    /// A connection's own writes leave it as it was, so only a read-only store can memoize its reads on it.
+    pub fn data_version(&self) -> Result<i64> {
+        self.db
+            .prepare_cached("pragma data_version")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(sql)
+    }
+
     pub fn projects(&self) -> Result<Vec<Project>> {
         projects(&self.db)
     }

@@ -4,7 +4,7 @@
  * is locked or still opening, sit in Recent. A session is in one place, never two. No React Native, so vitest runs it.
  */
 import { originLabel, type UnifiedSession } from "@nexus/kit/session-history";
-import type { CloudListRow } from "./cloud-sessions";
+import { cloudTrees, type CloudListRow } from "./cloud-sessions";
 import { agentName, type TitleState } from "./code-sessions";
 
 /**
@@ -158,7 +158,7 @@ export function groupDrawerSessions(
  */
 export type DrawerEntry =
   | { kind: "session"; key: string; updatedAt: string; state: RowState; session: UnifiedSession }
-  | { kind: "cloud"; key: string; updatedAt: string; state: RowState; cloud: CloudListRow };
+  | { kind: "cloud"; key: string; updatedAt: string; state: RowState; cloud: CloudListRow; children: CloudListRow[] };
 
 export interface EntryGroup {
   key?: string;
@@ -169,7 +169,12 @@ export interface EntryGroup {
 
 const sessionEntry = (session: UnifiedSession, titles: Record<string, TitleState>): DrawerEntry =>
   ({ kind: "session", key: `${session.source}:${session.id}`, updatedAt: session.updatedAt, state: rowState(session, titles), session });
-const cloudEntry = (cloud: CloudListRow): DrawerEntry => ({ kind: "cloud", key: cloud.key, updatedAt: cloud.updatedAt, state: cloud.state, cloud });
+/** A root cloud session with its subsessions under it. It sorts as its loudest session, so a child that needs you shows. */
+const cloudEntry = ({ row, children }: { row: CloudListRow; children: CloudListRow[] }): DrawerEntry => {
+  const newest = [row, ...children].reduce((a, b) => Date.parse(b.updatedAt) > Date.parse(a.updatedAt) ? b : a).updatedAt;
+  const state = children.some((child) => child.state === "needsYou") ? "needsYou" : row.state;
+  return { kind: "cloud", key: row.key, updatedAt: newest, state, cloud: row, children };
+};
 
 /**
  * Sessions that need you come first, so a project's first rows always show them; the rest keep their
@@ -202,11 +207,12 @@ export function drawerEntries(
     projects.push(made);
     return made;
   };
-  for (const row of cloud) {
-    const entry = cloudEntry(row);
+  for (const tree of cloudTrees(cloud)) {
+    const row = tree.row;
+    const entry = cloudEntry(tree);
     if (grouping === "folder" && row.project) groupNamed(row.project).entries.push(entry);
     else if (grouping === "machine") groupNamed("Cloud", "cloud").entries.push(entry);
-    else if (grouping === "status") groupNamed(row.state === "needsYou" ? "Waiting on you" : row.state === "working" ? "Working" : "Idle and done").entries.push(entry);
+    else if (grouping === "status") groupNamed(entry.state === "needsYou" ? "Waiting on you" : entry.state === "working" ? "Working" : "Idle and done").entries.push(entry);
     else recent.push(entry);
   }
   const ordered = needsYouFirst(recent);
@@ -236,7 +242,7 @@ export function entrySections(entries: readonly DrawerEntry[], now = new Date())
 
 /** Every session as an entry: computer and Chat sessions, then cloud ones. */
 export const allEntries = (sessions: readonly UnifiedSession[], titles: Record<string, TitleState>, cloud: readonly CloudListRow[] = []): DrawerEntry[] =>
-  [...sessions.map((session) => sessionEntry(session, titles)), ...cloud.map(cloudEntry)];
+  [...sessions.map((session) => sessionEntry(session, titles)), ...cloudTrees(cloud).map(cloudEntry)];
 
 const filterName = (name: string) => name.trim().toLowerCase().replace(/[ -]+/g, "-");
 const sessionAgent = (session: UnifiedSession) => session.source === "synced" ? (session.thread.agent ?? null) : "nexus";

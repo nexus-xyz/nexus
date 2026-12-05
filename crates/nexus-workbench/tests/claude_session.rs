@@ -722,6 +722,39 @@ async fn a_slash_command_starts_a_new_session_and_resumes_a_stopped_one() {
     reopened.shutdown().await;
 }
 
+/// The project's folder was deleted (a folder under /tmp, after a restart): the message fails naming the folder, not
+/// Claude Code, which is still installed.
+#[tokio::test]
+async fn a_deleted_project_folder_is_named_when_the_agent_cannot_start() {
+    let s = setup("folder-gone");
+    let created = s.workbench.create_thread(new_thread(&s.project, "First")).await;
+    let id = created.map(|t| t.id).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.shutdown().await;
+    let repo = s.root.join("repo");
+    std::fs::remove_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+    let reopened = open(&s.host, &s.db);
+    let _ = reopened.send(&id, "Next").await;
+    let events = wait_for(&reopened, &id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::Error { .. }))
+    })
+    .await;
+    let (text, detail) = events
+        .iter()
+        .find_map(|e| match &e.event {
+            WbEvent::Error { text, detail } => Some((text.clone(), detail.clone())),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(text.starts_with("Could not start "), "{text}");
+    assert!(text.ends_with(&format!(" in {}.", repo.display())), "{text}");
+    assert_eq!(
+        detail.as_deref(),
+        Some(format!("The folder {} does not exist.", repo.display()).as_str())
+    );
+    reopened.shutdown().await;
+}
+
 #[tokio::test]
 async fn runs_a_turn_and_numbers_its_events() {
     let s = setup("turn");

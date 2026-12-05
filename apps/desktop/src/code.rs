@@ -22,6 +22,7 @@ use serde_json::Value;
 pub mod cloud_children;
 #[cfg(test)]
 mod overview_tests;
+mod source_memo;
 mod subagents;
 pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
 
@@ -127,6 +128,8 @@ pub struct CodeStore {
     store: Store,
     scope: SessionScope,
     include_local: bool,
+    /// What [`CodeStore::is_local_session`] and [`CodeStore::local_source`] read, until another connection writes the store.
+    sources: source_memo::SourceMemo,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -704,6 +707,7 @@ impl CodeStore {
     pub fn open_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
         Ok(crate::local_store::open_in(dir)?.map(|store| CodeStore {
             data: dir.to_path_buf(),
+            sources: source_memo::SourceMemo::new(&store),
             store,
             scope: scope.into(),
             include_local: false,
@@ -713,14 +717,30 @@ impl CodeStore {
     /// The desktop may show its own account-free ledger alongside the current organization.
     pub fn include_local(&mut self) {
         self.include_local = !self.scope.is_local();
+        self.sources.clear();
     }
 
+    /// Where session `thread_id` works, when it is a stored session of this scope that is not account-free: the
+    /// store's part of a detached Files or Commands key. Read again only after another connection writes the store.
+    pub(crate) fn local_source(&self, thread_id: &str) -> Option<SessionFolder> {
+        self.sources.source(&self.store, thread_id, || {
+            if self.is_local_session(thread_id) {
+                return None;
+            }
+            self.summary(thread_id).ok()??;
+            self.folder(thread_id).ok()
+        })
+    }
+
+    /// Read again only after another connection writes the store.
     pub fn is_local_session(&self, thread: &str) -> bool {
-        self.store
-            .scope_of(thread)
-            .ok()
-            .flatten()
-            .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+        self.sources.local(&self.store, thread, || {
+            self.store
+                .scope_of(thread)
+                .ok()
+                .flatten()
+                .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+        })
     }
 
     /// Session `thread_id` as it is stored, when it is in this scope, with the live fields the workbench last pushed
@@ -3276,6 +3296,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         // A message and its turn's end: a page starts at a message after a finished turn (`page.rs`'s quiet start).
         let turn = |text: String| {
@@ -3352,6 +3373,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let append = |text: &str| {
             store
@@ -3426,6 +3448,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let insert = |id: &str, scope: &str, parent: Option<&str>, side_chat: bool| {
             let mut summary = ordered_thread(id, "p", 1, None);
@@ -3465,6 +3488,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let insert = |id: &str, scope: &str| {
             let summary = serde_json::from_value(serde_json::json!({
@@ -3505,6 +3529,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
             include_local: false,
+            sources: source_memo::SourceMemo::off(),
         };
         let reader = store.reader();
         let event = || WbEvent::TurnStart { turn_id: "t".into() };

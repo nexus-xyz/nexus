@@ -16,7 +16,7 @@ use super::code_picker::{Catalog, Model, Source};
 use super::model_menu::maker_mark;
 use super::new_code::{LaunchMenu, LaunchRow};
 use super::overlay::OverlaySlot;
-use super::{View, Workspace, menu_item_hover};
+use super::{View, Workspace};
 use crate::model::{AUTO, ModelChoice, maker_name};
 use crate::motion;
 use crate::palette::Palette;
@@ -131,8 +131,6 @@ impl Workspace {
             .and_then(|id| self.models.iter().find(|model| model.id == id));
         let maker = choice.map_or("nexus", |choice| choice.maker.as_str()).to_string();
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
-        let starred = self.code_form.favorites().contains(&row);
-        let star_row = row.clone();
         let fact = |label: &'static str, value: String| {
             h_flex()
                 .gap(px(8.))
@@ -195,33 +193,7 @@ impl Workspace {
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
-                    .child(
-                        div()
-                            .id("launch-detail-star")
-                            .flex_none()
-                            .p(px(5.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|style| menu_item_hover(style, palette))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if starred {
-                                    "Remove from favorites"
-                                } else {
-                                    "Add to favorites"
-                                })
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.code_form.toggle_favorite(&star_row);
-                                this.sync_model_rows(cx);
-                                cx.notify();
-                            }))
-                            .child(Icon::new(Lucide::Star).size(px(15.)).text_color(if starred {
-                                super::new_code::star()
-                            } else {
-                                palette.faint
-                            })),
-                    ),
+                    .child(self.pin_button(row, palette, cx)),
             )
             .child(facts)
     }

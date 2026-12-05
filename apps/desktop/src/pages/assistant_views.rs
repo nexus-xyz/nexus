@@ -55,6 +55,8 @@ pub struct Moves {
     pub personal: bool,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
+    /// The signed-in person's user id, so Approvals' trust list does not offer them themselves.
+    pub self_id: Option<String>,
     pub hand_off: Option<HandOff>,
     pub open: Option<Open>,
     /// Tell the window what Errands read or changed: the sidebar's rows and the chat's card follow it.

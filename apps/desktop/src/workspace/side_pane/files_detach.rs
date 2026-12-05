@@ -114,10 +114,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Files>> {
+        // Only a returning owner restores (`take_saved`): without one, skip the source reads.
+        if !detach::returning(cx) {
+            return None;
+        }
         let owner = detach::owner(key, cx)?;
         self.restore_files_owner(owner, true, window, cx)
     }
     pub(super) fn sync_returned_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without a returning owner nothing can restore (`restore_returned_files`): skip the key's source reads.
+        if !detach::returning(cx) {
+            return;
+        }
         let Some(session) = self.selected_files_session().map(str::to_string) else {
             return;
         };
