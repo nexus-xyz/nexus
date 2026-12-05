@@ -1184,6 +1184,17 @@ export interface SessionMessage {
   text: string;
 }
 
+/**
+ * `POST /v1/sessions/{id}/approvals`: the person's answer to the session's open prompt. It waits behind the session's
+ * earlier inputs, and a sleeping machine wakes for it. 409 `prompt_not_open` when the prompt is no longer open.
+ */
+export interface SessionAnswer {
+  requestId: string;
+  decision: "allow" | "deny";
+  /** Why the person denied. At most 8000 characters. */
+  message?: string | null;
+}
+
 /** One workbench event stored in Gateway's cloud machine history (`GET /v1/cloud/machines/{id}/history/{threadId}/events`). */
 export interface CloudHistoryEvent {
   seq: number;

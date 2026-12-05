@@ -6,7 +6,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
-import { cloudError, turnOpen } from "@/cloud-sessions";
+import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
@@ -95,6 +95,11 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const [busy, setBusy] = useState<"send" | "stop" | "approve">();
   const [note, setNote] = useState<{ text: string; tone: "muted" | "danger" }>();
   const [askSheet, setAskSheet] = useState(ask);
+  // Gateway took a message or an answer for a sleeping session: it waits there until the host is online.
+  const [queued, setQueued] = useState(false);
+  const hostMachine = view.session?.machine ?? view.machine;
+  const waking = queued && stillWaking(hostMachine);
+  useEffect(() => { if (queued && !stillWaking(hostMachine)) setQueued(false); }, [queued, hostMachine]);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
@@ -119,9 +124,11 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     if (!message || !row) return;
     Keyboard.dismiss();
     haptic("send");
+    const asleep = row.asleep && steerRoute("send", row) === "gateway";
     void act("send", async () => {
       await steer.send(row, message, working);
       if (mounted.current) setDraft((current) => current.trim() === message ? "" : current);
+      if (asleep && mounted.current) setQueued(true);
       return working ? "Sent. It runs after the current step." : null;
     });
   };
@@ -136,9 +143,12 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const answer = (action: CodeAction) => {
     if (action.kind !== "approve" || !row) return;
     haptic("send");
+    const approval = { requestId: action.requestId, decision: action.decision, message: action.message, answers: action.answers };
+    const asleep = row.asleep && steerRoute("approve", row, approval) === "gateway";
     void act("approve", async () => {
-      await steer.approve(row, { requestId: action.requestId, decision: action.decision, message: action.message, answers: action.answers });
+      await steer.approve(row, approval);
       if (mounted.current) setAnswered((current) => new Set([...current, action.requestId]));
+      if (asleep && mounted.current) setQueued(true);
       return null;
     });
   };
@@ -148,7 +158,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
   </>;
 
-  const status = row.failed ? "Failed" : approvals.length ? "Needs you" : working ? "Working" : row.asleep ? "Asleep" : view.session?.state === "stopped" ? "Stopped" : "Idle";
+  const status = cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
   const stopping = working && !draft.trim();
   const cards = (list: typeof approvals) => list.map((approval) => (
@@ -187,6 +197,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         <SessionMark state={approvals.length ? "needsYou" : "working"} />
         <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={1}>{activity}</Text>
       </View> : null}
+      {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}

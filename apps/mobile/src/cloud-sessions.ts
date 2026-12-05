@@ -1,4 +1,5 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import type { RelayApproval } from "@nexus/kit/cloud-relay";
 import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
@@ -163,12 +164,33 @@ export function turnOpen(events: readonly { kind: string }[]): boolean {
 }
 
 /**
- * How the phone steers a cloud session. A message to a session Gateway started goes through Gateway's own route
- * (`POST /v1/sessions/{id}/messages`), which wakes its machine and keeps the message's order. Everything else goes to the
- * machine's host over its stream, as the desktop sends it: a desktop session's message, an approval's answer, and Stop.
+ * How the phone steers a cloud session. For a session Gateway started, a message and a plain Allow or Deny go through
+ * Gateway's own routes (`POST /v1/sessions/{id}/messages` and `/approvals`): Gateway wakes its machine and keeps the
+ * order of its inputs. Everything else goes to the machine's host over its stream, as the desktop sends it: a desktop
+ * session's input, Stop, and an answer Gateway's route does not take (Allow for the session, answers to questions).
  */
-export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">): "gateway" | "host" {
-  return action === "send" && row.sessionId ? "gateway" : "host";
+export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">, approval?: Pick<RelayApproval, "decision" | "answers">): "gateway" | "host" {
+  if (!row.sessionId || action === "stop") return "host";
+  if (action === "approve") return approval && approval.decision !== "allowSession" && !approval.answers ? "gateway" : "host";
+  return "gateway";
+}
+
+/** What the screen says after a message or an answer reached a sleeping session, until its host is online (P-153). */
+export const WAKING = "Waking. Your message waits.";
+
+/** Whether a session that was sent something while asleep still wakes: its host is not online, and its machine is not lost. */
+export function stillWaking(machine: Pick<CloudMachine, "state" | "hostOnline"> | null | undefined): boolean {
+  return !machine?.hostOnline && machine?.state !== "failed" && machine?.state !== "gone";
+}
+
+/** The status word of a session's header. */
+export function cloudStatusWord(row: Pick<CloudRow, "failed" | "asleep">, at: { asks: number; working: boolean; waking: boolean; stopped: boolean }): string {
+  if (row.failed) return "Failed";
+  if (at.asks) return "Needs you";
+  if (at.working) return "Working";
+  if (at.waking) return "Waking";
+  if (row.asleep) return "Asleep";
+  return at.stopped ? "Stopped" : "Idle";
 }
 
 /**
