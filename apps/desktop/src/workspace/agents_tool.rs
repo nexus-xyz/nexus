@@ -59,6 +59,8 @@ pub(super) struct AgentsTool {
     loading: bool,
     busy: bool,
     next: Instant,
+    /// When the last read ended: a shorter wait than the one it set (the tab opened, an agent works) counts from here.
+    read_at: Option<Instant>,
     error: Option<String>,
     action_error: Option<String>,
     output: Option<String>,
@@ -112,6 +114,7 @@ impl AgentsTool {
             loading: false,
             busy: false,
             next: Instant::now(),
+            read_at: None,
             error: None,
             action_error: None,
             output: None,
@@ -150,6 +153,12 @@ fn status(node: &AgentNode) -> &'static str {
 }
 
 impl AgentsTool {
+    /// Whether the next read is due: its time came, or `every` passed since the last read.
+    fn due(&self, every: Duration) -> bool {
+        let now = Instant::now();
+        self.next <= now || self.read_at.is_some_and(|at| at + every <= now)
+    }
+
     fn refresh_live(&mut self, cx: &mut App) {
         let text = self
             .selected
@@ -209,6 +218,16 @@ impl AgentsTool {
     }
 }
 
+/// How long the crew read waits: 3 s while the Agents tab shows, 5 s while it hides and an agent works (its badge and
+/// the top bar's pill follow the crew), and 60 s while it hides and nothing works.
+pub(super) fn crew_poll(shown: bool, working: bool) -> Duration {
+    Duration::from_secs(match (shown, working) {
+        (true, _) => 3,
+        (false, true) => 5,
+        (false, false) => 60,
+    })
+}
+
 impl Workspace {
     /// The open Code session's crew, read every few seconds whether or not the Agents tab shows: the tab's badge, and
     /// later the pill and the mini map, read it here.
@@ -219,7 +238,7 @@ impl Workspace {
         self.side.agents.as_ref().filter(|s| s.id == view.id)?.crew.as_ref()
     }
 
-    /// Read the open Code session's crew: every 3s while the Agents tab shows, every 5s while it does not.
+    /// Read the open Code session's crew, as often as [`crew_poll`] says.
     pub(super) fn sync_agents_tool(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
@@ -227,11 +246,8 @@ impl Workspace {
         if view.is_draft() {
             return;
         }
-        let every = Duration::from_secs(if self.side.showing(super::side_pane::Tool::Agents) {
-            3
-        } else {
-            5
-        });
+        let live = self.code_running() || self.crew().is_some_and(|crew| crew.counts.agents_running > 0);
+        let every = crew_poll(self.side.showing(super::side_pane::Tool::Agents), live);
         let id = view.id.clone();
         let provider = self.code_session().map_or(SessionAgent::Claude, |s| s.agent);
         if self.side.agents.as_ref().is_none_or(|a| a.id != id) {
@@ -239,7 +255,7 @@ impl Workspace {
         }
         self.side.agents.as_mut().unwrap().refresh_live(cx);
         let state = self.side.agents.as_ref().unwrap();
-        if state.loading || state.next > Instant::now() {
+        if state.loading || !state.due(every) {
             return;
         }
         let runs = self.runs(&id);
@@ -327,6 +343,7 @@ impl Workspace {
                     return;
                 };
                 state.loading = false;
+                state.read_at = Some(Instant::now());
                 state.next = Instant::now() + every;
                 match result {
                     Ok((events, crew, summary, side_chats, output)) => {

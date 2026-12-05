@@ -394,7 +394,8 @@ impl Workbench {
                 self.sync_sessions_once().await;
             }
         };
-        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        let wakes = Wakes::default();
+        let wake = wakes.commands.clone();
         let controls = async {
             if !control {
                 return std::future::pending::<()>().await;
@@ -416,8 +417,9 @@ impl Workbench {
                 self.control_desktop_commands_once().await;
             }
         };
-        // Local children Gateway queued for this computer, read on a poll of their own: the live stream runs only
-        // while phone control is on here ([`crate::linked::local_child`]).
+        // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
+        // the live stream, and on a poll. The poll waits longer while the stream is open.
+        let sessions = wakes.sessions.clone();
         let local_children = async {
             if !control {
                 return std::future::pending::<()>().await;
@@ -429,7 +431,11 @@ impl Workbench {
                     crate::linked::local_child::log("Gateway does not offer them; reading again every 5 minutes");
                 }
                 last = pass;
-                tokio::time::sleep(pass.wait()).await;
+                let live = self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                tokio::select! {
+                    () = tokio::time::sleep(pass.wait(live)) => {},
+                    () = sessions.notified(), if pass == crate::linked::local_child::Pass::Offered => {},
+                }
             }
         };
         // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
@@ -466,7 +472,7 @@ impl Workbench {
             _ = archives => {},
             _ = controls => {},
             _ = local_children => {},
-            () = self.watch_control(wake.clone()) => {},
+            () = self.watch_control(wakes.clone()) => {},
         }
     }
 
@@ -474,7 +480,7 @@ impl Workbench {
     /// states and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
     /// wait while it fails; a Gateway without it leaves the loop on its poll. The account or the local opt-in changing
     /// closes it within [`CONTROL_INTERVAL`].
-    async fn watch_control(&self, wake: std::sync::Arc<tokio::sync::Notify>) {
+    async fn watch_control(&self, wakes: Wakes) {
         let mut failures: u32 = 0;
         loop {
             let Some(backend) = self
@@ -504,7 +510,7 @@ impl Workbench {
             };
             // A stream that ran a while was healthy, even when it ended on the client's own time limit.
             let healthy = tokio::select! {
-                _ = backend.control_watch(wake.clone()) => opened.elapsed() >= WATCH_HEALTHY,
+                _ = backend.control_watch(wakes.clone()) => opened.elapsed() >= WATCH_HEALTHY,
                 () = changed => true,
                 () = live => true,
             };
