@@ -221,7 +221,7 @@ impl Workbench {
         loop {
             open(true).await;
             tokio::select! {
-                () = self.watch_control(wake.clone()) => {},
+                () = self.watch_control(super::Wakes { commands: wake.clone(), ..Default::default() }) => {},
                 () = open(false) => {},
             }
         }

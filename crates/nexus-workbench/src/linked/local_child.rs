@@ -192,11 +192,13 @@ pub enum Pass {
 }
 
 impl Pass {
-    /// How long to wait before the next pass.
-    pub fn wait(self) -> std::time::Duration {
-        match self {
-            Pass::Offered => std::time::Duration::from_secs(10),
-            Pass::NotOffered => std::time::Duration::from_secs(300),
+    /// How long to wait before the next pass. With the `live` stream open, each `session` event starts a pass, so the
+    /// poll only catches a stream that went quiet without ending.
+    pub fn wait(self, live: bool) -> std::time::Duration {
+        match (self, live) {
+            (Pass::NotOffered, _) => std::time::Duration::from_secs(300),
+            (Pass::Offered, true) => crate::session_sync::LIVE_BACKSTOP,
+            (Pass::Offered, false) => std::time::Duration::from_secs(10),
         }
     }
 }
