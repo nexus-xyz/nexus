@@ -54,6 +54,9 @@ pub(super) struct PagePanel {
     version_key: Option<String>,
     /// The page's id, when Gateway named it: what a board ask goes to.
     page_id: Option<String>,
+    /// Where the reader is on its canvas (`page_canvas::Message::View`): the next version of the page opens there, as
+    /// Nexus UI's frame does.
+    view: Option<String>,
     /// The Library row the person opened it from, if they did.
     opened_row: Option<String>,
     /// Its item in the Library, for the header's title menu and Share: found again whenever the lists arrive.
@@ -206,6 +209,7 @@ impl PagePanel {
             block: None,
             version_key: None,
             page_id: None,
+            view: None,
             opened_row: None,
             item: None,
             shared: false,
@@ -529,9 +533,18 @@ impl Workspace {
             .as_deref()
             .and_then(|key| key.rsplit_once('@'))
             .map(|(page, _)| page.to_string());
+        // Another version of the page on screen opens where the reader is, so a version the agent writes keeps the
+        // zoom, the pan or the slide.
+        let kept_view = self
+            .page
+            .as_ref()
+            .filter(|shown| page_id.is_some() && shown.page_id == page_id)
+            .and_then(|shown| shown.view.clone());
         let source = PageSource {
             host: page_host(&frame.url),
-            url: frame.url.clone(),
+            url: kept_view
+                .as_deref()
+                .map_or_else(|| frame.url.clone(), |hash| page_canvas::with_view(&frame.url, hash)),
             mint: frame.mint.clone(),
             report_id: page_id.clone(),
             version_key: frame.version_key.clone(),
@@ -561,6 +574,7 @@ impl Workspace {
             block: self.page_opening.take(),
             version_key: frame.version_key,
             page_id,
+            view: kept_view,
             opened_row: self.library_opening.take(),
             item: None,
             shared: false,
@@ -688,6 +702,12 @@ impl Workspace {
                             panel.board_error = None;
                             panel.board_pending.get_or_insert((ask, board));
                             cx.notify();
+                        }
+                    }
+                    // Kept for the next version: nothing on screen changes.
+                    Some(Message::View(hash)) => {
+                        if let Some(panel) = &mut this.page {
+                            panel.view = Some(hash);
                         }
                     }
                     Some(
@@ -875,6 +895,7 @@ impl Workspace {
             block: None,
             version_key: None,
             page_id: None,
+            view: None,
             opened_row: self.library_opening.take(),
             item: None,
             shared: false,
