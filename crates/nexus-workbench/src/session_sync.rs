@@ -15,8 +15,6 @@ use crate::{Result, Workbench};
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
-/// How often this computer reads the local children Gateway queued for it.
-const LOCAL_CHILDREN_INTERVAL: Duration = Duration::from_secs(10);
 /// The command pass's backstop while a live command stream is open here. The stream wakes the pass for each command
 /// queued for this computer, so the poll only catches a stream that went quiet without ending. The pass runs at the
 /// first 2 s tick past this, so 15 seconds bounds that case's delay to 16, and cuts an idle run's inbox reads
@@ -424,11 +422,14 @@ impl Workbench {
             if !control {
                 return std::future::pending::<()>().await;
             }
-            let mut ticks = tokio::time::interval(LOCAL_CHILDREN_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = crate::linked::local_child::Pass::Offered;
             loop {
-                ticks.tick().await;
-                self.local_children_once().await;
+                let pass = self.local_children_once().await;
+                if pass != last && pass == crate::linked::local_child::Pass::NotOffered {
+                    crate::linked::local_child::log("Gateway does not offer them; reading again every 5 minutes");
+                }
+                last = pass;
+                tokio::time::sleep(pass.wait()).await;
             }
         };
         // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
