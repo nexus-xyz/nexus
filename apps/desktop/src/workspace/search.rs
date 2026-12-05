@@ -1097,6 +1097,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "SideTool4" => Some("Workbench: Terminal"),
         "SideTool5" => Some("Workbench: Artifacts"),
         "SideTool6" => Some("Workbench: Overview"),
+        "SideTool7" => Some("Workbench: Side chat"),
         // Code's session keys (`session_keys.rs`), with the Nexus app's labels. Mod+1 to Mod+9 fold into one row.
         "JumpSession1" => Some("Jump to the 1st to 9th session in the sidebar"),
         "AddProject" => Some("Add a project (a folder)"),
