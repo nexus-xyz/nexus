@@ -22,7 +22,7 @@ use crate::palette::Palette;
 /// Why a Gateway write is off while offline.
 pub(super) const OFFLINE_REASON: &str = "You're offline. Changes are off until Nexus reconnects.";
 
-/// The Gateway project whose name is edited in its row.
+/// The project whose name is edited in its row: a Gateway project, or a Code project (`sidebar_groups.rs`).
 pub(super) struct ProjectRenaming {
     pub id: String,
     pub input: Entity<InputState>,
@@ -151,7 +151,7 @@ pub(super) fn linked_folder(local: &str, path: SharedString, palette: Palette) -
         .into_any_element()
 }
 
-/// A Gateway project's name in its row, or the field that edits it.
+/// A project's name in its row, or the field that edits it.
 pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> AnyElement {
     match renaming {
         // A click in the field edits it: it never reaches the row, which would fold the project.

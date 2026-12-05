@@ -109,6 +109,8 @@ Return `AppTools::NotOffered` from `app_tools`.
 
 ### 4. Cloud and desktop
 
+Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a cloud machine.
+
 1. Implement `CloudAgent` in `nexus-workbench`'s `src/cloud_agent/<agent>.rs`, and add its dispatch.
    Return a reason from `CloudAgent::refused` for each unsupported route. Set `SessionFeatures::local_only` when
    neither cloud machines nor remote servers may run the agent. The host enforces routes in

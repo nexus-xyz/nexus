@@ -564,7 +564,10 @@ fn serve(cmd: &Cmd) -> Result<i32> {
 
 /// The service file's variables: the CLI's config file, so the service signs in as the person who installed it.
 fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
-    let mut env = vec![("NEXUS_CONFIG", ctx.config_path.to_string_lossy().into_owned())];
+    let mut env = vec![(
+        nexus_credentials::machine_key::CLI_CONFIG_ENV,
+        ctx.config_path.to_string_lossy().into_owned(),
+    )];
     if let Some(store) = ctx.var(crate::device_key::STORE_VARIABLE) {
         env.push((crate::device_key::STORE_VARIABLE, store));
     }

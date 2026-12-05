@@ -57,6 +57,19 @@ nexus agent chat                                       # one conversation, in a 
 - It never sends offers, tips, nudges or summaries of the inbox.
 - Nexus has no quiet hours. The device's Focus or Do Not Disturb silences it. More than one push in 15 minutes becomes one.
 
+## Trust: how freely it messages colleagues
+
+- Each person sets, per colleague, how freely their Nexus may message that colleague for them.
+- The levels are Never, Ask first (the default), Replies and Trusted.
+- Replies: a follow-up in a thread it already wrote to them in goes without asking.
+- Trusted: messages go without asking, once it has written to them before.
+- The organization sets the most it allows (Replies by default). A higher level acts as that cap.
+
+```sh
+nexus agent trust                                      # the cap, and each colleague's level
+nexus agent trust set ana@example.com replies          # an email or a user id; never|ask_first|replies|trusted
+```
+
 ## Passwords and payments
 
 - The person opens it in Nexus UI: Assistant, then Passwords and payments.

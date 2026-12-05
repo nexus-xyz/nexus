@@ -303,6 +303,10 @@ impl Workspace {
 
     /// The page changed: the row follows it, and the marks are kept when they changed.
     fn assistant_changed(&mut self, page: &Entity<AgentPage>, cx: &mut Context<Self>) {
+        // The thread's title, `+` and ⋯ read the page: the title bar draws again over it (`title_bar.rs`).
+        if matches!(self.view, View::Page(PageId::Agent)) {
+            self.notify_title(cx);
+        }
         let (row, marks) = {
             let page = page.read(cx);
             (page.row(), Marks::of(page, self.assistant.marks.seen.clone()))
@@ -312,6 +316,7 @@ impl Workspace {
             // An answer ended: it may have opened or changed an errand ("On it. New errand: …").
             if self.assistant.row.thinking && !row.thinking {
                 self.refresh_errands(cx);
+                self.assistant_answer_ended(cx);
             }
             self.assistant.row = row;
             self.note_account_state(cx);
@@ -402,6 +407,10 @@ impl Workspace {
         self.assistant.crumb = None;
         self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
             cx.observe(&page, |this, page, cx| {
+                // Whether the errand shows alone picks the title bar's look (`assistant_titled`, `title_bar.rs`).
+                if matches!(this.view, View::Page(PageId::AgentErrands)) {
+                    this.notify_title(cx);
+                }
                 let crumb = page.read(cx).crumb();
                 if this.assistant.crumb != crumb {
                     this.assistant.crumb = crumb;
@@ -423,6 +432,7 @@ impl Workspace {
                 .account(cx)
                 .map(|account| account.name.trim().to_string())
                 .filter(|name| !name.is_empty()),
+            self_id: self.org_scope.account(cx).and_then(|account| account.user_id.clone()),
             hand_off: Some(std::rc::Rc::new({
                 let this = this.clone();
                 move |line, window, cx| {

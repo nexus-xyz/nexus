@@ -18,7 +18,7 @@ fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) 
         }]));
         workspace.chat_sessions.set_archived(Ok(vec![]));
         workspace.free_start_max = Some(5.0);
-        workspace.inbox = 3;
+        workspace.inbox_state.unread = 3;
         // A palette over a signed-in account, with a search out.
         let source = super::palette_view::PaletteSource {
             searchable: true,
@@ -63,7 +63,7 @@ fn forgot_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext
         assert!(!workspace.chat_sessions.loaded());
         assert!(workspace.chat_sessions.archived().is_none(), "org A's archived chats");
         assert_eq!(workspace.free_start_max, None, "org A's spend cap");
-        assert_eq!(workspace.inbox, 0, "org A's inbox count");
+        assert_eq!(workspace.inbox_state.unread, 0, "org A's inbox count");
         let palette = workspace.overlay.palette().expect("the palette stays open");
         assert!(!palette.entity.read(cx).searching(), "a search for org A");
     });

@@ -13,6 +13,8 @@ use serde_json::json;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 const THREAD: &str = "commands-original-session";
 const OTHER: &str = "commands-other-session";
+mod frames;
+mod memo;
 mod source;
 struct SourceStore {
     data: PathBuf,

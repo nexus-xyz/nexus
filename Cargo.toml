@@ -26,6 +26,7 @@ hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x2
 nexus-agent-memory = { path = "crates/nexus-agent-memory", version = "0.1.0" }
 nexus-agents = { path = "crates/nexus-agents", version = "0.1.0" }
 nexus-client = { path = "crates/nexus-client" }
+nexus-credentials = { path = "crates/nexus-credentials", version = "0.1.0" }
 nexus-local-agents = { path = "crates/nexus-local-agents", version = "0.1.0" }
 nexus-providers = { path = "crates/nexus-providers", version = "0.1.0" }
 nexus-workbench = { path = "crates/nexus-workbench" }

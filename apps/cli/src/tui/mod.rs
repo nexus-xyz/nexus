@@ -481,7 +481,10 @@ pub fn serve_agent(args: &[String], ctx: &Context) -> i32 {
         2
     };
     let mut config = load_config(&ctx.config_path, &ctx.env_fn());
-    if let Some(key) = ctx.var("NEXUS_API_KEY").filter(|key| !key.is_empty()) {
+    if let Some(key) = ctx
+        .var(nexus_credentials::NEXUS_API_KEY_ENV)
+        .filter(|key| !key.is_empty())
+    {
         config.api_key = Some(key);
         if let Some(url) = ctx.var("NEXUS_URL").filter(|url| !url.is_empty()) {
             config.url = url;

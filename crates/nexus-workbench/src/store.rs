@@ -877,6 +877,22 @@ impl Store {
         self.persistent
     }
 
+    /// Whether this store's own connection refuses writes ([`Store::open_reading`], [`Store::reading`]).
+    pub fn read_only(&self) -> bool {
+        self.db
+            .query_row("pragma query_only", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|on| on != 0)
+    }
+
+    /// SQLite's `data_version` on this store's own connection: it changes when another connection commits a write.
+    /// A connection's own writes leave it as it was, so only a read-only store can memoize its reads on it.
+    pub fn data_version(&self) -> Result<i64> {
+        self.db
+            .prepare_cached("pragma data_version")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(sql)
+    }
+
     pub fn projects(&self) -> Result<Vec<Project>> {
         projects(&self.db)
     }
@@ -980,6 +996,14 @@ impl Store {
                 "update projects set pinned = coalesce(?2, pinned), archived = coalesce(?3, archived) where id = ?1",
                 params![id, pinned, archived],
             )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Names the project in the list. Its folder keeps its own name.
+    pub fn set_project_name(&self, id: &str, name: &str) -> Result<()> {
+        self.db
+            .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
         Ok(())
     }

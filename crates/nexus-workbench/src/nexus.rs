@@ -70,7 +70,7 @@ pub fn launch(
     if request.via == crate::event::Via::Subscription {
         return Err("Nexus's agent runs through Nexus Gateway only: start the session through Nexus.".into());
     }
-    env.insert("NEXUS_API_KEY".into(), token.to_string());
+    env.insert(nexus_credentials::NEXUS_API_KEY_ENV.into(), token.to_string());
     env.insert("NEXUS_URL".into(), gateway.to_string());
     env.insert(HOST_VARIABLE.into(), HOST.into());
     Ok(crate::Launch {

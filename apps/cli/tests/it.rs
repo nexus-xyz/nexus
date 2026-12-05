@@ -4,6 +4,7 @@ mod account;
 mod agent_chat;
 mod agent_protocol;
 mod agent_share;
+mod agent_trust;
 mod agents;
 mod analytics;
 mod artifacts;

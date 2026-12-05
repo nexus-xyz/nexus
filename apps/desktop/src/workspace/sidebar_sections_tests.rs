@@ -516,6 +516,91 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
     });
 }
 
+#[gpui_kit::test]
+fn the_composers_section_chip_picks_where_a_new_session_goes(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    use crate::workspace::new_code::LaunchMenu;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // A section's +: the chip shows the section, picked.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("launch-section").is_some(),
+        "a project's session has the chip"
+    );
+    // Its menu lists the section and the project; the project keeps the session in it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_launch_menu(LaunchMenu::Section, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds(format!("launch-section-{week}").leak()).is_some());
+    assert!(cx.debug_bounds("launch-section-project").is_some());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.pick_new_session_section(None, cx);
+        assert_eq!(workspace.groups.section_pending, None);
+        assert_eq!(workspace.overlay.launch_menu(), None);
+    });
+    // New section makes one and picks it; the session sent goes in it once it is made.
+    let fresh = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_section_for_new_session(window, cx);
+        let fresh = workspace
+            .groups
+            .section_pending
+            .clone()
+            .expect("the new section is picked");
+        assert_ne!(fresh, week);
+        assert!(
+            workspace
+                .groups
+                .groups
+                .sections()
+                .iter()
+                .any(|section| section.id == fresh)
+        );
+        workspace.finish_section_rename(false, cx);
+        workspace.hold_section_start("draft-chip");
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-chip".into(),
+                id: "made".into(),
+            }],
+            window,
+            cx,
+        );
+        fresh
+    });
+    workspace.update_in(cx, |workspace, _, _| {
+        assert_eq!(
+            workspace
+                .groups
+                .groups
+                .section_of("made")
+                .map(|section| section.id.clone()),
+            Some(fresh)
+        );
+    });
+    // No project: no chip, and no section.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_form.plain = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-section").is_none(), "no repository, no chip");
+}
+
 /// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no
 /// animation frames, so the views are told to draw again.
 fn settle_fold(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {

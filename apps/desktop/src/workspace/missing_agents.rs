@@ -111,7 +111,7 @@ impl Workspace {
     }
 
     /// The rows under the models. The fold opens by itself when no model can be picked. A session with no project
-    /// installs nothing, and a calm panel shows only the favorites and "All models".
+    /// installs nothing, and a calm panel shows only the favorites and "More models".
     pub(super) fn missing_panel_rows(&self, cx: &App) -> Vec<MissingRow> {
         if self.chat_picker() || self.launch_panel(cx).calm {
             return Vec::new();

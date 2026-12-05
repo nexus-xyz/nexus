@@ -13,9 +13,11 @@
 
 use std::path::{Path, PathBuf};
 
+use nexus_credentials::machine_key::{CREDENTIALS_FILE, HOST_DIR_ENV};
+
 /// The host's folder: `NEXUS_HOST_DIR`, else `<home>/.nexus/host` (nexus-host's `Paths::from_env`).
 pub fn host_dir(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    env("NEXUS_HOST_DIR")
+    env(HOST_DIR_ENV)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".nexus").join("host"))
@@ -28,7 +30,7 @@ pub fn cloud_machine_key(dir: &Path, gateway: &str) -> Option<String> {
     let cloud: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cloud.json")).ok()?).ok()?;
     cloud["machineId"].as_str().filter(|id| !id.trim().is_empty())?;
     let credentials: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("credentials")).ok()?).ok()?;
+        serde_json::from_str(&std::fs::read_to_string(dir.join(CREDENTIALS_FILE)).ok()?).ok()?;
     let same = |url: &str| url.trim().trim_end_matches('/').to_string();
     let signed_in = credentials["gateway"].as_str()?;
     if same(signed_in) != same(gateway) {

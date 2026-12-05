@@ -599,16 +599,16 @@ fn env_of(servers: &[McpServer], values: &Values, local: bool) -> Vec<(String, S
 /// `nexus-desktop --mcp`: the built-in Nexus server (`nexus_client::mcp`).
 pub const SERVE_ARG: &str = "--mcp";
 pub const URL_VAR: &str = "NEXUS_MCP_URL";
-pub const TOKEN_VAR: &str = "NEXUS_MCP_TOKEN";
+pub const TOKEN_VAR: &str = nexus_credentials::machine_key::CLOUD_TOOLS_ENV;
 /// The app's loopback socket and the run's credential for it ([`crate::app_socket`]), for the pull request tools and
 /// `request_secret`.
 pub const APP_ADDRESS_VAR: &str = "NEXUS_MCP_APP_ADDR";
-pub const APP_TOKEN_VAR: &str = "NEXUS_MCP_APP_TOKEN";
+pub const APP_TOKEN_VAR: &str = nexus_credentials::loopback_grant::APP_ENV;
 /// The app's socket and the run's launch credential, for a plugin's launcher under an agent that starts its servers
 /// itself (Codex, [`through_launcher_or_builtin`]). Their own names: the built-in server's [`APP_TOKEN_VAR`] holds
 /// another credential in the same environment. The launcher reads these first.
 pub const LAUNCH_ADDRESS_VAR: &str = "NEXUS_MCP_LAUNCH_ADDR";
-pub const LAUNCH_TOKEN_VAR: &str = "NEXUS_MCP_LAUNCH_TOKEN";
+pub const LAUNCH_TOKEN_VAR: &str = nexus_credentials::loopback_grant::LAUNCH_ENV;
 pub(crate) const BUILTIN: &str = "nexus";
 
 /// What the built-in server's relayed calls say in `tools`, so the socket hands them to the pull request watch.
@@ -721,7 +721,7 @@ fn add_memory_env(
 /// `tools`, which sends them to the session's browser.
 pub const BROWSER_ARG: &str = "--browser-mcp";
 pub const BROWSER_ADDRESS_VAR: &str = "NEXUS_BROWSER_ADDR";
-pub const BROWSER_TOKEN_VAR: &str = "NEXUS_BROWSER_TOKEN";
+pub const BROWSER_TOKEN_VAR: &str = nexus_credentials::loopback_grant::BROWSER_ENV;
 /// The server's name in the agent's config, and in `initialize`.
 pub const BROWSER: &str = "nexus_browser";
 /// How long a browser call may wait for the person to allow the browser (`nexus_browser::access::WAIT`).

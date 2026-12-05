@@ -22,6 +22,9 @@ fn a_child_session_path_encodes_its_id() {
         "/v1/cloud/machines/cm_1/history/t_1/events"
     );
     assert_eq!(session_messages("cs_1"), "/v1/sessions/cs_1/messages");
+    assert_eq!(session_approvals("cs_1"), "/v1/sessions/cs_1/approvals");
+    assert_eq!(session_take_over("cs_1"), "/v1/sessions/cs_1/take-over");
+    assert_eq!(session_hand_back("a/b"), "/v1/sessions/a%2Fb/hand-back");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::agent::Problem;
+use crate::agent_trust::{TrustEntry, TrustLevel, trust_of};
 
 /// One "Always allow" rule: a kind of write, to one recipient when the card had one.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +29,10 @@ pub struct ApprovalsView {
     pub rules: Vec<Rule>,
     /// How long a card waits for an answer, in minutes. None from an older agent API.
     pub expires_after_minutes: Option<u32>,
+    /// The highest trust level the organization allows; never Never. None from an older agent API, or a bad one.
+    pub trust_cap: Option<TrustLevel>,
+    /// The people the person set a trust level for. None from an older agent API: the page shows no list.
+    pub trust: Option<Vec<TrustEntry>>,
 }
 
 /// A decimal string of dollars as the agent API writes one: 1 to 13 digits, a point and 2 digits.
@@ -72,6 +77,7 @@ pub fn approvals_view_of(body: &Value) -> Option<ApprovalsView> {
         .and_then(Value::as_u64)
         .filter(|minutes| (1..=24 * 60).contains(minutes))
         .and_then(|minutes| u32::try_from(minutes).ok());
+    let (trust_cap, trust) = trust_of(body);
     Some(ApprovalsView {
         tiers_on,
         spend_limit_usd: amount("spendLimitUsd")?,
@@ -80,6 +86,8 @@ pub fn approvals_view_of(body: &Value) -> Option<ApprovalsView> {
         max_spend_limit_usd: amount("maxSpendLimitUsd")?,
         rules,
         expires_after_minutes,
+        trust_cap,
+        trust,
     })
 }
 
@@ -427,6 +435,17 @@ mod tests {
         ] {
             assert_eq!(approvals_view_of(&broken), None, "{broken}");
         }
+        assert_eq!(
+            (view.trust_cap, view.trust.as_ref()),
+            (None, None),
+            "no trust fields: no list"
+        );
+        let mut trusted = body();
+        trusted["trustCap"] = json!("ask_first");
+        trusted["trust"] = json!([{ "userId": "u-1", "level": "replies", "effective": "ask_first", "since": "x" }, 7]);
+        let read = approvals_view_of(&trusted).expect("trust never fails the view");
+        assert_eq!(read.trust_cap, Some(TrustLevel::AskFirst));
+        assert_eq!(read.trust.map(|trust| trust.len()), Some(1));
         let mut old = body();
         old["expiresAfterMinutes"] = json!(0);
         assert_eq!(
