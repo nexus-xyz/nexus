@@ -2420,11 +2420,7 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        let servers = self.servers.clone();
-        self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar_machines::settle_retries(&mut sidebar.server_retries, &servers);
-            cx.notify();
-        });
+        self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);

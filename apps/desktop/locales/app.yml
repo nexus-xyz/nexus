@@ -416,12 +416,6 @@ _version: 2
 "Update":
   es: "Actualizar"
   pt-BR: "Atualizar"
-"Add a folder on {server} as a project":
-  es: "Agregar una carpeta de {server} como proyecto"
-  pt-BR: "Adicionar uma pasta de {server} como projeto"
-"New session on {server}":
-  es: "Nueva sesión en {server}"
-  pt-BR: "Nova sessão em {server}"
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
