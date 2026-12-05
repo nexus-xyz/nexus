@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_divider, menu_label, menu_row, permission_copy};
+use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
@@ -1609,6 +1609,13 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
         }
+        // The section menu opens on its checked section, however far down a long list it is.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Section) {
+            let sections = self.groups.groups.sections();
+            let current = super::section_pick::picked(sections, self.groups.section_pending.as_deref());
+            let current = current.map(|section| section.id.as_str());
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current);
+        }
         // The account menu shows what each account has left: a reading older than a minute is read again.
         if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
             self.probe_plans(cx);
@@ -2292,34 +2299,58 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The section chip's menu: the sections, the project for none, then New section.
+    /// The section chip's menu: the project for no section, then the sections in a list that scrolls when long, then
+    /// New section (`section_pick.rs`).
     fn render_section_pick_menu(
         &self,
         rows: Vec<super::section_pick::Choice>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (sections, project): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.id.is_some());
-        let row = |choice: super::section_pick::Choice| {
-            let key = format!("launch-section-{}", choice.id.as_deref().unwrap_or("project"));
-            menu_row(
-                SharedString::from(key.clone()),
-                choice.name.into(),
-                None,
-                choice.picked,
-                palette,
-            )
-            .debug_selector(move || key)
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_new_session_section(choice.id.clone(), cx)))
+        use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
+        let pick = |id: Option<String>| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.pick_new_session_section(id.clone(), cx))
         };
-        let sections: Vec<_> = sections.into_iter().map(&row).collect();
-        let project: Vec<_> = project.into_iter().map(&row).collect();
+        let mut project = None;
+        let mut sections = Vec::new();
+        for choice in rows {
+            match choice.id.clone() {
+                None => {
+                    project = Some(
+                        project_row(
+                            "launch-section-project".into(),
+                            choice.name.into(),
+                            choice.picked,
+                            palette,
+                        )
+                        .on_click(pick(None)),
+                    )
+                }
+                Some(id) => sections.push(
+                    section_row(
+                        format!("launch-section-{id}"),
+                        choice.name.into(),
+                        choice.picked,
+                        palette,
+                    )
+                    .on_click(pick(Some(id))),
+                ),
+            }
+        }
+        let has_sections = !sections.is_empty();
         self.launch_box("launch-section-menu", 240., palette, cx)
-            .children(sections)
+            .text_size(px(super::sidebar::ROW_TEXT))
             .children(project)
-            .child(menu_divider(palette))
+            .when(has_sections, |menu| {
+                menu.child(separator(palette)).child(section_list(
+                    "launch-section-list".into(),
+                    sections,
+                    &self.groups.section_scroll,
+                ))
+            })
+            .child(separator(palette))
             .child(
-                menu_row("launch-section-new", tr("New section"), None, false, palette)
+                new_section_row("launch-section-new".into(), tr("New section"), palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_section_for_new_session(window, cx))),
             )
             .into_any_element()

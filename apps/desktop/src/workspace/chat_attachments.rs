@@ -97,6 +97,11 @@ fn start(entry: &mut Entry, queries: Vec<Query>, cx: &mut Context<Workspace>) {
                 draft.files.extend(artifacts.cloned());
                 entry.attachments = draft;
                 entry.attachment_load = load;
+                let loaded = entry.attachment_load.ready().then(|| entry.attachments.clone());
+                // An editor opened on the message while they loaded takes them as its chips now.
+                if let Some(loaded) = loaded {
+                    this.chat_edit_loaded(id, loaded);
+                }
                 cx.notify();
             }
         });
