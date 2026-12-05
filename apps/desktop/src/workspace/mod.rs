@@ -2420,11 +2420,7 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        let servers = self.servers.clone();
-        self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar_machines::settle_retries(&mut sidebar.server_retries, &servers);
-            cx.notify();
-        });
+        self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);
@@ -3186,7 +3182,7 @@ impl Workspace {
         self.chat_list.minimap = Default::default();
         self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
-        self.chat_edits.rewind_edit = false;
+        self.chat_edits.rewind_edit = Default::default();
         self.chat_edits.edit_sent = None;
         self.chat_open.loading = false;
         self.notice = None;

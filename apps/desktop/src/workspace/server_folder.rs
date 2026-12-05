@@ -310,11 +310,6 @@ impl ServerFolder {
 }
 
 impl Workspace {
-    /// Open Add a project with this server selected. A running request keeps its existing dialog.
-    pub(super) fn toggle_server_folder(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_project_dialog(Some(machine.to_string()), window, cx);
-    }
-
     /// Opens server `machine`'s field in New session's project menu, with the clone form when `clone`.
     pub(super) fn open_server_folder_in_menu(
         &mut self,

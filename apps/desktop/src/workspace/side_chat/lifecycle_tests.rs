@@ -1196,6 +1196,66 @@ fn side_chat_beside_its_session_takes_the_session_file_chips(cx: &mut TestAppCon
     });
 }
 
+/// Esc in a side chat's message editor that dictates stops the dictation and keeps the editor; the next Esc leaves it.
+/// The handler runs inside the side chat's update, and stopping redraws that same side chat, so the stop must reach
+/// the workspace after the update, not inside it.
+#[gpui_kit::test]
+fn escape_in_a_dictating_side_editor_stops_the_dictation_then_leaves_the_editor(cx: &mut TestAppContext) {
+    use crate::code::Block;
+    use crate::workspace::mic::{Field, Mic};
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let valid = Rc::new(Cell::new(true));
+    let (workspace, cx) = cx.add_window_view(|window, cx| workspace(window, cx, &rpc, "machine", valid));
+    let chat = workspace.update_in(cx, |workspace, window, cx| {
+        let chat = cx.new(|cx| {
+            SideChat::new(
+                summary("side", "parent"),
+                "Parent".into(),
+                rpc.runs("machine"),
+                window,
+                cx,
+            )
+        });
+        workspace.bind_side_chat("parent".into(), "side".into(), chat.clone(), window, cx);
+        chat
+    });
+    chat.update_in(cx, |chat, window, cx| {
+        chat.blocks = vec![Block::User {
+            seq: 5,
+            at: 110,
+            text: "old question".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: vec![],
+        }];
+        chat.start_edit(5, window, cx);
+    });
+    cx.run_until_parked();
+    let input = chat.read_with(cx, |chat, _| chat.editing.as_ref().unwrap().input.clone());
+    workspace.update(cx, |workspace, _| {
+        workspace.dictation.mic = Mic::Listening;
+        workspace.dictation.side = Some(chat.downgrade());
+        workspace.dictation.field = Field::Editor;
+        workspace.dictation.target = Some(input);
+    });
+    chat.update_in(cx, |chat, window, cx| chat.editor_escape(window, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.dictation.mic, Mic::Idle, "the editor's dictation stopped")
+    });
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.editing.is_some(), "the first Esc keeps the editor")
+    });
+    chat.update_in(cx, |chat, window, cx| chat.editor_escape(window, cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.editing.is_none(), "the next Esc leaves the editor")
+    });
+}
+
 mod menu_tests;
 mod partial_tests;
 mod send_tests;

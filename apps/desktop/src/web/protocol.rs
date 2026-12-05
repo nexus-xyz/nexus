@@ -173,6 +173,9 @@ pub(crate) struct KeyInput {
     pub kind: KeyKind,
     pub modifiers: u32,
     pub code: i32,
+    /// macOS's virtual key code (`kVK_*`), which CEF reads there instead of `code`; 0 elsewhere (`mac_keys.rs`).
+    #[serde(default)]
+    pub native: i32,
     pub character: u16,
 }
 

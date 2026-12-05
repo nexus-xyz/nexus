@@ -1,6 +1,6 @@
 //! Rewind's confirmation and the editor in a message's place, drawn as the session's (`code_view.rs`'s
 //! `render_rewind_confirm` and `render_editor`).
-use super::edit::{Editing, Rewinding};
+use super::edit::{Editing, Rewinding, edit_attachments};
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_dock::answer_button;
@@ -61,36 +61,41 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field, then Esc, Cancel
-    /// and Send, and under it the line that says what Send replaces.
+    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field with the
+    /// message's attachments, then the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it
+    /// waits, the mic and Stop and send; under it, the line that says what Send replaces.
     pub(super) fn render_editor(&self, editing: &Editing, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let busy = editing.busy;
+        let phase = editing.phase;
         let running = self.summary.status.busy();
-        let enabled = !busy && !editing.empty(cx) && !running;
-        let cancel = answer_button("side-edit-cancel", "Cancel", false, !busy, p)
+        let parts = editing.attachments.parts(edit_attachments, p, cx);
+        let cancel = answer_button("side-edit-cancel", "Cancel", false, phase.cancellable(), p)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
-        let send = answer_button(
+        let send = message_editor::send_button(
             "side-edit-send",
-            message_editor::send_label(busy, editing.error.is_some()),
-            true,
-            enabled,
+            phase,
+            running,
+            editing.error.is_some(),
+            editing.empty(cx),
             p,
         )
-        .when(enabled, |button| button.child(message_editor::enter_hint(p)))
         .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+        let dictation = self.render_edit_dictation(&editing.input, p, cx);
         let editor = message_editor::render(
             &editing.input,
+            Some(parts),
             None,
             editing.error.clone().map(Into::into),
+            dictation,
+            running,
             cancel,
             send,
             p,
         )
-        // Esc leaves the editor, as the session's.
+        // Esc stops the editor's dictation, then leaves the editor, as the session's.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                this.cancel_edit(window, cx);
+                this.editor_escape(window, cx);
             }
         }));
         v_flex()

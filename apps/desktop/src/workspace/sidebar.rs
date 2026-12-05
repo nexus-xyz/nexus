@@ -163,8 +163,6 @@ pub(super) struct Sidebar {
     pub(super) hold: super::sidebar_hold::SidebarHold,
     /// The chat row under the pointer: its "…" shows beside its state.
     pub(super) hovered_chat: Option<String>,
-    /// The servers whose Retry was pressed and whose new attempt has not ended (`sidebar_machines.rs`).
-    pub(super) server_retries: std::collections::HashMap<String, super::sidebar_machines::ServerRetry>,
     /// Projects the person folded in the sidebar.
     pub(super) folded_projects: std::collections::HashSet<String>,
     /// Projects whose session list is expanded past the default five rows.
@@ -215,7 +213,6 @@ impl Sidebar {
             edge_cue,
             hold: Default::default(),
             hovered_chat: None,
-            server_retries: Default::default(),
             folded_projects: Default::default(),
             project_show_all: Default::default(),
             section_show_all: Default::default(),
@@ -602,13 +599,10 @@ impl Workspace {
                         // Then the sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
                         groups.push(self.render_projects(sb, palette, window, cx).into_any_element());
-                        // The sessions put aside close the projects they come from; the servers start a section of
-                        // their own under a hairline (`sidebar_history.rs`, `sidebar_machines.rs`).
+                        // The sessions put aside close the projects they come from (`sidebar_history.rs`). Servers
+                        // have no section here: Settings › Servers and Add a project manage them.
                         if !self.filtering(sb) {
                             groups.push(self.render_history(sb, palette, window, cx).into_any_element());
-                        }
-                        if self.account_gateway().is_some() {
-                            groups.extend(self.render_servers(sb, palette, cx).map(IntoElement::into_any_element));
                         }
                         groups.extend(
                             self.render_message_hits(sb, palette, cx)

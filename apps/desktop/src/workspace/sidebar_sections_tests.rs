@@ -207,7 +207,7 @@ fn move_to_section_files_a_session_and_its_project_takes_it_back(cx: &mut TestAp
         week
     });
     cx.run_until_parked();
-    // The page: the sections, the session's own project (checked: it is in no section), then New section.
+    // The page: the session's own project (checked: it is in no section), the sections, then New section.
     for item in [
         format!("session-section-{week}-one"),
         "session-section-project-one".into(),
@@ -241,6 +241,114 @@ fn move_to_section_files_a_session_and_its_project_takes_it_back(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(filed(&workspace, cx), None);
     assert!(top(cx, "code-one-title") > top(cx, "project-gateway"));
+}
+
+/// The bounds `selector` was drawn at.
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.debug_bounds(selector.to_string().leak())
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+/// Whether `inner` shows whole inside `outer`.
+fn shows_within(inner: gpui_kit::Bounds<gpui_kit::Pixels>, outer: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
+    inner.top() >= outer.top() - gpui_kit::px(0.5) && inner.bottom() <= outer.bottom() + gpui_kit::px(0.5)
+}
+
+/// Draws two frames: the menu's list measures its rows in the first, and shows the one it opened on from there.
+fn draw_settled(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+/// Adds `count` sections over the default one, and answers their ids in the sidebar's order. The window grows so the
+/// sidebar holds them all.
+fn many_sections(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, count: usize) -> Vec<String> {
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2400.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        for at in 0..count {
+            workspace
+                .groups
+                .groups
+                .add_section(&format!("Section {at}"), at as i64 + 1);
+        }
+        cx.notify();
+        workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .map(|section| section.id.clone())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn move_to_section_lists_the_project_first_and_scrolls_a_long_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    // Enough sections to scroll, few enough that the session's row, under its section's head, is on screen.
+    let ids = many_sections(&workspace, cx, 10);
+    // In a section past the seven the list shows.
+    let deep = ids[8].clone();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.groups.groups.file_in_section("one", Some(&deep));
+        cx.notify();
+    });
+    // Once the row has glided to its section (`sidebar_hold.rs`).
+    cx.run_until_parked();
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    draw_settled(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_session_menu("one", false, window, cx);
+        workspace.set_menu_page(super::super::session_menu::MenuPage::MoveToSection, cx);
+    });
+    draw_settled(cx);
+    let project = bounds(cx, "session-section-project-one");
+    let list = bounds(cx, "session-section-list-one");
+    let new = bounds(cx, "session-section-new-one");
+    // The project leads, then the sections, then New section.
+    assert!(project.bottom() <= list.top(), "the project is over the sections");
+    assert!(list.bottom() <= new.top(), "New section is under the sections");
+    // The list holds seven rows and scrolls the rest.
+    let most = gpui_kit::px(super::super::section_pick::list_max_height() + 0.5);
+    assert!(list.size.height <= most, "the list is capped: {:?}", list.size.height);
+    // The session's section, far down, shows: the list opened on it.
+    let checked = bounds(cx, &format!("session-section-{deep}-one"));
+    assert!(
+        shows_within(checked, list),
+        "the checked section is scrolled into view: {checked:?} in {list:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_section_chip_lists_the_project_first_and_scrolls_a_long_list(cx: &mut TestAppContext) {
+    use crate::workspace::new_code::LaunchMenu;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let ids = many_sections(&workspace, cx, 20);
+    let deep = ids[ids.len() - 2].clone();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&deep, window, cx)
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_launch_menu(LaunchMenu::Section, window, cx)
+    });
+    draw_settled(cx);
+    let project = bounds(cx, "launch-section-project");
+    let list = bounds(cx, "launch-section-list");
+    let new = bounds(cx, "launch-section-new");
+    assert!(project.bottom() <= list.top(), "the project is over the sections");
+    assert!(list.bottom() <= new.top(), "New section is under the sections");
+    let most = gpui_kit::px(super::super::section_pick::list_max_height() + 0.5);
+    assert!(list.size.height <= most, "the list is capped: {:?}", list.size.height);
+    let checked = bounds(cx, &format!("launch-section-{deep}"));
+    assert!(
+        shows_within(checked, list),
+        "the picked section is scrolled into view: {checked:?} in {list:?}"
+    );
 }
 
 #[gpui_kit::test]
