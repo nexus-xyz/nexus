@@ -2,7 +2,7 @@
 //! (Changes, Files, then Browser and Terminal once opened, and Artifacts while a page is open), a "+" for the tools
 //! not open yet, and a left edge that resizes it. It works on every screen: in a Code session on the session's folder,
 //! on the New session screen on the picked project's, elsewhere on the home folder, where only Terminal and Browser
-//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool (Ctrl+Alt+1 to 6 off a Mac), Ctrl+` the
+//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool and Ctrl+7 the side chat (Ctrl+Alt+1 to 7 off a Mac), Ctrl+` the
 //! terminal, Ctrl+Shift+` a new terminal, Cmd/Ctrl+Shift+Enter gives it the whole window. The tools themselves are in
 //! `src/side/`.
 
@@ -62,7 +62,8 @@ actions!(
         SideTool3,
         SideTool4,
         SideTool5,
-        SideTool6
+        SideTool6,
+        SideTool7
     ]
 );
 
@@ -2261,6 +2262,13 @@ impl Workspace {
     }
     pub(super) fn on_side_tool_6(&mut self, _: &SideTool6, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_tool_key(Tool::Agents, window, cx);
+    }
+    /// Ctrl+7 (Ctrl+Alt+7 off a Mac): the side chat, as its tab opens it.
+    pub(super) fn on_side_tool_7(&mut self, _: &SideTool7, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_hidden() {
+            return;
+        }
+        self.open_entry(entries::Entry::Tab(Tab::SideChat), window, cx);
     }
 
     /// The pane's width in this window: as the person left it, between its least and the most the session spares.

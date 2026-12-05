@@ -368,7 +368,7 @@ actions!(workspace, [NewErrand]);
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
+    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
@@ -4425,6 +4425,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_4))
             .on_action(cx.listener(Self::on_side_tool_5))
             .on_action(cx.listener(Self::on_side_tool_6))
+            .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
