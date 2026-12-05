@@ -45,6 +45,24 @@ pub struct PlainProject {
     pub created_ms: i64,
 }
 
+/// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
+/// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the
+/// sessions' order, and never sent to Gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub id: String,
+    pub name: String,
+}
+
+/// A section as it was before it was deleted, for Undo: where it stood, the sessions it held and their order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedSection {
+    pub at: usize,
+    pub section: Section,
+    pub sessions: Vec<String>,
+    pub order: Vec<String>,
+}
+
 /// One organization's projects and filed chats.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Groups {
@@ -55,8 +73,16 @@ pub struct Groups {
     filed: BTreeMap<String, String>,
     /// A Code project's sessions in the order the person dragged them, top first, by the project's id (a repository's
     /// lead, `repo_groups.rs`). A project with none keeps the store's order (`session_order.rs`).
+    /// A section's sessions keep their order here too, under [`section_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     session_order: BTreeMap<String, Vec<String>>,
+    /// The sections, top first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<Section>,
+    /// The section each session is in, by the session's id. A session is in one section at most; one in none is in
+    /// its project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    in_section: BTreeMap<String, String>,
     /// The sidebar's projects in the order the person dragged them, top first, by their keys
     /// (`workspace/project_list.rs`). Empty: pinned first, then the newest added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -75,6 +101,14 @@ pub struct Groups {
     /// project's group even when its repository is in two projects.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gateway_links: BTreeMap<String, String>,
+    /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
+    /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    gateway_run_here: std::collections::BTreeSet<String>,
+    /// A cloud machine Gateway started from a project here (`cloud/project_start.rs`), by the machine's id: its
+    /// sessions show in that project's group. Gateway's lists do not name the project yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_machines: BTreeMap<String, String>,
     /// The accounts (`projects_mode::scope`) that dismissed the offer to import this computer's projects.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     import_dismissed: std::collections::BTreeSet<String>,
@@ -135,6 +169,147 @@ impl Groups {
         self.session_order.insert(project.to_string(), order);
     }
 
+    /// The sections, top first.
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// The section session `session` is in; None when it is in its project (or its section is gone).
+    pub fn section_of(&self, session: &str) -> Option<&Section> {
+        let id = self.in_section.get(session)?;
+        self.sections.iter().find(|section| &section.id == id)
+    }
+}
+
+/// The default section's id: the section the sessions with no folder (the empty workspace's, and the chats in no
+/// project) go to, where Recents listed them. The person can rename it and move it, not delete it.
+pub const DEFAULT_SECTION: &str = "default";
+
+// Making, naming, moving and deleting a section: the session menu's Move to section and the section's own menu
+// (`sidebar_sections.rs`).
+impl Groups {
+    /// Adds the default section ([`DEFAULT_SECTION`]) named `name`, under the others, when it is not there yet. True
+    /// when it was added.
+    pub fn ensure_default_section(&mut self, name: &str) -> bool {
+        if self.sections.iter().any(|section| section.id == DEFAULT_SECTION) {
+            return false;
+        }
+        self.sections.push(Section {
+            id: DEFAULT_SECTION.to_string(),
+            name: name.trim().to_string(),
+        });
+        true
+    }
+
+    /// The default section, when it is there.
+    pub fn default_section(&self) -> Option<&Section> {
+        self.sections.iter().find(|section| section.id == DEFAULT_SECTION)
+    }
+
+    /// Adds a section named `name` at the top, and returns its id.
+    pub fn add_section(&mut self, name: &str, now_ms: i64) -> String {
+        let mut stamp = now_ms;
+        while self.sections.iter().any(|section| section.id == format!("s{stamp:x}")) {
+            stamp += 1;
+        }
+        let id = format!("s{stamp:x}");
+        self.sections.insert(
+            0,
+            Section {
+                id: id.clone(),
+                name: name.trim().to_string(),
+            },
+        );
+        id
+    }
+
+    /// Names section `id` `name`. False when the name is empty or the section is gone.
+    pub fn rename_section(&mut self, id: &str, name: &str) -> bool {
+        let name = name.trim();
+        match self.sections.iter_mut().find(|section| section.id == id) {
+            Some(section) if !name.is_empty() => {
+                section.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves section `id` one place up (`up`) or down. False when it is at that end already.
+    pub fn move_section(&mut self, id: &str, up: bool) -> bool {
+        let Some(at) = self.sections.iter().position(|section| section.id == id) else {
+            return false;
+        };
+        let to = if up { at.checked_sub(1) } else { Some(at + 1) };
+        match to {
+            Some(to) if to < self.sections.len() => {
+                self.sections.swap(at, to);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts session `session` in section `section`, or back in its project with None.
+    pub fn file_in_section(&mut self, session: &str, section: Option<&str>) {
+        match section {
+            Some(section) => {
+                self.in_section.insert(session.to_string(), section.to_string());
+            }
+            None => {
+                self.in_section.remove(session);
+            }
+        }
+    }
+
+    /// The sessions in section `id`, in no particular order.
+    pub fn section_sessions(&self, id: &str) -> Vec<String> {
+        self.in_section
+            .iter()
+            .filter(|(_, section)| *section == id)
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
+    /// Deletes section `id`. Its sessions go back to their projects, at the place they had there: a project's order
+    /// keeps the sessions it lent to a section. Answers what Undo needs to put it back. The default section stays.
+    pub fn remove_section(&mut self, id: &str) -> Option<RemovedSection> {
+        if id == DEFAULT_SECTION {
+            return None;
+        }
+        let at = self.sections.iter().position(|section| section.id == id)?;
+        let section = self.sections.remove(at);
+        let sessions = self.section_sessions(id);
+        self.in_section.retain(|_, section| section != id);
+        let order = self.session_order.remove(&section_key(id)).unwrap_or_default();
+        Some(RemovedSection {
+            at,
+            section,
+            sessions,
+            order,
+        })
+    }
+
+    /// Puts a deleted section back as it was: in its place, with its sessions and their order.
+    pub fn restore_section(&mut self, removed: RemovedSection) {
+        let RemovedSection {
+            at,
+            section,
+            sessions,
+            order,
+        } = removed;
+        let id = section.id.clone();
+        self.sections.insert(at.min(self.sections.len()), section);
+        for session in sessions {
+            self.in_section.insert(session, id.clone());
+        }
+        if !order.is_empty() {
+            self.session_order.insert(section_key(&id), order);
+        }
+    }
+}
+
+impl Groups {
     /// The order the person gave the sidebar's projects, by their keys, top first; empty when they gave none.
     pub fn project_order(&self) -> &[String] {
         &self.project_order
@@ -162,6 +337,33 @@ impl Groups {
 
     pub fn set_gateway_pin(&mut self, id: &str, pinned: bool) {
         self.gateway_pins.insert(id.to_string(), pinned);
+    }
+
+    /// Whether the person set Gateway project `id`'s new sessions to run here, not in the cloud.
+    pub fn runs_here(&self, id: &str) -> bool {
+        self.gateway_run_here.contains(id)
+    }
+
+    /// The Gateway project cloud machine `machine` was started from here, if any.
+    pub fn gateway_machine(&self, machine: &str) -> Option<&str> {
+        self.gateway_machines.get(machine).map(String::as_str)
+    }
+
+    /// Answers whether it changed.
+    pub fn set_gateway_machine(&mut self, machine: &str, project: &str) -> bool {
+        self.gateway_machines
+            .insert(machine.to_string(), project.to_string())
+            .as_deref()
+            != Some(project)
+    }
+
+    /// Answers whether it changed.
+    pub fn set_runs_here(&mut self, id: &str, here: bool) -> bool {
+        if here {
+            self.gateway_run_here.insert(id.to_string())
+        } else {
+            self.gateway_run_here.remove(id)
+        }
     }
 
     /// Whether Gateway project `id` is hidden on this computer.
@@ -203,6 +405,11 @@ impl Groups {
         let key = Home::Plain(id.to_string()).key();
         self.filed.retain(|_, home| *home != key);
     }
+}
+
+/// The key a section's sessions keep their order under, beside the projects' (`Groups::session_order`).
+pub fn section_key(id: &str) -> String {
+    format!("section:{id}")
 }
 
 fn file() -> Option<PathBuf> {
@@ -295,6 +502,87 @@ mod tests {
         );
         std::fs::write(&file, r#"{"org":{"projects":[],"filed":{}}}"#).unwrap();
         assert!(load_at(&file, "org").unwrap().project_order().is_empty());
+    }
+
+    #[test]
+    fn a_session_is_in_one_section_at_most_and_saves_with_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project-groups.json");
+        let mut groups = Groups::default();
+        let week = groups.add_section(" Release week ", 1);
+        let later = groups.add_section("Later", 1);
+        assert_ne!(week, later, "two sections made at once get two ids");
+        assert_eq!(groups.sections()[0].name, "Later", "a new section shows on top");
+        groups.file_in_section("t_1", Some(&week));
+        groups.file_in_section("t_1", Some(&later));
+        assert_eq!(groups.section_of("t_1").map(|s| s.id.as_str()), Some(later.as_str()));
+        groups.set_session_order(&section_key(&later), vec!["t_1".into()]);
+        save_at(&file, "org", &groups).unwrap();
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(read, groups);
+        assert_eq!(read.section_of("t_1").map(|s| s.name.as_str()), Some("Later"));
+        groups.file_in_section("t_1", None);
+        assert_eq!(groups.section_of("t_1"), None, "back in its project");
+        // An older file has no sections.
+        std::fs::write(&file, r#"{"org":{"projects":[],"filed":{}}}"#).unwrap();
+        assert!(load_at(&file, "org").unwrap().sections().is_empty());
+    }
+
+    #[test]
+    fn the_default_section_is_added_once_under_the_others_and_never_deleted() {
+        let mut groups = Groups::default();
+        let mine = groups.add_section("Mine", 1);
+        assert!(groups.ensure_default_section(" General "));
+        assert!(!groups.ensure_default_section("Other"), "added once");
+        let ids: Vec<_> = groups.sections().iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [mine.as_str(), DEFAULT_SECTION], "under the person's own");
+        assert_eq!(groups.default_section().map(|s| s.name.as_str()), Some("General"));
+        let later = groups.add_section("Later", 2);
+        assert_eq!(groups.sections()[0].id, later, "a new section still shows on top");
+        assert!(groups.rename_section(DEFAULT_SECTION, "Inbox"), "it renames");
+        assert!(groups.remove_section(DEFAULT_SECTION).is_none(), "it stays");
+        assert!(groups.default_section().is_some());
+    }
+
+    #[test]
+    fn sections_rename_and_move_up_and_down() {
+        let mut groups = Groups::default();
+        let b = groups.add_section("B", 1);
+        let a = groups.add_section("A", 2);
+        assert!(!groups.rename_section(&a, "  "), "an empty name keeps the old one");
+        assert!(groups.rename_section(&a, "First"));
+        let names = |groups: &Groups| groups.sections().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&groups), ["First", "B"]);
+        assert!(!groups.move_section(&a, true), "the top one goes no higher");
+        assert!(groups.move_section(&a, false));
+        assert_eq!(names(&groups), ["B", "First"]);
+        assert!(!groups.move_section(&a, false), "the last one goes no lower");
+        assert!(groups.move_section(&b, false));
+        assert_eq!(names(&groups), ["First", "B"]);
+    }
+
+    #[test]
+    fn deleting_a_section_gives_its_sessions_back_and_undo_puts_it_back() {
+        let mut groups = Groups::default();
+        let keep = groups.add_section("Keep", 1);
+        let week = groups.add_section("Release week", 2);
+        groups.set_session_order("repo", vec!["t_1".into(), "t_2".into(), "t_3".into()]);
+        groups.file_in_section("t_2", Some(&week));
+        groups.file_in_section("t_3", Some(&keep));
+        groups.set_session_order(&section_key(&week), vec!["t_2".into()]);
+        let before = groups.clone();
+        let removed = groups.remove_section(&week).unwrap();
+        assert_eq!(groups.section_of("t_2"), None, "back in its project");
+        assert_eq!(
+            groups.session_order("repo"),
+            ["t_1", "t_2", "t_3"],
+            "at the place it had there"
+        );
+        assert_eq!(groups.section_of("t_3").map(|s| s.id.as_str()), Some(keep.as_str()));
+        assert!(groups.session_order(&section_key(&week)).is_empty());
+        assert_eq!(groups.remove_section(&week), None, "gone already");
+        groups.restore_section(removed);
+        assert_eq!(groups, before);
     }
 
     #[test]

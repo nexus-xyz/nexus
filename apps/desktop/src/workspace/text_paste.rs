@@ -63,7 +63,9 @@ impl Workspace {
         };
         // This only checks and wraps bytes already in memory. No disk I/O or image preparation runs here.
         let prepared = attachments::prepare(vec![file]);
-        self.composer.note = attachments::merge(&mut self.draft, prepared).map(Into::into);
+        self.composer.edit(cx, |composer, _| {
+            composer.note = attachments::merge(&mut self.draft, prepared).map(Into::into)
+        });
         cx.notify();
         true
     }
@@ -83,7 +85,8 @@ impl Workspace {
             self.composer
                 .text
                 .update(cx, |state, cx| state.replace(text, window, cx));
-            self.composer.empty = self.composer.text.read(cx).value().trim().is_empty();
+            let empty = self.composer.text.read(cx).value().trim().is_empty();
+            self.composer.edit(cx, |composer, _| composer.empty = empty);
             cx.notify();
         }
         true

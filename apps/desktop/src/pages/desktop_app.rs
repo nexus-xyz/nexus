@@ -860,17 +860,18 @@ impl Render for DesktopAppPage {
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "open-at-login",
                             ui::setting_row("Open at login", login_line, self.login_switch(palette, cx), palette),
                             None,
+                            ui::CardEdge::TOP,
                             cx,
                         )
                         .into_any_element(),
                 ),
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "menu-bar-only",
                             ui::setting_row(
                                 menu_bar_only_text().0,
@@ -879,6 +880,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::BOTTOM,
                             cx,
                         )
                         .into_any_element(),
@@ -886,11 +888,12 @@ impl Render for DesktopAppPage {
             ],
             palette,
         );
+        let shortcut_rows = [true, cfg!(target_os = "macos"), records];
         let shortcuts = ui::group(
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "global-shortcut",
                             ui::setting_row(
                                 "Global shortcut",
@@ -899,13 +902,14 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 0),
                             cx,
                         )
                         .into_any_element(),
                 ),
-                cfg!(target_os = "macos").then(|| {
+                shortcut_rows[1].then(|| {
                     fields
-                        .field(
+                        .card_field(
                             "chat-bar",
                             ui::setting_row(
                                 "Chat bar (⌥Space)",
@@ -914,13 +918,14 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 1),
                             cx,
                         )
                         .into_any_element()
                 }),
-                records.then(|| {
+                shortcut_rows[2].then(|| {
                     fields
-                        .field(
+                        .card_field(
                             "record-shortcut",
                             ui::setting_row(
                                 "Record for an agent",
@@ -929,6 +934,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 2),
                             cx,
                         )
                         .into_any_element()
@@ -940,7 +946,7 @@ impl Render for DesktopAppPage {
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "follow-edits",
                             ui::setting_row(
                                 "Follow the agent's edits",
@@ -949,6 +955,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::TOP,
                             cx,
                         )
                         .into_any_element(),
@@ -964,7 +971,7 @@ impl Render for DesktopAppPage {
                 ),
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "archive-merged",
                             ui::setting_row(
                                 "Archive merged sessions",
@@ -973,6 +980,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::MIDDLE,
                             cx,
                         )
                         .into_any_element(),
@@ -1039,7 +1047,13 @@ impl Render for DesktopAppPage {
                 "How this build starts, runs and updates. The Nexus app shares these choices.",
                 palette,
             ))
-            .child(fields.field("desktop-updates", self.about_card(palette, cx), None, cx))
+            .child(fields.card_block_field(
+                "desktop-updates",
+                self.about_card(palette, cx),
+                None,
+                crate::tokens::GROUP_RADIUS,
+                cx,
+            ))
             .child(ui::group_head("Startup", palette))
             .child(startup)
             .child(ui::group_head("Shortcuts", palette))

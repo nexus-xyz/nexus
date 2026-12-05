@@ -306,13 +306,19 @@ pub(super) fn near_bottom(scroll: &ScrollHandle) -> bool {
 impl Workspace {
     /// Copy a message's text as it is now: the question, or the answer so far.
     pub(super) fn copy_entry(&mut self, id: usize, cx: &mut Context<Self>) {
-        if let Some(text) = self.entries.iter().find(|entry| entry.id == id).map(Entry::copy_text) {
+        if let Some(text) = self
+            .open_chat
+            .entries()
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(Entry::copy_text)
+        {
             self.copy(id, text, cx);
         }
     }
 
     pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.entries.is_empty() && !self.chat_open.loading;
+        let empty = self.open_chat.entries().is_empty() && !self.chat_open.loading;
         if self.find.open && empty {
             self.find.open = false;
         }
@@ -327,7 +333,7 @@ impl Workspace {
             (open.entry, hasher.finish())
         });
         self.chat_list
-            .sync_open(&self.entries, open, self.chat_open.loading, &self.notice);
+            .sync_open(self.open_chat.entries(), open, self.chat_open.loading, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
@@ -353,7 +359,7 @@ impl Workspace {
                             .w_full()
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
-                            .child(self.render_composer(palette, cx))
+                            .child(self.composer.element())
                             // The where line under the box, as on Code's Home: "No project" and where it runs.
                             .child(self.render_where_line(true, palette, cx)),
                     )
@@ -385,7 +391,12 @@ impl Workspace {
                         // The Nexus app keeps its composer about 30px off the window's foot.
                         .pb(px(28.))
                         .children(self.render_move_here(palette, cx))
-                        .child(self.render_composer(palette, cx));
+                        // While a message is edited, the editor is the one place to type.
+                        .child(if self.chat_editing() {
+                            super::message_editor::quiet(self.composer.element())
+                        } else {
+                            self.composer.element()
+                        });
                     self.floating_dock(dock, palette, cx)
                 }),
         )
@@ -423,10 +434,17 @@ impl Workspace {
     fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
-        let item = match self.entries.get(ix) {
+        let item = match self.open_chat.entries().get(ix) {
             Some(entry) => {
-                let last = ix + 1 == self.entries.len();
-                column.pt(top).child(self.render_entry(entry, last, palette, cx))
+                let last = ix + 1 == self.open_chat.entries().len();
+                // While a message is edited, what Send would replace dims under the editor's line.
+                let replaced = self.replaced_by_edit(entry.id);
+                column
+                    .pt(top)
+                    .when(replaced, |column| {
+                        column.opacity(super::message_editor::REPLACED_OPACITY)
+                    })
+                    .child(self.render_entry(entry, last, palette, cx))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -482,9 +500,12 @@ impl Workspace {
 
     /// What a link in an answer does: a Nexus page opens in the Workbench's Artifacts tab, as in a Code session; any
     /// other link opens in the browser.
-    fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    fn link_opener(
+        &self,
+        cx: &App,
+    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         move |href, _, _, cx| match crate::library::page_link(href) {
             Some(id) if let Some(gateway) = &gateway => {
                 let path = match &org {
@@ -505,7 +526,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = self.page_path(&id);
+        let path = self.page_path(&id, cx);
         self.page_opening = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
@@ -711,14 +732,15 @@ impl Workspace {
                 let confirm = self.render_rewind_confirm(entry, palette, cx);
                 let editor = self.render_prompt_editor(entry, palette, cx);
                 let column = v_flex().group(group.clone()).w_full().items_end().gap(px(4.));
-                let column = match editor {
+                // While the message is edited, its actions step aside: the editor's own row is the only one.
+                match editor {
                     Some(editor) => column.child(editor),
-                    None => self.render_sent_question(column, entry, palette, cx),
-                };
-                column
-                    .child(actions(confirming).children(prompt_actions).child(copy))
-                    .children(confirm)
-                    .into_any_element()
+                    None => self
+                        .render_sent_question(column, entry, palette, cx)
+                        .child(actions(confirming).children(prompt_actions).child(copy)),
+                }
+                .children(confirm)
+                .into_any_element()
             }
             Role::Assistant => {
                 let thinking = entry.streaming && entry.streamed.is_empty();
@@ -740,7 +762,7 @@ impl Workspace {
                                         move |bounds, _, _| super::find_bar::reveal_bounds(&list, bounds)
                                     })
                                     .on_link_click({
-                                        let handler = self.context_link_handler(self.link_opener(), cx);
+                                        let handler = self.context_link_handler(self.link_opener(cx), cx);
                                         move |url, event, window, cx| handler(url, event, window, cx)
                                     }),
                                 palette,
@@ -872,7 +894,7 @@ impl Workspace {
             element
         };
         // A new chat's question and its answer's first line ride the start's clock (`launch_motion.rs`).
-        let launched = match self.entries.iter().position(|other| other.id == entry.id) {
+        let launched = match self.open_chat.entries().iter().position(|other| other.id == entry.id) {
             Some(0) => Some(super::launch_motion::Part::Message),
             Some(1) => Some(super::launch_motion::Part::Working),
             _ => None,
@@ -1177,7 +1199,9 @@ mod tests {
                 workspace.view = View::Chat;
                 let mut answer = Entry::answer(2, "", false, cx);
                 answer.error = Some(error.to_string().into());
-                workspace.entries = vec![Entry::user(1, "Why?".into()), answer];
+                workspace
+                    .open_chat
+                    .set_entries(vec![Entry::user(1, "Why?".into()), answer]);
                 cx.notify();
             });
             cx.run_until_parked();

@@ -240,6 +240,7 @@ fn start(session_id: &str) -> CloudStart {
         },
         waiting: Waiting::default(),
         cloning: Default::default(),
+        project: None,
     }
 }
 

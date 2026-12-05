@@ -74,20 +74,19 @@ pub(super) struct PageCard {
 
 impl Workspace {
     /// Whether the person is an owner or admin of the organization: the Library's actions depend on it.
-    pub(super) fn org_admin(&self) -> bool {
+    pub(super) fn org_admin(&self, cx: &App) -> bool {
         self.org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"))
     }
 
     /// What the card for page `page_id` can do with Share.
-    pub(super) fn card_share(&self, page_id: &str) -> CardShare {
+    pub(super) fn card_share(&self, page_id: &str, cx: &App) -> CardShare {
         let lists = match &self.library.lists {
             Some(Ok(lists)) => Some(lists),
             _ => None,
         };
-        CardShare::of(lists, page_id, self.org_admin())
+        CardShare::of(lists, page_id, self.org_admin(cx))
     }
 
     /// Page `page_id`'s item in the Library's lists, when it has one.
@@ -203,7 +202,7 @@ impl Workspace {
 
     /// Share as an icon, with the page header's faces. Off, with the reason, on someone else's page.
     fn card_share_button(&self, id: ElementId, page_id: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let share = self.card_share(page_id);
+        let share = self.card_share(page_id, cx);
         let (icon, tip) = share.face();
         let button = card_button(id, palette).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
         if share == CardShare::NotYours {

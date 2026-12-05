@@ -147,7 +147,7 @@ pub(crate) fn start_first_turn_from_added_projects(
     workspace.update_in(&mut cx, |workspace, window, cx| {
         assert!(Progress::load().is_none());
         workspace.open_new_code(window, cx);
-        assert!(workspace.waits_for(&created));
+        assert!(workspace.waits_for(&created, cx));
         workspace.on_code_events(vec![created], window, cx);
         assert_local_relaunch_skips_chooser(workspace, window, cx);
     });
@@ -304,7 +304,7 @@ pub(crate) fn start_first_turn(
         assert_eq!(workspace.code_form.provider, provider);
         if provider.is_some() {
             assert!(
-                workspace.start_blocked(),
+                workspace.start_blocked(cx),
                 "a saved provider waits for its agent's install check"
             );
             workspace.code_agents = vec![nexus_workbench::api::AgentInfo {
@@ -314,7 +314,7 @@ pub(crate) fn start_first_turn(
                 problem: None,
                 models: None,
             }];
-            assert!(workspace.start_blocked(), "a missing agent prevents Send");
+            assert!(workspace.start_blocked(cx), "a missing agent prevents Send");
             workspace.code_agents[0].path = Some("/fixture/agent".into());
         }
         if matches!(connection, Connection::RemovedServer) {
@@ -360,7 +360,7 @@ pub(crate) fn start_first_turn(
     }
     if matches!(connection, Connection::RemovedServer) {
         workspace.update_in(cx, |workspace, window, cx| {
-            assert!(workspace.start_blocked());
+            assert!(workspace.start_blocked(cx));
             assert!(workspace.code_form.provider_selection_error().is_some());
             assert!(matches!(workspace.view, View::NewCode));
             assert_eq!(workspace.composer.text.read(cx).value().as_str(), "Keep this draft.");
@@ -610,7 +610,7 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
             draft: "draft-one".into(),
             error: "The server no longer exists.".into(),
         };
-        assert!(workspace.waits_for(&failed));
+        assert!(workspace.waits_for(&failed, cx));
         workspace.on_code_events(vec![failed], window, cx);
         // New session has one draft: the failed prompt comes back under what is typed, and its note stays with its
         // project.
@@ -620,7 +620,7 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         workspace.open_new_code_in("original".into(), window, cx);
         assert_eq!(workspace.composer.text.read(cx).value().as_str(), both);
         assert_eq!(workspace.failed_provider_draft(), Some("The server no longer exists."));
-        assert!(workspace.start_blocked());
+        assert!(workspace.start_blocked(cx));
     });
 }
 
@@ -647,4 +647,50 @@ fn picking_another_project_keeps_the_typed_prompt(cx: &mut TestAppContext) {
             "Typed before the project."
         );
     });
+}
+
+/// Each place keeps its own draft: typed in session A, away to session B and New session, and back. Typing reaches the
+/// store through the composer's own edit event, and opening a place shows its draft, with no other call.
+#[gpui_kit::test]
+fn each_session_keeps_its_own_draft_across_a_switch(cx: &mut TestAppContext) {
+    // Opening a session reads the installed agents. On the `nexus-code` runtime that read answers from its threads,
+    // and GPUI's test scheduler aborts the test on that. A fixed, empty catalog answers on this thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), LOCAL_SCOPE);
+    let (workspace, cx) = fixture(cx, "http://127.0.0.1:9", Rc::new(runner));
+    let shown = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
+    };
+    let type_in = |workspace: &Entity<Workspace>, text: &'static str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .composer
+                .text
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        cx.run_until_parked();
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
+        workspace.local_mode.isolated = true;
+        workspace.continue_without_account(window, cx);
+        workspace.runner = None;
+        workspace.open_code("session-a", window, cx);
+        assert!(
+            matches!(&workspace.view, View::Code(view) if view.id == "session-a"),
+            "A is open"
+        );
+        assert!(workspace.draft_owner(cx).is_some(), "the draft store is in play");
+    });
+    type_in(&workspace, "For session A.", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-b", window, cx));
+    assert_eq!(shown(&workspace, cx), "", "B has no draft yet");
+    type_in(&workspace, "For session B.", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
+    assert_eq!(shown(&workspace, cx), "", "New session has its own draft");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-a", window, cx));
+    assert_eq!(shown(&workspace, cx), "For session A.");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-b", window, cx));
+    assert_eq!(shown(&workspace, cx), "For session B.");
 }

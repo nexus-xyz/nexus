@@ -119,9 +119,9 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
-"Recents":
-  es: "Recientes"
-  pt-BR: "Recentes"
+"General":
+  es: "General"
+  pt-BR: "Geral"
 "Show {hidden} more":
   es: "Mostrar {hidden} más"
   pt-BR: "Mostrar mais {hidden}"
@@ -137,6 +137,27 @@ _version: 2
 "No sessions yet. + starts one here.":
   es: "Todavía no hay sesiones. + abre una aquí."
   pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"Move sessions here from their ⋯ menu, or drag them.":
+  es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
+  pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
+"New section":
+  es: "Nueva sección"
+  pt-BR: "Nova seção"
+"Move to section":
+  es: "Mover a sección"
+  pt-BR: "Mover para seção"
+"Move up":
+  es: "Subir"
+  pt-BR: "Mover para cima"
+"Move down":
+  es: "Bajar"
+  pt-BR: "Mover para baixo"
+"Delete section":
+  es: "Eliminar sección"
+  pt-BR: "Excluir seção"
+"Deleted {name}":
+  es: "Se eliminó {name}"
+  pt-BR: "{name} excluída"
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"
@@ -161,6 +182,9 @@ _version: 2
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
+"New session in {section}":
+  es: "Nueva sesión en {section}"
+  pt-BR: "Nova sessão em {section}"
 "Unpin project":
   es: "Desfijar proyecto"
   pt-BR: "Desafixar projeto"

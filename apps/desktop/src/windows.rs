@@ -313,12 +313,12 @@ pub(crate) fn files_return_window(
     let target = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).files_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).files_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).files_return_target(key))
+                .find(|open| open.workspace.read(cx).files_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = target {
@@ -354,12 +354,12 @@ pub(crate) fn commands_return_window(
     let target = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).commands_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).commands_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).commands_return_target(key))
+                .find(|open| open.workspace.read(cx).commands_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = target {
@@ -413,12 +413,12 @@ pub(crate) fn browser_return_window(
     let existing = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).browser_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).browser_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).browser_return_target(key))
+                .find(|open| open.workspace.read(cx).browser_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = existing {
@@ -474,7 +474,7 @@ pub fn agent_browser(
     let existing = shell
         .windows
         .iter()
-        .filter(|open| open.workspace.read(cx).owns_browser_origin(origin, thread))
+        .filter(|open| open.workspace.read(cx).owns_browser_origin(origin, thread, cx))
         .find(|open| open.workspace.read(cx).has_browser(thread));
     // A parked owner blocks duplicate creation, but never hides an already-live exact-source browser.
     if existing.is_none()
@@ -491,21 +491,21 @@ pub fn agent_browser(
         .or_else(|| {
             let front = shell.order.front()?;
             shell.windows.iter().find(|open| {
-                open.window.window_id() == front && open.workspace.read(cx).owns_browser_origin(origin, thread)
+                open.window.window_id() == front && open.workspace.read(cx).owns_browser_origin(origin, thread, cx)
             })
         })
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).owns_browser_origin(origin, thread))
+                .find(|open| open.workspace.read(cx).owns_browser_origin(origin, thread, cx))
         })
         .map(|open| (open.window, open.workspace.clone()))
         .ok_or_else(|| unadmitted(origin, thread, cx))?;
     let (window, workspace) = holder;
     let proof = workspace
         .read(cx)
-        .browser_authority(origin, thread)
+        .browser_authority(origin, thread, cx)
         .ok_or("This browser source authority expired.")?;
     let producer = valid.clone();
     let valid: crate::side::browser::agent::Guard = Arc::new(move || proof.current() && producer());
@@ -515,7 +515,7 @@ pub fn agent_browser(
                 return Err("This browser tool credential is invalid or expired.".to_string());
             }
             workspace.update(cx, |workspace, cx| {
-                if !workspace.owns_browser_origin(origin, thread) {
+                if !workspace.owns_browser_origin(origin, thread, cx) {
                     return Err("This session's browser source is no longer available.".into());
                 }
                 workspace.agent_browser(thread, window, cx)
@@ -534,7 +534,7 @@ fn unadmitted(origin: &crate::side::browser::agent::LocalOrigin, thread: &str, c
         .and_then(|front| shell.windows.iter().find(|open| open.window.window_id() == front));
     front
         .or_else(|| shell.windows.first())
-        .and_then(|open| open.workspace.read(cx).browser_refusal(origin, thread))
+        .and_then(|open| open.workspace.read(cx).browser_refusal(origin, thread, cx))
         .unwrap_or("Open a Nexus window to use the browser.")
         .to_string()
 }
@@ -1033,7 +1033,7 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
                     CodeEvent::ProjectAdded { origin, .. } | CodeEvent::ProjectAddFailed { origin, .. } => {
                         *origin == Some(workspace.entity_id())
                     }
-                    _ => workspace.read(cx).waits_for(&event),
+                    _ => workspace.read(cx).waits_for(&event, cx),
                 })
         });
         for ((id, _, _), events) in open.iter().zip(each.iter_mut()) {

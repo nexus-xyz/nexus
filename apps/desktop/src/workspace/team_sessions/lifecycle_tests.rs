@@ -40,11 +40,11 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
             workspace._code_poll=Task::ready(());
             workspace._subscriptions.clear();
             workspace.auth=Auth::SignedIn;
-            workspace.org_scope.account=Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","kind":"organization"},"user":{"id":"reader","email":"reader@example.test"}}));
+            workspace.org_scope.put_account(Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","kind":"organization"},"user":{"id":"reader","email":"reader@example.test"}})), cx);
             workspace.view=View::TeamSessions;
             workspace.org_scope.team_presence.sessions=true;
             workspace.org_scope.team_presence.viewer=Viewer::default();
-            let scope=workspace.team_scope();
+            let scope=workspace.team_scope(cx);
             workspace.org_scope.team_presence.viewer.scope=scope;
             workspace.org_scope.team_presence.viewer.transcript.open("fixture-thread".into());
             workspace.org_scope.team_presence.viewer.transcript.session=Some(serde_json::from_value::<Session>(header()).unwrap());
@@ -54,7 +54,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
     });
     let workspace = entity.unwrap();
     workspace.update(cx, |workspace, cx| {
-        workspace.org_scope.team_presence.viewer.scope = workspace.team_scope();
+        workspace.org_scope.team_presence.viewer.scope = workspace.team_scope(cx);
         cx.notify();
     });
     (workspace, backend, window.into())
@@ -160,9 +160,9 @@ fn viewer_poll_timer_while_hidden_clears_completed_handle_without_a_render(cx: &
 fn viewer_stream_wakeup_while_hidden_clears_slots_and_old_callback_cannot_clear_replacements(cx: &mut TestAppContext) {
     let (workspace, backend, window) = fixture(cx);
     start(&workspace, window, cx);
-    let (scope, incarnation) = workspace.read_with(cx, |workspace, _| {
+    let (scope, incarnation) = workspace.read_with(cx, |workspace, cx| {
         (
-            workspace.team_scope(),
+            workspace.team_scope(cx),
             workspace.org_scope.team_presence.viewer.transcript.incarnation,
         )
     });

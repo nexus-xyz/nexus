@@ -33,6 +33,7 @@ grok = ["nexus-workbench/grok"]
 page-short-links = []
 
 [dependencies]
+nexus-credentials.workspace = true
 # Client crates only: tests/dependencies.rs fails if the tree reaches a Gateway server crate.
 # The providers an organization may bring a key for (`nexus keys`), and the agent routes (`agent_routes.rs`).
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
@@ -57,6 +58,9 @@ nexus-workbench = { workspace = true, features = ["cursor", "memory-mcp"] }
 # range and features, so the lock keeps the one rusqlite it already has.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 tokio.workspace = true
+# On every platform: `nexus devices serve`'s host (src/devices_serve/host.rs) returns `BoxFuture`, and
+# src/codex_remote.rs streams Codex's WebSocket on Unix.
+futures.workspace = true
 # `openable` parses links as browsers do.
 url.workspace = true
 
@@ -69,7 +73,6 @@ opener = { version = "=0.8.5", default-features = false }
 signal-hook.workspace = true
 nix.workspace = true
 # `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
-futures.workspace = true
 tokio-tungstenite.workspace = true
 # `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
 # nexus-workbench's version.

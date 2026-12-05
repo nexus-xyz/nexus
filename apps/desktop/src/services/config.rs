@@ -34,8 +34,10 @@ const MEASURE_PAGE_HOVER_MS: &str = "NEXUS_DESKTOP_MEASURE_PAGE_HOVER_MS";
 const MEASURE_SESSIONS: &str = "NEXUS_DESKTOP_MEASURE_SESSIONS";
 const OFFLINE_STRIP: &str = "NEXUS_DESKTOP_OFFLINE_STRIP";
 const ONBOARDING: &str = "NEXUS_ONBOARDING";
+const OPEN_PAGE: &str = "NEXUS_OPEN_PAGE";
 const PHONE_APP_URL: &str = "NEXUS_PHONE_APP_URL";
-const RESTARTED: &str = "NEXUS_RESTARTED";
+const RESOURCE_LOG: &str = "NEXUS_RESOURCE_LOG";
+pub(crate) const RESTARTED: &str = "NEXUS_RESTARTED";
 const SERVO_HOST: &str = "NEXUS_SERVO_HOST";
 const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
 const SHOW_FEEDBACK: &str = "NEXUS_DESKTOP_SHOW_FEEDBACK";
@@ -57,6 +59,7 @@ const WEB_RING_QUEUE: &str = "NEXUS_WEB_RING_QUEUE";
 const WEB_SELFTEST: &str = "NEXUS_WEB_SELFTEST";
 const WEB_TRACE: &str = "NEXUS_WEB_TRACE";
 const WEB_TRACE_FILE: &str = "NEXUS_WEB_TRACE_FILE";
+const WEB_URL: &str = "NEXUS_WEB_URL";
 
 /// Every setting read through this module.
 pub(crate) const NAMES: &[&str] = &[
@@ -84,6 +87,7 @@ pub(crate) const NAMES: &[&str] = &[
     MEASURE_SESSIONS,
     OFFLINE_STRIP,
     ONBOARDING,
+    OPEN_PAGE,
     PHONE_APP_URL,
     RESTARTED,
     SERVO_HOST,
@@ -107,6 +111,7 @@ pub(crate) const NAMES: &[&str] = &[
     WEB_SELFTEST,
     WEB_TRACE,
     WEB_TRACE_FILE,
+    WEB_URL,
 ];
 
 fn is(name: &str, expected: &str) -> bool {
@@ -272,6 +277,11 @@ pub(crate) fn ui_watchdog_is_on() -> bool {
     is(UI_WATCHDOG, "1")
 }
 
+/// `NEXUS_RESOURCE_LOG=0`: the app does not write its resource log (`services/resources.rs`).
+pub(crate) fn resource_log_is_off() -> bool {
+    is(RESOURCE_LOG, "0")
+}
+
 // Sign-in and onboarding
 
 /// `NEXUS_ONBOARDING=1` (or `true`): the onboarding flow is shown at launch.
@@ -390,6 +400,18 @@ pub(crate) fn gateway_url() -> Option<String> {
 /// `NEXUS_UPDATER_STABLE_PUBKEY`, compiled in by the release workflow, not read at run time: the stable feed's update
 /// keys, for a build of another channel that also reads the stable feed (`updates.rs`).
 pub(crate) const UPDATER_STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
+
+/// `NEXUS_WEB_URL`: an address to open in the Artifacts tab at launch, for trying it on any page; unset or empty means
+/// none.
+pub(crate) fn web_url() -> Option<String> {
+    std::env::var(WEB_URL).ok().filter(|url| !url.is_empty())
+}
+
+/// `NEXUS_OPEN_PAGE` as written, if set to valid text: the place to open at launch, for checking it without clicking
+/// to it (`settings/members`, `code/new`, `inbox`, ...).
+pub(crate) fn open_page() -> Option<String> {
+    std::env::var(OPEN_PAGE).ok()
+}
 
 /// `NEXUS_PHONE_APP_URL`: the phone app's connect address, if set to valid text.
 pub(crate) fn phone_app_url() -> Option<String> {

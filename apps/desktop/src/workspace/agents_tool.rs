@@ -6,6 +6,8 @@ mod detail;
 mod facts;
 
 mod crew_status;
+mod crew_waiting;
+pub(super) use crew_waiting::CrewLine;
 
 mod commands;
 mod loading;
@@ -132,6 +134,9 @@ impl AgentsTool {
 fn status(node: &AgentNode) -> &'static str {
     if crate::code::policy_of(node.status, node.reason.as_deref()).is_some() {
         return "Blocked";
+    }
+    if node.reason.as_deref() == Some(crew_fold::ASLEEP) {
+        return "Asleep";
     }
     match node.status {
         AgentStatus::Running => "Working",
@@ -266,6 +271,7 @@ impl Workspace {
                 )
             });
         let request_id = id.clone();
+        let outside = self.outside_children(&id);
         let read = cx.background_spawn(async move {
             let read = async {
                 let (new, summaries) = if let Some((events, overview)) = reads {
@@ -292,7 +298,9 @@ impl Workspace {
                     folds.push(&new);
                     folds.crew().clone()
                 };
-                let crew = crew.with_linked_sessions(summary.as_ref(), &summaries);
+                let crew = crew
+                    .with_linked_sessions(summary.as_ref(), &summaries)
+                    .with_outside_children(&outside);
                 let events = if new.is_empty() {
                     old
                 } else {
@@ -365,6 +373,7 @@ impl Workspace {
                     }
                     Err(error) => state.error = Some(error),
                 }
+                this.sync_crew_line(cx);
                 cx.notify();
             });
             cx.background_executor().timer(every).await;
@@ -749,6 +758,9 @@ mod tests;
 
 #[cfg(test)]
 mod navigation_tests;
+
+#[cfg(test)]
+mod crew_waiting_tests;
 
 #[cfg(test)]
 mod compact_tab_tests;

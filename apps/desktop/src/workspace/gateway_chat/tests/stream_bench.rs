@@ -38,7 +38,7 @@ fn stream_history_benchmark(cx: &mut TestAppContext) {
     for round in 0..=SAMPLES {
         let (workspace, cx) = fixture(cx, &probe);
         workspace.update(cx, |workspace, cx| {
-            workspace.entries = (1..=HISTORY)
+            let entries = (1..=HISTORY)
                 .map(|id| {
                     if id % 2 == 1 {
                         Entry::user(id, format!("Question {id}"))
@@ -55,7 +55,8 @@ fn stream_history_benchmark(cx: &mut TestAppContext) {
                     }
                 })
                 .collect();
-            workspace.next_entry = HISTORY;
+            workspace.open_chat.set_entries(entries);
+            workspace.open_chat.set_next_id(HISTORY);
         });
         // Parse the stored answers before the clock starts.
         cx.run_until_parked();
@@ -70,9 +71,15 @@ fn stream_history_benchmark(cx: &mut TestAppContext) {
         }
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
         workspace.read_with(cx, |workspace, _| {
-            assert_eq!(workspace.entries.len(), HISTORY + 2);
-            assert_eq!(workspace.entries.last().expect("answer").streamed, final_text);
-            for entry in workspace.entries[..HISTORY].iter().filter(|entry| entry.id % 2 == 0) {
+            assert_eq!(workspace.open_chat.entries().len(), HISTORY + 2);
+            assert_eq!(
+                workspace.open_chat.entries().last().expect("answer").streamed,
+                final_text
+            );
+            for entry in workspace.open_chat.entries()[..HISTORY]
+                .iter()
+                .filter(|entry| entry.id % 2 == 0)
+            {
                 assert_eq!(entry.streamed, stored_answer(entry.id));
             }
         });

@@ -30,7 +30,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.sidebar.edit(cx, |sidebar, _| {
             sidebar.archived_fold_motion = folder_motion::Transition::settled(1.)
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     (workspace, cx)
 }
@@ -64,9 +64,9 @@ fn an_archived_project_waits_in_the_archive_with_unarchive(cx: &mut TestAppConte
     // With no runner here, the click reaches `update_project`, which says the sessions are read-only.
     cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert!(
-            workspace.composer.note.is_some(),
+            workspace.composer.state(cx).note.is_some(),
             "the click asked to unarchive the project"
         );
     });

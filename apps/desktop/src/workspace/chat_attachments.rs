@@ -112,7 +112,7 @@ impl Workspace {
         if entry.role != Role::User || entry.stored.attachments.is_empty() {
             return;
         }
-        let Some(session) = self.current.as_deref() else { return };
+        let Some(session) = self.open_chat.id() else { return };
         let queries = entry
             .stored
             .attachments
@@ -126,8 +126,10 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(session) = self.current.as_deref() else { return };
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(session) = self.open_chat.id().map(String::from) else {
+            return;
+        };
+        let Some(entry) = self.open_chat.entries_mut().iter_mut().find(|entry| entry.id == id) else {
             return;
         };
         if !matches!(entry.attachment_load, Load::Failed(_)) {
@@ -137,7 +139,7 @@ impl Workspace {
             .stored
             .attachments
             .iter()
-            .map(|reference| account_gateway.query(nexus_client::chat::attachment(session, &reference.id)))
+            .map(|reference| account_gateway.query(nexus_client::chat::attachment(&session, &reference.id)))
             .collect();
         start(entry, queries, cx);
         cx.notify();

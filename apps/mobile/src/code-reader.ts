@@ -5,7 +5,7 @@
  * restart empties. Nothing decrypted is written to the device or sent anywhere.
  */
 import { CoreError, type CoreClient, type createCoreClient, type E2eDevice, type SyncedThread } from "@nexus/kit";
-import { deviceTrustMode, type DeviceTrustMode, unconfirmedApprover } from "@nexus/kit/device-trust";
+import { type DeviceTrustMode, unconfirmedApprover } from "@nexus/kit/device-trust";
 import { b64u, type DeviceKey } from "@nexus/kit/e2e";
 import { deviceStatus, thisDevice } from "@nexus/kit/pairing";
 import { followThread } from "@nexus/kit/synced-follow";
@@ -18,6 +18,7 @@ import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, ty
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
 import { connectionSignal } from "./reconnect";
+import { phoneTrustMode } from "./trust-pin";
 
 type Core = ReturnType<typeof createCoreClient>;
 
@@ -86,7 +87,7 @@ export function useReader(core: Core): Reader {
     return core.e2eDevices(connectionSignal()).then(
       (list) => {
         if (current.current !== core) return;
-        setDirectory({ core, devices: list.devices, trust: deviceTrustMode(list) });
+        setDirectory({ core, devices: list.devices, trust: phoneTrustMode(list) });
         setFailure(undefined);
       },
       (error: unknown) => { if (current.current === core) setFailure(message(error)); },

@@ -1,6 +1,6 @@
 {
   "schema": "nexus-cli-commands/1",
-  "version": "0.45.0",
+  "version": "0.45.1-beta.1",
   "usage": "nexus <command> [options]",
   "globalFlags": [
     {
@@ -3444,14 +3444,15 @@
     },
     {
       "name": "agent",
-      "usage": "nexus agent <ask|chat> [options]",
-      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+      "usage": "nexus agent <ask|chat|pause|resume|trust> [options]",
+      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
       "flags": [],
       "examples": [
         "nexus agent ask \"What did I decide about the launch?\"",
         "nexus agent ask --conversation <id> \"And the date?\"",
         "nexus agent chat",
-        "nexus agent ask \"Summarize my week\" --json"
+        "nexus agent ask \"Summarize my week\" --json",
+        "nexus agent trust set ana@example.com replies"
       ],
       "subcommands": [
         {
@@ -3489,6 +3490,33 @@
             }
           ],
           "examples": []
+        },
+        {
+          "name": "agent pause",
+          "usage": "nexus agent pause",
+          "description": "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent resume",
+          "usage": "nexus agent resume",
+          "description": "Resume Nexus for you in this organization",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent trust",
+          "usage": "nexus agent trust [list]",
+          "description": "List how freely Nexus may message each colleague for you, and the most your organization allows",
+          "flags": [],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus agent trust set <person> <never|ask_first|replies|trusted>",
+              "description": "Set how freely Nexus may message a colleague (an email or user id) for you"
+            }
+          ]
         }
       ]
     },
@@ -3976,7 +4004,7 @@
         {
           "name": "devices list",
           "usage": "nexus devices list [--json]",
-          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, and when each last controlled this computer",
+          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
           "flags": [
             {
               "name": "--json",
@@ -4052,7 +4080,7 @@
         {
           "name": "devices control",
           "usage": "nexus devices control [on|off] [--json]",
-          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
           "flags": [
             {
               "name": "--json",
@@ -4064,7 +4092,7 @@
         {
           "name": "devices trust",
           "usage": "nexus devices trust [gateway] [--json]",
-          "description": "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+          "description": "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
           "flags": [
             {
               "name": "--json",
@@ -4096,7 +4124,7 @@
         {
           "name": "devices phone",
           "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
-          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
           "flags": [
             {
               "name": "--json",

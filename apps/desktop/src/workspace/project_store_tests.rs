@@ -94,7 +94,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -227,12 +227,13 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
             .any(|pending| pending.path.starts_with(&one("")))
     );
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
-    // The menu draws with its writes greyed and the reason.
+    // The menu still opens the project page, which says what it cannot load offline.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "projects:off"));
+    assert!(drawn(cx, "project-members"));
+    assert!(!drawn(cx, "projects:off"), "no note: the rows open the page");
     // It tries again (`refresh_after`, soon offline), and the line goes when the Gateway answers.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, Ok(seeded()), cx);
@@ -259,12 +260,12 @@ fn an_offline_start_with_no_account_read_draws_the_last_account_s_list(cx: &mut 
     answer(&backend, offline(), cx);
     assert!(drawn(cx, "projects-offline"));
     assert!(drawn(cx, "project-gw:web"));
-    // Its menu greys the Gateway's parts with the reason, with no account read.
+    // Its menu has the Gateway's parts, with no account read; they open the page.
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.open_overlay(Overlay::ProjectMenu("gw:web".into()));
         cx.notify();
     });
-    assert!(drawn(cx, "projects:off"));
+    assert!(drawn(cx, "project-members"));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.overlay.close_project_menu();
         cx.notify();
@@ -281,6 +282,29 @@ fn a_first_start_with_nothing_saved_shows_skeleton_rows(cx: &mut TestAppContext)
     read(&workspace, account("cold", "p1"), cx);
     assert!(drawn(cx, "projects-loading"));
     answer(&backend, Ok(seeded()), cx);
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
+#[gpui_kit::test]
+fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // The Gateway list is in, but this computer's projects and sessions are still being read: one skeleton, no rows
+    // that show empty and then fill.
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_scope = Some("scope".into());
+        workspace.code_overview_loaded = false;
+        cx.notify();
+    });
+    assert!(drawn(cx, "projects-loading"));
+    assert!(!drawn(cx, "project-gw:pay"));
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_overview_loaded = true;
+        cx.notify();
+    });
     assert!(!drawn(cx, "projects-loading"));
     assert!(drawn(cx, "project-gw:pay"));
 }
@@ -468,7 +492,7 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
             sidebar.archived_open = true;
             sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     assert!(!drawn(cx, "project-gw:pay"));
     assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
@@ -492,7 +516,7 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 sidebar.archived_open = true;
                 sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             });
-            workspace.archived_chats = Some(Ok(Vec::new()));
+            workspace.chat_sessions.set_archived(Ok(Vec::new()));
             cx.notify();
         });
         for menu in ["gw:web", "l-web"] {

@@ -5,13 +5,13 @@ import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
-import { computerState, issueText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
-import { removeComputer, useComputers } from "@/computers";
+import { computerState, issueText, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
+import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
 import { useOrgs } from "@/org-switcher";
 import { orgLabel, orgSwitchKey } from "@/orgs";
-import { RowMenu } from "@/row-menu";
+import { RowMenu, type RowAction } from "@/row-menu";
 import { useTheme } from "@/theme";
 import { useToast } from "@/toast";
 
@@ -37,12 +37,41 @@ export default function Computers() {
       Alert.alert("Couldn't switch organization", e instanceof Error ? e.message : String(e));
     }).finally(() => setSwitching(false));
   };
-  // Remove revokes the computer's device: say so before, in plain words.
+  // Remove from list: the computer leaves the list, and its device stays. Say so before, in plain words.
+  const removeListed = (computer: { computerId: string; name: string }) => {
+    haptic("longPress");
+    Alert.alert(`Remove ${computer.name} from the list?`, removeFromListText(computer.name), [
+      { text: "Cancel", style: "cancel" },
+      { text: "Remove", onPress: () => {
+        if (!core || !gateway) return;
+        setRemoving(computer.computerId);
+        removeFromList(core, gateway, computer.computerId).then((result) => {
+          if (result === "removed") toast({ text: `Removed ${computer.name} from the list`, icon: "computer", haptic: "success" });
+          else {
+            haptic("error");
+            Alert.alert(`Couldn't remove ${computer.name}`, result === "online" ? onlineText(computer.name) : LIST_REMOVAL_UNSUPPORTED);
+          }
+          void computers.refresh();
+        }, (e: unknown) => {
+          haptic("error");
+          Alert.alert(`Couldn't remove ${computer.name}`, e instanceof Error ? e.message : String(e));
+        }).finally(() => setRemoving(undefined));
+      } },
+    ]);
+  };
+  // The menu's removals for one computer (`removals`): Remove from list for an offline one, and Remove and revoke for
+  // a verified one.
+  const listRemoval = listRemovalAvailable(gateway);
+  const menu = (computer: { computerId: string; name: string; expiresAt?: number }, verified?: ComputerPresence): RowAction[] =>
+    removals({ offline: computers.offline(computer), listRemoval, verified: !!verified }).map((kind) => kind === "list"
+      ? { key: "list", label: REMOVE_FROM_LIST, icon: { ios: "minus.circle", android: "remove_circle_outline" }, onPress: () => removeListed(computer) }
+      : { key: "revoke", label: REMOVE_AND_REVOKE, icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => verified && remove(verified) });
+  // Remove and revoke revokes the computer's device: say so before, in plain words.
   const remove = (computer: ComputerPresence) => {
     haptic("longPress");
-    Alert.alert(`Remove ${computer.name}?`, removeText(computer.name, computer.runnerDeviceId === computers.approvedBy), [
+    Alert.alert(`Remove and revoke ${computer.name}?`, removeText(computer.name, computer.runnerDeviceId === computers.approvedBy), [
       { text: "Cancel", style: "cancel" },
-      { text: "Remove", style: "destructive", onPress: () => {
+      { text: "Revoke", style: "destructive", onPress: () => {
         if (!core || !gateway) return;
         setRemoving(computer.computerId);
         removeComputer(core, gateway, computer.runnerDeviceId).then(() => {
@@ -61,16 +90,20 @@ export default function Computers() {
       {computers.issues.map((issue, n) => {
         const { problem } = issue;
         const org = problem.reason === "organization" ? orgOf(problem.tenantId) : undefined;
-        return <Row
-          key={`${issue.computerId}:${n}`}
+        // Remove from list only: an unverified listing names no device this phone could revoke.
+        const actions = issue.computerId ? menu(issue) : [];
+        return <RowMenu key={`${issue.computerId}:${n}`} title={issue.name} actions={actions}>{(onLongPress) => <Row
           label={issue.name}
           icon="computer"
           detail={issueText(problem, org ? orgLabel(org) : undefined)}
           value={problem.reason === "organization" ? "Switch" : problem.reason === "invalid" ? undefined : "Fix"}
           valueTone="primary"
-          accessory={problem.reason === "organization" && switching ? <ActivityIndicator color={theme.muted} /> : undefined}
+          accessory={removing === issue.computerId ? <ActivityIndicator color={theme.muted} /> : problem.reason === "organization" && switching ? <ActivityIndicator color={theme.muted} /> : undefined}
           onPress={problem.reason === "organization" ? () => switchTo(problem.tenantId) : problem.reason === "invalid" ? undefined : () => { haptic("tap"); router.push(problem.reason === "unconfirmed" ? CONFIRM_HREF : "/computers/connect"); }}
-        />;
+          onLongPress={onLongPress}
+          accessibilityActions={actions.map((action) => ({ name: action.key, label: action.label }))}
+          onAccessibilityAction={({ nativeEvent }) => actions.find((action) => action.key === nativeEvent.actionName)?.onPress()}
+        />}</RowMenu>;
       })}
     </Section>
   ) : null;
@@ -78,6 +111,12 @@ export default function Computers() {
   const confirm = computers.approver ? (
     <Section title="Finish setting up this phone" footer={UNCONFIRMED_TEXT}>
       <Row label={confirmLabel(computers.approver.name)} icon="keys" detail="Type the fingerprint it shows in Settings → Devices." href={CONFIRM_HREF} />
+    </Section>
+  ) : null;
+  // Gateway offers to trust every device the person signs in on. This phone keeps approvals until the person opts in.
+  const trustGateway = computers.gatewayWaits ? (
+    <Section title="Device trust" footer="Nexus Gateway now trusts every device you sign in on, with no approval. This phone keeps asking for approvals until you choose otherwise here.">
+      <Row label="Trust Gateway's list" icon="keys" value="Trust" valueTone="primary" onPress={() => { haptic("selection"); computers.trustGateway(); }} />
     </Section>
   ) : null;
   // Gateway vouches for the person's devices: computers show up with no scan. Only a removed phone acts.
@@ -101,6 +140,7 @@ export default function Computers() {
 
   return (
     <Page onRefresh={() => void computers.refresh()}>
+      {trustGateway}
       {confirm}
       {waiting}
       {empty ? <View style={styles.empty}>
@@ -111,12 +151,12 @@ export default function Computers() {
         </ConnectHeader>}
         {connect}
       </View> : <>
-        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it.">
+        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it from this list, or to remove and revoke it.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
           {computers.computers.map((computer) => {
             const state = computerState(computer, computers.awake(computer));
-            const action = { key: "remove", label: "Remove", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => remove(computer) } as const;
-            return <RowMenu key={computer.computerId} title={computer.name} actions={[action]}>{(onLongPress) => <Row
+            const actions = menu(computer, computer);
+            return <RowMenu key={computer.computerId} title={computer.name} actions={actions}>{(onLongPress) => <Row
               label={computer.name}
               icon="computer"
               value={STATE_WORDS[state]}
@@ -124,8 +164,8 @@ export default function Computers() {
               accessory={removing === computer.computerId ? <ActivityIndicator color={theme.muted} /> : undefined}
               href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
               onLongPress={onLongPress}
-              accessibilityActions={[{ name: "remove", label: "Remove" }]}
-              onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "remove") remove(computer); }}
+              accessibilityActions={actions.map((action) => ({ name: action.key, label: action.label }))}
+              onAccessibilityAction={({ nativeEvent }) => actions.find((action) => action.key === nativeEvent.actionName)?.onPress()}
             />}</RowMenu>;
           })}
         </Section> : null}

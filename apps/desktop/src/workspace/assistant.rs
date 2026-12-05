@@ -135,13 +135,13 @@ fn save(scope: &str, marks: &Marks) {
 
 impl Workspace {
     /// The account the Assistant belongs to: this Gateway, the organization and the person.
-    pub(super) fn assistant_scope(&self) -> Option<String> {
-        self.assistant_scope_of(&self.org_scope.account.as_ref()?.org)
+    pub(super) fn assistant_scope(&self, cx: &App) -> Option<String> {
+        self.assistant_scope_of(&self.org_scope.account(cx)?.org, cx)
     }
 
     /// The scope of the same person's Assistant at another organization (`org` is its `Account::org`).
-    fn assistant_scope_of(&self, org: &str) -> Option<String> {
-        let account = self.org_scope.account.as_ref()?;
+    fn assistant_scope_of(&self, org: &str, cx: &App) -> Option<String> {
+        let account = self.org_scope.account(cx)?;
         let person = account
             .person_id
             .as_deref()
@@ -151,13 +151,13 @@ impl Workspace {
     }
 
     /// The count of replies not seen that another account's chat kept, for the switcher.
-    pub(super) fn unread_of(&self, org: &str) -> u32 {
-        self.assistant_scope_of(org).map_or(0, |scope| load(&scope).unread)
+    pub(super) fn unread_of(&self, org: &str, cx: &App) -> u32 {
+        self.assistant_scope_of(org, cx).map_or(0, |scope| load(&scope).unread)
     }
 
     /// The account is known or changed: the row reads that account's marks, and another account's page goes.
     pub(super) fn assistant_account(&mut self, cx: &mut Context<Self>) {
-        let scope = self.assistant_scope();
+        let scope = self.assistant_scope(cx);
         if self.assistant.scope == scope {
             return;
         }
@@ -246,7 +246,7 @@ impl Workspace {
     pub(super) fn assistant_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.assistant.paused != paused {
             self.assistant.paused = paused;
-            self.note_account_state();
+            self.note_account_state(cx);
             cx.notify();
         }
     }
@@ -263,7 +263,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<AgentPage>> {
-        let scope = self.assistant_scope()?;
+        let scope = self.assistant_scope(cx)?;
         if self.assistant.scope.as_deref() != Some(scope.as_str()) {
             self.assistant_account(cx);
         }
@@ -274,7 +274,7 @@ impl Workspace {
             return Some(kept.page.clone());
         }
         let ctx = self.page_ctx(cx)?;
-        let label: SharedString = match &self.org_scope.account {
+        let label: SharedString = match self.org_scope.account(cx) {
             Some(account) if account.personal => "Personal".into(),
             Some(account) => account.org_name.clone().into(),
             None => "Personal".into(),
@@ -284,10 +284,9 @@ impl Workspace {
         let person = crate::pages::agent::Person {
             first_name: self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| nexus_desktop_core::agent_cards::first_name_of(&account.name)),
-            personal: self.org_scope.account.as_ref().is_none_or(|account| account.personal),
+            personal: self.org_scope.account(cx).is_none_or(|account| account.personal),
         };
         let reactions = self.assistant.marks.reactions.clone();
         let page = crate::pages::agent::build(ctx, conversation, label, person, reactions, window, cx);
@@ -304,6 +303,10 @@ impl Workspace {
 
     /// The page changed: the row follows it, and the marks are kept when they changed.
     fn assistant_changed(&mut self, page: &Entity<AgentPage>, cx: &mut Context<Self>) {
+        // The thread's title, `+` and ⋯ read the page: the title bar draws again over it (`title_bar.rs`).
+        if matches!(self.view, View::Page(PageId::Agent)) {
+            self.notify_title(cx);
+        }
         let (row, marks) = {
             let page = page.read(cx);
             (page.row(), Marks::of(page, self.assistant.marks.seen.clone()))
@@ -313,9 +316,10 @@ impl Workspace {
             // An answer ended: it may have opened or changed an errand ("On it. New errand: …").
             if self.assistant.row.thinking && !row.thinking {
                 self.refresh_errands(cx);
+                self.assistant_answer_ended(cx);
             }
             self.assistant.row = row;
-            self.note_account_state();
+            self.note_account_state(cx);
             cx.notify();
         }
     }
@@ -338,12 +342,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tell the kept page whether the person looks at it, at each frame of the window: looking reads its replies.
-    pub(super) fn sync_assistant(&mut self, cx: &mut Context<Self>) {
-        let viewing = matches!(self.view, View::Page(PageId::Agent));
-        if let Some(kept) = &self.assistant.kept {
-            kept.page.update(cx, |page, cx| page.set_viewing(viewing, cx));
+    /// Tell the kept page whether the person looks at it, when the main view changed (`set_view`): looking reads its
+    /// replies, and leaving ends a call. It is told once the current update ends, from the view as it is then: a page's
+    /// own link changes the view while the page is updated, and a move through the blank chat to the Assistant again
+    /// never tells it the person left.
+    pub(super) fn tell_assistant_viewing(&self, cx: &mut Context<Self>) {
+        if self.assistant.kept.is_none() {
+            return;
         }
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            // A window closed meanwhile has no page to tell.
+            this.update(cx, |this, cx| {
+                let viewing = matches!(this.view, View::Page(PageId::Agent));
+                if let Some(kept) = &this.assistant.kept {
+                    kept.page.update(cx, |page, cx| page.set_viewing(viewing, cx));
+                }
+            })
+            .ok();
+        });
     }
 
     /// The palette's Delegate (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.
@@ -390,6 +407,10 @@ impl Workspace {
         self.assistant.crumb = None;
         self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
             cx.observe(&page, |this, page, cx| {
+                // Whether the errand shows alone picks the title bar's look (`assistant_titled`, `title_bar.rs`).
+                if matches!(this.view, View::Page(PageId::AgentErrands)) {
+                    this.notify_title(cx);
+                }
                 let crumb = page.read(cx).crumb();
                 if this.assistant.crumb != crumb {
                     this.assistant.crumb = crumb;
@@ -405,13 +426,13 @@ impl Workspace {
     pub(super) fn assistant_moves(&self, cx: &mut Context<Self>) -> crate::pages::assistant_views::Moves {
         let this = cx.entity().downgrade();
         crate::pages::assistant_views::Moves {
-            personal: self.org_scope.account.as_ref().is_none_or(|account| account.personal),
+            personal: self.org_scope.account(cx).is_none_or(|account| account.personal),
             person: self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .map(|account| account.name.trim().to_string())
                 .filter(|name| !name.is_empty()),
+            self_id: self.org_scope.account(cx).and_then(|account| account.user_id.clone()),
             hand_off: Some(std::rc::Rc::new({
                 let this = this.clone();
                 move |line, window, cx| {
@@ -446,7 +467,7 @@ impl Workspace {
             })),
             new_errand: None,
             project: None,
-            organization: self.org_scope.account.as_ref().map(|account| {
+            organization: self.org_scope.account(cx).map(|account| {
                 if account.personal {
                     "Personal".to_string()
                 } else {
@@ -663,21 +684,7 @@ impl Workspace {
             .child(back)
             .child(glyph(Lucide::ChevronRight, palette.faint))
             .child(div().text_size(px(13.)).text_color(palette.strong).child(part.title()));
-        // Proactivity is a panel, not a page with its own frame: it scrolls here, in the form's column.
         let body = match view {
-            Some(view) if part == Part::Proactivity => div()
-                .id("settings-assistant-proactivity")
-                .size_full()
-                .overflow_y_scroll()
-                .px(gutter)
-                .pb(px(64.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(SettingsSection::AssistantView(part).content_width()))
-                        .child(view),
-                )
-                .into_any_element(),
             Some(view) => div().size_full().child(view).into_any_element(),
             None => div().px(gutter).child(ui::skeleton(3, palette)).into_any_element(),
         };
@@ -745,10 +752,6 @@ mod views_tests;
 #[cfg(test)]
 #[path = "settings_assistant_tests.rs"]
 mod settings_tests;
-
-#[cfg(test)]
-#[path = "assistant_proactivity_tests.rs"]
-mod proactivity_tests;
 
 #[cfg(test)]
 #[path = "assistant_thread_tests.rs"]

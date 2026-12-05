@@ -308,7 +308,57 @@ impl Workbench {
         Ok(())
     }
 
-    /// Used by the authenticated MCP start tool. The original start_child admission checks still apply after consent.
+    /// The MCP start tool: a cloud subsession starts in Gateway, with no session-start card (the agent chose the cloud,
+    /// or the project's Runs on default did). A local one goes through [`Workbench::request_session_start`].
+    pub(crate) async fn request_placed_start(
+        &self,
+        parent: &str,
+        child: StartChild,
+        placement: crate::linked::cloud::Placement,
+        grant: &str,
+        identity: Option<String>,
+    ) -> std::result::Result<Value, OrchError> {
+        match self.place_child(parent, &placement)? {
+            crate::linked::cloud::ChildTransport::Local => {
+                self.request_session_start(parent, child, grant, identity).await
+            }
+            transport => {
+                if !self.holds_grant(parent, grant) {
+                    return Err(cancelled());
+                }
+                let started = self.start_child_on(parent, child, transport).await?;
+                Ok(
+                    json!({"choice":"new", "session_id": started.id(), "location": "cloud", "status": "starting",
+                           "next": "End your turn now: its result arrives when you call wait_sessions."}),
+                )
+            }
+        }
+    }
+
+    fn previous_start_choice(
+        &self,
+        parent: &str,
+        identity: Option<&str>,
+        key: &str,
+        scope: &str,
+    ) -> std::result::Result<Option<Value>, OrchError> {
+        if let Some(identity) = identity
+            && self.store().chose_here(scope, identity, parent, key)?
+        {
+            return Ok(Some(here()));
+        }
+        // A keyed child already exists: a lost reply never causes another choice or another child.
+        let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
+            return Ok(None);
+        };
+        let runs_as = self.runs_as(&existing.summary);
+        Ok(Some(
+            json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
+        ))
+    }
+
+    /// Used by the authenticated MCP start tool. The start_child admission checks still apply after consent.
+    /// Refused for an unknown or ambiguous explicit model (`unknown_model`).
     pub(crate) async fn request_session_start(
         &self,
         parent: &str,
@@ -324,6 +374,19 @@ impl Workbench {
             ));
         }
         child.key = Some(key.clone());
+        if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
+            return Err(cancelled());
+        }
+        let record = self.record(parent)?;
+        if !self.in_scope(&record.scope) {
+            return Err(cancelled());
+        }
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
+        }
+        let model = self
+            .resolve_linked_model(child.agent, child.model.as_deref(), crate::orchestra::tools::START)
+            .await;
         let gate = self.creation_gate(&format!("choice:{parent}:{key}"));
         let _gate = gate.lock().await;
         if !self.holds_grant(parent, grant) {
@@ -336,31 +399,30 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(ref identity) = identity
-            && self.store().chose_here(&record.scope, identity, parent, &key)?
-        {
-            return Ok(here());
-        }
-        // A keyed child already exists: a lost reply never causes another choice or another child.
-        if let Some(existing) = self.reader().thread(&keyed_id(parent, &key))? {
-            let runs_as = self.runs_as(&existing.summary);
-            return Ok(
-                json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
-            );
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
         // refused for want of prices.
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (preview, project) =
+        let (mut preview, project) =
             self.admit_child(&record, child.clone(), None, None, &self.config().orchestration, false)?;
+        if let Some(model) = model? {
+            preview.summary.model = Some(model);
+        }
         // A later permission increase cannot silently exceed the mode the person saw on this card.
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        // The choice is about the parent's work: its project's preference, also for a child in another project.
-        let preference = self.session_start_preference(&record.summary.project_id)?;
+        // The choice is about the parent's work: its project's preference. A child in another project always asks:
+        // the agent picked that project, not the person.
+        let preference = if project.id == record.summary.project_id {
+            self.session_start_preference(&record.summary.project_id)?
+        } else {
+            Preference::Ask
+        };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);

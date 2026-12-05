@@ -24,7 +24,6 @@ use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 pub use nexus_desktop_core::agent::{Message, Problem};
 use nexus_desktop_core::agent_cards::{self as cards, Intro};
 use nexus_desktop_core::agent_composer as composer;
-use nexus_desktop_core::agent_proactivity::PROACTIVITY_PATH;
 use serde_json::Value;
 
 /// A call the pane makes.
@@ -40,6 +39,15 @@ pub enum Call {
     },
     /// `GET /agent/conversations?limit=&before=`: one page of the person's conversations, from [`Call::conversations`].
     Conversations {
+        path: String,
+    },
+    /// `POST /agent/conversations/{id}/read`, up to the row shown when there is a body, from [`Call::mark_read`].
+    MarkRead {
+        path: String,
+        body: Option<String>,
+    },
+    /// `POST /agent/conversations/{id}/archive`, from [`Call::archive`].
+    Archive {
         path: String,
     },
     /// `GET /agent/intro`: the first open.
@@ -121,6 +129,10 @@ pub enum Call {
     SaveLine {
         body: String,
     },
+    /// `PUT /agent/approvals/settings` with `{"trust":{"<userId>":"<level>"}}`: one person's trust.
+    SaveTrust {
+        body: String,
+    },
     /// Privacy and trust: the pause, what Nexus can see, and Revoke all access, each built and checked by
     /// `agent_privacy::Request`'s constructors.
     Privacy(nexus_desktop_core::agent_privacy::Request),
@@ -128,8 +140,6 @@ pub enum Call {
     Vault(nexus_desktop_core::agent_vault::Request),
     /// `GET /agent/brief/today`: today's morning brief.
     Brief,
-    /// `GET /agent/proactivity`: the dial and quiet hours.
-    Proactivity,
     /// `GET /agent/projects/view?…`: one project's page, its path from [`Call::project_view`].
     ProjectView {
         path: String,
@@ -140,10 +150,6 @@ pub enum Call {
     },
     /// `POST /agent/memory/notes` with `{"text","project"}`: a note in "What Nexus knows here".
     AddProjectNote {
-        body: String,
-    },
-    /// `PUT /agent/proactivity` with a change, from [`Call::save_proactivity`].
-    SaveProactivity {
         body: String,
     },
     /// `GET /agent/watches` (the list), or `GET /agent/watches/{id}` (one, with its history).
@@ -179,6 +185,20 @@ impl Call {
     /// One page of the conversations list, after `before`; None for a cursor the list would refuse.
     pub fn conversations(before: Option<&str>) -> Option<Call> {
         nexus_desktop_core::agent_conversations::list_path(before).map(|path| Call::Conversations { path })
+    }
+
+    /// The person read conversation `id`, up to `up_to` (the row's last activity shown) or up to now.
+    pub fn mark_read(id: &str, up_to: Option<chrono::DateTime<chrono::Utc>>) -> Option<Call> {
+        use nexus_desktop_core::agent_conversations::{read_body, read_path};
+        read_path(id).map(|path| Call::MarkRead {
+            path,
+            body: read_body(up_to),
+        })
+    }
+
+    /// Archive conversation `id`.
+    pub fn archive(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::archive_path(id).map(|path| Call::Archive { path })
     }
 
     pub fn errand(id: &str) -> Option<Call> {
@@ -299,6 +319,11 @@ impl Call {
         rules::line_body(Some(&body)).then_some(Call::SaveLine { body })
     }
 
+    /// Set one person's trust; None for an empty id.
+    pub fn save_trust(user_id: &str, level: nexus_desktop_core::agent_trust::TrustLevel) -> Option<Call> {
+        nexus_desktop_core::agent_trust::trust_body(user_id, level).map(|body| Call::SaveTrust { body })
+    }
+
     /// The watches' list.
     pub fn watches() -> Call {
         Call::Watches {
@@ -325,12 +350,6 @@ impl Call {
     /// Delete one watch.
     pub fn delete_watch(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
-    }
-
-    /// Change the dial, the kinds turned off or the quiet hours.
-    pub fn save_proactivity(change: &nexus_desktop_core::agent_proactivity::Change) -> Option<Call> {
-        let body = change.body();
-        nexus_desktop_core::agent_proactivity::change_body(Some(&body)).then_some(Call::SaveProactivity { body })
     }
 }
 
@@ -381,15 +400,15 @@ impl Call {
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
             Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
-            Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
+            Call::SaveLine { body } | Call::SaveTrust { body } => {
+                (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone()))
+            }
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
                 (method, path.into(), body)
             }
             Call::Vault(request) => request.request(),
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
-            Call::Proactivity => (Method::GET, PROACTIVITY_PATH.into(), None),
-            Call::SaveProactivity { body } => (Method::PUT, PROACTIVITY_PATH.into(), Some(body.clone())),
             Call::Watches { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,
@@ -403,6 +422,8 @@ impl Call {
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
             Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),
+            Call::Archive { path } => (Method::POST, path.clone(), None),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),

@@ -773,6 +773,7 @@ impl CodeRunner {
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
             cross_project_on: settings.subsessions().cross_project_on,
+            subsession_agents: settings.subsessions().agents,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -781,13 +782,23 @@ impl CodeRunner {
             transcripts: Some(data.join("transcripts")),
             trigger_port: Some(nexus_workbench::schedules::trigger::DEFAULT_PORT),
             shell: shell(),
+            // Settings › Devices' "Last used" counts the phone's commands to `nexus claude` runs and `nexus devices
+            // serve` on this computer too, read from the CLI's own files.
+            control_records: nexus_workbench::session_sync::control_records::cli_records(&|name| {
+                std::env::var(name).ok()
+            }),
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
-        let workbench = {
+        let machine = Arc::new(GpuiMachine {
+            host: host.clone(),
+            home,
+        });
+        let api = {
             let _entered = runtime.enter();
-            Workbench::new(store, host.clone(), config)?
+            Arc::new(Api::open(store, host.clone(), config, machine)?)
         };
+        let workbench = api.workbench().clone();
         // This app owns the store: its hooks run here, and a failed one shows a notification. Tests never read the
         // person's own hooks.
         #[cfg(not(test))]
@@ -803,11 +814,6 @@ impl CodeRunner {
             log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
-        let machine = Arc::new(GpuiMachine {
-            host: host.clone(),
-            home,
-        });
-        let api = Arc::new(Api::new(workbench.clone(), machine));
         // The pull request watch runs with the store, as the sessions do.
         if loops.pull_watch {
             crate::pr_watch::start(workbench.clone(), &runtime);
@@ -1199,6 +1205,14 @@ impl CodeRunner {
     /// Settings changed the worktree folders or the branch prefix: new sessions use them. Sessions already made keep
     /// theirs.
     pub fn apply_settings(&self, settings: &nexus_desktop_core::settings::Settings) {
+        self.apply_settings_to(settings, crate::machines::get());
+    }
+
+    fn apply_settings_to(
+        &self,
+        settings: &nexus_desktop_core::settings::Settings,
+        machines: Arc<crate::machines::Machines>,
+    ) {
         let workbench = self.api.workbench();
         let (worktrees, reviews) = worktree_roots(&home(), settings);
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
@@ -1218,18 +1232,26 @@ impl CodeRunner {
             log::warn!("branch prefix: {error}");
         }
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
-        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
-        self.hand_server_mcp_servers(settings.mcp_servers.clone());
+        let allow_reads = settings.opencode_allows_mcp_reads();
+        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
+        self.hand_server_mcp_servers(machines, settings.mcp_servers.clone(), allow_reads);
         self.hand_accounts(settings);
     }
 
     /// Settings' MCP servers, with their keychain values, to every server reached over SSH: its agents get them the
     /// next time they start, as this build's own do. Never to a cloud machine (`machines::server_tools`).
-    fn hand_server_mcp_servers(&self, servers: Vec<nexus_desktop_core::settings::McpServer>) {
+    fn hand_server_mcp_servers(
+        &self,
+        machines: Arc<crate::machines::Machines>,
+        servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
+    ) {
         self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            if let Ok(handed) = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await {
-                crate::machines::get().hand_mcp_servers(handed);
+            if let Ok(handed) =
+                tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await
+            {
+                machines.hand_mcp_servers(handed);
             }
         });
     }
@@ -1258,11 +1280,12 @@ impl CodeRunner {
     fn hand_mcp_servers(
         &self,
         servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let remote = self.api.remote().cloned()?;
         Some(self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await;
+            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await;
             let Ok(handed) = handed else {
                 return;
             };
@@ -1489,13 +1512,15 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder as `message`, with the person's own git identity.
+    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
+    /// `message`, with the person's own git identity.
     pub fn commit(
         &self,
         thread_id: String,
+        repo: Option<String>,
         message: String,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
-        self.ask(move |api| async move { api.commit(&thread_id, None, &message, false).await })
+        self.ask(move |api| async move { api.commit(&thread_id, repo.as_deref(), &message, false).await })
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -1791,6 +1816,14 @@ impl CodeRunner {
     pub fn update_project(&self, project_id: String, pinned: Option<bool>, archived: Option<bool>) {
         self.run(move |api| async move {
             api.project_update(project_id, pinned, archived).await?;
+            Ok(None)
+        });
+    }
+
+    /// Rename a project in the list; its folder keeps its name.
+    pub fn rename_project(&self, project_id: String, name: String) {
+        self.run(move |api| async move {
+            api.project_rename(project_id, name).await?;
             Ok(None)
         });
     }
@@ -2220,7 +2253,10 @@ impl GpuiHost {
         }
         // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
         let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(&crate::mcp::session_servers(&settings));
+        sign_in["mcp"] = crate::mcp::for_service(
+            &crate::mcp::session_servers(&settings),
+            settings.opencode_allows_mcp_reads(),
+        );
         // Settings' plan accounts: the service's new sessions start on them, as this build's own.
         sign_in["accounts"] = json!(account_choices(&settings));
         Some(sign_in)
@@ -2242,7 +2278,7 @@ impl GpuiHost {
             };
             let settings = crate::desktop_settings::load();
             Some(json!({
-                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings)),
+                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings), settings.opencode_allows_mcp_reads()),
                 "accounts": account_choices(&settings),
             }))
         })
@@ -2370,9 +2406,23 @@ impl Host for GpuiHost {
         with_saved_owner(&self.sign_in, &self.scope, action)
     }
 
+    /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
+    /// source is for another Gateway.
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        Some(Arc::new(sessions))
+    }
+    /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
+        Some(Arc::new(children))
+    }
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        crate::desktop_settings::load().opencode_allows_mcp_reads()
     }
     fn update_recovery_identity(&self) -> Option<String> {
         self.token().as_deref().map(nexus_desktop_core::secrets::marker)
@@ -2569,7 +2619,7 @@ impl Host for GpuiHost {
                     client_agent.local_install_command()
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
             let in_session = nexus_workbench::mcp_servers::in_session(request.agent);
             let offers_tools = nexus_workbench::harness::harness(request.agent).app_tools().offered() || in_session;
             let launch_env = agent_env();
@@ -2606,6 +2656,7 @@ impl Host for GpuiHost {
                 model,
                 team,
                 access,
+                agent_token,
                 mut args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -2632,6 +2683,7 @@ impl Host for GpuiHost {
                 Default::default()
             };
             let mut values = crate::mcp::values(&servers);
+            let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
             // Nexus's own tools, under this app's sign-in, unless Settings has a server named nexus.
             if offers_tools
                 && let Ok(exe) = std::env::current_exe()
@@ -2653,6 +2705,7 @@ impl Host for GpuiHost {
                     &request.thread_id,
                     request.memory_sharing,
                 );
+                app_servers.nexus = true;
                 servers.insert(0, server);
                 values.extend(own);
             }
@@ -2671,6 +2724,7 @@ impl Host for GpuiHost {
                     &browser_token,
                 )
             {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -2726,6 +2780,7 @@ impl Host for GpuiHost {
                             &launch_token,
                             &session,
                         )
+                        .with_app_servers(app_servers)
                     })
                     .unwrap_or_else(|| nexus_workbench::mcp_servers::SessionMcp::unstarted(&session)),
                 // The servers that did not start, for the session's notice.
@@ -2760,7 +2815,8 @@ impl Host for GpuiHost {
                 eligible,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: if request.model.is_some() && !opencode {
@@ -4050,6 +4106,39 @@ mod tests {
         settings
     }
 
+    /// How long the sweep tests wait for one sweep to finish before they call the runner stuck. It guards against a
+    /// hang only: the tests count sweeps, not seconds ([`within_sweeps`]).
+    const SWEEP_HANG: Duration = Duration::from_secs(300);
+
+    /// Whether `done` holds after one of the runner's next `sweeps` background sweeps: checked as each one finishes
+    /// (Settings' "Last cleanup" changes), false once `sweeps` have finished without it. Counted in sweeps, not in
+    /// seconds: on a stalled machine (Windows CI, where a whole minute of file and process work can run 30 to 100
+    /// times slower) each sweep takes longer, but the rules decide the same. Panics when no sweep finishes within
+    /// [`SWEEP_HANG`].
+    fn within_sweeps(runner: &CodeRunner, sweeps: usize, done: impl Fn() -> bool) -> bool {
+        let projects = runner.projects();
+        let mut seen = projects.last_cleanup().map(|last| last.at);
+        let mut finished = 0;
+        let mut hang = std::time::Instant::now() + SWEEP_HANG;
+        while finished < sweeps {
+            let last = projects.last_cleanup().map(|last| last.at);
+            if last != seen {
+                seen = last;
+                finished += 1;
+                hang = std::time::Instant::now() + SWEEP_HANG;
+                if done() {
+                    return true;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < hang,
+                "no worktree sweep finished within {SWEEP_HANG:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     #[test]
     fn the_worktree_sweep_runs_only_while_this_build_owns_the_store() {
         let scope = format!("{GATEWAY}|org-sweep-gated");
@@ -4082,9 +4171,10 @@ mod tests {
                 .expect("the store opens")
                 .expect("released, so taken");
         assert!(
-            wait_for(Duration::from_secs(10), || !archived.exists()
+            within_sweeps(&runner, 10, || !archived.exists()
                 && removed_held(&runner, "t_archived")),
-            "the sweep removed the archived session's worktree"
+            "the sweep removed the archived session's worktree: {:?}",
+            runner.projects().last_cleanup()
         );
         assert!(in_use.exists() && !removed_held(&runner, "t_in_use"));
         drop(runner);
@@ -4112,12 +4202,12 @@ mod tests {
                 .expect("the store opens")
                 .expect("free, so taken");
         assert!(
-            wait_for(Duration::from_secs(10), || !idle.exists()
-                && removed_held(&runner, "t_idle")),
-            "idle for 30 days with a 7-day rule: removed"
+            within_sweeps(&runner, 10, || !idle.exists() && removed_held(&runner, "t_idle")),
+            "idle for 30 days with a 7-day rule: removed: {:?}",
+            runner.projects().last_cleanup()
         );
-        // A few more sweeps: what stays, stays.
-        std::thread::sleep(tick * 6);
+        // Three more sweeps: what stays, stays.
+        assert!(!within_sweeps(&runner, 3, || false));
         assert!(idle_dirty.exists(), "uncommitted changes keep the worktree");
         assert!(recent.exists(), "idle for 6 days with a 7-day rule: kept");
         assert!(archived.exists(), "the archived rule is off");
@@ -4192,6 +4282,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::Plan),
             workspace: None,
+            runs_on: None,
         };
         assert_eq!(
             answered(projects.set_defaults(project.clone(), defaults.clone())),
@@ -4276,6 +4367,25 @@ mod tests {
         }
     }
 
+    /// For a test's failure message: the time since `since`, and what the runner sent on `events` so far. A start that
+    /// failed shows here as `StartFailed` with its error. `Changed` and `Streamed` are only counted.
+    fn runner_said(events: &mut UnboundedReceiver<CodeEvent>, since: std::time::Instant) -> String {
+        let mut said = Vec::new();
+        let mut changed = 0;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                CodeEvent::Changed | CodeEvent::Streamed => changed += 1,
+                event => said.push(format!("{event:?}")),
+            }
+        }
+        format!(
+            "after {:.1?}; the runner sent {} change notices and {:?}",
+            since.elapsed(),
+            changed,
+            said
+        )
+    }
+
     // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
     // Failed: https://github.com/nexus-xyz/nexus/actions/runs/46459439529
     #[test]
@@ -4286,7 +4396,7 @@ mod tests {
         let mut settings = settings_with(&data, cleanup::Rules::default());
         settings.set_branch_prefix(Some("jd/".into())).expect("a valid prefix");
         // The prefix saved when the store is taken.
-        let (runner, _events) = CodeRunner::start_in(
+        let (runner, mut events) = CodeRunner::start_in(
             data.clone(),
             GATEWAY,
             &scope,
@@ -4295,32 +4405,42 @@ mod tests {
         .expect("the store opens")
         .expect("free, so taken");
         // The agent does not start (no sign-in for this Gateway): the session and its worktree are made first.
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Fix the login"));
         assert!(
             wait_for(Duration::from_secs(10), || branches(&runner)
                 .iter()
                 .any(|branch| branch.starts_with("jd/"))),
-            "the new session's branch starts with the saved prefix: {:?}",
-            branches(&runner)
+            "the new session's branch starts with the saved prefix: {:?}, {}",
+            branches(&runner),
+            runner_said(&mut events, asked)
         );
         // Settings saves another prefix here (`Workspace::settings_saved`): the next session uses it.
         settings
             .set_branch_prefix(Some("team/".into()))
             .expect("a valid prefix");
         runner.apply_settings(&settings);
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Fix the logout"));
         assert!(
             wait_for(Duration::from_secs(10), || branches(&runner)
                 .iter()
                 .any(|branch| branch.starts_with("team/"))),
-            "the next session's branch starts with the new prefix: {:?}",
-            branches(&runner)
+            "the next session's branch starts with the new prefix: {:?}, {}",
+            branches(&runner),
+            runner_said(&mut events, asked)
         );
         drop(runner);
         let _ = std::fs::remove_dir_all(data);
     }
 
+    // Quarantine owner: GitHub goerll. Expires 2026-12-11.
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/47354305223/job/145114626617 (Windows)
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Flaky: on Windows CI the first worktree was not made within 10 s; passes on Linux and macOS"
+    )]
     fn new_sessions_start_from_main_unless_a_base_is_picked() {
         let scope = format!("{GATEWAY}|org-main-base");
         let (data, project) = store_with_a_repository("main-base");
@@ -4330,7 +4450,7 @@ mod tests {
         std::fs::write(repo.join("feature.txt"), "feature only\n").expect("a feature file");
         git(&repo, &["add", "feature.txt"]);
         git(&repo, &["commit", "--quiet", "-m", "feature"]);
-        let (runner, _events) = CodeRunner::start_in(
+        let (runner, mut events) = CodeRunner::start_in(
             data.clone(),
             GATEWAY,
             &scope,
@@ -4341,8 +4461,14 @@ mod tests {
         )
         .expect("the store opens")
         .expect("free, so taken");
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
-        assert!(wait_for(Duration::from_secs(10), || branches(&runner).len() == 1));
+        assert!(
+            wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
+            "no worktree yet: {:?}, {}",
+            sessions_held(&runner),
+            runner_said(&mut events, asked)
+        );
         let first = sessions_held(&runner).pop().unwrap().worktree.unwrap();
         assert_eq!(first.base, "origin/main");
         assert!(!Path::new(&first.path).join("feature.txt").exists());
@@ -4353,8 +4479,14 @@ mod tests {
 
         let mut picked = new_session(&project, "Start from feature");
         picked.base = Some("feature".into());
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), picked);
-        assert!(wait_for(Duration::from_secs(10), || branches(&runner).len() == 2));
+        assert!(
+            wait_for(Duration::from_secs(10), || branches(&runner).len() == 2),
+            "no second worktree yet: {:?}, {}",
+            sessions_held(&runner),
+            runner_said(&mut events, asked)
+        );
         let picked = sessions_held(&runner)
             .into_iter()
             .filter_map(|session| session.worktree)

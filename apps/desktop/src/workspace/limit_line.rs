@@ -22,18 +22,17 @@ const CARD: &str = "limit:card";
 const CHAT: &str = "limit:chat";
 
 impl Workspace {
-    fn limit_org(&self) -> String {
+    fn limit_org(&self, cx: &App) -> String {
         self.org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_default()
     }
 
     /// The used-up budget that blocks a send now. `/v1/spend` names no level: the organization's for those who see its
     /// whole spend, and a member asks anyway.
-    pub(super) fn budget_stop(&self) -> Option<Stop> {
-        self.budget_line()?;
+    pub(super) fn budget_stop(&self, cx: &App) -> Option<Stop> {
+        self.budget_line(cx)?;
         Some(Stop::Budget {
             level: Level::Organization,
             used_up: true,
@@ -52,7 +51,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> SetupLine {
         let this = cx.entity().downgrade();
-        limit_stop::line(key, stop, &self.limit_org(), other, move |fix| {
+        limit_stop::line(key, stop, &self.limit_org(cx), other, move |fix| {
             let needs = fix.required();
             let raise = Fix::act(move |window, cx| {
                 let fix = fix.clone();
@@ -79,7 +78,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let stop = self.budget_stop().unwrap_or(Stop::Budget {
+        let stop = self.budget_stop(cx).unwrap_or(Stop::Budget {
             level: Level::Organization,
             used_up: true,
             resumes: None,
@@ -114,7 +113,7 @@ impl Workspace {
     /// Over the composer of a chat or a Code session while the budget is used up. The New session strip says it there.
     pub(super) fn render_limit_line(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = matches!(self.view, View::Chat | View::Code(_))
-            .then(|| self.budget_stop())
+            .then(|| self.budget_stop(cx))
             .flatten()
             .map(|stop| self.limit_line(COMPOSER, &stop, None, false, cx));
         let fixer = self.fixer(cx);
@@ -124,7 +123,7 @@ impl Workspace {
 
     /// Over a dock card, which hides the composer: the budget's line in place of the red note.
     pub(super) fn render_card_limit(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let stop = self.budget_stop()?;
+        let stop = self.budget_stop(cx)?;
         let line = self.limit_line(CARD, &stop, None, false, cx);
         let fixer = self.fixer(cx);
         Some(line.render(&fixer, palette, cx).into_any_element())
@@ -150,7 +149,7 @@ impl Workspace {
     /// Send was pressed while the budget is used up: hold it, and send it once the budget is raised or the payer
     /// switched. False when no budget blocks.
     pub(super) fn hold_for_limit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.budget_line().is_none() {
+        if self.budget_line(cx).is_none() {
             return false;
         }
         let held: FixKey = HELD.into();
@@ -203,9 +202,9 @@ impl Workspace {
         let held: FixKey = HELD.into();
         if !state::waiting(&held, cx)
             || !limit_lifted(
-                self.readiness_current(),
+                self.readiness_current(cx),
                 &self.readiness.budget,
-                self.budget_line().is_some(),
+                self.budget_line(cx).is_some(),
             )
         {
             return;
@@ -220,7 +219,8 @@ impl Workspace {
 
     /// The last chat answer was refused for a budget or a limit.
     fn chat_waits_for_limit(&self) -> bool {
-        self.entries
+        self.open_chat
+            .entries()
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| limit_stop::stop_of(error).is_some())

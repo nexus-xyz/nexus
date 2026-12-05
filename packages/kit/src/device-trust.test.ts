@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { E2eDevice } from "./api";
-import { DeviceTrustError, confirmDeviceApprover, deviceTrustMode, handoverOf, memoryDeviceTrust, rememberDeviceTrust, trustedDevices, unconfirmedApprover } from "./device-trust";
+import { DeviceTrustError, confirmDeviceApprover, handoverOf, memoryDeviceTrust, rememberDeviceTrust, trustedDevices, unconfirmedApprover } from "./device-trust";
 import { approvalMessage, b64u, type DeviceKey, generateDeviceKey, handoverMessage, sealHandover, sign } from "./e2e";
 import { deviceFingerprint } from "./pairing";
 import { type Handover, handoverPayload, readHandoverPayload, sealHandoverFor } from "./handover";
@@ -211,14 +211,6 @@ describe("device trust: Gateway vouches (trust gateway)", () => {
   /** A device Gateway registered as trusted at once: no approver and no signature, with `approvedAt` set. */
   const vouched = async (id: string, key: DeviceKey, state: E2eDevice["state"] = "trusted") => ({ ...(await row(id, key, undefined, state)), approvedAt: "2026-11-01T00:01:00Z" });
   const gateway = (id: string, key: DeviceKey) => ({ ...me(id, key), trust: "gateway" as const });
-
-  it("reads the mode from the list: absent or unknown is approvals", () => {
-    expect(deviceTrustMode({ trust: "gateway" })).toBe("gateway");
-    expect(deviceTrustMode({ trust: "approvals" })).toBe("approvals");
-    expect(deviceTrustMode({})).toBe("approvals");
-    expect(deviceTrustMode({ trust: "other" })).toBe("approvals");
-    expect(deviceTrustMode(undefined)).toBe("approvals");
-  });
 
   it("trusts an unapproved device Gateway lists as trusted; approvals mode refuses it", async () => {
     const [a, b] = await keys();

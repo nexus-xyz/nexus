@@ -28,7 +28,6 @@ use crate::workspace::MenuTrigger;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -111,12 +110,9 @@ impl Workspace {
 
     pub(super) fn render_code_title(&self, id: &str, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session_by_id(id);
-        let renaming = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.in_title && renaming.id == id);
+        let renaming = self.rename.as_ref().and_then(|open| open.session(id, true));
         let title = match renaming {
-            Some(renaming) => div()
+            Some(form) => div()
                 .w(px(320.))
                 // The field pads its text by 10px: the box reaches back so the title doesn't move.
                 .ml(px(-10.))
@@ -124,11 +120,11 @@ impl Workspace {
                 .bg(palette.selected)
                 .text_color(palette.foreground)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.renaming = None;
+                    this.rename = None;
                     this.session_anchor = None;
                     cx.notify();
                 }))
-                .child(Input::new(&renaming.input).appearance(false))
+                .child(form.clone())
                 .into_any_element(),
             None => {
                 let id = id.to_string();
@@ -156,7 +152,7 @@ impl Workspace {
                     .when_some(self.session_anchor_handle(&id, true), |title, focus| {
                         title.track_focus(focus).tab_index(0)
                     })
-                    .child(div().min_w(px(0.)).truncate().child(self.title.clone()))
+                    .child(div().min_w(px(0.)).truncate().child(self.open_chat.title().clone()))
                     .child(glyph(Lucide::ChevronDown, palette.faint))
                     .menu_trigger(
                         menu_open,
@@ -434,7 +430,7 @@ impl Workspace {
                         this.overlay.close_session_menu();
                         match this.runs(&id) {
                             Some(runs) => runs.remove_worktree(id.clone()),
-                            None => this.refuse_read_only(),
+                            None => this.refuse_read_only(cx),
                         }
                         cx.notify();
                     }))
@@ -482,7 +478,7 @@ impl Workspace {
                         this.overlay.close_session_menu();
                         match this.runs(&id) {
                             Some(runs) => runs.stop(id.clone()),
-                            None => this.refuse_read_only(),
+                            None => this.refuse_read_only(cx),
                         }
                         cx.notify();
                     }))
@@ -516,11 +512,14 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.note = Some(
-                            tr("Couldn't turn subsessions on or off: {error}")
-                                .replace("{error}", &error.to_string())
-                                .into(),
-                        )
+                        this.composer.set_note(
+                            Some(
+                                tr("Couldn't turn subsessions on or off: {error}")
+                                    .replace("{error}", &error.to_string())
+                                    .into(),
+                            ),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

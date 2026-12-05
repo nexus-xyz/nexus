@@ -131,7 +131,7 @@ impl Workspace {
     pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        // Recent is drawn above the projects: its sessions with no project come first.
+        // The default section is drawn above the projects: the sessions with no project come first.
         let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
             let kept = self.filter_kept(sb);
             (kept.loose, kept.projects)
@@ -310,7 +310,7 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            self.cycle_open_session_mode(session.agent, session.mode, session.live, cx);
+            self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
@@ -460,6 +460,7 @@ pub(super) mod tests {
             connection: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,

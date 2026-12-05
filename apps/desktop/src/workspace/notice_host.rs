@@ -27,6 +27,8 @@ pub enum NoticeDo {
     RestoreCommands(Entity<crate::side::shared_terminals::SharedTerminals>, Vec<String>),
     /// Undo: put back what the dropped sessions changed (`session_drop_undo.rs`).
     UndoDrop(Vec<super::session_drop_undo::DropUndo>),
+    /// Undo: put a deleted section back, with its sessions, folded again if it was (`sidebar_sections.rs`).
+    RestoreSection(crate::project_groups::RemovedSection, bool),
     ForceDelete {
         session: String,
         title: String,
@@ -362,7 +364,10 @@ pub(super) struct Prompts {
     pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
+    /// The review of agents an update stopped (`update_restart.rs`).
     pub(super) update_restart: super::update_restart::UpdateRestart,
+    /// "Restart with N agents running?" before an update, its own view (`restart_prompt.rs`).
+    pub(super) restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
     /// The prompt after a crash, its own view (`crash_prompt.rs`), and the send or the read of the crash in flight.
     pub(super) crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
     pub(super) crash_task: Option<Task<()>>,
@@ -382,12 +387,14 @@ impl Prompts {
         crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
         outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
+        restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
     ) -> Self {
         Self {
             update_toast,
             revoked_notice,
             offline_strip,
             update_restart: Default::default(),
+            restart_prompt,
             crash_prompt,
             crash_task: None,
             usage_prompt,
@@ -424,13 +431,14 @@ impl Workspace {
         self.notices.update(cx, |notices, cx| notices.dismiss_delete(cx));
     }
 
-    fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.notices.update(cx, |notices, cx| notices.take_action(id, cx)) {
             Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
             Some(NoticeDo::RestoreCommands(source, ids)) => {
                 source.update(cx, |source, cx| source.undo_delete(ids, cx));
             }
             Some(NoticeDo::UndoDrop(undo)) => self.undo_drop(undo, cx),
+            Some(NoticeDo::RestoreSection(removed, folded)) => self.restore_section(removed, folded, cx),
             Some(NoticeDo::ForceDelete { session, title }) => {
                 let dismiss = cx.focus_handle();
                 window.focus(&dismiss, cx);

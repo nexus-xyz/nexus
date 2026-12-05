@@ -5,7 +5,7 @@
 //! and the keychain is not read: `nexus devices pair` stays the way in.
 //!
 //! The trust this computer follows is Gateway's, as the key store's pin allows (`KeyStore::settle_trust`), the way the
-//! run's engine reads it. A computer that relied on approvals follows Gateway's trust only after the person runs
+//! run's engine reads it. Every computer, a new one too, follows Gateway's trust only after the person runs
 //! `nexus devices trust gateway`.
 
 use nexus_client::e2e::DeviceKey;
@@ -210,7 +210,7 @@ pub fn sign_in_line(style: &Style, outcome: &Result<Registered>, has_key: bool) 
             style.cyan("nexus devices pair")
         ),
         Registration::Trusted { trust, .. } if trust.waits_for_opt_in() => format!(
-            "{} This computer keeps asking for approvals, and Gateway now trusts every device you sign in on. {OPT_IN}",
+            "{} This computer keeps asking for approvals, and Gateway trusts every device you sign in on. {OPT_IN}",
             style.warn
         ),
         Registration::Trusted { .. } => format!(
@@ -357,7 +357,7 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
         } => {
             if trust.waits_for_opt_in() {
                 say(&format!(
-                    "Session sync: this computer keeps asking for approvals, and Gateway now trusts every device you sign in on. {OPT_IN}"
+                    "Session sync: this computer keeps asking for approvals, and Gateway trusts every device you sign in on. {OPT_IN}"
                 ));
             } else if made {
                 say("Session sync: this computer registered as a trusted device.");

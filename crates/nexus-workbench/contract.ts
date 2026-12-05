@@ -31,6 +31,8 @@ export interface StoredProjectDefaults {
   model?: string | null;
   mode?: PermissionMode;
   workspace?: "folder" | "worktree";
+  /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
+  runsOn?: "local" | "cloud";
 }
 /** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
 export interface ClaudeSettingsFound {
@@ -637,6 +639,8 @@ export interface ThreadSummary {
   /** The model asked for, or null for the organization's default (`nexus/auto`). */
   model: string | null;
   permissionMode: PermissionMode;
+  /** The mode the running agent started in. Absent when stopped or from older hosts. */
+  startedMode?: PermissionMode;
   /** The effort asked for, or null for the model's default. */
   effort: Effort | null;
   via: Via;
@@ -1174,6 +1178,8 @@ export type SentFile = { name: string; data: string } | { name: string; upload: 
 
 export interface Commands {
   wb_computer_list: { args: Record<string, never>; result: import("@nexus/kit").ComputerList };
+  /** Remove from list: an offline computer leaves the list and keeps its device. `online`: Gateway refused, it is online. `unsupported`: an older Gateway with no such route. */
+  wb_computer_remove_from_list: { args: { computerId: string }; result: "removed" | "online" | "unsupported" };
   wb_computer_info: { args: Record<string, never>; result: import("./remote-computers").ComputerInfo };
   wb_computer_name_set: { args: { name: string }; result: import("./remote-computers").ComputerInfo };
   wb_computer_join_begin: { args: { link: string }; result: { inviteId: string; computerId: string; computerName: string; state: "pending" | "approved" | "cancelled" | "expired" } };
@@ -1253,6 +1259,7 @@ export interface Commands {
    * project as saved. Offered when the core's features have "project-pin-archive".
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
+  wb_project_rename: { args: { projectId: string; name: string }; result: Project };
   /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
   wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */

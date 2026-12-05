@@ -143,6 +143,7 @@ impl SideChat {
         }
     }
     pub(in crate::workspace) fn retain(&mut self, cx: &mut Context<Self>) -> RetainedChat {
+        // nosemgrep: rust-permissive-default -- no pending approval has no questions to keep
         let questions = code::pending_approval(&self.blocks)
             .and_then(|block| match block {
                 Block::Approval { input, .. } => Some(super::super::code_dock::questions_of(input)),

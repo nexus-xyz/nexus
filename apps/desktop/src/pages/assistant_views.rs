@@ -29,7 +29,6 @@ mod errands;
 mod memory;
 mod overview;
 mod privacy;
-mod proactivity;
 mod vault;
 mod watches;
 
@@ -45,9 +44,6 @@ pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, buil
 pub use privacy::Asking;
 pub use privacy::PrivacyPage;
 #[cfg(test)]
-pub use proactivity::{ProactivityPanel, lede as proactivity_lede, local_zone};
-pub use proactivity::{WhySheet, why_sheet};
-#[cfg(test)]
 pub use vault::VaultPart;
 pub use vault::{VaultPage, asks as vault_asks};
 
@@ -59,6 +55,8 @@ pub struct Moves {
     pub personal: bool,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
+    /// The signed-in person's user id, so Approvals' trust list does not offer them themselves.
+    pub self_id: Option<String>,
     pub hand_off: Option<HandOff>,
     pub open: Option<Open>,
     /// Tell the window what Errands read or changed: the sidebar's rows and the chat's card follow it.
@@ -149,13 +147,11 @@ pub fn build_on(
     }
 }
 
-/// A view that Settings › Assistant lists and opens inside Settings. Proactivity has no view of its own beside the
-/// chat (it is a panel on Approvals): Settings opens the panel alone.
+/// A view that Settings › Assistant lists and opens inside Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Memory,
     Approvals,
-    Proactivity,
     Watches,
     Vault,
     Privacy,
@@ -163,20 +159,12 @@ pub enum Part {
 
 impl Part {
     /// The list's order on Settings › Assistant.
-    pub const ALL: [Part; 6] = [
-        Part::Memory,
-        Part::Approvals,
-        Part::Proactivity,
-        Part::Watches,
-        Part::Vault,
-        Part::Privacy,
-    ];
+    pub const ALL: [Part; 5] = [Part::Memory, Part::Approvals, Part::Watches, Part::Vault, Part::Privacy];
 
     pub fn title(self) -> &'static str {
         match self {
             Part::Memory => "Memory",
             Part::Approvals => "Approvals",
-            Part::Proactivity => "Proactivity",
             Part::Watches => "Watches",
             Part::Vault => "Passwords and payments",
             Part::Privacy => "Privacy and trust",
@@ -188,7 +176,6 @@ impl Part {
         match self {
             Part::Memory => "What it noted about you. Import, export or forget it.",
             Part::Approvals => "What it does freely, what it asks first, and what it always asks.",
-            Part::Proactivity => "How often Nexus writes first, and its quiet hours.",
             Part::Watches => "Standing instructions. They tell and ask; they never act on their own.",
             Part::Vault => "The logins and the card Nexus may use. It never sees a password or a card number.",
             Part::Privacy => "Revoke all access, and what Nexus can see in each account.",
@@ -200,7 +187,6 @@ impl Part {
         match self {
             Part::Memory => "memory",
             Part::Approvals => "approvals",
-            Part::Proactivity => "proactivity",
             Part::Watches => "watches",
             Part::Vault => "vault",
             Part::Privacy => "privacy",
@@ -211,7 +197,6 @@ impl Part {
         match self {
             Part::Memory => &["memory", "notes", "what nexus knows", "forget", "export", "import"],
             Part::Approvals => &["approvals", "tiers", "asks first", "spend", "learned rules"],
-            Part::Proactivity => &["proactivity", "quiet hours", "writes first", "brief", "dial"],
             Part::Watches => &["watches", "standing instructions", "alerts"],
             Part::Vault => &[
                 "passwords",
@@ -232,18 +217,17 @@ impl Part {
         match self {
             Part::Memory => Lucide::Brain,
             Part::Approvals => Lucide::ShieldCheck,
-            Part::Proactivity => Lucide::Bell,
             Part::Watches => Lucide::Eye,
             Part::Vault => Lucide::KeyRound,
             Part::Privacy => Lucide::Lock,
         }
     }
 
-    /// The Assistant's view that draws it beside the chat: Approvals holds Proactivity.
+    /// The Assistant's view that draws it beside the chat.
     pub fn page(self) -> PageId {
         match self {
             Part::Memory => PageId::AgentMemory,
-            Part::Approvals | Part::Proactivity => PageId::AgentApprovals,
+            Part::Approvals => PageId::AgentApprovals,
             Part::Watches => PageId::AgentWatches,
             Part::Vault => PageId::AgentVault,
             Part::Privacy => PageId::AgentPrivacy,
@@ -252,18 +236,13 @@ impl Part {
 
     /// The part a view of the Assistant is, when Settings lists it.
     pub fn of_page(id: PageId) -> Option<Part> {
-        Part::ALL
-            .into_iter()
-            .find(|part| *part != Part::Proactivity && part.page() == id)
+        Part::ALL.into_iter().find(|part| part.page() == id)
     }
 }
 
-/// The view for `part`, to draw inside Settings: the same views as beside the chat, and Proactivity's panel alone.
+/// The view for `part`, to draw inside Settings: the same views as beside the chat.
 pub fn build_part(part: Part, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
-    match part {
-        Part::Proactivity => proactivity::alone(ctx, moves.name(), window, cx).into(),
-        other => build(other.page(), ctx, moves, window, cx),
-    }
+    build(part.page(), ctx, moves, window, cx)
 }
 
 /// The views, in the strip's order: the chat first.

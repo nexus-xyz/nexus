@@ -77,6 +77,7 @@ fn the_launcher_starts_claudes_server_without_credentials() {
         "https://gw",
         "nx_tok",
         Default::default(),
+        &[],
     );
     let value = |name: &str| {
         launched
@@ -118,6 +119,108 @@ fn the_launcher_starts_claudes_server_without_credentials() {
         APP_TOKEN_VAR,
     ] {
         assert!(!names.contains(&credential), "{credential} reached the server: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_launcher_keeps_the_fence_on_builtin_nexus_only() {
+    use nexus_client::fence::{SESSION_VAR, TOKEN_VAR};
+    use nexus_host::app_relay::{AppRelay, AppTools, Current};
+    use nexus_host::server::Hub;
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, Handed, REPLY_WAIT};
+
+    let root = common::root("opencode-launcher");
+    let script = root.join("db-mcp");
+    nexus_workbench::process::write_fake_script(&script, "#!/bin/sh\nenv\n");
+    let program = env!("CARGO_BIN_EXE_nexus-host");
+    let sign_in = nexus_workbench::session_choice::sign_in_identity("nx_tok");
+    let current: Current = Arc::new(move || ("gw|acme".to_string(), sign_in.clone()));
+    let relay = AppRelay::bind(Hub::new(), current).expect("bind");
+    let tools = AppTools::new(program.into(), relay.clone());
+    let handed: Handed = serde_json::from_value(json!({
+        "servers": [{"name": "db", "command": script, "secrets": ["DB_TOKEN"]}],
+        "values": {"db": {"DB_TOKEN": "db-own"}},
+    }))
+    .expect("handed");
+    tools.set_servers(handed);
+    let fence = [
+        (SESSION_VAR.into(), "cs_builtin".into()),
+        (TOKEN_VAR.into(), "7".into()),
+    ];
+    let launched = tools.launch(
+        SessionAgent::Opencode,
+        "t1",
+        "gw|acme",
+        "ns_1",
+        "https://gw",
+        "nx_tok",
+        Default::default(),
+        &fence,
+    );
+    assert!(launched.session.app_servers.nexus && launched.session.app_servers.browser);
+    let db = launched
+        .session
+        .servers
+        .iter()
+        .find(|server| server["name"] == "db")
+        .expect("the Settings server");
+    let value = |name: &str| {
+        db["env"]
+            .as_array()
+            .expect("ACP environment")
+            .iter()
+            .find(|variable| variable["name"] == name)
+            .and_then(|variable| variable["value"].as_str())
+            .expect("launcher variable")
+    };
+    assert!(
+        launched
+            .session
+            .servers
+            .iter()
+            .all(|server| server["env"].as_array().is_some_and(|env| env
+                .iter()
+                .all(|variable| variable["name"] != SESSION_VAR && variable["name"] != TOKEN_VAR)))
+    );
+    let request = nexus_workbench::mcp_launch::request(value(APP_TOKEN_VAR), "nexus");
+    let answer = nexus_workbench::app_socket::relay(&relay.address(), &request, REPLY_WAIT).expect("launch reply");
+    let builtin = nexus_workbench::mcp_launch::answer(&answer).expect("built-in server");
+    for (key, value) in &fence {
+        assert_eq!(builtin.env.get(key), Some(value));
+    }
+    assert_eq!(
+        builtin.inherited,
+        nexus_workbench::mcp_servers::InheritedEnv::NoCredentialsOrFence
+    );
+
+    let opencode_key = nexus_client::local_agents::agents::OPENCODE_KEY_ENV;
+    let output = nexus_workbench::process::command(program)
+        .arg("--mcp-launch=db")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env(APP_ADDRESS_VAR, value(APP_ADDRESS_VAR))
+        .env(APP_TOKEN_VAR, value(APP_TOKEN_VAR))
+        .env(opencode_key, "dummy")
+        .env("NEXUS_API_KEY", "dummy")
+        .env(SESSION_VAR, "cs_inherited")
+        .env(TOKEN_VAR, "3")
+        .env("PERSON_OWN", "kept")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the launcher");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.lines().any(|line| line == "DB_TOKEN=db-own"));
+    assert!(said.lines().any(|line| line == "PERSON_OWN=kept"));
+    for credential in [opencode_key, "NEXUS_API_KEY", SESSION_VAR, TOKEN_VAR, APP_TOKEN_VAR] {
+        assert!(
+            !said
+                .lines()
+                .any(|line| line.split_once('=').is_some_and(|(key, _)| key == credential)),
+            "{credential} reached the server"
+        );
     }
 }
 

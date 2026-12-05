@@ -36,22 +36,21 @@ pub(super) struct RowMenu {
 
 impl Workspace {
     /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
-    /// `session_row`: no age, no state word).
+    /// `session_row`: no age, no state word). `indented`: the row sits under a group's head (the archive, a section),
+    /// set in inside the row as a session's is, so its pill runs the full width.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_chat_row(
         &self,
         sb: &Sidebar,
         session: &SessionSummary,
         archived: bool,
+        indented: bool,
         // Rows carry no age now (the canon's); callers still pass the time they read.
         _now: i64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(renaming) = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.chat && renaming.id == session.id)
-        {
+        if let Some(form) = self.rename.as_ref().and_then(|open| open.chat_row(&session.id)) {
             return h_flex()
                 .h(px(ROW))
                 .px(px(8.))
@@ -60,18 +59,13 @@ impl Workspace {
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.renaming = None;
+                    this.rename = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(gpui_kit::component::input::Input::new(&renaming.input).appearance(false)),
-                )
+                .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str());
+        let selected = matches!(self.view, View::Chat) && self.open_chat.is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();
@@ -146,8 +140,8 @@ impl Workspace {
             })
         })
         .relative()
-        // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
+        // Under a group's head the indent sits inside the row, so its pill runs the full width.
+        .when(indented, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
@@ -221,7 +215,7 @@ impl Workspace {
                 body = body.child(item("rename", Lucide::Pencil, "Rename", false).on_click(cx.listener(
                     move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.begin_rename(id.clone(), title.clone(), true, window, cx);
+                        this.begin_rename(id.clone(), title.clone(), window, cx);
                     },
                 )));
             }
@@ -299,7 +293,7 @@ impl Workspace {
         self.refresh_code(cx);
         let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
         fetch(cx, request, |this, answer, _| {
-            this.archived_chats = Some(
+            this.chat_sessions.set_archived(
                 answer
                     .map(|page| {
                         page.get("sessions")
@@ -355,13 +349,13 @@ impl Workspace {
         if expansion.visible() {
             rows.extend(hidden);
             super::sidebar_marks::in_place_while(expansion.moving(), || {
-                match &self.archived_chats {
+                match self.chat_sessions.archived() {
                     None => rows.push(note("Loading…", palette)),
                     Some(Err(error)) => rows.push(note(error, palette)),
                     Some(Ok(chats)) => rows.extend(
                         chats
                             .iter()
-                            .map(|session| self.render_chat_row(sb, session, true, now, palette, cx)),
+                            .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
                 rows.extend(self.archived_code.iter().map(|session| {
@@ -383,7 +377,7 @@ impl Workspace {
                     .iter()
                     .map(|project| self.render_archived_project(project, palette, cx)),
             );
-            if matches!(&self.archived_chats, Some(Ok(chats)) if chats.is_empty())
+            if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
                 && self.archived_projects.is_empty()
                 && !hidden_any

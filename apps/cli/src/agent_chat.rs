@@ -27,16 +27,33 @@ pub const AGENT_CHAT_COMMANDS: Rows = &[
         "chat [--conversation <id>] [--model <id>]",
         "Talk with Nexus in one conversation; type exit or press Ctrl-D to end",
     ),
+    (
+        "pause",
+        "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
+    ),
+    ("resume", "Resume Nexus for you in this organization"),
+    (
+        "trust [list]",
+        "List how freely Nexus may message each colleague for you, and the most your organization allows",
+    ),
+    (
+        "trust set <person> <never|ask_first|replies|trusted>",
+        "Set how freely Nexus may message a colleague (an email or user id) for you",
+    ),
 ];
-pub const AGENT_CHAT_VERBS: [&str; 2] = ["ask", "chat"];
+pub const AGENT_CHAT_VERBS: [&str; 5] = ["ask", "chat", "pause", "resume", "trust"];
 pub const AGENTS_API_URL_VAR: &str = "NEXUS_AGENTS_API_URL";
 /// `on` asks through Gateway's `/v1/agent/ask`, at the CLI's own Gateway with its own sign-in, and not at
 /// `NEXUS_AGENTS_API_URL`. Unset or anything else: the agent API directly, as before. Gateway's proxy is off in
 /// production (`NEXUS_AGENT_PROXY`), so this stays off there too.
 pub const VIA_GATEWAY_VAR: &str = "NEXUS_AGENT_VIA_GATEWAY";
 pub const ASK_PATH: &str = "/agent/ask";
+/// The person's pause: `PUT` with `{ "paused" }` answers `{ paused, pausedAt? }`.
+pub const PAUSE_PATH: &str = "/agent/pause";
 /// The ask through Gateway.
 pub const GATEWAY_ASK_PATH: &str = "/v1/agent/ask";
+/// The pause through Gateway, which passes the agent API's answer through as it came.
+pub const GATEWAY_PAUSE_PATH: &str = "/v1/agent/pause";
 /// Past the agent API's own 110 s deadline for an ask, so its 504 arrives first.
 const ASK_DEADLINE: Duration = Duration::from_secs(115);
 const RETRY: &str = "Try again in a moment.";
@@ -202,6 +219,48 @@ pub fn ask(
     Ok(payload)
 }
 
+/// Pauses or resumes Nexus for the signed-in person in their organization, at `base` and `path` (the agent API's
+/// own, or Gateway's). Answers the API's view.
+pub fn set_paused(base: &str, path: &str, api_key: &str, paused: bool) -> std::result::Result<Value, Failure> {
+    let view = call(base, path, api_key, Some(json!({ "paused": paused })))?;
+    if view["paused"].is_boolean() {
+        Ok(view)
+    } else {
+        Err(unreachable(base, Some(200)))
+    }
+}
+
+/// One JSON call to the agent API at `base` and `path` as the signed-in person: `GET` without a body, `PUT` with one.
+/// Answers the JSON object it returned.
+pub fn call(base: &str, path: &str, api_key: &str, body: Option<Value>) -> std::result::Result<Value, Failure> {
+    nexus_client::install_tls();
+    let http = reqwest::blocking::Client::builder()
+        .user_agent(crate::client::USER_AGENT)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| unreachable(base, None))?;
+    let url = format!("{base}{path}");
+    let request = match body {
+        Some(body) => http
+            .put(url)
+            .header("content-type", "application/json")
+            .body(body.to_string()),
+        None => http.get(url),
+    };
+    let response = request
+        .bearer_auth(api_key)
+        .header("x-nexus-client", format!("cli/{VERSION}"))
+        .send()
+        .map_err(|_| unreachable(base, None))?;
+    let status = response.status().as_u16();
+    let payload = response.json::<Value>().ok().filter(Value::is_object);
+    match payload {
+        Some(view) if status < 400 => Ok(view),
+        Some(body) if status >= 400 => Err(refusal(status, &body, None)),
+        _ => Err(unreachable(base, Some(status))),
+    }
+}
+
 fn read_stream(
     response: reqwest::blocking::Response,
     on_text: &mut dyn FnMut(&str),
@@ -319,6 +378,15 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
             Some("Ask a question in quotes."),
         );
     }
+    let pausing = verb == "pause" || verb == "resume";
+    if pausing && !question.is_empty() {
+        return usage(format!("Usage: nexus agent {verb}"), Some("It takes no arguments."));
+    }
+    let trust = if verb == "trust" {
+        Some(crate::agent_trust::parse(&rest[1..])?)
+    } else {
+        None
+    };
     let (style, json, io) = (cmd.style, cmd.json, &cmd.ctx.io);
     let fail = |failure: Failure| {
         if json {
@@ -336,10 +404,20 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
         1
     };
     let through_gateway = via_gateway(cmd.ctx.var(VIA_GATEWAY_VAR).as_deref());
-    let target = if through_gateway {
-        Some((cmd.config.url.trim_end_matches('/').to_string(), GATEWAY_ASK_PATH))
+    let (direct_path, gateway_path) = if pausing {
+        (PAUSE_PATH, GATEWAY_PAUSE_PATH)
+    } else if trust.is_some() {
+        (
+            crate::agent_trust::SETTINGS_PATH,
+            crate::agent_trust::GATEWAY_SETTINGS_PATH,
+        )
     } else {
-        agents_api_url(cmd.ctx.var(AGENTS_API_URL_VAR).as_deref()).map(|base| (base, ASK_PATH))
+        (ASK_PATH, GATEWAY_ASK_PATH)
+    };
+    let target = if through_gateway {
+        Some((cmd.config.url.trim_end_matches('/').to_string(), gateway_path))
+    } else {
+        agents_api_url(cmd.ctx.var(AGENTS_API_URL_VAR).as_deref()).map(|base| (base, direct_path))
     };
     let Some((base, path)) = target else {
         return Ok(fail(failure(
@@ -352,6 +430,32 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
         )));
     };
     let api_key = cmd.config.api_key.clone().unwrap_or_default();
+    if let Some(action) = trust {
+        return crate::agent_trust::run(action, cmd, &|body| call(&base, path, &api_key, body), &fail);
+    }
+    if pausing {
+        let view = match set_paused(&base, path, &api_key, verb == "pause") {
+            Ok(view) => view,
+            Err(error) => return Ok(fail(error)),
+        };
+        if json {
+            io.out(&pretty(&view));
+        } else if view["paused"] == json!(true) {
+            cmd.lines(vec![
+                format!(
+                    "{} Nexus is paused for you in this organization. It sends nothing of its own, starts no sessions and holds routines; running sessions finish.",
+                    style.ok
+                ),
+                style.dim("Resume it with `nexus agent resume`."),
+            ]);
+        } else {
+            cmd.lines(vec![format!(
+                "{} Nexus is running again for you in this organization.",
+                style.ok
+            )]);
+        }
+        return Ok(0);
+    }
     let model = cmd.args.flag_set("model");
     // One question; `chat` keeps the conversation the first answer names.
     let turn = |message: &str, conversation: &mut Option<String>| -> i32 {

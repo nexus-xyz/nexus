@@ -59,6 +59,22 @@ impl Engine {
             None => self.api.computer_list().await,
         }
     }
+    pub async fn computer_remove_from_list(
+        &self,
+        computer_id: String,
+    ) -> Result<nexus_workbench::computer::ListRemoval, String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay(
+                    remote,
+                    "wb_computer_remove_from_list",
+                    json!({"computerId":computer_id}),
+                )
+                .await
+            }
+            None => self.api.computer_remove_from_list(computer_id).await,
+        }
+    }
     pub async fn computer_request(
         &self,
         computer_id: String,
@@ -879,6 +895,17 @@ impl Engine {
                 Self::relay::<Value>(remote, "wb_project_update", args).await.map(drop)
             }
             None => self.api.project_update(project_id, pinned, archived).await.map(drop),
+        }
+    }
+
+    /// Rename a project in the list; its folder keeps its name.
+    pub async fn project_rename(&self, project_id: String, name: String) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "projectId": project_id, "name": name });
+                Self::relay::<Value>(remote, "wb_project_rename", args).await.map(drop)
+            }
+            None => self.api.project_rename(project_id, name).await.map(drop),
         }
     }
 

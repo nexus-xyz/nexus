@@ -43,6 +43,12 @@ mod terminal_history;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
 
+#[path = "linked/cloud/storage.rs"]
+mod cloud_children;
+
+#[path = "linked/local_child/storage.rs"]
+mod local_children;
+
 pub use crate::page::EventsPage;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -740,6 +746,10 @@ impl Store {
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
+        db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
+        cloud_children::migrate(&db)?;
+        db.execute_batch(local_children::SCHEMA).map_err(sql)?;
+        local_children::migrate(&db)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -780,6 +790,7 @@ impl Store {
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
+            ("session_sync_threads", "archived_synced", "integer"),
         ] {
             let has: bool = db
                 .query_row(
@@ -864,6 +875,22 @@ impl Store {
     /// False when nothing outlives the app.
     pub fn persistent(&self) -> bool {
         self.persistent
+    }
+
+    /// Whether this store's own connection refuses writes ([`Store::open_reading`], [`Store::reading`]).
+    pub fn read_only(&self) -> bool {
+        self.db
+            .query_row("pragma query_only", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|on| on != 0)
+    }
+
+    /// SQLite's `data_version` on this store's own connection: it changes when another connection commits a write.
+    /// A connection's own writes leave it as it was, so only a read-only store can memoize its reads on it.
+    pub fn data_version(&self) -> Result<i64> {
+        self.db
+            .prepare_cached("pragma data_version")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(sql)
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
@@ -969,6 +996,14 @@ impl Store {
                 "update projects set pinned = coalesce(?2, pinned), archived = coalesce(?3, archived) where id = ?1",
                 params![id, pinned, archived],
             )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Names the project in the list. Its folder keeps its own name.
+    pub fn set_project_name(&self, id: &str, name: &str) -> Result<()> {
+        self.db
+            .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
         Ok(())
     }
@@ -1410,6 +1445,8 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
@@ -1463,6 +1500,7 @@ impl Store {
                 account: row.get(20)?,
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: row.get(24)?,
                 source_thread_id: row.get(33)?,
                 side_chat: row.get(39)?,
@@ -1489,6 +1527,7 @@ impl Store {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 limited: row
                     .get::<_, Option<String>>(34)?
                     .and_then(|json| serde_json::from_str(&json).ok()),
@@ -2205,6 +2244,7 @@ mod tests {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: None,
                 source_thread_id: None,
                 side_chat: false,
@@ -2225,6 +2265,7 @@ mod tests {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),

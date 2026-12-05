@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
 use nexus_client::{Client, CoreError, Error as ClientError, Method, Transport};
+use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
 use nexus_remote::relay::RelayLink;
 use serde_json::{Value, json};
 
@@ -204,9 +205,6 @@ pub fn error(error: ClientError) -> Error {
     }
 }
 
-/// The create's header with the person's own GitHub token: Gateway's `warm::GITHUB_TOKEN_HEADER`.
-const GITHUB_TOKEN_HEADER: &str = "x-nexus-github-token";
-
 /// The cloud machines API of the Gateway the app is signed in to.
 #[derive(Clone)]
 pub struct GatewayCloud {
@@ -217,6 +215,10 @@ impl GatewayCloud {
     /// Over the app's sign-in; None when signed out.
     pub fn new(client: Client) -> Option<GatewayCloud> {
         client.signed_in().then_some(GatewayCloud { client })
+    }
+
+    pub(super) fn client(&self) -> &Client {
+        &self.client
     }
 
     /// The person's machines in the current organization.

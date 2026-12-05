@@ -39,12 +39,13 @@ test = false
 [features]
 # Optional parts that GPUI and the Rust CLI opt in to.
 cursor = []
-opencode = []
+opencode = ["nexus-client/mcp"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
 
 [dependencies]
+nexus-credentials.workspace = true
 base64 = "=0.22.1"
 # The same URL parser/version the native browser uses.
 url = "=2.5.9"

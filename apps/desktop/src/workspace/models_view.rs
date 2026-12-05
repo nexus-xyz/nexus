@@ -71,11 +71,11 @@ impl Workspace {
             return;
         };
         if !matches!(self.view, View::Models) {
-            self.visit(Place::Models);
+            self.visit(Place::Models, cx);
         }
-        self.reset_chat();
-        self.set_view(View::Models);
-        self.title = "Models".into();
+        self.reset_chat(cx);
+        self.set_view(View::Models, cx);
+        self.open_chat.set_title("Models".into());
         // The catalog comes with the model list; the Providers tab also reads the providers.
         account_gateway.list_models();
         account_gateway.list_providers();
@@ -168,12 +168,14 @@ impl Workspace {
             .overflow_hidden()
             .child(filters)
             .child(
+                // The strip clips to a rectangle, not to its rounded corners: the fade rounds its own.
                 div()
                     .absolute()
                     .top_0()
                     .right_0()
                     .bottom_0()
                     .w(px(24.))
+                    .rounded_r(px(8.))
                     .bg(linear_gradient(
                         90.,
                         linear_color_stop(palette.hover.opacity(0.), 0.),

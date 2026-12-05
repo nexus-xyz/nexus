@@ -44,18 +44,17 @@ pub(super) struct ChatShare {
 
 impl Workspace {
     pub(super) fn open_chat_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::Chat) || self.entries.is_empty() || self.chat_turns.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.open_chat.entries().is_empty() || self.chat_turns.asking.is_some() {
             return;
         }
-        let Some(session) = self.current.clone() else {
+        let Some(session) = self.open_chat.id().map(String::from) else {
             return;
         };
         let Some(gateway) = self.account_gateway() else { return };
-        let personal = self.org_scope.account.as_ref().is_some_and(|a| a.personal);
+        let personal = self.org_scope.account(cx).is_some_and(|a| a.personal);
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|a| a.org_name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "your organization".into());
@@ -71,7 +70,7 @@ impl Workspace {
     pub(super) fn render_chat_share(&self, cx: &App) -> Option<AnyElement> {
         let sheet = self.chat_share.as_ref()?;
         let state = sheet.read(cx);
-        if state.closed || self.current.as_deref() != Some(&state.session) || !matches!(self.view, View::Chat) {
+        if state.closed || self.open_chat.id() != Some(&state.session) || !matches!(self.view, View::Chat) {
             return None;
         }
         Some(sheet.clone().into_any_element())
@@ -175,9 +174,11 @@ impl ChatShare {
                                 "people"
                             },
                         );
+                        // nosemgrep: rust-permissive-default -- a prefill; the Gateway enforces the share policy
                         this.allow_continue = current["allowContinue"].as_bool().unwrap_or(true);
                         let expiry = word(current, "expiresAt");
                         let expiry = if expiry.is_empty() {
+                            // nosemgrep: rust-permissive-default -- a prefill; the Gateway enforces expiry
                             this.policy["artifacts.external.expiry"]["maxDays"]
                                 .as_u64()
                                 .map(|days| format!("{days}d"))
@@ -304,6 +305,7 @@ impl ChatShare {
             return;
         }
         let allow_continue = self.allow_continue
+            // nosemgrep: rust-permissive-default -- the Gateway enforces the share policy
             && (!kind.outside() || self.policy["artifacts.external.continue"].as_bool().unwrap_or(true));
         let body = sharing::body(kind, &picks, &expiry, allow_continue, !latest);
         self.change(Verb::Post, format!("{}/share", path(&self.session)), Some(body), cx);

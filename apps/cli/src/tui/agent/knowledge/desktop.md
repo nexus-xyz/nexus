@@ -31,9 +31,7 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 - Local code previews offer Open in editor.
 - Local Code Files detach/return with filters and previews. Fresh reads and agent completion refresh files; HTML/video restart.
 - Local Code Commands detach/return with history, search, terminal output and pending actions. Running processes keep their original owner.
-- Primary CEF tabs, Back/Forward, Settings positions and Gateway chats/queues survive close/reopen.
-  Local Code CEF tabs detach/return with pages/history. Tools/approvals keep their source/session; parked calls pause.
-  Identity/credential changes and quit clear owners. Servo/popups are excluded. Live platform acceptance remains pending.
+- See `desktop-sessions` for browser state across sessions.
 
 ## What the app shows from your work
 
@@ -46,15 +44,17 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 ## The app's tools
 
+This table covers sessions on this computer or a remote server linked to Desktop.
 Your prompt lists the available MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
-| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code and Codex. Not you yet |
-| `nexus` | Nexus itself: publish a page with `createPage` and `writePageVersion`, and more | Claude Code and Codex. Not you yet |
-| The person's own servers, from Settings | Their tools | Claude Code and Codex. Not you yet |
+| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. Terminal: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex, Antigravity 1.5.24+ (sandbox `report_to_parent` only), Grok, OpenCode and you |
+| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code, Codex, Antigravity, Grok and OpenCode |
+| `nexus` | Publish pages and call connectors. Shared memory on this computer | Claude Code, Codex, Antigravity, Grok and OpenCode |
+| Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Claude Code, Codex, Antigravity, Grok and OpenCode |
 
+- OpenCode asks for Nexus reads in Ask first and Accept edits. On Linux, allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
 - Asked to use the Browser tab, say you have no browser tools yet.
@@ -66,6 +66,7 @@ Your prompt lists the available MCP servers.
 - Each uses a separate worktree. Use `wait_sessions` for results. If off, work here.
 - Enable cross-agent subsessions, on by default, lets one run another agent. Off Gateway, each agent needs a sign-in.
 - Enable cross-project subsessions, on by default, lets one run in another open, trusted project.
+- Agents has one switch per agent. Agents can't start, schedule or hand off to an agent that is off. Antigravity is off by default.
 - Start sessions another way only if asked.
 - Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 

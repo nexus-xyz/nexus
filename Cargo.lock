@@ -3574,7 +3574,6 @@ dependencies = [
  "gpui-pre-wgpu",
  "libc",
  "log",
- "notify-rust",
  "oo7",
  "open",
  "parking_lot",
@@ -5259,20 +5258,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
 
 [[package]]
-name = "mac-notification-sys"
-version = "0.6.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd604973958ddcc11b561193c0fb96ba146506ef2f231ef2e7c35fd2cbc9beca"
-dependencies = [
- "cc",
- "log",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "time",
- "uuid",
-]
-
-[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5607,6 +5592,7 @@ dependencies = [
  "hex",
  "nexus-agent-memory",
  "nexus-client",
+ "nexus-credentials",
  "nexus-workbench",
  "nix 0.31.3",
  "opener",
@@ -5641,6 +5627,7 @@ dependencies = [
  "hex",
  "hpke",
  "nexus-agents",
+ "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
  "nix 0.31.3",
@@ -5670,6 +5657,7 @@ dependencies = [
  "hyper-util",
  "nexus-client",
  "nexus-cloud",
+ "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
  "nexus-workbench",
@@ -5683,6 +5671,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-credentials"
+version = "0.1.0"
+
+[[package]]
 name = "nexus-desktop-core"
 version = "0.1.0"
 dependencies = [
@@ -5693,6 +5685,7 @@ dependencies = [
  "dirs 7.0.0",
  "keyring",
  "nexus-client",
+ "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
  "nexus-remote",
@@ -5711,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.11.4"
+version = "0.12.0"
 dependencies = [
  "alacritty_terminal",
  "alsa",
@@ -5735,7 +5728,6 @@ dependencies = [
  "gpui-pre-windows",
  "gtk",
  "hayro",
- "iana-time-zone",
  "image",
  "interprocess",
  "keepawake",
@@ -5748,6 +5740,7 @@ dependencies = [
  "nexus-browser",
  "nexus-client",
  "nexus-cloud",
+ "nexus-credentials",
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-record",
@@ -5756,6 +5749,7 @@ dependencies = [
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-resources",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -5844,8 +5838,10 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "image",
  "nexus-agent-memory",
  "nexus-client",
+ "nexus-credentials",
  "nexus-desktop-core",
  "nexus-remote",
  "nexus-workbench",
@@ -5854,6 +5850,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "toml 1.1.8+spec-1.1.0",
@@ -5866,6 +5863,7 @@ version = "0.1.0"
 dependencies = [
  "nexus-agent-memory",
  "nexus-agents",
+ "nexus-credentials",
  "nexus-providers",
  "serde",
  "serde_json",
@@ -5921,6 +5919,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-resources"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-workbench"
 version = "0.1.0"
 dependencies = [
@@ -5935,6 +5941,7 @@ dependencies = [
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-client",
+ "nexus-credentials",
  "nexus-local-agents",
  "nexus-providers",
  "nix 0.31.3",
@@ -6030,20 +6037,6 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "notify-rust"
-version = "4.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4587364a9a0074333429b3df75a30a205340c56a536ca3eb6ca0e59b87bbf8af"
-dependencies = [
- "futures-lite",
- "log",
- "mac-notification-sys",
- "serde",
- "tauri-winrt-notification",
- "zbus",
 ]
 
 [[package]]
@@ -7104,9 +7097,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -9215,17 +9208,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
-name = "tauri-winrt-notification"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
-dependencies = [
- "thiserror 2.0.21",
- "windows 0.62.2",
- "windows-version",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11180,15 +11162,6 @@ name = "windows-threading"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
-dependencies = [
- "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-version"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4060a1da109b9d0326b7262c8e12c84df67cc0dbc9e33cf49e01ccc2eb63631"
 dependencies = [
  "windows-link 0.2.1",
 ]

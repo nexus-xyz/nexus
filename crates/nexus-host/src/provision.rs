@@ -89,7 +89,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         Some("") => Remove,
         Some(text) => Write(text),
     };
-    said("agentEnv", file(&places.root.join("agent.env"), agent_env)?);
+    said(
+        "agentEnv",
+        file(&places.root.join(nexus_credentials::AGENT_ENV_FILE), agent_env)?,
+    );
     let mcp = match provision.mcp.as_deref() {
         None | Some("") => Remove,
         Some(text) => Write(text),

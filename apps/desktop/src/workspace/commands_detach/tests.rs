@@ -13,6 +13,8 @@ use serde_json::json;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 const THREAD: &str = "commands-original-session";
 const OTHER: &str = "commands-other-session";
+mod frames;
+mod memo;
 mod source;
 struct SourceStore {
     data: PathBuf,
@@ -131,7 +133,7 @@ fn setup<'a>(
         workspace.runner = Some(Rc::new(runner));
         workspace.fixture_select_files_session(THREAD, window, cx);
         let (key, runner, guard) = workspace
-            .commands_attached_source(THREAD, window.window_handle().window_id())
+            .commands_attached_source(THREAD, window.window_handle().window_id(), cx)
             .expect("accepted original owner");
         let commands = cx.new(|cx| SharedTerminals::new_guarded(runner, THREAD.into(), guard, window, cx));
         workspace.fixture_bind_commands(key, commands.clone());
@@ -147,7 +149,9 @@ fn detach(
     workspace: &Entity<Workspace>,
     cx: &mut VisualTestContext,
 ) -> (u64, AnyWindowHandle, Entity<SharedTerminals>) {
-    let key = workspace.read_with(cx, |workspace, _| workspace.commands_key(THREAD).expect("original key"));
+    let key = workspace.read_with(cx, |workspace, cx| {
+        workspace.commands_key(THREAD, cx).expect("original key")
+    });
     workspace
         .update_in(cx, |workspace, window, cx| workspace.detach_commands(window, cx))
         .expect("move local Commands");
@@ -293,11 +297,13 @@ fn duplicate_session_ids_in_two_stores_never_reserve_or_return_to_each_other(cx:
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.code =
             crate::code::CodeStore::open_in(&other.data, other.scope.clone()).expect("independent original reader");
-        let other_key = workspace.commands_key(THREAD).expect("same id in exact second store");
+        let other_key = workspace
+            .commands_key(THREAD, cx)
+            .expect("same id in exact second store");
         assert!(other_key != original_key);
         assert!(!reserved(&other_key, window.window_handle().window_id(), cx));
-        assert!(!workspace.commands_matches_key(&original_key));
-        assert!(!workspace.commands_return_target(&original_key));
+        assert!(!workspace.commands_matches_key(&original_key, cx));
+        assert!(!workspace.commands_return_target(&original_key, cx));
         assert!(current(owner, cx), "navigation cannot replace detached authority");
     });
 }
@@ -334,10 +340,10 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     let probe = Probe::new();
     let source = SourceStore::new(&probe);
     let (workspace, _, cx) = setup(cx, &probe, &source);
-    let (identity, account, proof) = workspace.read_with(cx, |workspace, _| {
+    let (identity, account, proof) = workspace.read_with(cx, |workspace, cx| {
         (
             workspace.terminal_identity.clone(),
-            workspace.org_scope.account.clone(),
+            workspace.org_scope.account(cx).cloned(),
             workspace.gateway_account_authority.clone(),
         )
     });
@@ -356,7 +362,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
                     workspace.fixture_terminal_views();
                     workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
                     workspace.navigation_place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
-                    workspace.org_scope.account = None;
+                    workspace.org_scope.put_account(None, cx);
                     workspace.terminal_identity = None;
                     workspace.gateway_account_authority = None;
                     workspace.code = None;
@@ -386,10 +392,10 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     assert_eq!(created.borrow().len(), 1);
     let (destination, workspace) = created.borrow()[0].clone();
     let mut visual = VisualTestContext::from_window(destination, &cx.cx);
-    workspace.read_with(&mut visual, |workspace, _| {
+    workspace.read_with(&mut visual, |workspace, cx| {
         assert!(workspace.commands_return.is_some());
         assert!(workspace.fixture_commands_empty());
-        assert!(workspace.commands_key(THREAD).is_none());
+        assert!(workspace.commands_key(THREAD, cx).is_none());
     });
     let key = visual.cx.update(|cx| origin(owner, cx).unwrap().key);
     let browser = super::super::browser_detach::Key {
@@ -416,7 +422,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
         assert!(!files_target.2);
     });
     workspace.update_in(&mut visual, |workspace, window, cx| {
-        workspace.org_scope.account = account;
+        workspace.org_scope.put_account(account, cx);
         workspace.terminal_identity = identity;
         workspace.gateway_account_authority = proof;
         workspace.code = crate::code::CodeStore::open_in(&source.data, source.scope.clone())

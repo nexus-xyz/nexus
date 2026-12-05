@@ -5,10 +5,13 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+mod caller_trust;
+pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 mod list_projects;
+pub mod local_child;
 pub mod messages;
 mod reports;
 pub mod results;
@@ -20,6 +23,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
     WbEvent,
@@ -118,6 +122,9 @@ pub struct Subsessions {
     /// "Enable cross-project subsessions": `start_session` may start a subsession in another project open here
     /// ([`Config::cross_project_on`](crate::Config::cross_project_on), [`cross_project`]). On by default.
     pub cross_project_on: bool,
+    /// The agents an agent may start, schedule or hand off to
+    /// ([`Config::subsession_agents`](crate::Config::subsession_agents)).
+    pub agents: SubsessionAgents,
 }
 
 impl Default for Subsessions {
@@ -129,7 +136,43 @@ impl Default for Subsessions {
             watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
+            agents: SubsessionAgents::default(),
         }
+    }
+}
+
+/// One switch per agent in [`SessionAgent::ALL`]: whether an agent may start, schedule or hand off to a session of it.
+/// Every agent is on by default except Antigravity, because of Google's terms on third-party orchestration. An array,
+/// so [`Subsessions`] stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubsessionAgents([bool; SessionAgent::ALL.len()]);
+
+impl Default for SubsessionAgents {
+    fn default() -> SubsessionAgents {
+        SubsessionAgents(SessionAgent::ALL.map(|agent| agent != SessionAgent::Antigravity))
+    }
+}
+
+impl SubsessionAgents {
+    /// Every agent on.
+    pub fn all() -> SubsessionAgents {
+        SubsessionAgents([true; SessionAgent::ALL.len()])
+    }
+
+    pub fn allows(self, agent: SessionAgent) -> bool {
+        Self::index(agent).is_some_and(|ix| self.0[ix])
+    }
+
+    /// The same switches with `agent` turned `on`.
+    pub fn with(mut self, agent: SessionAgent, on: bool) -> SubsessionAgents {
+        if let Some(ix) = Self::index(agent) {
+            self.0[ix] = on;
+        }
+        self
+    }
+
+    fn index(agent: SessionAgent) -> Option<usize> {
+        SessionAgent::ALL.iter().position(|each| *each == agent)
     }
 }
 
@@ -142,6 +185,8 @@ pub enum OrchCode {
     Off,
     /// The session is in Plan only.
     PlanMode,
+    Sandboxed,
+    RestartRequired,
     DepthLimit,
     /// Too many active children of this parent, or active linked sessions in all.
     ChildrenLimit,
@@ -153,7 +198,9 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
-    /// The person turned off "Enable cross-agent subsessions": a subsession runs only its parent's agent.
+    UnknownModel,
+    /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
+    /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
     /// The project a start names is not open in Nexus, or is archived.
     ProjectNotOpen,
@@ -180,6 +227,11 @@ pub enum OrchCode {
 pub struct OrchError {
     pub code: OrchCode,
     pub message: String,
+    /// Gateway's own code when Gateway refused (`depth_limit`, `fan_out_limit`, `invalid_started_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) candidates: Option<Vec<String>>,
 }
 
 impl OrchError {
@@ -187,6 +239,8 @@ impl OrchError {
         OrchError {
             code,
             message: message.into(),
+            gateway_code: None,
+            candidates: None,
         }
     }
 }
@@ -286,39 +340,27 @@ pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     }
 }
 
-/// The modes `agent` offers at or below `ceiling`, lowest risk first.
-fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
-    let mut modes: Vec<PermissionMode> = harness(agent)
-        .offered_modes()
-        .iter()
-        .copied()
-        .filter(|mode| mode.rank() <= ceiling.rank())
-        .collect();
-    modes.sort_by_key(|mode| mode.rank());
-    modes
-}
-
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
 /// running it in the agent's own default could be looser. None when it offers `mode`.
 pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: PermissionMode) -> Option<String> {
-    if harness(agent).offered_modes().contains(&mode) {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
         return None;
     }
-    let label = harness(agent).label();
+    let label = behavior.label();
     let within = modes_within(agent, ceiling);
-    Some(if within.is_empty() {
-        format!(
+    if within.is_empty() {
+        return Some(format!(
             "{label} has no permission mode at or below {}, so it can't run under this session.",
             mode_label(ceiling)
+        ));
+    }
+    Some(auto_mode_refusal(behavior, mode, &within).unwrap_or_else(|| {
+        mode_choices(
+            &format!("{label} can't run in {}.", mode_label(mode)),
+            within.into_iter(),
         )
-    } else {
-        let names: Vec<&str> = within.iter().map(|mode| mode.as_str()).collect();
-        format!(
-            "{label} can't run in {}. The modes it offers here: permission_mode {}.",
-            mode_label(mode),
-            names.join(" or ")
-        )
-    })
+    }))
 }
 
 /// Why another agent than `caller`'s is refused when the person turned off "Enable cross-agent subsessions": the
@@ -332,17 +374,33 @@ pub(crate) fn cross_agent_refusal(caller: SessionAgent, what: &str) -> String {
     )
 }
 
-/// The agents Gateway has no route for, as people name them: a subsession of one runs on the person's own sign-in
-/// ([`child_via`]).
-pub(crate) fn plan_only_labels() -> Vec<&'static str> {
+/// The agents Gateway has no route for, as people name them, among `agents`: a subsession of one runs on the person's
+/// own sign-in ([`child_via`]).
+pub(crate) fn plan_only_labels(agents: SubsessionAgents) -> Vec<&'static str> {
     SessionAgent::ALL
         .into_iter()
-        .filter(|agent| child_via(*agent, Via::Nexus) == Via::Subscription)
+        .filter(|agent| agents.allows(*agent) && child_via(*agent, Via::Nexus) == Via::Subscription)
         .map(|agent| harness(agent).label())
         .collect()
 }
 
 impl Workbench {
+    /// Refuses `agent` when the person turned it off for subsessions ([`SubsessionAgents`]): `start_session`,
+    /// `schedule_session` and `handoff_session` check it.
+    pub(crate) fn subsession_agent_allowed(&self, agent: SessionAgent) -> Result<(), OrchError> {
+        if self.config().subsession_agents.allows(agent) {
+            return Ok(());
+        }
+        let label = harness(agent).label();
+        refuse(
+            OrchCode::AgentNotAllowed,
+            format!(
+                "The person turned {label} off for subsessions, so agents can't start {label} sessions. Use another \
+                 agent, or do the work in this session. The person can turn it on in Settings › Code › Subsessions."
+            ),
+        )
+    }
+
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
@@ -350,6 +408,7 @@ impl Workbench {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
             config.cross_agent_off = subsessions.cross_agent_off;
             config.cross_project_on = subsessions.cross_project_on;
+            config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
             config.watch_notice_limit = subsessions.watch_notice_limit;
@@ -436,15 +495,17 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), or in Plan only (`plan_mode`); a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
+    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
-    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off
-    /// (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
+    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
+    /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
     /// (`cross_project_off`), one that is not open or is archived (`project_not_open`) or one not trusted
     /// (`project_untrusted`), at every hop, and the same three for a child in its parent's own project when that is
     /// not the root's; a mode the agent does not offer (`bad_input`); no list prices at all (`unpriced_model`); no worktrees here
     /// (`worktrees_unavailable`). A halt on the parent or on any session above it is refused too (`halted`), after its
     /// organization, and checked again just before the row is saved.
+    /// The `start_session` tool also refuses an unknown or ambiguous explicit model (`unknown_model`).
     ///
     /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
     /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
@@ -575,6 +636,7 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
+        self.caller_trusted(parent)?;
         // The parent and every session above it, nearest first: a child runs under all of them.
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
@@ -668,6 +730,7 @@ impl Workbench {
                 cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
             );
         }
+        self.subsession_agent_allowed(child.agent)?;
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()
@@ -741,6 +804,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: Some(link.thread_id),
                 source_thread_id: None,
                 side_chat: false,
@@ -763,6 +827,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -1143,11 +1208,27 @@ impl Workbench {
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
     }
 
-    /// Refuses `mode` for a linked session above any of its ancestors'.
+    /// Checks the effective mode before an agent changes a session or a schedule.
+    pub(crate) fn check_plan_mutation(&self, caller: &ThreadRecord, action: &str) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(caller);
+        let mode = self
+            .mode_ceiling(&self.ancestors(caller)?)
+            .map_or(mode, |ceiling| mode.lower(ceiling));
+        if mode == PermissionMode::Plan {
+            return refuse(OrchCode::PlanMode, format!("A session in Plan only can't {action}."));
+        }
+        Ok(mode)
+    }
+
+    /// Refuses `mode` for a linked session above any of its ancestors', and any mode but Plan only for a side chat.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
-        crate::driver::check_mode(record.summary.agent, mode)?;
-        let Some(ceiling) = self.mode_ceiling(&self.ancestors(&record)?) else {
+        if record.summary.side_chat && mode != crate::side_chat::MODE {
+            return Err(crate::side_chat::MODE_REFUSED.into());
+        }
+        let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
+        driver::check_mode(record.summary.agent, mode, ceiling)?;
+        let Some(ceiling) = ceiling else {
             return Ok(());
         };
         if mode.rank() > ceiling.rank() {
@@ -1238,8 +1319,8 @@ impl Workbench {
                     Some(&within) => {
                         let agent = harness(child.summary.agent);
                         // End only this process so its parent can resume it and its children can keep running.
-                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
-                            && let Some(live) = self.live(id)
+                        if let Some(live) = self.live(id)
+                            && agent.mode_change_requires_restart(live.started_mode, within)
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,
@@ -1368,6 +1449,7 @@ mod tests {
             (OrchCode::CrossProject, "cross_project"),
             (OrchCode::WorktreesUnavailable, "worktrees_unavailable"),
             (OrchCode::BadInput, "bad_input"),
+            (OrchCode::UnknownModel, "unknown_model"),
             (OrchCode::NotYourSession, "not_your_session"),
             (OrchCode::NoParent, "no_parent"),
             (OrchCode::Halted, "halted"),
@@ -1486,6 +1568,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Cursor, Auto), [Plan, AcceptEdits]);
             assert_eq!(modes_within(SessionAgent::Cursor, Default), [Plan]);
             assert_eq!(
+                mode_refusal(SessionAgent::Cursor, Auto, Auto).as_deref(),
+                Some(
+                    "Cursor has no Auto mode: use Agent or Plan. The modes it offers here: permission_mode plan or acceptEdits."
+                )
+            );
+            assert_eq!(
                 mode_refusal(SessionAgent::Cursor, Default, Auto).as_deref(),
                 Some("Cursor can't run in Ask first. The modes it offers here: permission_mode plan or acceptEdits.")
             );
@@ -1495,9 +1583,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
             assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
             assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
-            assert!(
-                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions)
-                    .is_some_and(|refusal| refusal.starts_with("OpenCode can't run in Auto."))
+            assert_eq!(
+                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
+                Some(
+                    "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+                     The modes it offers here: permission_mode plan or default or acceptEdits."
+                )
             );
         }
         for agent in [
@@ -1516,14 +1607,29 @@ mod tests {
     /// own sign-in, even under a parent on Gateway.
     #[test]
     fn an_agent_without_a_gateway_route_runs_on_the_persons_own_sign_in() {
-        let plan_only = plan_only_labels();
+        let plan_only = plan_only_labels(SubsessionAgents::all());
         assert!(plan_only.contains(&"Antigravity"), "{plan_only:?}");
         assert!(!plan_only.contains(&"Claude Code") && !plan_only.contains(&"Nexus"));
+        assert!(!plan_only_labels(SubsessionAgents::default()).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
             for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
                 assert_eq!(child_via(agent, parent), parent, "{agent:?}");
             }
         }
+    }
+
+    /// Every agent but Antigravity is on by default, and each switch turns one agent only.
+    #[test]
+    fn subsession_agents_are_on_but_antigravity_until_switched() {
+        let default = SubsessionAgents::default();
+        for agent in SessionAgent::ALL {
+            assert_eq!(default.allows(agent), agent != SessionAgent::Antigravity, "{agent:?}");
+            assert!(SubsessionAgents::all().allows(agent));
+        }
+        let agy_on = default.with(SessionAgent::Antigravity, true);
+        assert_eq!(agy_on, SubsessionAgents::all());
+        let codex_off = default.with(SessionAgent::Codex, false);
+        assert!(!codex_off.allows(SessionAgent::Codex) && codex_off.allows(SessionAgent::Claude));
     }
 }

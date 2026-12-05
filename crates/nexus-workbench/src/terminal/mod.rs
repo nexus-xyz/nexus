@@ -1,6 +1,9 @@
 //! Session-scoped PTYs shared with the person and the active agent. Commands have real process exit statuses.
 //! Each command gets its own PTY; terminal input addresses that process, never an unrelated provider-owned shell.
 mod api;
+pub(crate) mod leftover;
+#[cfg(feature = "opencode")]
+pub(crate) use api::{lease_write_tools, stages_command_tool};
 mod observe;
 #[cfg(all(test, unix))]
 mod pager_tests;
@@ -153,6 +156,12 @@ struct State {
     /// When the running process last printed, or started. In memory only: it means nothing after a restart.
     last_output: Option<Instant>,
     watch: watch::Watch,
+    /// The agent's `terminal_run` said the command outlives its turn (`keep_running`), such as a server the person
+    /// asked for: no turn-end reminder names it ([`leftover`]). In memory only: a restart leaves no process.
+    keep_running: bool,
+    /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
+    /// once.
+    reminded: bool,
 }
 
 impl State {
@@ -395,6 +404,8 @@ impl Terminals {
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
+                keep_running: false,
+                reminded: false,
             }),
         })
     }
@@ -629,6 +640,8 @@ impl Terminals {
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
+                keep_running: false,
+                reminded: false,
             }),
         });
         if let Some(store) = &self.1 {
@@ -670,13 +683,20 @@ fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {
         .ok_or_else(|| format!("terminal_invalid_arguments: {field} must contain 1 to {max} bytes."))
 }
 
-fn agent_write(state: &State, mode: PermissionMode, args: &Value) -> Result<(), String> {
+/// The agent controls the command: Auto or Full access, not private, and the person has not taken it over.
+fn agent_control(state: &State, mode: PermissionMode) -> Result<(), String> {
     if !mode.allows_unasked() || state.info.private || state.info.owner != "agent" {
         return Err(
             "terminal_user_control: The person must run this action or return terminal control in Auto or Full access mode."
                 .into(),
         );
     }
+    Ok(())
+}
+
+/// [`agent_control`], and the lease the agent last read: input and Ctrl+C go to the process the agent saw.
+fn agent_write(state: &State, mode: PermissionMode, args: &Value) -> Result<(), String> {
+    agent_control(state, mode)?;
     if args.get("lease").and_then(Value::as_u64) != Some(state.info.lease) {
         return Err("terminal_stale_lease: Read the terminal again before sending input.".into());
     }

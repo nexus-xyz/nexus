@@ -361,16 +361,76 @@ pub fn save_last_appearance_dark(dark: bool) {
     });
 }
 
-/// Whether the sidebar's Recent group is folded to its newest sessions (`recentFolded`). Open by default.
-pub fn recent_folded() -> bool {
-    stored_setting("recentFolded")
-        .and_then(|folded| folded.as_bool())
+/// Whether a page comment of the page's owner goes to Nexus too (`sendCommentsToNexus`): the comment composer's Send to
+/// Nexus check, as the person last left it. Checked until they uncheck it.
+pub fn send_comments_to_nexus() -> bool {
+    stored_setting("sendCommentsToNexus")
+        .and_then(|send| send.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_send_comments_to_nexus(send: bool) {
+    update_app_settings(|stored| {
+        stored.insert("sendCommentsToNexus".into(), Value::Bool(send));
+    });
+}
+
+/// The most pages whose comment mode or seen comments the settings keep; past that, some are forgotten (the mode's
+/// oldest first).
+const COMMENT_PAGES_KEPT: usize = 200;
+
+/// Whether comment mode is on for page `page_id` (`commentModePages`): as the person last left it on that page.
+pub fn comment_mode(page_id: &str) -> bool {
+    stored_setting("commentModePages")
+        .and_then(|pages| {
+            pages
+                .as_array()
+                .map(|pages| pages.iter().any(|page| page.as_str() == Some(page_id)))
+        })
         .unwrap_or(false)
 }
 
-pub fn save_recent_folded(folded: bool) {
+pub fn save_comment_mode(page_id: &str, on: bool) {
     update_app_settings(|stored| {
-        stored.insert("recentFolded".into(), Value::Bool(folded));
+        let mut pages: Vec<Value> = stored
+            .get("commentModePages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        pages.retain(|page| page.as_str() != Some(page_id));
+        if on {
+            pages.push(Value::from(page_id));
+        }
+        let extra = pages.len().saturating_sub(COMMENT_PAGES_KEPT);
+        pages.drain(..extra);
+        stored.insert("commentModePages".into(), Value::Array(pages));
+    });
+}
+
+/// When the person last saw page `page_id`'s comments (`commentsSeen`): the newest comment's `createdAt` then.
+pub fn comments_seen(page_id: &str) -> Option<String> {
+    stored_setting("commentsSeen")?
+        .get(page_id)?
+        .as_str()
+        .map(str::to_string)
+}
+
+pub fn save_comments_seen(page_id: &str, at: &str) {
+    update_app_settings(|stored| {
+        let mut seen = stored
+            .get("commentsSeen")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        seen.remove(page_id);
+        seen.insert(page_id.into(), Value::from(at));
+        while seen.len() > COMMENT_PAGES_KEPT {
+            let Some(oldest) = seen.keys().next().cloned() else {
+                break;
+            };
+            seen.remove(&oldest);
+        }
+        stored.insert("commentsSeen".into(), Value::Object(seen));
     });
 }
 

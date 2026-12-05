@@ -176,11 +176,11 @@ pub(super) struct Waiting {
 
 impl Workspace {
     /// Keep `place` as the next launch's (an app window's, once the organization is known).
-    pub(super) fn remember_place(&self, place: &Place) {
+    pub(super) fn remember_place(&self, place: &Place, cx: &App) {
         if self.panel {
             return;
         }
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let (title, machine) = match place {
@@ -207,7 +207,7 @@ impl Workspace {
     /// At launch, open the last place when it is in this organization. False when there is none to open: the caller
     /// opens the home.
     pub(super) fn open_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(org) = self.org_scope.account.as_ref().map(|account| account.org.clone()) else {
+        let Some(org) = self.org_scope.account(cx).map(|account| account.org.clone()) else {
             return false;
         };
         let Some(last) = crate::paths::last_place() else {
@@ -259,7 +259,7 @@ impl Workspace {
             return;
         };
         let idle = matches!(self.view, super::View::Chat)
-            && self.current.is_none()
+            && self.open_chat.id().is_none()
             && self.composer.text.read(cx).value().trim().is_empty();
         if waiting.scope != self.code_scope || !idle {
             return;
@@ -309,9 +309,6 @@ mod tests {
             Place::Settings(SettingsSection::AssistantView(
                 crate::pages::assistant_views::Part::Vault,
             )),
-            Place::Settings(SettingsSection::AssistantView(
-                crate::pages::assistant_views::Part::Proactivity,
-            )),
             Place::Models,
             Place::Page(PageId::Usage),
             Place::Pull("t_1".into()),
@@ -320,6 +317,15 @@ mod tests {
             let page = page_of(&place);
             assert_eq!(place_of(&page, Some("Fix the login")), Some(place), "{page}");
         }
+    }
+
+    /// A place kept before the proactivity view was removed opens the Assistant's settings, not a dead view.
+    #[test]
+    fn a_kept_proactivity_view_opens_the_assistants_settings() {
+        assert_eq!(
+            place_of("/settings/assistant#proactivity", None),
+            Some(Place::Settings(SettingsSection::Assistant))
+        );
     }
 
     #[test]
@@ -377,6 +383,7 @@ mod tests {
             connection: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,

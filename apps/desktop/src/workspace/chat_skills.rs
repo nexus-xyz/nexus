@@ -37,14 +37,27 @@ impl Workspace {
         self.chat_skills.dismissed = None;
         self.chat_skills.active = 0;
         self.chat_skills.key.clear();
-        cx.notify();
+        // The skills menu is the composer's: typing draws the composer, not the window.
+        self.composer.edit(cx, |_, cx| cx.notify());
+        // A `/` typed reads the list now: the Workspace was not notified, so its render does not.
+        self.read_chat_skills(cx);
     }
 
-    pub(super) fn sync_chat_skills(&mut self, cx: &mut Context<Self>) {
+    /// The composer's text changed without an edit (its caret moved, or it blinked): a caret on a token reads the list
+    /// if no read has started. Cheap when there is nothing to read, as it runs at each blink.
+    pub(super) fn chat_skills_caret(&mut self, cx: &mut Context<Self>) {
+        let skills = &self.chat_skills;
+        if skills.rows.is_some() || skills.loading || skills.error.is_some() || !matches!(self.view, View::Chat) {
+            return;
+        }
+        self.read_chat_skills(cx);
+    }
+
+    pub(super) fn read_chat_skills(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx) else {
             return;
         };
         let scope = format!(
@@ -104,7 +117,7 @@ impl Workspace {
     }
 
     fn chat_skill_rows(&self, cx: &App) -> Option<(Token, Vec<Skill>)> {
-        if !self.composer.focused {
+        if !self.composer.state(cx).focused {
             return None;
         }
         let token = self.chat_skill_token(cx)?;
@@ -183,7 +196,7 @@ impl Workspace {
             input.set_cursor_position(position, window, cx);
             input.focus(window, cx);
         });
-        self.composer.empty = false;
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         cx.notify();
     }
 
@@ -217,7 +230,7 @@ impl Workspace {
                     Some("org") => "organization".to_string(),
                     Some("team") => self
                         .org_scope
-                        .account
+                        .account(cx)
                         .iter()
                         .flat_map(|account| account.teams.iter())
                         .find(|t| Some(t.id.as_str()) == skill.team_id.as_deref())
@@ -285,7 +298,7 @@ impl Workspace {
                         .child("Try again")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.chat_skills.error = None;
-                            this.sync_chat_skills(cx);
+                            this.read_chat_skills(cx);
                             cx.notify();
                         })),
                 );

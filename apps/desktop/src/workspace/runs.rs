@@ -310,12 +310,17 @@ impl Runs {
 
     /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
     /// server's own git identity).
-    pub fn commit(&self, thread_id: String, message: String) -> oneshot::Receiver<Result<GitState, String>> {
+    pub fn commit(
+        &self,
+        thread_id: String,
+        repo: Option<String>,
+        message: String,
+    ) -> oneshot::Receiver<Result<GitState, String>> {
         let relay = match self {
-            Runs::Here(runner) => return runner.commit(thread_id, message),
+            Runs::Here(runner) => return runner.commit(thread_id, repo, message),
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": null, "message": message, "push": false });
+        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false });
         let committed = relay.machines.call(&relay.machine, "wb_commit", args);
         settle(committed, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {
@@ -574,6 +579,17 @@ impl Runs {
             Runs::There(relay) => relay.run(
                 "wb_project_update",
                 json!({ "projectId": project_id, "pinned": pinned, "archived": archived }),
+                |_| None,
+            ),
+        }
+    }
+
+    pub fn rename_project(&self, project_id: String, name: String) {
+        match self {
+            Runs::Here(runner) => runner.rename_project(project_id, name),
+            Runs::There(relay) => relay.run(
+                "wb_project_rename",
+                json!({ "projectId": project_id, "name": name }),
                 |_| None,
             ),
         }

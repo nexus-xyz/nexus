@@ -50,6 +50,7 @@ impl CatalogModel {
             maker,
             provider,
             supported,
+            // nosemgrep: rust-permissive-default -- display only: the Gateway applies the model policy to each request
             allowed: supported && model.get("allowed").and_then(Value::as_bool).unwrap_or(true),
             input: price("input"),
             output: price("output"),

@@ -2,12 +2,11 @@ import type { CodeAction } from "@nexus/kit";
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
-import { Redirect, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useCore, useStored } from "@/auth";
-import { CLOUD_ON } from "@/cloud-on";
-import { cloudError, turnOpen } from "@/cloud-sessions";
+import { useAuth, useCore, useStored } from "@/auth";
+import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
@@ -18,14 +17,17 @@ import { clientIdentity } from "@/connection-intent";
 import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
 import { haptic } from "@/haptics";
-import { Blank, Footnote, Loading, Row } from "@/list";
+import { Blank, Busy, Footnote, Loading, Page, Row, Section } from "@/list";
 import { nameOf, useModels } from "@/models";
 import { SessionMark } from "@/nav-row";
+import { useOrgs } from "@/org-switcher";
+import { orgLabel } from "@/orgs";
 import { RemoteChoice } from "@/remote-settings-ui";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
 import { Segmented } from "@/segmented";
 import { activityText, turnStartedAt } from "@/session-activity";
 import { hasOutput, sessionTab, type SessionTab } from "@/session-output";
+import { sessionElsewhere } from "@/session-elsewhere";
 import { SessionOutputSummary } from "@/session-output-summary";
 import { Sheet, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
@@ -33,7 +35,8 @@ import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
-import { useSessionOutput } from "@/use-session-output";
+import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
+import { useSwitchOrg } from "@/use-switch-org";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
 
@@ -41,12 +44,11 @@ const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summ
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
  * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`); Stop asks nothing. `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
- * waiting requests as a sheet. A build without cloud sessions opens the Inbox instead (`cloud-on.ts`).
+ * waiting requests as a sheet.
  */
 export default function CloudSession() {
   const { id, thread, ask } = useLocalSearchParams<{ id: string; thread?: string; ask?: string }>();
   const core = useCore();
-  if (!CLOUD_ON) return <Redirect href="/inbox" />;
   return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} />;
 }
 
@@ -79,7 +81,9 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
   // transcript, and goes back to it when the agent starts again.
-  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId });
+  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId, history: converted });
+  // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
+  useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
   useEffect(() => { if (working) setPicked(null); }, [working]);
   const tab = sessionTab(made.atRest && hasOutput(made.output), picked);
@@ -91,6 +95,11 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const [busy, setBusy] = useState<"send" | "stop" | "approve">();
   const [note, setNote] = useState<{ text: string; tone: "muted" | "danger" }>();
   const [askSheet, setAskSheet] = useState(ask);
+  // Gateway took a message or an answer for a sleeping session: it waits there until the host is online.
+  const [queued, setQueued] = useState(false);
+  const hostMachine = view.session?.machine ?? view.machine;
+  const waking = queued && stillWaking(hostMachine);
+  useEffect(() => { if (queued && !stillWaking(hostMachine)) setQueued(false); }, [queued, hostMachine]);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
@@ -105,7 +114,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       if (done) setNote({ text: done, tone: "muted" });
       view.refresh();
     } catch (error) {
-      if (mounted.current) { haptic("error"); setNote({ text: cloudError(error), tone: "danger" }); }
+      if (mounted.current) { haptic("error"); setNote({ text: cloudError(error, "session"), tone: "danger" }); }
     } finally {
       if (mounted.current) setBusy(undefined);
     }
@@ -115,9 +124,11 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     if (!message || !row) return;
     Keyboard.dismiss();
     haptic("send");
+    const asleep = row.asleep && steerRoute("send", row) === "gateway";
     void act("send", async () => {
       await steer.send(row, message, working);
       if (mounted.current) setDraft((current) => current.trim() === message ? "" : current);
+      if (asleep && mounted.current) setQueued(true);
       return working ? "Sent. It runs after the current step." : null;
     });
   };
@@ -132,19 +143,22 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const answer = (action: CodeAction) => {
     if (action.kind !== "approve" || !row) return;
     haptic("send");
+    const approval = { requestId: action.requestId, decision: action.decision, message: action.message, answers: action.answers };
+    const asleep = row.asleep && steerRoute("approve", row, approval) === "gateway";
     void act("approve", async () => {
-      await steer.approve(row, { requestId: action.requestId, decision: action.decision, message: action.message, answers: action.answers });
+      await steer.approve(row, approval);
       if (mounted.current) setAnswered((current) => new Set([...current, action.requestId]));
+      if (asleep && mounted.current) setQueued(true);
       return null;
     });
   };
 
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
-    {view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
+    {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
   </>;
 
-  const status = row.failed ? "Failed" : approvals.length ? "Needs you" : working ? "Working" : row.asleep ? "Asleep" : view.session?.state === "stopped" ? "Stopped" : "Idle";
+  const status = cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
   const stopping = working && !draft.trim();
   const cards = (list: typeof approvals) => list.map((approval) => (
@@ -183,6 +197,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         <SessionMark state={approvals.length ? "needsYou" : "working"} />
         <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={1}>{activity}</Text>
       </View> : null}
+      {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -214,6 +229,25 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       ))}
     </Sheet>
   </ScreenKeyboardAvoidingView>;
+}
+
+/**
+ * The session is not in the signed-in organization (`session-elsewhere.ts`): the person's other organizations, each one
+ * tap away. The switch is Settings' own (`use-switch-org.ts`); the screen then reads the session in the new one.
+ */
+function NotHere() {
+  const { orgName } = useAuth();
+  const { orgs, current } = useOrgs();
+  const { pick, switching, problem } = useSwitchOrg(current);
+  const shown = sessionElsewhere(orgs, orgName);
+  return <Page>
+    <Blank title={shown.title} body={shown.body} />
+    {shown.choices.length ? <Section>
+      {shown.choices.map((org) => <Row key={org.id} label={`Switch to ${orgLabel(org)}`} icon="org" tone="primary"
+        accessory={switching === org.id ? <Busy /> : undefined} disabled={!!switching} onPress={() => void pick(org)} />)}
+    </Section> : null}
+    {problem ? <Footnote tone="danger">{problem}</Footnote> : null}
+  </Page>;
 }
 
 const styles = StyleSheet.create({

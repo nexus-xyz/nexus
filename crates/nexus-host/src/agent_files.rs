@@ -1,10 +1,8 @@
 //! What a person puts in the host's folder for the agents it starts: `agent.env` (credentials) and `mcp.json` (tools).
 //!
-//! A cloud machine is a VM running this host. The desktop app writes the person's
-//! Claude token and GitHub token into `<root>/agent.env` each time it connects, and a browser tool into
-//! `<root>/mcp.json`. They are files, and not host settings, for three reasons: the host is a long-lived process, and a
-//! token replaced or removed in the app has to reach the very next session without restarting it; a token passed as an
-//! argument would show in the process list; and a person who set the machine up by hand can use the same files.
+//! Desktop writes the person's Claude token to `<root>/agent.env` and the browser tool to `<root>/mcp.json`.
+//! The files let the next session pick up changes without a host restart or a token in command arguments.
+//! A person who sets up the machine by hand can use the same files.
 //!
 //! Both are read fresh at every agent start ([`AgentFiles::apply`]), never cached.
 //!
@@ -19,14 +17,14 @@
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
-//! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
+//! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
+//!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
-//! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
-//! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
-//! in with ChatGPT partner program, which Nexus is not part of yet. So on a cloud machine (one with Gateway's
-//! `cloud.json`) Codex runs through Nexus only, and a start on a ChatGPT plan is refused
-//! ([`AgentFiles::launch_refusal`]). When Nexus joins that program, Codex's entry gets its token's variable, and the
-//! rest follows.
+//! Repository resume hooks wait until `agent.env` contains an allowed pair. The hooks receive the host environment
+//! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
+//!
+//! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
+//! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is
@@ -61,10 +59,8 @@
 //!   `.codex/config.toml` is not read.
 //! - Antigravity runs on the person's Google plan only, which a cloud machine refuses ([`AgentFiles::launch_refusal`]),
 //!   so it never runs a native session.
-//! - OpenCode gets no MCP server from this host: [`AgentFiles::apply`] passes it nothing of `mcp.json`, its harness
-//!   takes no session or app servers, and the config its Gateway launch injects (`OPENCODE_CONFIG_CONTENT`) names none.
-//!   It still starts with the fence in its environment. A test pins this, so whoever gives OpenCode a server decides
-//!   then how the fence reaches it.
+//! - OpenCode takes its servers through ACP. The app relay puts the fence in the built-in server's launcher
+//!   environment. This host gives OpenCode no servers through `mcp.json`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -72,12 +68,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nexus_workbench::cloud_agent::{cloud_agent, token_vars};
+use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH};
+use nexus_credentials::{AGENT_ENV_FILE, person_github};
+use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
-pub const GITHUB_KEYS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
 
 /// Whether a session may be handed `key` from `agent.env`: an agent's plan sign-in ([`plan_credentials`]) or one of
 /// [`GITHUB_KEYS`]. No other key is ever read.
@@ -85,23 +83,18 @@ pub fn is_agent_env_key(key: &str) -> bool {
     GITHUB_KEYS.contains(&key) || plan_credentials().contains(&key)
 }
 
-/// Every agent's plan sign-in variable in `agent.env`: its `CloudAgent::token_var`, from its `nexus-agents` entry.
-/// Codex has none yet (see the module's notes on Sign in with ChatGPT).
+/// Every agent's plan sign-in variable in `agent.env`.
 pub fn plan_credentials() -> Vec<&'static str> {
     token_vars()
 }
 
 /// The variable that holds `agent`'s plan sign-in in `agent.env`, if it has one.
 pub fn plan_credential(agent: SessionAgent) -> Option<&'static str> {
-    cloud_agent(agent).token_var()
+    plan_sign_in_env(agent)
 }
 
 /// Gateway's file on a cloud machine (crate::cloud): with it, this folder is a cloud machine's.
 const CLOUD_FILE: &str = "cloud.json";
-
-/// The variable that moves the Nexus CLI's config, and the file the host writes for it on a cloud machine.
-const NEXUS_CONFIG: &str = "NEXUS_CONFIG";
-const NEXUS_CLI_FILE: &str = "nexus-cli.json";
 
 /// More than any real file; a bigger one is something else, and is not read.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -293,7 +286,7 @@ impl AgentFiles {
         if config::load_config(&own, &|_| None).api_key.is_some() {
             return;
         }
-        let path = self.root.join("run").join(NEXUS_CLI_FILE);
+        let path = self.root.join(CLI_CONFIG_PATH);
         let mut cli = config::load_config(&path, &|_| None);
         cli.url = gateway.trim_end_matches('/').to_string();
         cli.api_key = Some(token.to_string());
@@ -319,10 +312,27 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read("agent.env") else {
+        let Some(text) = self.read(AGENT_ENV_FILE) else {
             return Vec::new();
         };
         parse_env(&text)
+    }
+
+    /// Builds the resume hook environment once `agent.env` contains an allowed pair.
+    pub(crate) fn hook_env(&self, base: impl FnOnce() -> HashMap<String, String>) -> Option<Vec<(String, String)>> {
+        let credentials = self.agent_env();
+        if credentials.is_empty() {
+            return None;
+        }
+        let mut env = base();
+        let plan_keys = plan_credentials();
+        env.retain(|key, _| !plan_keys.contains(&key.as_str()));
+        env.extend(
+            credentials
+                .into_iter()
+                .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str())),
+        );
+        Some(env.into_iter().collect())
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
@@ -531,6 +541,35 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn hook_env_keeps_github_keys_and_drops_plan_sign_ins_from_both_sources() {
+        let dir = tempfile::tempdir().expect("create hook test directory");
+        let plan_keys = plan_credentials();
+        assert!(!plan_keys.is_empty());
+        let mut file = String::new();
+        let mut base = HashMap::new();
+        for key in &plan_keys {
+            file.push_str(key);
+            file.push_str("=fake-file-plan\n");
+            base.insert((*key).into(), "fake-host-plan".into());
+        }
+        file.push_str("GH_TOKEN=fake-gh\nGITHUB_TOKEN=fake-github\n");
+        write(dir.path(), "agent.env", &file, 0o600);
+        let api_keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+        base.extend(api_keys.map(|key| (key.into(), "fake-host-api".into())));
+
+        let files = AgentFiles::new(dir.path().to_path_buf());
+        let env: HashMap<_, _> = files.hook_env(|| base).expect("hook is ready").into_iter().collect();
+        for key in plan_keys {
+            assert!(!env.contains_key(key), "hook received {key}");
+        }
+        assert!(env.get("GH_TOKEN").is_some_and(|value| value == "fake-gh"));
+        assert!(env.get("GITHUB_TOKEN").is_some_and(|value| value == "fake-github"));
+        for key in api_keys {
+            assert!(env.get(key).is_some_and(|value| value == "fake-host-api"));
+        }
     }
 
     fn started(
@@ -1053,19 +1092,12 @@ mod tests {
         // Nexus's own agent gets no files: it starts with the host's environment and the fence (src/gateway.rs),
         // and starts its stdio servers with all of it.
         assert!(fenced(&agent_env()));
-        // OpenCode gets no MCP server from the host, so nothing to fence: not `mcp.json`, not the session's or the
-        // app's servers. A server added here must take the fence as Codex's do.
+        // OpenCode takes servers through ACP. The app relay passes the fence to the launcher.
         let (mut args, mut env) = (vec!["acp".to_string()], agent_env());
         files.apply(SessionAgent::Opencode, Via::Nexus, true, &mut args, &mut env);
         assert_eq!(args, vec!["acp".to_string()]);
         assert_eq!(env, agent_env());
-        let opencode = nexus_workbench::harness::harness(SessionAgent::Opencode);
-        assert!(matches!(
-            opencode.mcp_servers(&[], &Default::default()),
-            nexus_workbench::harness::McpDelivery::NotOffered
-        ));
-        assert!(!opencode.app_tools().offered());
-        assert!(!nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
+        assert!(nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
         // Antigravity never runs a native session: a cloud machine refuses its plan.
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
         assert!(

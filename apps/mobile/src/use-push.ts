@@ -1,10 +1,10 @@
 import type { createArtifactsClient } from "@nexus/kit";
 import * as Notifications from "expo-notifications";
-import { router } from "expo-router";
-import { useEffect } from "react";
+import { router, useGlobalSearchParams, usePathname } from "expo-router";
+import { useEffect, useRef } from "react";
 import { AppState, Platform } from "react-native";
 import { useAuth, useStored } from "./auth";
-import { itemLanding, pushData, pushLanding } from "./push";
+import { itemLanding, onScreen, pushData, pushLanding, type Screen } from "./push";
 import { registerPushDevice } from "./push-device";
 
 type Artifacts = ReturnType<typeof createArtifactsClient>;
@@ -36,7 +36,8 @@ async function registerThisPhone(artifacts: Artifacts): Promise<void> {
 /**
  * Push for the signed-in app: this phone registers as the sign-in's push device, and a tap on a push lands on
  * the exact thing waiting: a cloud session with its requests open, else the inbox item's screen, else the Inbox. A
- * push the app opened from (`getLastNotificationResponseAsync`) lands once.
+ * push the app opened from (`getLastNotificationResponseAsync`) lands once, and a push for the screen in front opens
+ * nothing.
  */
 export function usePush() {
   const { artifacts } = useAuth();
@@ -56,24 +57,36 @@ export function usePush() {
     return () => { current = false; tokens.remove(); foreground.remove(); };
   }, [artifacts]);
 
+  // The screen in front, so a push for it opens no second copy.
+  const pathname = usePathname();
+  const params = useGlobalSearchParams();
+  const here = useRef({ pathname, params });
+  here.current = { pathname, params };
+  // Kept across sign-in changes (a token refresh, an org switch), so a push lands once.
+  const landed = useRef(new Set<string>());
+
   useEffect(() => {
     if (!artifacts) return;
-    const landed = new Set<string>();
+    const go = (target: Screen | "/inbox") => {
+      if (!onScreen(target, here.current.pathname, here.current.params)) router.push(target);
+    };
     const land = (response: Notifications.NotificationResponse | null) => {
       if (!response) return;
       const request = response.notification.request;
-      if (landed.has(request.identifier)) return;
-      landed.add(request.identifier);
+      if (landed.current.has(request.identifier)) return;
+      landed.current.add(request.identifier);
+      // The system keeps the push the app opened from: forget it, so the next read does not land on it again.
+      try { Notifications.clearLastNotificationResponse(); } catch { /* Not on this platform. */ }
       const trigger = request.trigger as { payload?: unknown; remoteMessage?: { data?: unknown } } | null;
       const data = pushData(request.content.data, trigger?.payload, trigger?.remoteMessage?.data);
       if (data.eventId) void artifacts.markNotificationRead(data.eventId).catch(() => undefined);
       const landing = pushLanding(data);
-      if (landing.kind === "screen") router.push(landing.target);
-      else if (landing.kind === "inbox") router.push("/inbox");
+      if (landing.kind === "screen") go(landing.target);
+      else if (landing.kind === "inbox") go("/inbox");
       else {
         void artifacts.notifications({ group: "my_sessions" }).then(
-          (page) => router.push(itemLanding(page.items, landing.eventId)),
-          () => router.push("/inbox"),
+          (page) => go(itemLanding(page.items, landing.eventId)),
+          () => go("/inbox"),
         );
       }
     };
@@ -100,14 +113,21 @@ export async function askForPush(artifacts: Artifacts): Promise<boolean> {
 }
 
 /**
+ * Whether Gateway sends push to phones. Not yet: its sender is Web Push only, and it refuses an iOS or Android device.
+ * Until it sends, the app asks for no notifications: a permission with no use fails App Review (5.1.1). Turn this on
+ * with the phone sender, and change `PUSH_WHERE` (`inbox.ts`) with it.
+ */
+const PHONE_PUSH: boolean = false;
+
+/**
  * Asks once for notifications, where they make sense: on a cloud session, which keeps going while the phone is
- * locked. Allowed, this phone registers at once.
+ * locked. Allowed, this phone registers at once. Nothing while Gateway sends no push to phones (`PHONE_PUSH`).
  */
 export function usePushAsk() {
   const { artifacts } = useAuth();
   const asked = useStored<boolean>("choice", "push-asked");
   useEffect(() => {
-    if (!artifacts || asked.load()) return;
+    if (!PHONE_PUSH || !artifacts || asked.load()) return;
     asked.save(true);
     void askForPush(artifacts);
   }, [artifacts, asked]);

@@ -209,7 +209,10 @@ impl Workspace {
             .text_size(px(12.5))
             .text_color(p.muted);
         let path = model::path_to(crew, node);
-        for (ix, crumb) in view_model::crumbs(&self.title, &path).into_iter().enumerate() {
+        for (ix, crumb) in view_model::crumbs(self.open_chat.title(), &path)
+            .into_iter()
+            .enumerate()
+        {
             if ix > 0 {
                 crumbs = crumbs.child(glyph(Lucide::ChevronRight, p.faint).size(px(12.)));
             }

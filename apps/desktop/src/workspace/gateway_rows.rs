@@ -22,7 +22,7 @@ use crate::palette::Palette;
 /// Why a Gateway write is off while offline.
 pub(super) const OFFLINE_REASON: &str = "You're offline. Changes are off until Nexus reconnects.";
 
-/// The Gateway project whose name is edited in its row.
+/// The project whose name is edited in its row: a Gateway project, or a Code project (`sidebar_groups.rs`).
 pub(super) struct ProjectRenaming {
     pub id: String,
     pub input: Entity<InputState>,
@@ -151,7 +151,7 @@ pub(super) fn linked_folder(local: &str, path: SharedString, palette: Palette) -
         .into_any_element()
 }
 
-/// A Gateway project's name in its row, or the field that edits it.
+/// A project's name in its row, or the field that edits it.
 pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> AnyElement {
     match renaming {
         // A click in the field edits it: it never reaches the row, which would fold the project.
@@ -173,6 +173,8 @@ pub(super) fn name(lead: &CodeProject, renaming: Option<&ProjectRenaming>) -> An
 
 /// What a Gateway project's menu rows do. Pin and Hide are this computer's; Rename goes to the Gateway.
 pub(super) struct MenuActions {
+    /// New section: this computer's, so it works offline too (`sidebar_sections.rs`).
+    pub new_section: OnClick,
     pub pin: OnClick,
     pub hide: OnClick,
     pub rename: OnClick,
@@ -189,11 +191,19 @@ pub(super) fn project_actions(
     palette: Palette,
 ) -> impl IntoElement {
     let MenuActions {
+        new_section,
         pin,
         hide,
         rename,
         close,
     } = actions;
+    // First, over a line, as in a Code project's menu (board M4).
+    let new_section = menu_row("project-new-section", Lucide::ListPlus, tr("New section"), palette)
+        .debug_selector(|| "project-new-section".into())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            new_section(event, window, cx);
+        });
     let (pin_icon, pin_label) = if lead.pinned {
         (Lucide::PinOff, tr("Unpin project"))
     } else {
@@ -230,6 +240,8 @@ pub(super) fn project_actions(
                     menu_box(SharedString::from(format!("project-menu-{}", lead.id)), 220., palette)
                         .text_size(px(ROW_TEXT))
                         .on_mouse_down_out(close)
+                        .child(new_section)
+                        .child(super::code_dock::menu_divider(palette))
                         .child(pin)
                         .child(hide)
                         .child(rename)

@@ -36,13 +36,18 @@ use crate::workspace::menu_item_hover;
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
 /// The groups of the organization on screen, and the sidebar's state around them.
-#[derive(Default)]
 pub(super) struct GroupsState {
     /// The organization these groups are for; None until an account arrives.
     org: Option<String>,
     pub groups: Groups,
     /// Where the next new chat goes: set by a plain project's "+".
     pub pending: Option<Home>,
+    /// The section the next Code session goes in: set by a section's "+" while New session is open, and dropped when
+    /// New session opens again or the person leaves it (`sidebar_sections.rs`).
+    pub section_pending: Option<String>,
+    /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
+    /// made, however long that takes.
+    pub section_starts: std::collections::HashMap<String, String>,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
     /// The name field is in the new session's project menu: Enter makes the project and starts a chat in it.
@@ -58,12 +63,36 @@ pub(super) struct GroupsState {
     unread: bool,
 }
 
+/// Before an organization's groups read, they hold the default section alone, so the sessions with no folder have
+/// somewhere to show (`project_groups::DEFAULT_SECTION`).
+impl Default for GroupsState {
+    fn default() -> Self {
+        let mut state = GroupsState {
+            org: None,
+            groups: Groups::default(),
+            pending: None,
+            section_pending: None,
+            section_starts: Default::default(),
+            adding: None,
+            adding_in_menu: false,
+            folded: Default::default(),
+            new_project: None,
+            import_sheet: None,
+            unread: false,
+        };
+        state.ensure_default_section();
+        state
+    }
+}
+
 impl GroupsState {
     /// Takes the organization's groups as read (`project_groups::load`). Answers the notice for a failed read.
     fn take_load(&mut self, org: &str, read: Result<Groups, String>) -> Option<String> {
         self.org = Some(org.to_string());
         self.pending = None;
-        match read {
+        self.section_pending = None;
+        self.section_starts.clear();
+        let notice = match read {
             Ok(groups) => {
                 self.groups = groups;
                 self.unread = false;
@@ -74,7 +103,15 @@ impl GroupsState {
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
             }
-        }
+        };
+        self.ensure_default_section();
+        notice
+    }
+
+    /// The sessions with no folder go to the default section, so every organization's groups have one
+    /// (`project_groups::DEFAULT_SECTION`). It is saved with the next change.
+    pub(super) fn ensure_default_section(&mut self) {
+        self.groups.ensure_default_section(&tr("General"));
     }
 
     /// Saves the groups with `save`. After a failed read it reads again with `load` first and writes nothing: a read
@@ -90,6 +127,7 @@ impl GroupsState {
                 Ok(groups) => {
                     self.groups = groups;
                     self.unread = false;
+                    self.ensure_default_section();
                     Some(tr("Your projects loaded just now, so that change wasn't saved. Make it again.").to_string())
                 }
                 Err(error) => {
@@ -152,6 +190,7 @@ impl Workspace {
         let (pin_id, pinned) = (id.clone(), lead.pinned);
         let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
         let actions = super::gateway_rows::MenuActions {
+            new_section: Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.new_section(None, window, cx))),
             pin: Box::new(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.pin_gateway_project(&pin_id, !pinned, cx)),
             ),
@@ -165,39 +204,82 @@ impl Workspace {
             })),
         };
         let offline = self.projects_offline(cx);
-        let cloud = super::projects_mode::cloud_parts(self.project_cloud(cx), offline, palette);
+        let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
         super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
     }
 
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
     /// the old one.
     pub(super) fn begin_project_rename(&mut self, lead: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_rename(lead, name, None, window, cx);
+    }
+
+    /// Edit Code project `lead`'s name in its row, as a Gateway project's: Enter renames it and its copies (`members`)
+    /// in this computer's list, a click away or Escape keeps the old one. Its folder keeps its own name.
+    pub(super) fn begin_code_project_rename(
+        &mut self,
+        lead: &str,
+        members: Vec<String>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_rename(lead, name, Some(members), window, cx);
+    }
+
+    /// The name field in project `lead`'s row. `members` are a Code project's copies, renamed through their runners;
+    /// None is a Gateway project, renamed on the Gateway.
+    fn open_project_rename(
+        &mut self,
+        lead: &str,
+        name: &str,
+        members: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.overlay.close_project_menu();
         self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
-        if self.projects_offline(cx) {
+        if members.is_none() && self.projects_offline(cx) {
             return;
         }
+        let old = name.to_string();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(name.to_string(), window, cx);
             state
         });
-        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let name = state.read(cx).value().to_string();
-                if let Some(renaming) = this.org_scope.project_ui.renaming.take()
-                    && let Some(id) = super::gateway_groups::gateway_id(&renaming.id)
-                {
-                    this.rename_gateway_project(id, name, cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let name = state.read(cx).value().to_string();
+                    let Some(renaming) = this.org_scope.project_ui.renaming.take() else {
+                        return;
+                    };
+                    match &members {
+                        None => {
+                            if let Some(id) = super::gateway_groups::gateway_id(&renaming.id) {
+                                this.rename_gateway_project(id, name, cx);
+                            }
+                        }
+                        Some(members) => {
+                            let name = name.trim();
+                            // Blank or unchanged keeps the name, as a click away does.
+                            if !name.is_empty() && name != old {
+                                this.rename_code_project(members, name, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
                 }
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                this.org_scope.project_ui.renaming = None;
-                cx.notify();
-            }
-            _ => {}
-        });
+                InputEvent::Blur => {
+                    this.org_scope.project_ui.renaming = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         input.update(cx, |state, cx| state.focus(window, cx));
         self.org_scope.project_ui.renaming = Some(super::gateway_rows::ProjectRenaming {
             id: lead.to_string(),
@@ -217,7 +299,8 @@ impl Workspace {
 
     /// The chats filed in `home`, newest first.
     pub(super) fn chats_in(&self, home: &Home) -> Vec<&SessionSummary> {
-        self.sessions
+        self.chat_sessions
+            .list()
             .iter()
             .filter(|session| self.chat_project(&session.id).as_ref() == Some(home))
             .collect()
@@ -356,7 +439,7 @@ impl Workspace {
                                 .children(self.account_gateway().is_some().then(|| {
                                     // The New project dialog, in both modes; off while Gateway mode is offline. Local
                                     // mode is never offline here: its dialog still makes a project on this computer.
-                                    let detail = format!("Repos and people, in {}", self.org_shown());
+                                    let detail = format!("Repos and people, in {}", self.org_shown(cx));
                                     let row = item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
                                     if self.projects_offline(cx) {
                                         return v_flex()
@@ -412,7 +495,7 @@ impl Workspace {
                 .map_err(Clone::clone)
         });
         let (who, mode, gateway) = (
-            self.project_who(),
+            self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -451,7 +534,7 @@ impl Workspace {
         if self.account_gateway().is_none() {
             return;
         }
-        let refused = if !self.project_scope_ready() {
+        let refused = if !self.project_scope_ready(cx) {
             Some("Wait for the workspace to open, then try again.".into())
         } else if self.runner.is_none() {
             Some(self.read_only_note())
@@ -492,10 +575,10 @@ impl Workspace {
         };
         // Local mode has no Gateway list: no project holds a repository, and no folder is in a group.
         if !self.org_scope.projects_mode.read(cx).mode().gateway() {
-            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(), &path);
+            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(cx), &path);
         }
         self.gateway_view(cx)
-            .map(|view| view.import_inputs(self.org_shown(), &path))
+            .map(|view| view.import_inputs(self.org_shown(cx), &path))
             .unwrap_or_default()
     }
 
@@ -507,7 +590,7 @@ impl Workspace {
         };
         let inputs = self.import_inputs(true, cx);
         let (personal_org, mode, gateway) = (
-            self.personal_org(),
+            self.personal_org(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -593,7 +676,7 @@ impl Workspace {
 
     /// The ⋯ menu of Import, while open: Import into the organization, off while offline.
     fn render_import_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         let offline = self.projects_offline(cx);
         self.overlay.local_head_menu().then(|| {
             let on_import = (!offline).then(|| -> OnClick {
@@ -621,7 +704,7 @@ impl Workspace {
 
     /// The one-time offer card, while it shows (`import_offer`).
     fn render_offer_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         self.import_offer(cx).map(|count| {
             let on_review = Box::new(cx.listener(|this, _, window, cx| this.open_import_sheet(window, cx)));
             let on_dismiss = Box::new(cx.listener(|this, _, _, cx| this.dismiss_import_offer(cx)));
@@ -816,6 +899,11 @@ impl Workspace {
                 palette.icon,
             ))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
+            // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
+            .children(super::projects_mode::status_slot(
+                self.project_link(&project.id, cx),
+                palette,
+            ))
             .when(!chats.is_empty(), |row| {
                 let selector = format!("project-count-{}", project.id);
                 row.child(
@@ -921,7 +1009,7 @@ impl Workspace {
     ) -> AnyElement {
         div()
             .pl(px(super::sidebar::SESSION_INDENT - 8.))
-            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
+            .child(self.render_chat_row(sb, chat, false, false, now, palette, cx))
             .into_any_element()
     }
 
@@ -1037,13 +1125,18 @@ mod tests {
         // The read fails once (a lock from a backup tool, say): the groups show empty.
         let mut state = GroupsState::default();
         assert!(state.take_load("org", Err("locked".into())).is_some());
-        assert_eq!(state.groups, Groups::default());
+        // Empty but for the default section, which the sessions with no folder need.
+        let with_default = |mut groups: Groups| {
+            groups.ensure_default_section(&crate::i18n::tr("General"));
+            groups
+        };
+        assert_eq!(state.groups, with_default(Groups::default()));
         // A change over the empty groups, once the file reads again: nothing is written, the file's groups come back.
         state.groups.add("Other", 2);
         let notice = state.save_with(|org| load_at(&file, org), |org, groups| save_at(&file, org, groups));
         assert!(notice.is_some_and(|notice| notice.contains("didn't save") || notice.contains("wasn't saved")));
         assert_eq!(std::fs::read(&file).unwrap(), good);
-        assert_eq!(state.groups, saved);
+        assert_eq!(state.groups, with_default(saved));
         // From then on saves run, and keep the projects.
         state.groups.add("Other", 2);
         assert_eq!(

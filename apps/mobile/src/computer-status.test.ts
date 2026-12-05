@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerIssue, computerState, issueText, issueWords, STATE_DETAIL, STATE_WORDS } from "./computer-status";
+import { computerIssue, computerState, issueText, issueWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, STATE_DETAIL, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
@@ -14,6 +14,31 @@ describe("what the phone says about each computer", () => {
       .toEqual({ computerId: "c1", runnerDeviceId: "dev_mac", name: "MacBook", problem: { reason: "untrusted" } });
     expect(computerIssue(null, { reason: "invalid" })).toEqual({ computerId: "", name: "A computer", problem: { reason: "invalid" } });
     expect(computerIssue({ name: 7 }, { reason: "invalid" }).name).toBe("A computer");
+  });
+
+  it("keeps a listed expiry only when it is a whole number", () => {
+    expect(computerIssue({ computerId: "c1", name: "Mac", expiresAt: 1_000 }, { reason: "untrusted" }).expiresAt).toBe(1_000);
+    expect(computerIssue({ computerId: "c1", name: "Mac", expiresAt: "1000" }, { reason: "untrusted" })).not.toHaveProperty("expiresAt");
+    expect(computerIssue({ computerId: "c1", name: "Mac", expiresAt: 1.5 }, { reason: "untrusted" })).not.toHaveProperty("expiresAt");
+  });
+
+  it("offers Remove from list for an offline computer only, and Remove and revoke for a verified one only", () => {
+    expect(removals({ offline: true, listRemoval: true, verified: true })).toEqual(["list", "revoke"]);
+    expect(removals({ offline: false, listRemoval: true, verified: true })).toEqual(["revoke"]);
+    expect(removals({ offline: true, listRemoval: false, verified: true })).toEqual(["revoke"]);
+    // "Can't use from this phone": its listed device is unverified, so only the list changes.
+    expect(removals({ offline: true, listRemoval: true, verified: false })).toEqual(["list"]);
+    expect(removals({ offline: false, listRemoval: true, verified: false })).toEqual([]);
+    expect([REMOVE_FROM_LIST, REMOVE_AND_REVOKE]).toEqual(["Remove from list", "Remove and revoke…"]);
+  });
+
+  it("says Remove from list keeps the device, and what to do with an online computer", () => {
+    const text = removeFromListText("MacBook");
+    expect(text).toContain("MacBook leaves this list.");
+    expect(text).toContain("Its device stays trusted and keeps syncing.");
+    expect(text).toContain("If Nexus runs on it again, it shows up here again.");
+    expect(text).not.toContain("revokes");
+    expect(onlineText("MacBook")).toBe("MacBook is online. Quit Nexus on it first, or use Remove and revoke.");
   });
 
   it("says what fixes each reason", () => {

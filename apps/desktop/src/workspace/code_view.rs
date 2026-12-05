@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::event::{Decision, PermissionMode, TurnStatus};
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use super::answer_links::AnswerFiles;
 use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
+use super::message_editor;
 use super::message_text::MessageText;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
@@ -82,9 +83,11 @@ pub(super) struct Editing {
     pub seq: i64,
     pub input: Entity<TextareaState>,
     pub images: Vec<nexus_workbench::event::Image>,
-    pub busy: bool,
+    pub phase: message_editor::Phase,
     pub error: Option<SharedString>,
     _subscription: Subscription,
+    /// Stop and send's wait for the stopped turn to end. It goes with the editor.
+    _stop: Option<Task<()>>,
 }
 
 /// Where "Restore to here"'s confirmation is (`revert.ts`'s `Step`): counting the files, ready, restoring, or failed.
@@ -722,11 +725,10 @@ impl Workspace {
             && let Some(id) = self.code_form.provider.clone()
             && let Some(runner) = self.runner.as_ref()
             && self.local_code_blocker().is_none()
-            && !self.start_blocked()
+            && !self.start_blocked(cx)
         {
             let source = runner.source_guard();
             let signed_out = self.gateway.signed_out_guard();
-            self.sync_draft(window, cx);
             let agent = self.code_form.agent;
             let project = self.code_form.project.clone();
             let model = self.code_form.model.clone();
@@ -807,7 +809,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer.note = Some(error.into()),
+                        Err(error) => this.composer.set_note(Some(error.into()), cx),
                     }
                     cx.notify();
                 })
@@ -819,14 +821,13 @@ impl Workspace {
         if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
             return;
         }
-        self.sync_draft(window, cx);
         let submitted = self.draft_submission(cx);
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`stacked_replies.rs`).
         let prompt = self.compose_code_prompt(&prompt);
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.composer.attaching > 0 {
+        if self.composer.state(cx).attaching > 0 {
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -836,11 +837,13 @@ impl Workspace {
         }
         // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
         if self.uploading() {
-            self.composer.note = Some("Files are still sending. Wait, or cancel them.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Files are still sending. Wait, or cancel them.".into())
+            });
             cx.notify();
             return;
         }
-        if matches!(self.view, View::NewCode) && self.start_blocked() {
+        if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
             if self.hold_for_plans(cx) {
                 cx.notify();
@@ -848,7 +851,9 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer.note = Some("Resolve the session setup item above before sending.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("Resolve the session setup item above before sending.".into())
+                });
             }
             cx.notify();
             return;
@@ -857,7 +862,9 @@ impl Workspace {
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             if self.code_form.starting.is_some() {
-                self.composer.note = Some("The last session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The last session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
@@ -866,12 +873,12 @@ impl Workspace {
                 self.code_state
                     .diff_comments
                     .remove(super::diff_comments::NEW_CODE_DRAFT);
-                self.save_diff_comments();
-                self.composer.note = None;
+                self.save_diff_comments(cx);
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.composer
                     .text
                     .update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer.empty = true;
+                self.composer.edit(cx, |composer, _| composer.empty = true);
                 self.draft_submitted(submitted, window, cx);
             }
             cx.notify();
@@ -880,21 +887,23 @@ impl Workspace {
         // A cloud session still starting: the message waits behind the first (`cloud_view.rs`).
         if self.starting_cloud().is_some() {
             if self.starting_cloud().is_some_and(|start| start.waiting.is_full()) {
-                self.composer.note = Some(super::cloud_view::waiting_full_note().into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some(super::cloud_view::waiting_full_note().into())
+                });
                 cx.notify();
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt);
+            self.send_while_starting(prompt, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
             }
-            self.composer.note = None;
+            self.composer.edit(cx, |composer, _| composer.note = None);
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value("", window, cx));
-            self.composer.empty = true;
+            self.composer.edit(cx, |composer, _| composer.empty = true);
             self.draft_submitted(submitted, window, cx);
             cx.notify();
             return;
@@ -910,20 +919,24 @@ impl Workspace {
             None => self.runner.is_some(),
         };
         if !runs {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         }
         if matches!(self.auth, super::Auth::SignedIn)
             && self.code_session().is_some_and(|session| session.saved_provider)
         {
-            self.composer.note = Some("Sign out to continue on this provider".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Sign out to continue on this provider".into())
+            });
             cx.notify();
             return;
         }
         let new = match &self.view {
             View::Code(view) if view.pending.is_some() => {
-                self.composer.note = Some("The session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
@@ -938,26 +951,32 @@ impl Workspace {
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
-                    self.save_diff_comments();
+                    self.save_diff_comments(cx);
                     self.replies_sent(&id);
                 }
                 None
             }
             View::NewCode => {
                 if self.code_form.starting.is_some() {
-                    self.composer.note = Some("The last session is still starting.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("The last session is still starting.".into())
+                    });
                     cx.notify();
                     return;
                 }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
-                    self.composer.note = Some(super::place_links::NO_PROJECT.into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some(super::place_links::NO_PROJECT.into())
+                    });
                     cx.notify();
                     return;
                 };
                 if self.code_form.review.on && self.code_form.review.number.is_none() {
-                    self.composer.note = Some("Choose the pull request to review, under Review a pull request.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("Choose the pull request to review, under Review a pull request.".into())
+                    });
                     cx.notify();
                     return;
                 }
@@ -970,15 +989,15 @@ impl Workspace {
         };
         self.cancel_dictation();
         if let Some(new) = new {
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer.empty = true;
+        self.composer.edit(cx, |composer, _| composer.empty = true);
         self.draft_submitted(submitted, window, cx);
         cx.notify();
     }
@@ -1007,14 +1026,15 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
+        self.hold_section_start(&view.id);
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
-        self.reset_chat();
+        self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.title = title.into();
-        self.set_view(View::Code(view));
+        self.open_chat.set_title(title.into());
+        self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
     }
 
@@ -1074,7 +1094,10 @@ impl Workspace {
         let Some(mut pending) = view.pending.take() else {
             return;
         };
+        let draft = view.id.clone();
         self.open_new_code_form(window, cx);
+        // A start from a section's "+" goes back to New session still meant for that section.
+        self.groups.section_pending = self.groups.section_starts.remove(&draft);
         if let Some(start) = &pending.cloud {
             for message in start.waiting.take_all() {
                 pending.new.text = [pending.new.text.as_str(), message.text.as_str()]
@@ -1095,23 +1118,30 @@ impl Workspace {
                 private: false,
                 pushed_at: None,
             });
+            // A project start goes back to its project, as the person had it.
+            if let Some(run) = &start.project {
+                self.cloud_ui.project = self
+                    .gateway_view(cx)
+                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                self.cloud_ui.run_picked = true;
+            }
         } else {
             self.code_form.project = Some(pending.new.project_id);
         }
-        // The text goes back into its project's draft, not the one open_new_code showed.
-        self.sync_draft(window, cx);
+        // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
         let text = pending.new.text;
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
         cx.notify();
     }
 
     /// The session was made: the draft view takes its id in place, so nothing reopens.
-    pub(super) fn pending_created(&mut self, draft: &str, id: &str) -> bool {
+    pub(super) fn pending_created(&mut self, draft: &str, id: &str, cx: &App) -> bool {
         let View::Code(view) = &mut self.view else {
             return false;
         };
@@ -1135,7 +1165,7 @@ impl Workspace {
                 }
             }
         }
-        self.visit(Place::Code(id.to_string()));
+        self.visit(Place::Code(id.to_string()), cx);
         true
     }
 
@@ -1663,6 +1693,11 @@ impl Workspace {
         let item = if rail { make_column().child(item) } else { item };
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
+        // While a message is edited, what Send would replace (every row after it) dims under the editor's line.
+        let replaced = view
+            .editing
+            .as_ref()
+            .is_some_and(|editing| row_seq.is_some_and(|seq| seq > editing.seq));
         let body = item.children(media);
         let body = if in_fold {
             crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
@@ -1671,6 +1706,7 @@ impl Workspace {
         };
         track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
+            .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
             .children(lead)
             .child(body)
             .into_any_element()
@@ -1728,37 +1764,24 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message(seq, text.clone(), cx)))
         };
         let rewind = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-rewind", seq as u64),
-                Lucide::Undo2,
-                if running {
-                    "Stop the agent before rewinding"
-                } else {
-                    "Rewind to this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Rewind, running);
+            let button = action(("user-rewind", seq as u64), Lucide::Undo2, tip);
+            if now {
                 live(button).on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
+        // Edit does not wait for the agent: its editor's primary stops the turn first (Stop and send).
         let edit = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-edit", seq as u64),
-                Lucide::Pencil,
-                if running {
-                    "Stop the agent before editing"
-                } else {
-                    "Edit this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Edit, running);
+            let button = action(("user-edit", seq as u64), Lucide::Pencil, tip);
+            if now {
                 let text = text.to_string();
                 live(button)
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
@@ -1812,22 +1835,30 @@ impl Workspace {
                 let content = match editing {
                     Some(editing) => v_flex()
                         .w_full()
+                        .items_end()
                         .gap(px(8.))
                         .children(images)
-                        .child(render_editor(editing, running, palette, cx)),
+                        .child(render_editor(editing, running, palette, cx))
+                        .child(message_editor::replaced_line(
+                            message_editor::replies_after(&view.blocks, seq),
+                            palette,
+                        )),
                     None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
                 };
                 column.child(div().w_full().when(rewound, |row| row.opacity(0.5)).child(content))
             })
-            .child(
-                // Keep the footer's height stable while its hidden actions take no horizontal space.
-                h_flex()
-                    .h(px(24.))
-                    .items_center()
-                    .children(time)
-                    .child(super::message_actions::render(seq, actions, count, at > 0, frame))
-                    .children(receipt),
-            )
+            // Keep the footer's height stable while its hidden actions take no horizontal space. While the message is
+            // edited, its time and actions step aside: the editor's own row is the only one.
+            .when(editing.is_none(), |column| {
+                column.child(
+                    h_flex()
+                        .h(px(24.))
+                        .items_center()
+                        .children(time)
+                        .child(super::message_actions::render(seq, actions, count, at > 0, frame))
+                        .children(receipt),
+                )
+            })
             // Not sent: the turn stopped before the agent read it. Waiting or on its way, it is on the composer instead.
             .when(
                 matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped)) && !rewound && !linked,
@@ -1978,23 +2009,22 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
     }
 
-    /// Edit message `seq` in place: its text goes in an editor where the message was.
+    /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
+    /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code_running() {
-            return;
-        }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12));
+        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        // Ctrl+Enter (Cmd+Enter on a Mac) sends, as the Nexus app's editor; Enter is a new line.
+        // Enter sends and Shift+Enter is a new line, as in the composer.
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.send_edit(window, cx);
             }
         });
@@ -2016,16 +2046,17 @@ impl Workspace {
             seq,
             input,
             images,
-            busy: false,
+            phase: message_editor::Phase::Open,
             error: None,
             _subscription: subscription,
+            _stop: None,
         });
         cx.notify();
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view
-            && !view.editing.as_ref().is_some_and(|editing| editing.busy)
+            && view.editing.as_ref().is_none_or(|editing| editing.phase.cancellable())
         {
             view.editing = None;
             self.focus_composer(window, cx);
@@ -2035,14 +2066,20 @@ impl Workspace {
 
     /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text.
     /// The later messages stay, dimmed; files stay as they are. A failed rewind keeps the editor open with the error.
+    /// While the agent runs, it stops the turn first (`stop_and_send`).
     fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_running() {
+            self.stop_and_send(window, cx);
             return;
         }
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let Some(editing) = view.editing.as_mut().filter(|editing| !editing.busy) else {
+        let Some(editing) = view
+            .editing
+            .as_mut()
+            .filter(|editing| editing.phase != message_editor::Phase::Sending)
+        else {
             return;
         };
         let text = editing.input.read(cx).value().to_string();
@@ -2050,9 +2087,12 @@ impl Workspace {
         let Some([EditCall::Rewind { thread, seq }, EditCall::Send { text, .. }]) =
             edit_calls(&view.id, editing.seq, &text, images.len())
         else {
+            // Emptied while the turn stopped: nothing goes, and the editor takes keys again.
+            editing.phase = message_editor::Phase::Open;
+            cx.notify();
             return;
         };
-        editing.busy = true;
+        editing.phase = message_editor::Phase::Sending;
         editing.error = None;
         let Some(runs) = self.runs(&thread) else {
             return;
@@ -2091,12 +2131,12 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &images),
                         );
-                        this.composer.note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                         this.refresh_code(cx);
                     }
                     Err(error) => {
                         if let Some(editing) = &mut view.editing {
-                            editing.busy = false;
+                            editing.phase = message_editor::Phase::Open;
                             editing.error = Some(error.into());
                         }
                     }
@@ -2106,6 +2146,77 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Stop and send: stop the running turn as the composer's Stop does (`stop`), wait until the session no longer
+    /// runs, then send the edit as usual (`send_edit`). A turn that has not ended after `STOP_CHECKS` looks leaves the
+    /// editor open with why, nothing replaced. Cancel drops the wait with the editor.
+    fn stop_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let thread = view.id.clone();
+        let Some(seq) = view
+            .editing
+            .as_ref()
+            .filter(|editing| editing.phase == message_editor::Phase::Open)
+            .filter(|editing| !editing.input.read(cx).value().trim().is_empty() || !editing.images.is_empty())
+            .map(|editing| editing.seq)
+        else {
+            return;
+        };
+        let Some(runs) = self.runs(&thread) else {
+            return;
+        };
+        runs.interrupt(thread.clone());
+        let wait = cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..message_editor::STOP_CHECKS {
+                cx.background_executor().timer(message_editor::STOP_CHECK).await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.stopping_edit(&thread, seq).is_none() {
+                        return true;
+                    }
+                    if this.code_running() {
+                        return false;
+                    }
+                    this.send_edit(window, cx);
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+            if let Err(error) = this.update(cx, |this, cx| {
+                if let Some(editing) = this.stopping_edit(&thread, seq) {
+                    editing.phase = message_editor::Phase::Open;
+                    editing.error = Some(message_editor::STOP_FAILED.into());
+                    cx.notify();
+                }
+            }) {
+                log::debug!("Stop and send outlived its window: {error}");
+            }
+        });
+        if let View::Code(view) = &mut self.view
+            && let Some(editing) = &mut view.editing
+        {
+            editing.phase = message_editor::Phase::Stopping;
+            editing.error = None;
+            editing._stop = Some(wait);
+        }
+        cx.notify();
+    }
+
+    /// The editor on message `seq` of session `thread`, while Stop and send waits for its turn to end.
+    fn stopping_edit(&mut self, thread: &str, seq: i64) -> Option<&mut Editing> {
+        let View::Code(view) = &mut self.view else {
+            return None;
+        };
+        if view.id != thread {
+            return None;
+        }
+        view.editing
+            .as_mut()
+            .filter(|editing| editing.seq == seq && editing.phase == message_editor::Phase::Stopping)
     }
 
     /// Whether "Restore to here" shows on the open session's turns (`session.tsx`'s `revertable`): this build runs
@@ -2471,7 +2582,7 @@ impl Workspace {
         let id = view.id.clone();
         match self.runs(&id) {
             Some(runs) => runs.send(id, message, Default::default(), true),
-            None => self.composer.note = Some(self.read_only_note()),
+            None => self.composer.set_note(Some(self.read_only_note()), cx),
         }
         cx.notify();
     }
@@ -2633,7 +2744,9 @@ impl Workspace {
             return;
         }
         if self.code_form.starting.is_some() {
-            self.composer.note = Some("The last session is still starting.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("The last session is still starting.".into())
+            });
             cx.notify();
             return;
         }
@@ -2657,7 +2770,7 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.title = moved.title.clone().into();
+        self.open_chat.set_title(moved.title.clone().into());
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {
@@ -2756,7 +2869,7 @@ impl Workspace {
                 .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
             let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette)
+                self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());
@@ -2994,6 +3107,10 @@ impl Workspace {
         let dock = self.render_code_dock_card(view, palette, cx);
         // Taken over: the composer brightens in place while the line leaves.
         let dock = self.render_owned_dock(false, dock, palette, cx);
+        // While a message is edited, the editor is the one place to type.
+        if view.editing.is_some() {
+            return message_editor::quiet(dock);
+        }
         // Over a question or an approval too: a sub-agent's question outlives the Interrupt.
         match self.render_still_running(view, palette, cx) {
             Some(still) => v_flex()
@@ -4373,9 +4490,27 @@ struct UserMessage<'a> {
 }
 
 /// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the
-/// conversation, in a session this build runs and has made. While the agent runs they show, but disabled.
+/// conversation, in a session this build runs and has made. Whether each takes a click now is `action_now`.
 pub(super) fn can_act_on(runs_here: bool, linked: bool, rewound: bool, pending: bool) -> bool {
     runs_here && !linked && !rewound && !pending
+}
+
+/// An action beside a sent message's Copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MessageAction {
+    Rewind,
+    Edit,
+}
+
+/// Whether `action` takes a click now on a message that takes it (`can_act_on`), and its tooltip. Rewind waits for the
+/// agent: while it runs, Rewind shows disabled with why. Edit does not wait: the editor opens, and its primary stops
+/// the turn before it sends (Stop and send, `message_editor.rs`). A session's and a side chat's messages share it.
+pub(super) fn action_now(action: MessageAction, running: bool) -> (bool, &'static str) {
+    match action {
+        MessageAction::Rewind if running => (false, "Stop the agent before rewinding"),
+        MessageAction::Rewind => (true, "Rewind to this message"),
+        MessageAction::Edit => (true, "Edit this message"),
+    }
 }
 
 /// What an edit asks the runner for, in order (`user-message.tsx`'s `rewind(true)`).
@@ -4450,57 +4585,31 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`user-message.tsx`): the text, what sending does, then Cancel and Save & send.
+/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send, or, while
+/// the agent runs, why it waits and Stop and send.
 fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let busy = editing.busy;
+    let phase = editing.phase;
     let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
-    v_flex()
-        .w(relative(0.8))
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(12.))
-        .bg(palette.bubble)
-        // Esc leaves the editor, as the Nexus app's.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_edit(window, cx);
-            }
-        }))
-        .child(
-            div()
-                .text_size(px(14.))
-                .line_height(px(22.))
-                // The field pads its own text; pulled out by that much, it lines up with the note under it.
-                .mx(px(-10.))
-                .child(Textarea::new(&editing.input).appearance(false)),
-        )
-        .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(palette.muted).child(
-            "Sending replaces this message and later replies. Files, past commands, connector changes, and pushes stay \
-             unchanged.",
-        ))
-        .when_some(editing.error.clone(), |card, error| {
-            card.child(div().text_size(px(12.5)).text_color(palette.destructive).child(error))
-        })
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                )
-                .child(
-                    super::code_dock::answer_button(
-                        "edit-send",
-                        if busy { "Sending…" } else { "Save & send" },
-                        true,
-                        !busy && !empty && !running,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx))),
-                ),
-        )
+    let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, phase.cancellable(), palette)
+        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
+    let send = message_editor::send_button("edit-send", phase, running, editing.error.is_some(), empty, palette)
+        .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+    message_editor::render(
+        &editing.input,
+        None,
+        editing.error.clone(),
+        running,
+        cancel,
+        send,
+        palette,
+    )
+    // Esc leaves the editor, as the Nexus app's.
+    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            this.cancel_edit(window, cx);
+        }
+    }))
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and

@@ -431,7 +431,7 @@ impl Workspace {
         let now = code::now_ms();
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        for chat in &self.sessions {
+        for chat in self.chat_sessions.list() {
             let at = chat.at_ms.unwrap_or(0);
             sessions.push((
                 at,
@@ -476,10 +476,10 @@ impl Workspace {
                 })
                 .copied()
                 .collect(),
-            inbox: self.inbox,
+            inbox: self.inbox_state.unread,
             assistant: self.assistant_available(),
-            online_preference: self.is_local() || self.online_preference_available(),
-            visibility: self.settings_visibility(),
+            online_preference: self.is_local() || self.online_preference_available(cx),
+            visibility: self.settings_visibility(cx),
             searchable: self.account_gateway().is_some(),
         }
     }
@@ -654,14 +654,14 @@ impl Workspace {
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.current.is_some() => {
+            View::Chat if self.open_chat.id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
                     ..row(icon, title, action)
                 };
                 let mut rows = Vec::new();
-                if !self.entries.is_empty() {
+                if !self.open_chat.entries().is_empty() {
                     if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
@@ -691,7 +691,7 @@ impl Workspace {
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
                 rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
-                rows.push(if self.chat_archived {
+                rows.push(if self.open_chat.archived() {
                     row(
                         Lucide::ArchiveRestore,
                         "Restore chat from the archive",
@@ -716,7 +716,7 @@ impl Workspace {
         let sub = if self.projects_offline(cx) {
             "You're offline. New projects wait until Nexus reconnects.".to_string()
         } else {
-            format!("Repos and people, in {}", self.org_shown())
+            format!("Repos and people, in {}", self.org_shown(cx))
         };
         vec![Row {
             group: "Commands".into(),
@@ -914,7 +914,9 @@ impl Workspace {
                 }
             }
             (View::Chat, action) => {
-                let Some(id) = self.current.clone() else { return };
+                let Some(id) = self.open_chat.id().map(String::from) else {
+                    return;
+                };
                 match action {
                     SessionAction::Rename => self.start_chat_rename(window, cx),
                     SessionAction::Archive(archived) => self.set_chat_archived(id, archived, cx),
@@ -958,7 +960,9 @@ impl Workspace {
         }
         let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer.note = Some("Write the prompt first: the link carries it.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Write the prompt first: the link carries it.".into())
+            });
             cx.notify();
             return;
         }
@@ -976,15 +980,18 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer.note = Some(if written.cut {
-            format!(
-                "Prompt link copied. It keeps the prompt's first {} characters.",
-                crate::links::MAX_PROMPT
-            )
-            .into()
-        } else {
-            "Prompt link copied".into()
-        });
+        self.composer.set_note(
+            Some(if written.cut {
+                format!(
+                    "Prompt link copied. It keeps the prompt's first {} characters.",
+                    crate::links::MAX_PROMPT
+                )
+                .into()
+            } else {
+                "Prompt link copied".into()
+            }),
+            cx,
+        );
         cx.notify();
     }
 
@@ -1029,7 +1036,7 @@ impl Workspace {
                 }
             },
             Target::Chat(id) => {
-                if let Some(chat) = self.sessions.iter().find(|chat| chat.id == id).cloned() {
+                if let Some(chat) = self.chat_sessions.find(&id).cloned() {
                     self.open(&chat, window, cx);
                 }
             }
@@ -1037,7 +1044,7 @@ impl Workspace {
             Target::Hit(hit) => {
                 let hit = *hit;
                 if hit.entity == "session"
-                    && let Some(chat) = self.sessions.iter().find(|chat| chat.id == hit.id).cloned()
+                    && let Some(chat) = self.chat_sessions.find(&hit.id).cloned()
                 {
                     self.open(&chat, window, cx);
                 } else if hit.entity == "session" {
@@ -1221,16 +1228,11 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
 }
 
 /// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Assistant › Approvals").
-/// Proactivity is a panel of the Approvals view and Projects are the Errands view's, so each opens that view.
+/// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
         "Approvals",
         "assistant nexus asks first ask before always allow spend limit rules revoke autonomy",
-        PageId::AgentApprovals,
-    ),
-    (
-        "Proactivity",
-        "assistant nexus how often writes first quiet hours do not disturb dial",
         PageId::AgentApprovals,
     ),
     (

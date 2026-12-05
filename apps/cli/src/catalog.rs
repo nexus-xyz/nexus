@@ -2965,13 +2965,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "agent",
-            "nexus agent <ask|chat> [options]",
-            "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+            "nexus agent <ask|chat|pause|resume|trust> [options]",
+            "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
             &[
                 "nexus agent ask \"What did I decide about the launch?\"",
                 "nexus agent ask --conversation <id> \"And the date?\"",
                 "nexus agent chat",
                 "nexus agent ask \"Summarize my week\" --json",
+                "nexus agent trust set ana@example.com replies",
             ],
         )
     }));

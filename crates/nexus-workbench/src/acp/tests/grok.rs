@@ -1,6 +1,7 @@
 use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
+mod app_http;
 mod mcp;
 
 fn start_session(spec: Start) -> (Driver, Value) {
@@ -63,7 +64,8 @@ fn auto_sets_the_opening_flag_and_only_new_sessions_get_tool_rules() {
         for mode in [Default, Plan, Auto] {
             let (_, request) = open(mode, resume);
             let meta = &request["params"]["_meta"];
-            assert_eq!(meta.get("autoMode"), (mode == Auto).then_some(&Value::Bool(true)));
+            assert_eq!(meta["autoMode"], mode == Auto);
+            assert_eq!(meta["yoloMode"], false);
             assert_eq!(meta.get("rules").is_some(), !resume);
         }
     }
@@ -190,11 +192,13 @@ fn high_is_set_before_the_first_prompt_and_again_when_it_changes() {
     assert_eq!(changed[0]["method"], "session/set_config_option");
     assert_eq!(changed[0]["params"]["configId"], "reasoning_effort");
     assert_eq!(changed[0]["params"]["value"], "medium");
+    let mut updated_options = session_options()["configOptions"].clone();
+    updated_options[1]["currentValue"] = json!("medium");
     let taken = driver.read(
         &json!({
             "jsonrpc":"2.0",
             "id": changed[0]["id"],
-            "result": {"configOptions": session_options()["configOptions"]}
+            "result": {"configOptions": updated_options}
         })
         .to_string(),
     );
@@ -211,7 +215,7 @@ fn high_is_set_before_the_first_prompt_and_again_when_it_changes() {
             "method":"session/update",
             "params":{
                 "sessionId": SESSION,
-                "update": {"sessionUpdate": "config_option_update", "configOptions": []}
+                "update": {"sessionUpdate": "config_option_update", "configOptions": updated_options}
             }
         })
         .to_string(),
@@ -293,4 +297,37 @@ fn a_reported_ask_mode_still_requires_auto_opening_confirmation() {
     let out = driver.read(&reply(&request["id"], None));
     assert_eq!(methods(&out), ["session/prompt"]);
     assert_eq!(driver.in_force.1, Auto);
+}
+
+#[test]
+fn default_after_a_grok_model_change_uses_its_reported_level() {
+    let (mut driver, new) = open(Default, false);
+    driver.read(&json!({"jsonrpc":"2.0","id":new["id"],"result":session_options()}).to_string());
+    let model = sent(&driver.say(Say::Model {
+        request: "model".into(),
+        model: Some("grok-4.6".into()),
+    }));
+    assert!(
+        driver
+            .say(Say::Effort {
+                request: "default".into(),
+                effort: None
+            })
+            .is_empty()
+    );
+
+    let mut options = session_options()["configOptions"].clone();
+    options[0]["currentValue"] = json!("grok-4.6");
+    options[1]["currentValue"] = json!("medium");
+    options[1]["options"] = json!([{"value": "medium"}, {"value": "low"}]);
+    let out = driver.read(
+        &json!({
+            "jsonrpc": "2.0", "id": model[0]["id"], "result": {"configOptions": options}
+        })
+        .to_string(),
+    );
+    let requests = sent(&out);
+    let level = config_set(&requests);
+    assert_eq!(level["params"]["configId"], "reasoning_effort");
+    assert_eq!(level["params"]["value"], "medium");
 }

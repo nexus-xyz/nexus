@@ -22,9 +22,9 @@ pub enum Role {
     Admin,
 }
 
-/// Whether a project's setup is verified. The sidebar reads none of it until the project page (M6).
+/// Whether a project's setup is verified (`GET /v1/projects/{id}/setup`'s `status`): the sidebar's chip and the
+/// project page's Setup tab (`project_parts.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum SetupStatus {
     Unknown,
     Verifying,
@@ -248,14 +248,30 @@ fn snapshots_allowed() -> bool {
 
 static SNAPSHOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Keep `value` (the list's answer) as `scope`'s snapshot, read at `at` (ms since 1970).
-pub fn save_snapshot(scope: &str, value: &Value, at: i64) {
+/// How many sign-outs wiped the snapshots: a save that began before one writes nothing.
+static WIPES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Keep `value` (the list's answer) as `scope`'s snapshot, read at `at` (ms since 1970), on the background executor:
+/// the write reads the whole file and syncs it to disk, too slow for the UI thread. A sign-out meanwhile drops it.
+pub fn save_snapshot_in_background(scope: String, value: Value, at: i64, cx: &gpui_kit::App) {
+    let wipes = WIPES.load(std::sync::atomic::Ordering::SeqCst);
+    cx.background_executor()
+        .spawn(async move { save_snapshot(&scope, &value, at, wipes) })
+        .detach();
+}
+
+/// [`save_snapshot_in_background`]'s write, unless a sign-out wiped the snapshots since `wipes` was read.
+fn save_snapshot(scope: &str, value: &Value, at: i64, wipes: u64) {
     let Some(file) = snapshots_file() else { return };
     if !snapshots_allowed() {
         let _ = std::fs::remove_file(&file);
         return;
     }
-    if let Err(error) = save_snapshot_at(&file, scope, value, at) {
+    let _lock = SNAPSHOTS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if WIPES.load(std::sync::atomic::Ordering::SeqCst) != wipes {
+        return;
+    }
+    if let Err(error) = write_snapshot(&file, scope, value, at) {
         eprintln!("nexus-desktop-gpui: projects snapshot: {error}");
     }
 }
@@ -271,12 +287,18 @@ pub fn load_snapshot(scope: &str) -> Option<(Value, i64)> {
 pub fn wipe_snapshots() {
     if let Some(file) = snapshots_file() {
         let _lock = SNAPSHOTS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        WIPES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _ = std::fs::remove_file(file);
     }
 }
 
 pub(crate) fn save_snapshot_at(file: &std::path::Path, scope: &str, value: &Value, at: i64) -> Result<(), String> {
     let _lock = SNAPSHOTS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    write_snapshot(file, scope, value, at)
+}
+
+/// The write, with [`SNAPSHOTS_LOCK`] held.
+fn write_snapshot(file: &std::path::Path, scope: &str, value: &Value, at: i64) -> Result<(), String> {
     let mut all = read_snapshots(file);
     all.insert(scope.to_string(), serde_json::json!({ "at": at, "list": value }));
     let bytes = serde_json::to_vec(&all).map_err(|error| error.to_string())?;

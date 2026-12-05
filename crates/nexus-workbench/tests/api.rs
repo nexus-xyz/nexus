@@ -62,6 +62,8 @@ impl Host for TestHost {
 struct TestMachine {
     home: PathBuf,
     calls: std::sync::atomic::AtomicUsize,
+    discoveries: std::sync::atomic::AtomicUsize,
+    list_models: bool,
 }
 
 impl Machine for TestMachine {
@@ -87,6 +89,16 @@ impl Machine for TestMachine {
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
+
+    fn discover_models(
+        &self,
+        agent: &AgentInfo,
+        _: &str,
+    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+        self.discoveries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let models = self.list_models.then(|| one_model(agent.agent.as_str()));
+        Box::pin(async move { models })
+    }
 }
 
 struct Setup {
@@ -98,6 +110,10 @@ struct Setup {
 }
 
 fn setup(name: &str) -> Setup {
+    setup_with_models(name, false)
+}
+
+fn setup_with_models(name: &str, list_models: bool) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-api-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -118,6 +134,8 @@ fn setup(name: &str) -> Setup {
     let machine = Arc::new(TestMachine {
         home: root.join("home"),
         calls: Default::default(),
+        discoveries: Default::default(),
+        list_models,
     });
     Setup {
         host,
@@ -130,15 +148,19 @@ fn setup(name: &str) -> Setup {
 
 #[tokio::test]
 async fn concurrent_catalog_refreshes_share_discovery_and_leave_sessions_alone() {
-    let s = setup("catalog-cache");
+    let s = setup_with_models("catalog-cache", true);
     let (a, b) = tokio::join!(s.api.agent_models(), s.api.agent_models());
     assert_eq!(a.expect("first catalog"), b.expect("shared catalog"));
     let overview = s.api.overview().await.expect("overview");
     assert!(overview.projects.is_empty() && overview.threads.is_empty());
-    // The overview and both refreshes share one look per agent. Each cached read also checks Nexus's agent.
+    // All three reads refresh agent status and share the successful model discovery.
     assert_eq!(
         s.machine.calls.load(std::sync::atomic::Ordering::SeqCst),
-        SessionAgent::ALL.len() + 2
+        3 * SessionAgent::ALL.len()
+    );
+    assert_eq!(
+        s.machine.discoveries.load(std::sync::atomic::Ordering::SeqCst),
+        SessionAgent::ALL.len() - 1
     );
 }
 
@@ -152,6 +174,7 @@ fn one_model(id: &str) -> Vec<nexus_workbench::agent_models::Model> {
         id: id.into(),
         name: id.into(),
         efforts: Vec::new(),
+        synthetic_default: false,
         resolved_id: None,
         fast: false,
     }]
@@ -194,12 +217,13 @@ impl Machine for SlowDiscovery {
                     Some(one_model("gemini-9-pro"))
                 }
                 #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => None,
+                SessionAgent::Cursor => Some(one_model("cursor-model")),
                 #[cfg(feature = "opencode")]
-                SessionAgent::Opencode => None,
+                SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => None,
-                SessionAgent::Claude | SessionAgent::Nexus => None,
+                SessionAgent::Grok => Some(one_model("grok-model")),
+                SessionAgent::Claude => Some(one_model("claude-model")),
+                SessionAgent::Nexus => None,
             }
         })
     }
@@ -751,7 +775,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1155,6 +1179,10 @@ fn every_agent_tree_field_is_in_the_contract() {
         "ThreadSummary.capabilities"
     );
     assert!(
+        interface("ThreadSummary").contains("startedMode"),
+        "ThreadSummary.startedMode"
+    );
+    assert!(
         interface("ThreadSummary").contains("atDepthLimit"),
         "ThreadSummary.atDepthLimit"
     );
@@ -1169,6 +1197,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
     let p = json!("no-such-project");
     let calls = [
         ("wb_computer_list", json!({})),
+        ("wb_computer_remove_from_list", json!({ "computerId": "computer" })),
         ("wb_computer_info", json!({})),
         ("wb_computer_name_set", json!({ "name": "Test computer" })),
         (
@@ -1224,6 +1253,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_project_update",
             json!({ "projectId": p, "pinned": true, "archived": false }),
         ),
+        ("wb_project_rename", json!({ "projectId": p, "name": "renamed" })),
         (
             "wb_project_links_set",
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
@@ -1721,6 +1751,49 @@ async fn a_project_is_pinned_and_archived_over_the_wire() {
         .err()
         .unwrap_or_default();
     assert_eq!(gone, "That project is no longer open.");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_project_rename` names the project in the list, trimmed, and pushes the list; the folder keeps its name. A blank
+/// name is refused and changes nothing.
+#[tokio::test]
+async fn a_project_is_renamed_over_the_wire() {
+    let s = setup("project-rename");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let p = project["id"].clone();
+    let path = project["path"].clone();
+
+    let renamed = call(
+        &s.api,
+        "wb_project_rename",
+        json!({ "projectId": p, "name": "  Web app " }),
+    )
+    .await;
+    assert_eq!(
+        (renamed["name"].clone(), renamed["path"].clone()),
+        (json!("Web app"), path)
+    );
+    let pushed: Vec<Value> = s
+        .host
+        .emitted
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|emit| serde_json::to_value(Push::new(emit)).unwrap_or_default())
+        .filter(|push| push["event"] == "wb:projects")
+        .collect();
+    assert_eq!(pushed.last().map(|push| push["payload"][0].clone()), Some(renamed));
+
+    let blank = s
+        .api
+        .call("wb_project_rename", json!({ "projectId": p, "name": "   " }))
+        .await
+        .err()
+        .unwrap_or_default();
+    assert_eq!(blank, "A project needs a name.");
+    let overview = call(&s.api, "wb_overview", json!({})).await;
+    assert_eq!(overview["projects"][0]["name"], json!("Web app"));
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

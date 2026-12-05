@@ -84,15 +84,47 @@ impl Workspace {
         }
     }
 
-    /// The cloud machine session `id` runs on, when its project was read from one.
+    /// The cloud machine session `id` runs on, when it was read from one or it is a cloud child.
     pub(super) fn cloud_machine_running(&self, id: &str) -> Option<&CloudView> {
         let machine = self
             .projects
             .iter()
-            .find(|project| project.sessions.iter().any(|session| session.id == id))?
+            .flat_map(|project| &project.sessions)
+            .find(|session| session.id == id)?
             .machine
             .as_deref()?;
         self.cloud_machines.iter().find(|cloud| cloud.id == machine)
+    }
+
+    /// Whether `session` runs on a cloud machine but sits in a project on this computer: a cloud child filed under
+    /// its local parent (`code::cloud_children`).
+    pub(super) fn cloud_child_in_local_tree(&self, session: &crate::code::CodeSession) -> bool {
+        session.parent.is_some()
+            && session.machine.is_some()
+            && self
+                .projects
+                .iter()
+                .any(|project| project.machine.is_none() && project.id == session.project_id)
+    }
+
+    /// The open session's cloud children, as its agent tree shows them: each with its machine's sleep.
+    pub(super) fn outside_children(&self, parent: &str) -> Vec<nexus_workbench::crew_fold::OutsideChild> {
+        self.projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.parent.as_deref() == Some(parent) && self.cloud_child_in_local_tree(session))
+            .map(|session| nexus_workbench::crew_fold::OutsideChild {
+                id: session.id.clone(),
+                title: session.title.clone(),
+                agent: session.agent,
+                model: session.model.clone(),
+                status: nexus_workbench::crew_fold::linked_status(session.activity.status),
+                started_at: session.created_at,
+                asleep: self
+                    .cloud_machine_running(&session.id)
+                    .is_some_and(|machine| words::is_asleep(&machine.info)),
+            })
+            .collect()
     }
 
     /// Cloud machines whose projects were not read yet (the app just started, or it could not reach them), whose
@@ -108,10 +140,14 @@ impl Workspace {
         self.cloud_machines
             .iter()
             .filter(|machine| {
-                !self
-                    .projects
-                    .iter()
-                    .any(|project| project.machine.as_deref() == Some(machine.id.as_str()))
+                // Read, or filed as a cloud child under its parent (`code::cloud_children`).
+                !self.projects.iter().any(|project| {
+                    project.machine.as_deref() == Some(machine.id.as_str())
+                        || project
+                            .sessions
+                            .iter()
+                            .any(|session| session.machine.as_deref() == Some(machine.id.as_str()))
+                })
             })
             .filter(|machine| {
                 let repo = machine_repo_key(machine);
@@ -607,6 +643,10 @@ fn machine_title(title: SharedString, palette: Palette) -> impl IntoElement {
 fn asleep_mark(machine: &str, palette: Palette) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("cloud-asleep-{machine}")))
+        .debug_selector({
+            let machine = machine.to_string();
+            move || format!("cloud-asleep-{machine}")
+        })
         .flex_none()
         .child(glyph(Lucide::Moon, palette.faint).size(px(12.)))
         .tooltip(|window, cx| Tooltip::new(tr("Asleep")).build(window, cx))
@@ -617,6 +657,7 @@ fn asleep_mark(machine: &str, palette: Palette) -> Stateful<Div> {
 /// A cloud session's mark in place of the idle ring: where it runs, at a glance.
 pub(super) fn cloud_glyph(palette: Palette) -> AnyElement {
     div()
+        .debug_selector(|| "cloud-glyph".into())
         .size(px(16.))
         .flex_none()
         .flex()

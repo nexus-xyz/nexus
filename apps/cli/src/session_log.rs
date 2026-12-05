@@ -82,7 +82,7 @@ pub fn keys_path(ctx: &Context) -> PathBuf {
 }
 
 const KEYS_FILE: &str = "session-sync-keys.sqlite3";
-const LOG_FILE: &str = "session-log.sqlite3";
+const LOG_FILE: &str = nexus_workbench::session_sync::control_records::CLI_LOG_FILE;
 
 /// The log's scope for a Gateway and an organization: whose threads and settings these are.
 pub fn scope(gateway: &str, tenant: &str) -> String {
@@ -107,15 +107,21 @@ pub fn workbench_agent(agent: Agent) -> Option<SessionAgent> {
 /// A switch's value as macOS preferences and the Windows registry print it.
 fn switch(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "0x1" => Some(true),
-        "0" | "false" | "no" | "0x0" => Some(false),
+        "1" | "true" | "yes" | "on" | "enabled" | "0x1" => Some(true),
+        "0" | "false" | "no" | "off" | "disabled" | "0x0" => Some(false),
         _ => None,
     }
 }
 
+/// A switch someone set, as the policy applies it: a value the CLI cannot read is off, the restrictive reading.
+fn set_switch(text: &str) -> bool {
+    switch(text) == Some(true)
+}
+
 /// The managed `AllowLocalCache`, from where the desktop app reads it (`src-tauri/src/policy.rs`): macOS preferences
 /// in `xyz.nexus.mac` (a configuration profile's forced value included), else Windows Group Policy, HKLM then HKCU.
-/// Unset, it is on; Linux has no managed preferences, as for the desktop.
+/// Unset, it is on; set to a value the CLI cannot read, it is off. Linux has no managed preferences, as for the
+/// desktop.
 pub fn allow_local_cache() -> bool {
     let read = |program: &str, args: &[&str]| {
         std::process::Command::new(program)
@@ -128,15 +134,13 @@ pub fn allow_local_cache() -> bool {
     };
     if cfg!(target_os = "macos") {
         return read("/usr/bin/defaults", &["read", "xyz.nexus.mac", "AllowLocalCache"])
-            .and_then(|text| switch(&text))
-            .unwrap_or(true);
+            .as_deref()
+            .is_none_or(set_switch);
     }
     if cfg!(windows) {
         for hive in [r"HKLM\Software\Policies\Nexus", r"HKCU\Software\Policies\Nexus"] {
-            let value = read("reg", &["query", hive, "/v", "AllowLocalCache"])
-                .and_then(|text| text.split_whitespace().last().and_then(switch));
-            if let Some(value) = value {
-                return value;
+            if let Some(text) = read("reg", &["query", hive, "/v", "AllowLocalCache"]) {
+                return text.split_whitespace().last().is_some_and(set_switch);
             }
         }
     }
@@ -522,6 +526,12 @@ mod tests {
         assert_eq!(switch("0x0"), Some(false), "a REG_DWORD");
         assert_eq!(switch("TRUE"), Some(true));
         assert_eq!(switch("maybe"), None);
+        assert_eq!(switch(" Off "), Some(false));
+        assert_eq!(switch("enabled"), Some(true));
+        assert!(set_switch("on") && set_switch("0x1"));
+        for unreadable in ["maybe", "", "2"] {
+            assert!(!set_switch(unreadable), "{unreadable:?} is off");
+        }
     }
 
     #[test]

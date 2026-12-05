@@ -41,11 +41,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_workbench::Config;
 use nexus_workbench::api::Api;
 /// The shell [`serve`] hands the workbench and the agents ([`nexus_workbench::process::Shell`]).
 pub use nexus_workbench::process::Shell;
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Workbench};
 use tokio::sync::watch;
 
 use crate::files::{Credentials, Lock, Paths};
@@ -215,6 +215,12 @@ pub async fn serve_as(
         // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
         // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
         terminal: cloud_file.is_none(),
+        // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
+        // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
+        control_records: local
+            .as_ref()
+            .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
+            .unwrap_or_default(),
         ..Config::default()
     };
     if let Some(cloud) = cloud_file {
@@ -227,15 +233,16 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
-    let workbench = Workbench::new(store, host.clone(), config)?;
-    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
-    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
-        workbench.set_hooks(source);
-    }
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
     });
+    let api = Api::open(store, host.clone(), config, machine.clone())?;
+    let workbench = api.workbench().clone();
+    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
+    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
+        workbench.set_hooks(source);
+    }
     // The person's own shells, on a server or a cloud machine. The app's own service opens none: the app runs its own.
     let shells = local.is_none().then(|| {
         let machine = machine.clone();
@@ -255,10 +262,18 @@ pub async fn serve_as(
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
+    // On a cloud machine Nexus made (`cloud.json`, not a paired server), an agent outside a native session runs in the
+    // machine's own session.
     let runners = local.is_none().then(|| {
-        let machine_id = cloud::CloudFile::load(&paths.paired())
-            .or_else(|| cloud::CloudFile::load(&paths.cloud()))
+        let paired = cloud::CloudFile::load(&paths.paired());
+        let made = paired
+            .is_none()
+            .then(|| cloud::CloudFile::load(&paths.cloud()))
+            .flatten()
+            .map(|file| file.machine_id);
+        let machine_id = paired
             .map(|file| file.machine_id)
+            .or_else(|| made.clone())
             .unwrap_or_else(machine_name);
         let parent: session_runner::Parent = Arc::new(move |thread: &str| {
             lineage
@@ -267,16 +282,18 @@ pub async fn serve_as(
                 .flatten()
                 .and_then(|record| record.summary.parent_thread_id)
         });
-        let runners = Arc::new(
-            session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
-                .saved_in(paths.native_sessions())
-                .with_lineage(parent),
-        );
+        let mut runners = session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
+            .saved_in(paths.native_sessions())
+            .with_lineage(parent);
+        if let Some(machine) = made {
+            runners = runners.on_cloud_machine(machine);
+        }
+        let runners = Arc::new(runners);
         host.set_session_runners(runners.clone());
         runners
     });
     let server = Arc::new(Server {
-        api: Api::new(workbench.clone(), machine.clone()),
+        api,
         hub: hub.clone(),
         token,
         info: HostInfo {

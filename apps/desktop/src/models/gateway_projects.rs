@@ -73,6 +73,8 @@ pub struct ProjectStore {
     folders: HashMap<String, Option<SharedString>>,
     /// New project's and Import's writes, the import offer's read and what they show (`project_writes.rs`).
     pub(super) ops: super::project_writes::Writes,
+    /// The project page's members, secrets and setup, and each project's setup status (`project_parts.rs`).
+    pub(super) parts: super::project_parts::Parts,
 }
 
 impl ProjectStore {
@@ -164,7 +166,7 @@ impl ProjectsMode {
     /// The saved list for the account just read, drawn before the probe answers.
     pub(super) fn load_snapshot(&mut self, gateway: Option<&dyn ProjectsGateway>) {
         self.store.forget();
-        // The account's own snapshot (`project_store::save_snapshot`), else the saved read, which a write may have cleared.
+        // The account's own snapshot (`project_store::save_snapshot_in_background`), else the saved read, which a write may have cleared.
         let snapshot = self
             .scope
             .as_deref()
@@ -187,7 +189,7 @@ impl ProjectsMode {
                     && self.mode.gateway()
                     && let Some(scope) = self.scope.as_deref()
                 {
-                    super::project_store::save_snapshot(scope, value, now);
+                    super::project_store::save_snapshot_in_background(scope.to_string(), value.clone(), now, cx);
                 }
             }
             Some(Err(error)) if offline(error) => self.store.offline = true,
@@ -201,6 +203,10 @@ impl ProjectsMode {
             return;
         }
         cx.emit(ProjectsEvent::Listed);
+        // The list carries no setup status: each project's chip reads its own (`project_parts.rs`).
+        if matches!(answer, Some(Ok(_))) {
+            self.read_statuses(cx);
+        }
         let timer = cx.background_executor().timer(refresh_after(self.store.offline));
         self.store.next = Some(cx.spawn(async move |this, cx| {
             timer.await;

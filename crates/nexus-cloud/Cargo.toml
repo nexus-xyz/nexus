@@ -21,10 +21,12 @@ path = "src/bin/fake-boat.rs"
 required-features = ["fake"]
 
 [dependencies]
+nexus-credentials.workspace = true
 # The link a cloud machine becomes (`machine::Link`), the explicit SSH address (`ssh::Target::Direct`) and the
 # install over it (`install::Installer`).
 nexus-remote = { path = "../nexus-remote" }
-# `process::async_command`: `ssh-keygen` with no console window on Windows. Already under nexus-remote.
+# `process::async_command`: `ssh-keygen` with no console window on Windows; `process::usual_dirs`: where this
+# computer's `gh` is. Already under nexus-remote.
 nexus-workbench = { path = "../nexus-workbench" }
 # The desktop cloud machines (src/desktop): Gateway's `/v1/cloud/machines` with the person's sign-in.
 nexus-client = { path = "../nexus-client" }

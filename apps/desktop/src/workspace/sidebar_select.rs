@@ -78,12 +78,25 @@ pub(super) fn picked_fill(palette: Palette) -> Hsla {
 
 /// The Code sessions of `listed` (each project with the sessions it shows) in the order the sidebar draws them: one
 /// group per repository (`repo_groups.rs`), linked sessions under their lead, and nothing of a group whose lead is
-/// folded, since the sidebar folds a repository by its lead's id.
+/// folded, since the sidebar folds a repository by its lead's id. Nothing either of a section in `folded_sections`.
 fn drawn_order(
+    groups: &crate::project_groups::Groups,
     listed: Vec<(&crate::code::CodeProject, Vec<&crate::code::CodeSession>)>,
     folded: &HashSet<String>,
+    folded_sections: &HashSet<String>,
 ) -> Vec<String> {
-    super::repo_groups::group(listed)
+    // The sections first, over the projects (`session_sections.rs`).
+    let (filed, listed) = super::session_sections::split(groups, listed);
+    let sectioned = filed
+        .into_iter()
+        .filter(|filed| !folded_sections.contains(&filed.section.id))
+        .flat_map(|filed| {
+            super::session_tree::tree(&filed.sessions)
+                .into_iter()
+                .map(|(session, _)| session.id.clone())
+                .collect::<Vec<_>>()
+        });
+    let projects = super::repo_groups::group(listed)
         .into_iter()
         .filter(|repo| !folded.contains(&repo.lead.id))
         .flat_map(|repo| {
@@ -91,8 +104,8 @@ fn drawn_order(
                 .into_iter()
                 .map(|(session, _)| session.id.clone())
                 .collect::<Vec<_>>()
-        })
-        .collect()
+        });
+    sectioned.chain(projects).collect()
 }
 
 impl Workspace {
@@ -149,23 +162,20 @@ impl Workspace {
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
     pub(super) fn drawn_code_ids(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
-        // Recent is drawn above the projects: its sessions with no project come first, newest first.
-        let first = |mut loose: Vec<&crate::code::CodeSession>| -> Vec<String> {
-            loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-            loose.into_iter().map(|session| session.id.clone()).collect()
-        };
+        // The sessions with no project are in the default section, with the empty workspace's (`session_sections.rs`).
+        let empty = self.projects.iter().find(|project| project.empty_workspace);
         if self.filtering(sb) {
             // A search draws the same repository groups, and folds nothing.
             let kept = self.filter_kept(sb);
-            return first(kept.loose)
-                .into_iter()
-                .chain(drawn_order(kept.projects, &HashSet::new()))
-                .collect();
+            let mut listed = kept.projects;
+            if let Some(empty) = empty {
+                listed.push((empty, kept.loose));
+            }
+            return drawn_order(&self.groups.groups, listed, &HashSet::new(), &HashSet::new());
         }
         let listed = self
             .projects
             .iter()
-            .filter(|project| !project.empty_workspace)
             .map(|project| {
                 // The open session stays in its project while it is on screen, as the sidebar keeps it.
                 let active = project
@@ -179,10 +189,7 @@ impl Workspace {
                 (project, active)
             })
             .collect();
-        first(self.loose_sessions())
-            .into_iter()
-            .chain(drawn_order(listed, &sb.folded_projects))
-            .collect()
+        drawn_order(&self.groups.groups, listed, &sb.folded_projects, &sb.folded_sections)
     }
 
     /// Esc lets go of the picked rows, unless an overlay or a title field is open (Esc closes that first).
@@ -198,7 +205,7 @@ impl Workspace {
             .filter(|id| self.session_by_id(id).is_none())
             .cloned()
             .collect();
-        let blocked = self.overlay.is_some() || self.renaming.is_some();
+        let blocked = self.overlay.is_some() || self.rename.as_ref().is_some_and(|open| open.target.is_row());
         self.sidebar.edit(cx, move |sb, cx| {
             let picked = &mut sb.filter.picked;
             for id in &gone {
@@ -266,7 +273,7 @@ impl Workspace {
                 self.clear_picked(cx);
             }
             None => {
-                self.refuse_read_only();
+                self.refuse_read_only(cx);
                 cx.notify();
             }
         }
@@ -410,6 +417,7 @@ impl Workspace {
 mod tests {
     use super::{Picked, drawn_order};
     use crate::code::{CodeProject, CodeSession};
+    use crate::project_groups::Groups;
     use std::collections::HashSet;
 
     fn project(id: &str, machine: Option<&str>) -> CodeProject {
@@ -449,12 +457,14 @@ mod tests {
         let c = session("c", "other", 3);
         let listed = || vec![(&cloud, vec![&b]), (&local, vec![&a]), (&other, vec![&c])];
         // Unfolded, the group draws its copies' sessions together, latest first.
-        assert_eq!(drawn_order(listed(), &HashSet::new()), ["b", "a", "c"]);
+        let none = Groups::default();
+        let open = HashSet::new();
+        assert_eq!(drawn_order(&none, listed(), &open, &open), ["b", "a", "c"]);
         // Folded by its lead (the local copy), neither copy's sessions are drawn, so a range can't pick them.
         let folded = HashSet::from(["local".to_string()]);
-        assert_eq!(drawn_order(listed(), &folded), ["c"]);
+        assert_eq!(drawn_order(&none, listed(), &folded, &open), ["c"]);
         let mut picked = Picked::default();
-        picked.range("c", &drawn_order(listed(), &folded), Some("b"));
+        picked.range("c", &drawn_order(&none, listed(), &folded, &open), Some("b"));
         assert_eq!(sorted(&picked), ["c"]);
     }
 
@@ -470,13 +480,33 @@ mod tests {
         );
         // Store order: X's cloud copy, Y, X's local copy. The sidebar draws X (both copies), then Y.
         let listed = vec![(&cloud, vec![&a]), (&other, vec![&b]), (&local, vec![&c])];
-        let order = drawn_order(listed, &HashSet::new());
+        let order = drawn_order(&Groups::default(), listed, &HashSet::new(), &HashSet::new());
         assert_eq!(order, ["a", "c", "b"]);
         // From X's first row to its last: Y stays out.
         let mut picked = Picked::default();
         picked.range("a", &order, None);
         picked.range("c", &order, None);
         assert_eq!(sorted(&picked), ["a", "c"]);
+    }
+
+    #[test]
+    fn a_range_starts_with_the_sections_over_the_projects() {
+        let x = project("x", None);
+        let mut y = project("y", None);
+        y.remotes = vec!["https://github.com/acme/other".into()];
+        let (a, b, c) = (session("a", "x", 3), session("b", "y", 2), session("c", "x", 1));
+        let mut groups = Groups::default();
+        let week = groups.add_section("Release week", 1);
+        groups.file_in_section("c", Some(&week));
+        let listed = vec![(&x, vec![&a, &c]), (&y, vec![&b])];
+        // A folded project does not hide a section's row; a folded section does.
+        let folded = HashSet::from(["x".to_string()]);
+        assert_eq!(
+            drawn_order(&groups, listed.clone(), &folded, &HashSet::new()),
+            ["c", "b"]
+        );
+        let sections = HashSet::from([week]);
+        assert_eq!(drawn_order(&groups, listed, &HashSet::new(), &sections), ["a", "b"]);
     }
 
     fn order() -> Vec<String> {

@@ -216,7 +216,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
     // `--help` never runs a command. A command with a help screen of its own prints it below, alone or
     // with one argument; a subcommand, more arguments or any other command prints its catalog entry here, before
     // sign-in and with no request.
-    // `nexus agent ask|chat` is Nexus, the personal agent; any other `nexus agent` is still `nexus agents`.
+    // `nexus agent ask|chat|pause|resume|trust` is Nexus, the personal agent; any other `nexus agent` is still `nexus agents`.
     let agent_chat =
         command == Some("agent") && rest0.is_some_and(|verb| crate::agent_chat::AGENT_CHAT_VERBS.contains(&verb));
     if let Some(command) = command.filter(|_| args.has("help")) {

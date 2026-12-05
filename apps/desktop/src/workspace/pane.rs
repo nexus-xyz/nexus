@@ -21,11 +21,17 @@ pub(super) enum Region {
     /// Only counts the sidebar's draws in tests: it is a view of its own (`sidebar.rs`).
     #[cfg_attr(not(test), allow(dead_code))]
     Sidebar,
+    /// Only counts the composer's draws in tests: it is a view of its own (`composer.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Composer,
     Center,
     /// The chat's transcript, under its composer (`transcript.rs`).
     ChatTranscript,
     /// A Code session's transcript, above its composer (`code_view.rs`).
     CodeTranscript,
+    /// Only counts the session title's draws in tests: it is a view of its own (`title_bar.rs`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    TitleBar,
 }
 
 /// The chat transcript's pane, inside the main area. A Code session's transcript is a view of its own
@@ -58,7 +64,7 @@ impl Workspace {
         let pane = match region {
             Region::ChatTranscript => &self.transcripts.chat,
             Region::CodeTranscript => return self.render_code_transcript(),
-            Region::Sidebar | Region::Center => unreachable!("not a transcript"),
+            Region::Sidebar | Region::Composer | Region::Center | Region::TitleBar => unreachable!("not a transcript"),
         };
         pane.clone().cached(transcript_style()).into_any_element()
     }
@@ -144,7 +150,7 @@ impl Render for Pane {
             let palette = Palette::for_choice(workspace.theme, window.appearance());
             match region {
                 // The sidebar is a view of its own (`sidebar.rs`).
-                Region::Sidebar => div().into_any_element(),
+                Region::Sidebar | Region::Composer | Region::TitleBar => div().into_any_element(),
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
                 Region::Center => {
                     crate::measure::renders::main();

@@ -82,7 +82,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let path = self.page_path(id);
+        let path = self.page_path(id, cx);
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
         self.code_state.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));

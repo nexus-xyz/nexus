@@ -134,7 +134,9 @@ impl Workspace {
             // session's start keeps its own text (its Try again and Edit).
             if !up.view.starts_with("draft-") && !up.text.trim().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(up.text));
-                self.composer.note = Some("The files did not send; the message's text is on the clipboard.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The files did not send; the message's text is on the clipboard.".into())
+                });
             }
             return;
         }
@@ -154,10 +156,11 @@ impl Workspace {
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value(value, window, cx));
-            self.composer.empty = false;
+            self.composer.edit(cx, |composer, _| composer.empty = false);
         }
         if matches!(outcome, Outcome::Cancelled(_)) {
-            self.composer.note = Some(CANCELLED.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(CANCELLED.into()));
         }
     }
 
@@ -178,7 +181,7 @@ impl Workspace {
             && outcome != Outcome::Uploaded
         {
             if !matches!(outcome, Outcome::Cancelled(_)) {
-                self.composer.note = Some(error.into());
+                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
             return;
         }
@@ -187,8 +190,10 @@ impl Workspace {
             if !text.trim().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-            self.composer.note =
-                Some(format!("{error} The message was not sent; its text is on the clipboard.").into());
+            self.composer.set_note(
+                Some(format!("{error} The message was not sent; its text is on the clipboard.").into()),
+                cx,
+            );
             return;
         }
         self.draft = ahead(kept(attachments), std::mem::take(&mut self.draft));
@@ -197,9 +202,11 @@ impl Workspace {
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value(value, window, cx));
-            self.composer.empty = false;
+            self.composer.edit(cx, |composer, _| composer.empty = false);
         }
-        self.composer.note = Some(format!("{error} The message was not sent; it is back in the composer.").into());
+        self.composer.edit(cx, |composer, _| {
+            composer.note = Some(format!("{error} The message was not sent; it is back in the composer.").into())
+        });
     }
 
     /// The sent message's files, over the composer, while they go up.
@@ -316,7 +323,7 @@ mod tests {
                 .composer
                 .text
                 .update(cx, |state, cx| state.set_value("the next one", window, cx));
-            workspace.composer.empty = false;
+            workspace.composer.edit(cx, |composer, _| composer.empty = false);
             workspace.uploading = Some(super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),

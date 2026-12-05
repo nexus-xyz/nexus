@@ -43,7 +43,7 @@ pub use host::{ServeHost, ServeMachine, agent_env};
 pub use phone::phone_command;
 
 /// The service's store, in [`dir`].
-const STORE_FILE: &str = "sessions.sqlite3";
+const STORE_FILE: &str = nexus_workbench::session_sync::control_records::SERVE_STORE_FILE;
 /// The desktop app's store, in its data folder.
 const DESKTOP_STORE: &str = "workbench.sqlite3";
 /// How often the service asks Gateway whether the desktop app answers the phone here.
@@ -51,7 +51,7 @@ const DESKTOP_CHECK: Duration = Duration::from_secs(15);
 
 /// The service's folder in the CLI's config folder: its store, its lock (`run/`) and its log.
 pub fn dir(ctx: &crate::Context) -> PathBuf {
-    crate::session_log::dir(ctx).join("computer")
+    nexus_workbench::session_sync::control_records::serve_dir(&crate::session_log::dir(ctx))
 }
 
 fn home(ctx: &crate::Context) -> PathBuf {
@@ -303,7 +303,7 @@ fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
     let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
-    set_granted_control(ours, identity, wanted)
+    set_granted_control(ours, identity, trust, wanted)
 }
 
 /// The line for a session the phone started, with how to open it here.
@@ -564,7 +564,10 @@ fn serve(cmd: &Cmd) -> Result<i32> {
 
 /// The service file's variables: the CLI's config file, so the service signs in as the person who installed it.
 fn service_env(ctx: &crate::Context) -> Vec<(&'static str, String)> {
-    let mut env = vec![("NEXUS_CONFIG", ctx.config_path.to_string_lossy().into_owned())];
+    let mut env = vec![(
+        nexus_credentials::machine_key::CLI_CONFIG_ENV,
+        ctx.config_path.to_string_lossy().into_owned(),
+    )];
     if let Some(store) = ctx.var(crate::device_key::STORE_VARIABLE) {
         env.push((crate::device_key::STORE_VARIABLE, store));
     }

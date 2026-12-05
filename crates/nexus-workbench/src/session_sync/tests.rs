@@ -64,6 +64,11 @@ struct FakeBackend {
     hindrance: Mutex<Option<super::control::Hindrance>>,
     /// The other trusted devices whose commands this computer opens.
     controllers: Mutex<Vec<String>>,
+    /// Gateway's archive of each synced thread it lists, by synced id. None: a Gateway before archives.
+    archives: Mutex<Option<HashMap<String, bool>>>,
+    /// The archive calls made, and whether the next one fails.
+    archive_calls: Mutex<Vec<(String, bool)>>,
+    archive_failure: AtomicBool,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -97,6 +102,9 @@ impl FakeBackend {
             lacking: Mutex::new(Vec::new()),
             hindrance: Mutex::new(None),
             controllers: Mutex::new(Vec::new()),
+            archives: Mutex::new(None),
+            archive_calls: Mutex::new(Vec::new()),
+            archive_failure: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -252,6 +260,23 @@ impl Backend for FakeBackend {
             }
         })
     }
+    fn archives(&self) -> BoxFuture<'_, Result<Option<HashMap<String, bool>>>> {
+        let archives = self.archives.lock().expect("archives").clone();
+        Box::pin(async { Ok(archives) })
+    }
+    fn set_archived(&self, thread: &str, archived: bool) -> BoxFuture<'_, Result<()>> {
+        self.archive_calls
+            .lock()
+            .expect("calls")
+            .push((thread.to_string(), archived));
+        if self.archive_failure.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("offline archive".into()) });
+        }
+        if let Some(archives) = self.archives.lock().expect("archives").as_mut() {
+            archives.insert(thread.to_string(), archived);
+        }
+        Box::pin(async { Ok(()) })
+    }
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut server = self.server.lock().expect("server");
@@ -317,6 +342,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
         .map_err(|_| "cannot open".to_string())?;
     serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
 }
+#[path = "tests/archive.rs"]
+mod archive;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]
@@ -593,6 +620,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             pull_requests: Vec::new(),
             pending: None,
             capabilities: None,
+            started_mode: None,
             parent_thread_id: None,
             source_thread_id: None,
             side_chat: false,
@@ -613,6 +641,7 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             background_total: 0,
             wake: None,
             at_depth_limit: false,
+            opencode_mcp_reads: None,
             handoff_from: None,
             limited: None,
             aside: Default::default(),

@@ -1,4 +1,4 @@
-//! The Claude and ChatGPT plan accounts on this computer: what is left of each plan,
+//! The Claude and ChatGPT plan accounts on this computer: how much of each plan is used,
 //! as Claude Code and Codex report it, and the actions on them. Settings › Agents and plans draws them
 //! (`agents/accounts.rs`). The data is local, not Gateway's: each login is probed with `nexus_workbench::plans`,
 //! with the agent started without a prompt, so no model call is made.

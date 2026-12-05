@@ -15,6 +15,14 @@ use crate::{Result, Workbench};
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
+/// The command pass's backstop while a live command stream is open here. The stream wakes the pass for each command
+/// queued for this computer, so the poll only catches a stream that went quiet without ending. The pass runs at the
+/// first 2 s tick past this, so 15 seconds bounds that case's delay to 16, and cuts an idle run's inbox reads
+/// (`GET /v1/devices` and its commands) from 60 a minute to about 8.
+pub(crate) const LIVE_BACKSTOP: Duration = Duration::from_secs(15);
+/// How long a live command stream stays open before the command passes count on it. One that cannot open fails well
+/// within this.
+pub(crate) const STREAM_SETTLED: Duration = Duration::from_secs(5);
 /// A live command stream open this long was healthy when it ended: it is reopened without a growing wait.
 const WATCH_HEALTHY: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,10 +40,12 @@ const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
 pub mod approver;
+pub(crate) mod archive;
 mod contract;
 pub use contract::*;
 pub mod control;
 pub mod control_loop;
+pub mod control_records;
 mod explain;
 mod gateway;
 mod keystore;
@@ -64,6 +74,8 @@ pub enum FailureKind {
     /// This device has an approver the person has not confirmed on this computer. Nothing syncs until they confirm it
     /// (Settings › Devices, or `nexus devices pair`).
     ApproverUnconfirmed,
+    /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
+    ThreadGone,
 }
 
 #[derive(Debug, Default)]
@@ -137,6 +149,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .map_err(|error| match error.as_str() {
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
+            THREAD_GONE => FailureKind::ThreadGone,
             trust::APPROVER_UNCONFIRMED => FailureKind::ApproverUnconfirmed,
             _ => FailureKind::Unavailable,
         })
@@ -388,13 +401,35 @@ impl Workbench {
             }
             let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = tokio::time::Instant::now();
             loop {
-                // A command queued for this computer wakes the loop at once. The tick stays the backstop.
-                tokio::select! {
-                    _ = ticks.tick() => {},
-                    () = wake.notified() => {},
+                // A command queued for this computer wakes the loop at once. The tick stays the backstop, slower while
+                // the live stream is open.
+                let ticked = tokio::select! {
+                    _ = ticks.tick() => true,
+                    () = wake.notified() => false,
+                };
+                if ticked && self.command_backstop_waits(last) {
+                    continue;
                 }
+                last = tokio::time::Instant::now();
                 self.control_desktop_commands_once().await;
+            }
+        };
+        // Local children Gateway queued for this computer, read on a poll of their own: the live stream runs only
+        // while phone control is on here ([`crate::linked::local_child`]).
+        let local_children = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut last = crate::linked::local_child::Pass::Offered;
+            loop {
+                let pass = self.local_children_once().await;
+                if pass != last && pass == crate::linked::local_child::Pass::NotOffered {
+                    crate::linked::local_child::log("Gateway does not offer them; reading again every 5 minutes");
+                }
+                last = pass;
+                tokio::time::sleep(pass.wait()).await;
             }
         };
         // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
@@ -409,6 +444,18 @@ impl Workbench {
                 self.control_leases_once().await;
             }
         };
+        // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
+        let archives = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(archive::ARCHIVE_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.sync_archives_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
@@ -416,7 +463,9 @@ impl Workbench {
             _ = stop.changed() => {},
             _ = uploads => {},
             _ = leases => {},
+            _ = archives => {},
             _ = controls => {},
+            _ = local_children => {},
             () = self.watch_control(wake.clone()) => {},
         }
     }
@@ -447,14 +496,27 @@ impl Workbench {
                     }
                 }
             };
+            // Counted live once it settles, and no longer as soon as it ends (the guard drops with this future).
+            let live = async {
+                tokio::time::sleep(STREAM_SETTLED).await;
+                let _live = LiveStream::open(&self.inner.control_streams);
+                std::future::pending::<()>().await
+            };
             // A stream that ran a while was healthy, even when it ended on the client's own time limit.
             let healthy = tokio::select! {
                 _ = backend.control_watch(wake.clone()) => opened.elapsed() >= WATCH_HEALTHY,
                 () = changed => true,
+                () = live => true,
             };
             failures = if healthy { 0 } else { failures.saturating_add(1) };
             tokio::time::sleep(CONTROL_INTERVAL * (1 << failures.min(5))).await;
         }
+    }
+
+    /// Whether a command pass's tick can be skipped: a live command stream is open here, and the last pass ran within
+    /// [`LIVE_BACKSTOP`]. A pass the stream wakes always runs.
+    pub(crate) fn command_backstop_waits(&self, last: tokio::time::Instant) -> bool {
+        self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0 && last.elapsed() < LIVE_BACKSTOP
     }
 
     /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
@@ -703,6 +765,22 @@ fn decimal(number: &str) -> SyncResult<String> {
     } else {
         let (left, right) = digits.split_at(point as usize);
         Ok(format!("{left}.{right}"))
+    }
+}
+
+/// One live command stream counted in [`Workbench::command_backstop_waits`] while this is held.
+struct LiveStream<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> LiveStream<'a> {
+    fn open(count: &'a std::sync::atomic::AtomicUsize) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LiveStream(count)
+    }
+}
+
+impl Drop for LiveStream<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

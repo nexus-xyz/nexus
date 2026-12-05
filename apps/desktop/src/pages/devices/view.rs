@@ -221,8 +221,6 @@ impl DevicesPage {
         let detail = if self.trust == DeviceTrust::Gateway {
             "Devices signed in to your account connect automatically. Turn off to stop them from starting and \
              continuing sessions on this computer."
-        } else if self.remote_computers().is_some() {
-            "Pairing allows the device you approve. Turning this switch on allows all your trusted devices."
         } else {
             "Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay encrypted."
         };
@@ -240,6 +238,8 @@ impl DevicesPage {
                 // Why the phone can't see this computer, or can't control it now, as the runner last found it. A
                 // presence line that already names the reason stands alone.
                 let presence = settings.presence.clone();
+                // A decision on a phone's pairing that did not reach the phone yet, while it retries.
+                let pairing = settings.pairing.clone();
                 let reason = settings
                     .reason
                     .clone()
@@ -261,6 +261,7 @@ impl DevicesPage {
                             .into_any_element(),
                     ))
                     .when_some(presence, |column, presence| column.child(note(presence)))
+                    .when_some(pairing, |column, pairing| column.child(note(pairing)))
                     .when_some(reason, |column, reason| column.child(note(reason)))
             }
             (PhoneConnection::Ready | PhoneConnection::Unavailable, _) => {
@@ -610,8 +611,8 @@ impl DevicesPage {
         )
     }
 
-    /// Gateway offers to vouch for every device the person signs in on, and this computer relied on approvals: it keeps
-    /// them until the person opts in here (`trust_pin.rs`).
+    /// Gateway offers to vouch for every device the person signs in on. This computer, a new one too, keeps approvals
+    /// until the person opts in here (`trust_pin.rs`).
     pub(super) fn render_trust_gateway(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.gateway_waits.as_ref()?;
         let p = palette(cx);
@@ -631,14 +632,14 @@ impl DevicesPage {
                             .child(
                                 ui::two_lines(
                                     "Gateway offers to trust your devices",
-                                    "Nexus Gateway now trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
+                                    "Nexus Gateway trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
                                     p,
                                 )
                                 .flex_1(),
                             ),
                     )
                     .child(actions_footer(
-                        "Then every device Gateway lists can read your synced sessions and control this computer.",
+                        "Then every device Gateway lists can read your synced sessions. Remote control stays off until you turn it on.",
                         h_flex().child(accept),
                         p,
                     )),
@@ -925,8 +926,12 @@ impl DevicesPage {
             } else {
                 ("Can't control now", p.steel())
             };
-            let mut detail = vec![format!("Added {}", ui::day(&device.created_at))];
-            detail.extend(last_used(controller.last_used, now_ms()));
+            let now = now_ms();
+            let mut detail: Vec<String> = seen_text(self.last_seen.get(&device.id).copied(), now)
+                .into_iter()
+                .collect();
+            detail.push(format!("Added {}", ui::day(&device.created_at)));
+            detail.extend(last_used(controller.last_used, now));
             if controller.connected_here {
                 detail.push("Connected here".into());
             }
@@ -1250,6 +1255,7 @@ impl Render for DevicesPage {
                         "Manage them in your browser."
                     },
                     true,
+                    ui::CardEdge::ONLY,
                     p,
                 )
                 .on_click(move |_, _, cx| web.open_web("settings/devices", cx)),
@@ -1296,7 +1302,13 @@ impl Render for DevicesPage {
                 .child(ui::group_head("This device", p))
                 .child(self.render_this_device(&devices, cx))
                 .children(self.outcome_under(Part::ThisDevice, p));
-            column = column.child(self.ctx.settings_fields.field(THIS_DEVICE, this_device, None, cx));
+            column = column.child(self.ctx.settings_fields.card_block_field(
+                THIS_DEVICE,
+                this_device,
+                None,
+                crate::tokens::GROUP_RADIUS,
+                cx,
+            ));
         }
         if trusted_here {
             if let Some(org_key) = self.render_org_key(cx) {
@@ -1334,6 +1346,17 @@ fn controller_rows<'a>(
         .collect()
 }
 
+/// "Online" for a device seen within the last minute, else "Last seen 5 min ago"; nothing for a device that never
+/// said it is here (a computer, or a Gateway without the route).
+fn seen_text(seen: Option<i64>, now: i64) -> Option<String> {
+    let seen = seen?;
+    Some(if nexus_client::devices::online(seen, now) {
+        "Online".into()
+    } else {
+        format!("Last seen {}", nexus_workbench::session_sync::control::ago(seen, now))
+    })
+}
+
 /// "Last used 2 min ago": when this computer last ran something a controller sent. None before it ever did.
 fn last_used(at: Option<i64>, now: i64) -> Option<String> {
     at.map(|at| format!("Last used {}", nexus_workbench::session_sync::control::ago(at, now)))
@@ -1358,7 +1381,23 @@ fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lucide, controller_rows, device_icon, last_used, short_code, table_groups, time_left};
+    use super::{Lucide, controller_rows, device_icon, last_used, seen_text, short_code, table_groups, time_left};
+
+    #[test]
+    fn a_phone_seen_within_a_minute_is_online_else_says_when_it_was_last_seen() {
+        let now = 10_000_000;
+        assert_eq!(seen_text(Some(now - 20_000), now).as_deref(), Some("Online"));
+        assert_eq!(seen_text(Some(now - 59_999), now).as_deref(), Some("Online"));
+        assert_eq!(
+            seen_text(Some(now - 60_000), now).as_deref(),
+            Some("Last seen 1 min ago")
+        );
+        assert_eq!(
+            seen_text(Some(now - 3 * 3_600_000), now).as_deref(),
+            Some("Last seen 3 h ago")
+        );
+        assert_eq!(seen_text(None, now), None, "a device that never said it is here");
+    }
 
     #[test]
     fn a_controller_says_when_it_was_last_used_here() {

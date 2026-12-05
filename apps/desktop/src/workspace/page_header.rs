@@ -2,13 +2,14 @@
 //! which opens the session's artifacts to switch to (`artifact_switcher.rs`), and the version stepper; on the right
 //! Share, Comments, ⋯ (the page's actions: Reload, Open in browser, Copy link, Version history, Download, Delete…) and
 //! Full view. The header has no Close: the Artifacts tab closes from the Workbench strip, as its other tools do.
-//! Comments shows how many threads are open and shows or hides the page's comments rail (`page_comments.rs`).
+//! Comments is a split button, as Claude's: the bubble (or Alt+C) turns the page's comment mode on and off, and the
+//! chevron's menu shows the page's comments list (`page_comments.rs`) with the open threads' count.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -32,6 +33,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let full = self.side.page_full();
+        // Read from the Library, the page fills the main view: ‹ Artifacts leads, Open in session joins Share, and Full
+        // view has nothing to add.
+        let reading = self.library_reading();
+        let media = self.artifact_media().is_some();
+        // On media, Full view needs the file read; in a narrow Workbench it moves into ⋯ (`ArtifactMedia::menu`).
+        let full_button = !reading && (!media || (self.artifact_media_ready() && !narrow));
         h_flex()
             .h(px(height))
             .flex_none()
@@ -40,6 +47,7 @@ impl Workspace {
             .gap(px(4.))
             .border_b_1()
             .border_color(palette.border)
+            .when(reading, |header| header.child(self.render_library_back(narrow, cx)))
             .child(
                 div()
                     .flex_1()
@@ -48,23 +56,52 @@ impl Workspace {
                     .items_center()
                     .gap(px(4.))
                     .child(self.render_page_title(title, palette, cx))
-                    .children(self.render_version_stepper(narrow, palette, cx)),
+                    .children(match self.artifact_media() {
+                        Some(shown) => shown.render_stepper(narrow, palette, cx.entity().downgrade()),
+                        None => self.render_version_stepper(narrow, palette, cx),
+                    }),
             )
+            .children(self.render_open_in_session(reading && !narrow, cx))
             .children(self.render_page_share(narrow, cx))
             .children(self.render_page_comments_button(palette, cx))
-            .child(self.render_page_actions(cx))
-            .child(
-                bar_button(
-                    "page-full-view",
-                    if full { Lucide::Minimize2 } else { Lucide::Maximize2 },
-                    palette,
+            .child(self.render_page_actions(reading && narrow, narrow && !reading, cx))
+            .when(full_button, |header| {
+                header.child(
+                    bar_button(
+                        "page-full-view",
+                        if full { Lucide::Minimize2 } else { Lucide::Maximize2 },
+                        palette,
+                    )
+                    .debug_selector(|| "page-full-view".into())
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if media && !full {
+                            this.artifact_media_full_view(window, cx);
+                        } else {
+                            this.toggle_page_full_view(window, cx);
+                        }
+                    })),
                 )
-                .debug_selector(|| "page-full-view".into())
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_page_full_view(window, cx))),
-            )
+            })
+    }
+
+    /// Open in session, when `shown` and the app knows the session the page came from.
+    fn render_open_in_session(&self, shown: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !shown || self.page_origin().is_none() {
+            return None;
+        }
+        Some(
+            Button::new("page-open-in-session")
+                .label("Open in session")
+                .ghost()
+                .flex_none()
+                .tooltip("Go to the session that made this page")
+                .debug_selector(|| "page-open-in-session".into())
+                .on_click(cx.listener(|this, _, window, cx| this.open_page_in_session(window, cx)))
+                .into_any_element(),
+        )
     }
 
     /// The title, with a caret that opens the session's artifacts (`artifact_switcher.rs`): in a chat or a Code session.
@@ -150,8 +187,10 @@ impl Workspace {
         )
     }
 
-    /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`).
-    fn render_page_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`). `session_first`:
+    /// the header had no room for Open in session, so it leads the menu. On an image or a video: Open with default app
+    /// and Download… (`ArtifactMedia::menu`), with Full view first when `narrow`.
+    fn render_page_actions(&self, session_first: bool, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
         Button::new("page-actions")
             .icon(Lucide::Ellipsis)
@@ -166,6 +205,19 @@ impl Workspace {
                 let Some(workspace) = workspace.upgrade() else {
                     return menu;
                 };
+                if session_first && workspace.read(cx).page_origin().is_some() {
+                    let open = workspace.downgrade();
+                    menu = menu
+                        .item(PopupMenuItem::new("Open in session").on_click(move |_, window, cx| {
+                            if let Some(workspace) = open.upgrade() {
+                                workspace.update(cx, |this, cx| this.open_page_in_session(window, cx));
+                            }
+                        }))
+                        .separator();
+                }
+                if let Some(shown) = workspace.read(cx).artifact_media() {
+                    return shown.menu(menu, narrow, workspace.downgrade());
+                }
                 let (reloads, more) = {
                     let this = workspace.read(cx);
                     (
@@ -189,43 +241,94 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Comments, with the open threads' count: it shows or hides the comments rail. None for a page without comments
-    /// for you (a shared chat, a page Gateway did not name, or one Gateway refuses comments on).
+    /// Comments, as Claude's artifacts: a split button. The bubble turns comment mode on and off (filled with the
+    /// accent while on) and carries a blue dot while someone wrote since the person last looked; the chevron's menu
+    /// shows the comments list. None for a page without comments for you (a shared chat, a page Gateway did not name,
+    /// or one Gateway refuses comments on).
     fn render_page_comments_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (open, shown) = self.page_comments_state(cx)?;
-        let tip: SharedString = if shown {
-            "Hide comments".into()
-        } else {
-            comments_label(open).into()
-        };
+        let state = self.page_comments_state(cx)?;
+        let tip: SharedString = comment_mode_label(state.open).into();
+        let bubble = div()
+            .id("page-comment-mode")
+            .debug_selector(|| "page-comment-mode".into())
+            .relative()
+            .size(px(28.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_l(px(crate::tokens::radius::CONTROL))
+            .cursor_pointer()
+            .when(state.mode, |bubble| bubble.bg(palette.primary))
+            .when(!state.mode, |bubble| bubble.hover(|style| style.bg(palette.hover)))
+            .active(|style| style.opacity(0.8))
+            .child(
+                super::glyph(
+                    Lucide::MessageSquare,
+                    if state.mode {
+                        palette.primary_foreground
+                    } else {
+                        palette.icon
+                    },
+                )
+                .size(px(16.)),
+            )
+            .when(state.unread && !state.mode, |bubble| {
+                bubble.child(
+                    div()
+                        .debug_selector(|| "page-comments-unread".into())
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.background)
+                        .bg(palette.status_info),
+                )
+            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_page_comment_mode(cx)));
+        let workspace = cx.entity().downgrade();
+        let (open, shown) = (state.open.unwrap_or(0), state.shown);
+        let chevron = Button::new("page-comments-more")
+            .ghost()
+            .compact()
+            .h(px(28.))
+            .w(px(18.))
+            .rounded_r(px(crate::tokens::radius::CONTROL))
+            .icon(Icon::new(Lucide::ChevronDown).size(px(12.)).text_color(palette.icon))
+            .accessibility_label("More comment options")
+            .tooltip("More comment options")
+            .debug_selector(|| "page-comments-more".into())
+            .dropdown_menu(move |menu, _, _| {
+                let workspace = workspace.clone();
+                menu.min_w(px(200.)).item(
+                    PopupMenuItem::element(move |_, _| {
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .child("Show all comments")
+                            .child(div().flex_1())
+                            .child(div().text_color(palette.faint).child(open.to_string()))
+                    })
+                    .checked(shown)
+                    .on_click(move |_, _, cx| {
+                        if let Some(workspace) = workspace.upgrade() {
+                            workspace.update(cx, |this, cx| this.toggle_page_comments(cx));
+                        }
+                    }),
+                )
+            });
         Some(
-            div()
+            h_flex()
                 .id("page-comments")
-                .h(px(28.))
-                .min_w(px(28.))
-                .px(px(6.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .cursor_pointer()
-                .when(shown, |button| button.bg(palette.selected))
-                .hover(|style| style.bg(palette.hover))
-                .active(|style| style.opacity(0.8))
-                .child(super::glyph(Lucide::MessageSquare, palette.icon).size(px(16.)))
-                .when_some(open.filter(|open| *open > 0), |button, open| {
-                    button.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.foreground)
-                            .child(open.to_string()),
-                    )
-                })
                 .debug_selector(|| "page-comments".into())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_page_comments(cx)))
+                .flex_none()
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .when(shown && !state.mode, |split| split.bg(palette.selected))
+                .child(bubble)
+                .child(chevron)
                 .into_any_element(),
         )
     }
@@ -234,8 +337,7 @@ impl Workspace {
     fn render_page_share(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let admin = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
         let item = self.page_item()?;
         if !item.actions(admin).contains(&Action::Share) {
@@ -257,12 +359,11 @@ impl Workspace {
     }
 }
 
-/// What the Comments button says to a screen reader and in its tooltip.
-fn comments_label(open: Option<usize>) -> String {
+/// What the comment bubble says to a screen reader and in its tooltip: its key and the open threads.
+fn comment_mode_label(open: Option<usize>) -> String {
     match open {
-        Some(1) => "Comments, 1 open".into(),
-        Some(open) if open > 0 => format!("Comments, {open} open"),
-        _ => "Comments".into(),
+        Some(open) if open > 0 => format!("Comment (Alt+C), {open} open"),
+        _ => "Comment (Alt+C)".into(),
     }
 }
 
@@ -273,10 +374,10 @@ mod view_tests;
 #[cfg(test)]
 mod label_tests {
     #[test]
-    fn the_comments_label_counts_open_threads() {
-        assert_eq!(super::comments_label(None), "Comments");
-        assert_eq!(super::comments_label(Some(0)), "Comments");
-        assert_eq!(super::comments_label(Some(1)), "Comments, 1 open");
-        assert_eq!(super::comments_label(Some(3)), "Comments, 3 open");
+    fn the_comment_bubble_names_its_key_and_the_open_threads() {
+        assert_eq!(super::comment_mode_label(None), "Comment (Alt+C)");
+        assert_eq!(super::comment_mode_label(Some(0)), "Comment (Alt+C)");
+        assert_eq!(super::comment_mode_label(Some(1)), "Comment (Alt+C), 1 open");
+        assert_eq!(super::comment_mode_label(Some(3)), "Comment (Alt+C), 3 open");
     }
 }

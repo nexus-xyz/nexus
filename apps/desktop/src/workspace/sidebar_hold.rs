@@ -211,6 +211,16 @@ impl SidebarHold {
         shown.ids.clone()
     }
 
+    /// The person moved a session into or out of `list` (a project's lead id, or a section's key) with no new order
+    /// to say so: a drop on a section's head, or on its own project's head from a section, or Move to section. The
+    /// list's next change shows at once, hold or not, as a drop's does; else the row would wait, unseen, for the
+    /// pointer to leave the sidebar.
+    pub fn adopt(&self, list: &str, now: Instant) {
+        if let Some(shown) = self.projects.borrow_mut().get_mut(list) {
+            shown.dropped = Some((now + ADOPT, None));
+        }
+    }
+
     /// Whether a row of `project` moves now.
     pub fn moving(&self, project: &str, now: Instant) -> bool {
         self.projects
@@ -316,7 +326,11 @@ impl Workspace {
             || cx.has_active_drag()
             || match &self.overlay {
                 Some(
-                    Overlay::ProjectMenu(_) | Overlay::RowMenu(_) | Overlay::AddGroupMenu | Overlay::LocalHeadMenu,
+                    Overlay::ProjectMenu(_)
+                    | Overlay::SectionMenu(_)
+                    | Overlay::RowMenu(_)
+                    | Overlay::AddGroupMenu
+                    | Overlay::LocalHeadMenu,
                 ) => true,
                 Some(Overlay::SessionMenu(menu)) => !menu.in_title,
                 _ => false,

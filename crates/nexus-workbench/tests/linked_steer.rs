@@ -181,7 +181,7 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
 /// spending no automatic turn budget.
 #[tokio::test]
 async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
-    let s = setup(
+    let s = setup_all_agents(
         "steer-busy-targets",
         Limits {
             max_auto_turns: Some(5),
@@ -202,6 +202,7 @@ async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
         .await
         .expect("start agy child");
     approval(&s.workbench, &agy.id).await;
+    let startup_notices = notices(&s.workbench.events(&agy.id, 0).expect("events"));
     let err = s
         .workbench
         .message_session(&lead.id, &agy.id, "Change plan")
@@ -209,7 +210,10 @@ async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
         .expect_err("acp child cannot steer mid-turn");
     assert_eq!(err.code, OrchCode::Busy);
     assert_eq!(err.message, EXPECTED_BUSY);
-    assert!(notices(&s.workbench.events(&agy.id, 0).expect("events")).is_empty());
+    assert_eq!(
+        notices(&s.workbench.events(&agy.id, 0).expect("events")),
+        startup_notices
+    );
 
     // 2. Running Nexus agent child.
     let nexus = s

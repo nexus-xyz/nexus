@@ -147,21 +147,22 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(draft.text.clone(), window, cx));
-        self.composer.empty = draft.text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = draft.text.trim().is_empty());
         self.draft.images = draft.images;
         self.draft.files = draft.files;
-        self.replace_diff_comments(draft.comments);
-        self.composer.note = None;
+        self.replace_diff_comments(draft.comments, cx);
+        self.composer.edit(cx, |composer, _| composer.note = None);
     }
 
     /// The stash waits while attachments are read or sent (the Nexus app's `disabled || preparingImages`).
-    fn stash_disabled(&self) -> bool {
-        !self.composer_shown() || self.composer.attaching > 0 || self.draft.upload.is_some()
+    fn stash_disabled(&self, cx: &App) -> bool {
+        !self.composer_shown() || self.composer.state(cx).attaching > 0 || self.draft.upload.is_some()
     }
 
     /// Mod+S (`onStashKey`).
     pub(super) fn on_stash_prompt(&mut self, _: &StashPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stash_disabled() {
+        if self.stash_disabled(cx) {
             return;
         }
         let draft = self.current_draft(cx);
@@ -217,7 +218,7 @@ impl Workspace {
             });
             self.draft.images.clear();
             self.draft.files.clear();
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
         }
         kept
     }
@@ -279,7 +280,7 @@ impl Workspace {
         if entries(cx).is_empty() {
             return None;
         }
-        let disabled = self.stash_disabled();
+        let disabled = self.stash_disabled(cx);
         let open = self.overlay.stash_menu() && !disabled;
         let phase = crate::motion::presence("stash-menu", open, cx);
         let list = entries(cx);

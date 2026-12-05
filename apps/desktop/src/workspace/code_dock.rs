@@ -84,6 +84,9 @@ pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
 
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
+    if agent == SessionAgent::Cursor && matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Plan) {
+        return mode_words(agent, mode);
+    }
     agent
         .permission_settings()
         .map(|settings| (settings, "The agent decides when to ask"))
@@ -95,6 +98,15 @@ pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'s
                 .unwrap_or(MODES[0]);
             (label, hint)
         })
+}
+
+/// The hint for a visible Auto row that the agent cannot run.
+pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -> Option<&'static str> {
+    if mode == PermissionMode::Auto {
+        nexus_workbench::harness::harness(agent).no_auto_reason()
+    } else {
+        None
+    }
 }
 
 /// A mode's name and what it does, in the agent's own words where the design gives them
@@ -122,6 +134,17 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
                 .find(|(each, ..)| *each == mode)
                 .map_or(("Manual", ""), |&(_, name, hint)| (name, hint)),
         })
+}
+
+pub(super) fn mode_restart_hint(
+    agent: SessionAgent,
+    started: Option<PermissionMode>,
+    mode: PermissionMode,
+) -> Option<String> {
+    let started = started?;
+    nexus_workbench::harness::harness(agent)
+        .mode_change_requires_restart(started, mode)
+        .then(|| format!("Stop the session to use {}.", mode_words(agent, mode).0))
 }
 
 /// The mode ⇧Tab moves to at the start of the prompt: the next the agent offers, in the menu's order, round to the
@@ -826,7 +849,7 @@ impl Workspace {
             return;
         };
         runs.approve(thread, request, decision, message, suggestion, answers);
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
         }
@@ -873,7 +896,7 @@ impl Workspace {
             mode,
             super::code_title::code_meter::permissions(agent, mode),
         );
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         cx.notify();
     }
 
@@ -1142,7 +1165,7 @@ impl Workspace {
                     )
                 })
             });
-            let org = self.session_pick_org();
+            let org = self.session_pick_org(cx);
             let pick = self.code_form.start_session_pick(agent, pair, mode);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
@@ -1156,18 +1179,18 @@ impl Workspace {
                         match &answer {
                             Ok(_) => {
                                 let refusal = view.dock.update_refusal.take();
-                                if this.composer.note == refusal {
-                                    this.composer.note = None;
+                                if this.composer.state(cx).note == refusal {
+                                    this.composer.set_note(None, cx);
                                 }
                             }
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer.note = Some(note);
+                                this.composer.set_note(Some(note), cx);
                             }
                         }
                     }
-                    if answer.is_ok() && org == this.session_pick_org() {
+                    if answer.is_ok() && org == this.session_pick_org(cx) {
                         this.accept_session_pick(org, pick);
                     }
                     this.refresh_code(cx);
@@ -1199,7 +1222,7 @@ impl Workspace {
                 let Some(session) = self.code_session() else {
                     return false;
                 };
-                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.live, cx);
+                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
                 true
             }
             View::NewCode => {
@@ -1219,10 +1242,10 @@ impl Workspace {
         &mut self,
         agent: SessionAgent,
         current: PermissionMode,
-        live: bool,
+        started: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        match nexus_workbench::cycle::next_session_mode(agent, current, live) {
+        match nexus_workbench::cycle::next_session_mode(agent, current, started) {
             Ok(Some(next)) => self.update_session(None, None, Some(next), cx),
             Ok(None) => {}
             Err(text) => {
@@ -1328,7 +1351,7 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.render_composer(palette, cx))
+            .child(self.composer.element())
             .into_any_element()
     }
 
@@ -1692,7 +1715,7 @@ impl Workspace {
                                 "code-effort-chip",
                                 effort_label.clone(),
                                 open == Some(Menu::Effort),
-                                self.composer.layout.control_icons,
+                                self.composer.state(cx).layout.control_icons,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -1735,7 +1758,7 @@ impl Workspace {
                             session.agent,
                             shown.mode,
                             open == Some(Menu::Mode),
-                            self.composer.layout.control_icons,
+                            self.composer.state(cx).layout.control_icons,
                             shown.waiting_mode,
                             palette,
                         )
@@ -1755,6 +1778,7 @@ impl Workspace {
                                 "code-mode",
                                 agent,
                                 shown.mode,
+                                session.started_mode,
                                 palette,
                                 |row, mode| {
                                     row.on_click(cx.listener(move |this, _, _, cx| {
@@ -2245,7 +2269,7 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer.note {
+        match &self.composer.state(cx).note {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)
@@ -2429,6 +2453,18 @@ pub(super) fn answer_button(
     enabled: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    answer_button_with(id, None, label, primary, enabled, palette)
+}
+
+/// `answer_button` with a glyph before its words, such as the editor's Stop and send (`message_editor.rs`).
+pub(super) fn answer_button_with(
+    id: impl Into<ElementId>,
+    lead: Option<AnyElement>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    enabled: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -2464,6 +2500,7 @@ pub(super) fn answer_button(
                     .active(|style| style.opacity(0.72))
             }
         })
+        .children(lead)
         .child(label)
 }
 
@@ -2767,6 +2804,7 @@ pub(super) fn mode_menu(
     id: &'static str,
     agent: SessionAgent,
     current: PermissionMode,
+    started: Option<PermissionMode>,
     palette: Palette,
     pick: impl Fn(Stateful<Div>, PermissionMode) -> Stateful<Div>,
 ) -> AnyElement {
@@ -2777,11 +2815,13 @@ pub(super) fn mode_menu(
                 .iter()
                 .filter(|(mode, ..)| offered.contains(mode))
                 .flat_map(|&(mode, ..)| {
-                    let (name, hint) = mode_words(agent, mode);
+                    let (name, description) = mode_words(agent, mode);
+                    let hint = mode_restart_hint(agent, started, mode)
+                        .map_or_else(|| SharedString::from(description), SharedString::from);
                     let row = menu_row(
                         SharedString::from(format!("{id}-{}", mode.as_str())),
                         name.into(),
-                        Some(hint.into()),
+                        Some(hint),
                         current == mode,
                         palette,
                     );
@@ -3250,6 +3290,7 @@ mod receipt_layout_tests {
                 id: "default".into(),
                 name: "Default".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3257,6 +3298,7 @@ mod receipt_layout_tests {
                 id: "opus".into(),
                 name: "Opus 5.5".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: Some("claude-opus-5-5".into()),
                 fast: false,
             },
@@ -3264,6 +3306,7 @@ mod receipt_layout_tests {
                 id: "gpt-6.1-sol".into(),
                 name: "GPT-6.1 Sol".into(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             },

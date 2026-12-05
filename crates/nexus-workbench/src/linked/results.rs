@@ -56,7 +56,7 @@ pub enum ResultStatus {
 }
 
 impl ResultStatus {
-    fn of(status: TurnStatus) -> ResultStatus {
+    pub(crate) fn of(status: TurnStatus) -> ResultStatus {
         match status {
             TurnStatus::Completed => ResultStatus::Completed,
             TurnStatus::Interrupted => ResultStatus::Stopped,
@@ -256,6 +256,9 @@ pub struct ChildInfo {
     pub cost_usd: f64,
     /// Its last result is newer than what the parent read.
     pub has_result: bool,
+    /// Where it runs. Absent: on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<super::cloud::ChildTransport>,
 }
 
 /// What a parent may still do before its tree pauses or a limit refuses. `None` (`null` on the wire): no limit.
@@ -939,14 +942,18 @@ impl Workbench {
         }
     }
 
-    /// `ThreadSummary::waits_on`, `pending_results`, `start_choices`, `crew_paused`, `crew_tripped`, `in_background`,
-    /// `background`, `background_total`, `wake` and `at_depth_limit`, which are never stored.
+    /// Fills the session fields that only the running workbench knows.
     pub(crate) fn fill_live_fields(&self, summary: &mut ThreadSummary) {
+        summary.started_mode = self.live(&summary.id).and_then(|live| {
+            let state = live.state();
+            (!state.done && state.stop.is_none()).then_some(live.started_mode)
+        });
         summary.start_choices = self.pending_session_choices(&summary.id);
         if !summary.start_choices.is_empty() {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
+        summary.opencode_mcp_reads = self.live_opencode_mcp_reads(&summary.id);
         (summary.crew_paused, summary.crew_spend_trip) = self.crew_pause(summary);
         summary.crew_tripped = summary.crew_spend_trip.is_some();
         let running = self.running_work(&summary.id);
@@ -2035,10 +2042,10 @@ impl Workbench {
     /// below it that runs stops, and one still starting ends as stopped. Its parent may message it again later; the
     /// halts are the person's alone. True when its agent was running.
     ///
-    /// Refused: not in this organization (`org_mismatch`); not a direct child (`not_your_session`); the parent's
-    /// orchestration is off (`off`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub fn stop_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
         let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self.direct_child(&parent.summary.id, child_id)?;
         if !self.in_scope(&child.scope) {
             return refuse(
@@ -2074,6 +2081,7 @@ impl Workbench {
                 depth: summary.depth,
                 cost_usd: summary.cost_usd,
                 has_result: view.unread(),
+                location: None,
             });
         }
         let root = self.root_of(&parent)?;

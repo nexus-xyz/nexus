@@ -182,13 +182,12 @@ impl Workspace {
             self.browser_return = None;
             return;
         }
-        let Some(key) = self.browser_detach_key(&ticket.key.session) else {
+        let Some(key) = self.browser_detach_key(&ticket.key.session, cx) else {
             return;
         };
         if key != ticket.key {
             return;
         } // Never resolve the session through a different local store or remote runner.
-        self.sync_draft(window, cx); // Keep newer input in the view being left.
         self.browser_return = None;
         self.navigation_restoring = true;
         self.open_code(&ticket.key.session, window, cx);

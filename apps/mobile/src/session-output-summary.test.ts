@@ -46,8 +46,9 @@ const FULL: SessionOutput = {
   ],
   pr: { url: PR, repo: "acme/web", number: 412, title: "Add a dark mode switch", state: "open", checks: { state: "failing", failed: 2 } },
   changedFiles: 3,
+  tooLarge: { screenshots: 0, events: 0 },
 };
-const EMPTY: SessionOutput = { summary: null, preview: null, screenshots: [], pr: null, changedFiles: 0 };
+const EMPTY: SessionOutput = { summary: null, preview: null, screenshots: [], pr: null, changedFiles: 0, tooLarge: { screenshots: 0, events: 0 } };
 
 describe("the Summary", () => {
   let host: HTMLDivElement;
@@ -151,6 +152,22 @@ describe("the Summary", () => {
     expect(host.textContent).toContain("4 files changed · no pull request yet");
     await press("Ask for a pull request");
     expect(onAsk).toHaveBeenCalledWith(ASK_FOR_PULL);
+  });
+
+  it("says in one line what was too large to show, under See it when screenshots were", async () => {
+    await render({ output: { ...FULL, tooLarge: { screenshots: 2, events: 0 } } });
+    let words = host.textContent!;
+    expect(words).toContain("2 screenshots were too large to show");
+    expect(words.indexOf("See it")).toBeLessThan(words.indexOf("2 screenshots were too large to show"));
+    expect(words.indexOf("2 screenshots were too large to show")).toBeLessThan(words.indexOf("Pull request"));
+
+    await render({ output: { ...EMPTY, tooLarge: { screenshots: 1, events: 0 } } });
+    expect(host.textContent).toContain("See it1 screenshot was too large to show");
+
+    await render({ output: { ...FULL, tooLarge: { screenshots: 0, events: 3 } } });
+    words = host.textContent!;
+    expect(words.split("too large to show")).toHaveLength(2);
+    expect(words.indexOf("Pull request")).toBeLessThan(words.indexOf("3 events were too large to show"));
   });
 
   it("shows only the parts that exist", async () => {

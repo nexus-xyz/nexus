@@ -49,8 +49,9 @@ pub fn session_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec
 
 /// Settings' `servers` as the background service takes them, in the sign-in and after each save: the enabled ones, with
 /// their values from the Nexus app's keychain entry (`nexus_desktop_mcp::mcp::for_service`, shared with the Nexus app).
-pub fn for_service(servers: &[McpServer]) -> Value {
-    let handed = nexus_desktop_mcp::mcp::for_service(servers, &crate::keychain::vault());
+pub fn for_service(servers: &[McpServer], opencode_allow_mcp_reads: bool) -> Value {
+    let mut handed = nexus_desktop_mcp::mcp::for_service(servers, &crate::keychain::vault());
+    handed.opencode_allow_mcp_reads = opencode_allow_mcp_reads;
     serde_json::to_value(handed).unwrap_or_default()
 }
 

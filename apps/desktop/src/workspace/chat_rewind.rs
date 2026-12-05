@@ -7,8 +7,10 @@
 use crate::workspace::glass::FloatingGround;
 use std::sync::Arc;
 
+use super::message_editor;
+use crate::model::Role;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -78,7 +80,7 @@ impl Workspace {
     }
 
     fn entry_of(&self, entry: usize) -> Option<&Entry> {
-        self.entries.iter().find(|candidate| candidate.id == entry)
+        self.open_chat.entries().iter().find(|candidate| candidate.id == entry)
     }
 
     /// Ask to rewind to before entry `entry`: its confirmation opens under it.
@@ -115,14 +117,14 @@ impl Workspace {
         let Some(text) = self.entry_of(entry).map(|entry| entry.text.to_string()) else {
             return;
         };
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
+        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(3, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        // Ctrl+Enter (Cmd+Enter on a Mac) sends, as the Nexus app's editor; Enter is a new line.
+        // Enter sends and Shift+Enter is a new line, as in the composer.
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.send_chat_edit(window, cx);
             }
         });
@@ -181,7 +183,7 @@ impl Workspace {
         }) else {
             return;
         };
-        let Some(session) = self.current.clone() else {
+        let Some(session) = self.open_chat.id().map(String::from) else {
             return;
         };
         if let Some(edit) = &edit
@@ -229,13 +231,13 @@ impl Workspace {
                     open.error = Some(error.into());
                 } else {
                     self.put_back_prompt(&text, attachments::Draft::default(), window, cx);
-                    self.composer.note = Some(error.into());
+                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                 }
                 return;
             }
         };
         let session = chat.id;
-        let same_chat = active && self.current.as_deref() == Some(session.as_str());
+        let same_chat = active && self.open_chat.is(&session);
         let edit = if active {
             self.chat_edits.rewind = None;
             std::mem::take(&mut self.chat_edits.rewind_edit) && same_chat
@@ -243,7 +245,8 @@ impl Workspace {
             false
         };
         if same_chat {
-            self.entries = self.entries_from(chat.messages, cx);
+            let entries = self.entries_from(chat.messages, cx);
+            self.open_chat.set_entries(entries);
             self.notice = None;
             self.suggestion = None;
             self.close_page(window, cx);
@@ -255,18 +258,18 @@ impl Workspace {
             return;
         }
         // The images' thumbnails are made off the UI thread, as an attach's.
-        self.composer.attaching += 1;
+        self.composer.edit(cx, |composer, _| composer.attaching += 1);
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move { attachments::prepare(files) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.composer.attaching -= 1;
+                this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let mut draft = attachments::Draft::default();
                 let problem = attachments::merge(&mut draft, prepared);
                 // The person can leave while thumbnails are prepared too. Restore instead of sending elsewhere.
-                let edit = edit && this.current.as_deref() == Some(session.as_str());
+                let edit = edit && this.open_chat.is(&session);
                 this.give_back(edit, prompt.text, draft, problem, window, cx);
             });
         })
@@ -304,11 +307,14 @@ impl Workspace {
         } else {
             self.put_back_prompt(&text, draft, window, cx);
         }
-        self.composer.note = if rejected {
-            Some("This message wasn't sent. Its draft was kept in the original account.".into())
-        } else {
-            problem.map(Into::into)
-        };
+        self.composer.set_note(
+            if rejected {
+                Some("This message wasn't sent. Its draft was kept in the original account.".into())
+            } else {
+                problem.map(Into::into)
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -331,7 +337,8 @@ impl Workspace {
         );
         self.put_back(text, window, cx);
         if problem.is_some() {
-            self.composer.note = problem.map(Into::into);
+            self.composer
+                .edit(cx, |composer, _| composer.note = problem.map(Into::into));
         }
     }
 
@@ -390,8 +397,9 @@ impl Workspace {
         Some(h_flex().gap(px(2.)).child(rewind).child(edit))
     }
 
-    /// The editor in a question's place, when it is open on `entry`: the text, what sending does, the attachments
-    /// that stay, then Cancel and Save & send. Esc cancels.
+    /// The editor in a question's place, when it is open on `entry`, as a session's (`message_editor.rs`): the
+    /// composer's field, the attachments that stay, then Esc, Cancel and Send, and under it the line that says what Send
+    /// replaces. Esc cancels.
     pub(super) fn render_prompt_editor(
         &self,
         entry: &Entry,
@@ -402,54 +410,74 @@ impl Workspace {
         let (input, _) = open.editor.as_ref()?;
         let busy = open.busy;
         let sendable = chat_rewind::can_send_edit(&input.read(cx).value(), entry.stored.attachments.len(), busy);
+        let cancel = super::code_dock::answer_button("chat-edit-cancel", "Cancel", false, !busy, palette)
+            .on_click(cx.listener(|this, _, window, cx| this.cancel_chat_rewind(window, cx)));
+        let send = super::code_dock::answer_button(
+            "chat-edit-send",
+            // A Gateway chat's answer is not stopped from the editor: Edit waits for it (`chat_busy`).
+            message_editor::send_label(
+                if busy {
+                    message_editor::Phase::Sending
+                } else {
+                    message_editor::Phase::Open
+                },
+                false,
+                open.error.is_some(),
+            ),
+            true,
+            sendable,
+            palette,
+        )
+        .when(sendable, |button| {
+            button
+                .child(message_editor::enter_hint(palette))
+                .on_click(cx.listener(|this, _, window, cx| this.send_chat_edit(window, cx)))
+        });
+        let editor = message_editor::render(
+            input,
+            chat_rewind::attachments_note(&entry.stored.attachments).map(Into::into),
+            open.error.clone(),
+            false,
+            cancel,
+            send,
+            palette,
+        )
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                this.cancel_chat_rewind(window, cx);
+            }
+        }));
+        let replies = self
+            .open_chat
+            .entries()
+            .iter()
+            .filter(|later| later.id > entry.id && matches!(later.role, Role::Assistant))
+            .count();
         Some(
             v_flex()
-                .w(relative(0.8))
+                .w_full()
+                .items_end()
                 .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(12.))
-                .bg(palette.bubble)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.cancel_chat_rewind(window, cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(22.))
-                        // The field pads its own text; pulled out by that much, it lines up with the note under it.
-                        .mx(px(-10.))
-                        .child(Textarea::new(input).appearance(false)),
-                )
-                .child(note(chat_rewind::EDIT_NOTE, palette.muted))
-                .children(
-                    chat_rewind::attachments_note(&entry.stored.attachments).map(|said| note(said, palette.muted)),
-                )
-                .children(open.error.clone().map(|error| note(error, palette.destructive)))
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            super::code_dock::answer_button("chat-edit-cancel", "Cancel", false, !busy, palette)
-                                .on_click(cx.listener(|this, _, window, cx| this.cancel_chat_rewind(window, cx))),
-                        )
-                        .child(
-                            super::code_dock::answer_button(
-                                "chat-edit-send",
-                                if busy { "Sending…" } else { "Save & send" },
-                                true,
-                                sendable,
-                                palette,
-                            )
-                            .when(sendable, |button| {
-                                button.on_click(cx.listener(|this, _, window, cx| this.send_chat_edit(window, cx)))
-                            }),
-                        ),
-                ),
+                .child(editor)
+                .child(message_editor::replaced_line(replies, palette)),
         )
+    }
+
+    /// Whether entry `id` comes after the message being edited: Send replaces it, so it dims.
+    pub(super) fn replaced_by_edit(&self, id: usize) -> bool {
+        self.chat_edits
+            .rewind
+            .as_ref()
+            .is_some_and(|open| open.editor.is_some() && id > open.entry)
+    }
+
+    /// Whether a message is being edited: the composer then goes quiet.
+    pub(super) fn chat_editing(&self) -> bool {
+        self.chat_edits
+            .rewind
+            .as_ref()
+            .is_some_and(|open| open.editor.is_some())
     }
 
     /// Rewind's confirmation under a question, when it is open on `entry`: what it does and leaves, then Cancel and
