@@ -45,10 +45,10 @@ fn session(state: &str, thread: Option<&str>, error: Option<&str>) -> CloudSessi
     CloudSession {
         id: "cs_1".into(),
         repo: Some("acme/api".into()),
-        state: state.into(),
+        state: serde_json::from_value(serde_json::json!(state)).expect("a state"),
         thread_id: thread.map(String::from),
         error: error.map(String::from),
-        machine: None,
+        ..CloudSession::default()
     }
 }
 

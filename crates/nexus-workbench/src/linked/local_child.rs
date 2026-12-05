@@ -19,7 +19,8 @@ use nexus_client::computers;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::cloud::{CloudRefusal, CloudState};
+use super::cloud::CloudRefusal;
+use nexus_client::sessions::Location;
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_lookup::github_repo;
 use crate::{NewThread, NewWorktree, Workbench};
@@ -36,35 +37,8 @@ pub struct Queued {
     pub inputs: Vec<Input>,
 }
 
-/// A local session as Gateway answers it. Only the fields this computer reads.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalSession {
-    pub id: String,
-    pub state: CloudState,
-    #[serde(default)]
-    pub location: Option<String>,
-    #[serde(default)]
-    pub computer: Option<ComputerRef>,
-    #[serde(default)]
-    pub repo: Option<String>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub payer: Option<String>,
-    #[serde(default)]
-    pub thread_id: Option<String>,
-}
-
-/// The computer that runs a local session.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ComputerRef {
-    pub id: String,
-}
+/// A local session as Gateway answers it.
+pub type LocalSession = nexus_client::sessions::Session;
 
 /// One input to deliver, in `seq` order.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -413,7 +387,7 @@ impl Workbench {
         computer: &str,
         prompt: Option<&str>,
     ) -> Result<String, String> {
-        let mine = session.location.as_deref() == Some("local")
+        let mine = session.location == Some(Location::Local)
             && session.computer.as_ref().is_some_and(|own| own.id == computer)
             && !session.state.ended();
         if !mine {
