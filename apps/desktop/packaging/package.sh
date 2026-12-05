@@ -172,6 +172,8 @@ PLIST
       # Dictation, and the screen recordings for agents (src/record.rs): the reasons macOS shows in its permission prompts.
       echo "  <key>NSMicrophoneUsageDescription</key><string>Nexus uses the microphone for dictation and for voice mode in the Assistant, and records your voice with the screen when you record something for an agent (⌥⇧S). The recording stays on this Mac.</string>"
       echo "  <key>NSSpeechRecognitionUsageDescription</key><string>Nexus transcribes what you say in a screen recording on this Mac, so an agent can read it. Your voice is not sent anywhere.</string>"
+      # The Assistant's text cards (src/services/contacts.rs): Nexus finds the person you asked it to text.
+      echo "  <key>NSContactsUsageDescription</key><string>Nexus finds the person you ask it to text in your contacts, and opens Messages with your text. Your contacts stay on this Mac.</string>"
       echo "  <key>NSAppleEventsUsageDescription</key><string>Nexus notes the address of the browser tab you record, so an agent knows which page it is.</string>"
     fi
     echo "</dict>"

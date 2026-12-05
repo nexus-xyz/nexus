@@ -14,6 +14,7 @@
 //!   A click opens the errand's own thread. The card shows the errand as the latest errands list has it.
 //!
 //! - Remembered rows (`remembered.rs`): under an answer, one quiet row per note Nexus kept, with Undo.
+//! - Text cards (`text_card.rs`): under an answer, a text Nexus prepared, found in this Mac's contacts, for approval.
 //!
 //! The cards are read when the thread changes ([`Links::of`]), never in `render` (render rule 2). A turning arc is a
 //! small view per card ([`TurningArc`]), made then too, so only the arc redraws while it turns.
@@ -32,6 +33,7 @@ use crate::palette::Palette;
 use nexus_desktop_core::agent_cards as cards;
 use nexus_desktop_core::agent_errands::{Errand, Status};
 use nexus_desktop_core::agent_remembered::{Remembered, remembered_notes};
+use nexus_desktop_core::agent_texts::{AgentText, answer_texts};
 use nexus_desktop_core::agent_thread::{self as words, Session, SessionState, SessionWhere};
 
 /// The cards of one message of a reply.
@@ -42,6 +44,8 @@ pub struct MessageLinks {
     pub errand: Option<Errand>,
     /// The notes Nexus kept, each a quiet row with Undo (`remembered.rs`). A remembered notice shows only its row.
     pub remembered: Vec<Remembered>,
+    /// The texts Nexus prepared, each an approval card that opens Messages (`text_card.rs`).
+    pub texts: Vec<AgentText>,
     /// The message ends in a card (Connect, a session or an errand) or a remembered row: its bubble has no tail.
     pub carded: bool,
 }
@@ -68,11 +72,15 @@ impl Links {
                     sessions: words::answer_sessions(message),
                     errand: words::notice_errand(message),
                     remembered: remembered_notes(message),
+                    texts: answer_texts(message),
                     carded: false,
                 };
                 let connects = !cards::answer_connects(message).is_empty();
-                let carded =
-                    connects || !found.sessions.is_empty() || found.errand.is_some() || !found.remembered.is_empty();
+                let carded = connects
+                    || !found.sessions.is_empty()
+                    || found.errand.is_some()
+                    || !found.remembered.is_empty()
+                    || !found.texts.is_empty();
                 if carded {
                     links.messages.insert((ix, n), MessageLinks { carded, ..found });
                 }

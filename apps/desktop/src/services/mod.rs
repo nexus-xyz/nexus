@@ -7,6 +7,7 @@ pub(crate) mod computer_name;
 pub(crate) mod config;
 pub(crate) mod connectivity;
 pub(crate) mod connector_gap;
+pub(crate) mod contacts;
 pub(crate) mod docs;
 pub(crate) mod frame_prefetch;
 pub(crate) mod github_cli;

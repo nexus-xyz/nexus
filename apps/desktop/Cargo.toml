@@ -169,6 +169,8 @@ objc2-foundation = "0.3.2"
 # Touch ID on the grant sheet and before a secret is shown (`src/services/touch_id.rs`): LocalAuthentication's `LAContext`.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
+# The Assistant's text cards (`src/services/contacts.rs`): this Mac's contacts, read on the Mac, through Contacts.
+objc2-contacts = { version = "0.3.2", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
 # The panel window's fade and drop (`src/ui/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
