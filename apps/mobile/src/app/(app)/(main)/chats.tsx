@@ -11,7 +11,7 @@ import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
-import { useCloudRows } from "@/use-cloud-rows";
+import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -67,7 +67,7 @@ export default function Sessions() {
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const cloud = useCloudRows(core, focused);
+  const cloud = useCloud(core, focused);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions);
   // Cloud sessions are always the person's own, so Mine shows them too; they name no agent, so a filter leaves them out.

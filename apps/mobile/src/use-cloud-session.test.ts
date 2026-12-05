@@ -11,6 +11,7 @@ vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void) => useEffec
 vi.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
 
 const { useCloudSession } = await import("./use-cloud-session");
+const { CLOUD_OFF } = await import("./cloud-off");
 
 type Query = { after?: number; before?: number; limit?: number };
 
@@ -117,7 +118,7 @@ it("says a session Gateway does not hold here is not in this organization, and a
   core.cloudSession.mockRejectedValueOnce(new CoreError(404, "no such endpoint", "not_found"));
   await wait(5_000);
   expect(shown.missing).toBe(false);
-  expect(shown.error).toBe("This Gateway does not have Cloud sessions enabled.");
+  expect(shown.error).toBe(CLOUD_OFF);
 
   // Found again (after a switch to its organization): the screen shows it.
   await wait(5_000);

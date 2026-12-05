@@ -2,6 +2,7 @@ import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSess
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
 import { cloudError, cloudHref, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
 
@@ -73,9 +74,10 @@ describe("cloudError", () => {
     expect(cloudError(session, "session")).toBe("This session isn't in this organization.");
     expect(cloudError(machine, "session")).toBe("This session isn't in this organization.");
     // Every sessions route answers the missing route while the sessions API is off.
-    expect(cloudError(route, "session")).toBe("This Gateway does not have Cloud sessions enabled.");
-    // The list's 404 is the feature check.
-    expect(cloudError(session)).toBe("This Gateway does not have Cloud sessions enabled.");
+    expect(cloudError(route, "session")).toBe(CLOUD_OFF);
+    // The list's 404 is the feature check, and a role that may not use them says the same.
+    expect(cloudError(session)).toBe(CLOUD_OFF);
+    expect(cloudError(new CoreError(403, "role required", "role_required"))).toBe(CLOUD_OFF);
     expect([session, machine, route].map(sessionMissing)).toEqual([true, true, false]);
     expect(sessionMissing(new CoreError(403, "no", "cloud_not_enabled"))).toBe(false);
   });
