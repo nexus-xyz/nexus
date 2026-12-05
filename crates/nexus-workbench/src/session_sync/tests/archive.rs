@@ -215,12 +215,14 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-#[tokio::test]
-async fn a_session_deleted_elsewhere_goes_with_its_uncommitted_changes_and_its_branch_keeps_its_commits() {
-    let f = Fixture::new();
+/// A synced session whose worktree holds an unpushed commit and an uncommitted file, deleted on another device.
+/// Returns the repository and the worktree.
+async fn deleted_elsewhere_with_work(f: &Fixture) -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = f.root.join("repo");
     std::fs::create_dir_all(&repo).expect("repo");
     git(&repo, &["init", "--quiet"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
     git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
     let project = f.wb.add_project(&repo).expect("project");
     let dir = f.root.join("worktree");
@@ -253,12 +255,44 @@ async fn a_session_deleted_elsewhere_goes_with_its_uncommitted_changes_and_its_b
     let sync_id = f.target(THREAD).sync_id;
     *f.backend.archives.lock().expect("archives") = Some(HashMap::new());
     f.backend.server.lock().expect("server").deleted.push(sync_id);
+    (repo, dir)
+}
+
+#[tokio::test]
+async fn a_session_deleted_elsewhere_goes_and_its_work_is_kept_on_its_branch() {
+    let f = Fixture::new();
+    let (repo, dir) = deleted_elsewhere_with_work(&f).await;
     assert_eq!(f.wb.sync_archives_once().await, 1);
     assert!(!f.wb.has_thread(THREAD));
-    assert!(!dir.exists(), "the worktree and its uncommitted change go");
+    assert!(!dir.exists(), "the worktree goes");
+    let log = git(&repo, &["log", "--format=%s", "-2", "nexus/gone"]);
+    let saved = super::super::archive::SAVED;
     assert_eq!(
-        git(&repo, &["log", "--format=%s", "-1", "nexus/gone"]),
-        "only here",
-        "the branch keeps its commit"
+        log,
+        format!("{saved}\nonly here"),
+        "the branch keeps the commit and the save"
     );
+    assert_eq!(git(&repo, &["show", "nexus/gone:draft.txt"]), "uncommitted");
+}
+
+#[tokio::test]
+async fn a_session_whose_changes_cannot_be_committed_stays() {
+    let f = Fixture::new();
+    let (repo, dir) = deleted_elsewhere_with_work(&f).await;
+    // The person's pre-commit hook refuses: nothing is saved, so nothing is removed.
+    let hook = repo.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("hook mode");
+    }
+    assert_eq!(f.wb.sync_archives_once().await, 0);
+    assert!(f.wb.has_thread(THREAD));
+    assert!(dir.join("draft.txt").exists(), "the uncommitted file stays");
+
+    // Once the hook lets it through, the next comparison saves it and deletes the session.
+    std::fs::remove_file(&hook).expect("hook");
+    assert_eq!(f.wb.sync_archives_once().await, 1);
+    assert!(!f.wb.has_thread(THREAD));
 }

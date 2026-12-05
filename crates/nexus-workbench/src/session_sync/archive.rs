@@ -4,9 +4,12 @@
 //!
 //! One delete on every device too. Gateway leaves a deleted session out of its list, and keeps its deletion (410
 //! `thread_deleted`). A session it does not list is asked about, a few each comparison, and deleted here when Gateway
-//! kept its deletion. A session it never had (404) stays: its first upload may not have landed yet. The person chose
-//! the delete on the other device, so a worktree's uncommitted changes go with it. Its branch stays, with its commits.
+//! kept its deletion. A session it never had (404) stays: its first upload may not have landed yet. Work only its
+//! worktree holds does not stop the delete, and is not lost either: its uncommitted changes are first committed to its
+//! branch, which the delete keeps. Gateway, not a trusted device, says the session was deleted, so nothing it says
+//! removes work. A change the commit cannot take keeps the session until the next comparison.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{ThreadPatch, Workbench};
@@ -21,6 +24,9 @@ pub(super) const DELETION_PROBES: usize = 8;
 fn kept_work(reason: &str) -> bool {
     reason == crate::git::WORKTREE_UNCOMMITTED || reason == crate::git::WORKTREE_UNPUSHED
 }
+
+/// The commit that keeps a worktree's uncommitted changes on its branch when its session is deleted elsewhere.
+pub(super) const SAVED: &str = "Uncommitted changes, kept when this session was deleted on another device";
 
 /// One synced session, as [`crate::store::Store::sync_archives`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +134,11 @@ impl Workbench {
             }
             let deleted = match self.delete_thread(&row.local).await {
                 Ok(_) => true,
-                // A delete that discards keeps the branch, so only uncommitted changes are lost.
-                Err(reason) if kept_work(&reason) => self.delete_thread_with_options(&row.local, true).await.is_ok(),
+                // Saved to the branch first, which a delete that discards keeps: no work is lost.
+                Err(reason) if kept_work(&reason) => {
+                    self.save_worktree(&row.local).await
+                        && self.delete_thread_with_options(&row.local, true).await.is_ok()
+                }
                 // Anything else (an agent that would not stop): the next comparison tries again.
                 Err(_) => false,
             };
@@ -139,6 +148,29 @@ impl Workbench {
             }
         }
         changed
+    }
+
+    /// Commits every change in the session's worktree to its branch, as the person's git identity. False when a change
+    /// is left over (a hook refused, git has no name or email, a submodule's own changes): the session then stays.
+    // ponytail: a submodule's unpushed commits are not checked; they go with the worktree, as on a confirmed delete.
+    async fn save_worktree(&self, thread: &str) -> bool {
+        let worktree = self.record(thread).ok().and_then(|record| record.summary.worktree);
+        let Some(dir) = worktree
+            .filter(|worktree| !worktree.removed)
+            .map(|worktree| PathBuf::from(worktree.path))
+        else {
+            return true;
+        };
+        tokio::task::spawn_blocking(move || {
+            if !crate::git::is_worktree(&dir) {
+                return true;
+            }
+            crate::git::commit_all(&dir, SAVED, false).is_ok()
+                && crate::git::git(&dir, &["status", "--porcelain", "--ignore-submodules=none"])
+                    .is_ok_and(|status| status.is_empty())
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// The attached files of a session deleted here; a file that will not go stays, as on any delete.
