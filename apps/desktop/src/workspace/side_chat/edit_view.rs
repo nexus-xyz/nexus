@@ -62,8 +62,8 @@ impl SideChat {
     }
 
     /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field with the
-    /// message's attachments, then the + that attaches, Esc, Cancel and Send, or, while the agent runs, why it waits
-    /// and Stop and send; under it, the line that says what Send replaces.
+    /// message's attachments, then the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it
+    /// waits, the mic and Stop and send; under it, the line that says what Send replaces.
     pub(super) fn render_editor(&self, editing: &Editing, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let phase = editing.phase;
         let running = self.summary.status.busy();
@@ -79,21 +79,23 @@ impl SideChat {
             p,
         )
         .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+        let dictation = self.render_edit_dictation(&editing.input, p, cx);
         let editor = message_editor::render(
             &editing.input,
             Some(parts),
             None,
             editing.error.clone().map(Into::into),
+            dictation,
             running,
             cancel,
             send,
             p,
         )
-        // Esc leaves the editor, as the session's.
+        // Esc stops the editor's dictation, then leaves the editor, as the session's.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                this.cancel_edit(window, cx);
+                this.editor_escape(window, cx);
             }
         }));
         v_flex()
