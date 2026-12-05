@@ -8,7 +8,7 @@
 use crate::workspace::glass::FloatingGround;
 use std::sync::Arc;
 
-use super::message_editor;
+use super::{message_editor, message_versions};
 use crate::model::Role;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -50,6 +50,9 @@ pub(super) struct ChatEdits {
     pub(super) rewind_ask: u64,
     pub(super) rewind_edit: AfterRewind,
     pub(super) edit_sent: Option<EditSent>,
+    /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the question. Its
+    /// rows follow the open chat's entries; a choice in a chat no longer open is forgotten, as its entries' ids go.
+    pub(super) versions: super::message_versions::Versions,
 }
 
 /// What the rewind under way does once Gateway answers.
@@ -545,6 +548,63 @@ impl Workspace {
                 .child(editor)
                 .child(message_editor::replaced_line(replies, palette)),
         )
+    }
+
+    /// Lay the open chat's message versions out again for its entries, as they are now (`message_versions.rs`).
+    pub(super) fn relayout_chat_versions(&mut self) {
+        let entries = self.open_chat.entries();
+        let versions = &mut self.chat_edits.versions;
+        versions.set_groups(message_versions::chat_groups(
+            entries
+                .iter()
+                .map(|entry| (entry.id as i64, entry.role == Role::User, entry.stored.rewound)),
+        ));
+        let questions: Vec<(i64, usize)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.role == Role::User)
+            .map(|(ix, entry)| (entry.id as i64, ix))
+            .collect();
+        versions.relayout_messages(entries.len(), &questions);
+    }
+
+    /// Show version `entry` of the question whose first version is entry `key`, or its latest (None), and scroll to
+    /// it. The list measures the entries whose look changed on the next draw (`ChatList::sync_open`).
+    pub(super) fn show_chat_version(&mut self, key: i64, entry: Option<i64>, cx: &mut Context<Self>) {
+        match entry {
+            Some(entry) => self.chat_edits.versions.show(key, entry),
+            None => self.chat_edits.versions.back(key),
+        }
+        self.relayout_chat_versions();
+        if let Some(row) = self.chat_edits.versions.shown_row(key) {
+            self.chat_list.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// ‹ 2 / 2 › under an edited question, and under an earlier version the note with "Back to latest".
+    pub(super) fn render_chat_versions(
+        &self,
+        entry: &Entry,
+        version: message_versions::Row,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Option<Div>) {
+        let Some(switch) = version.switch else {
+            return (None, None);
+        };
+        let id = entry.id as i64;
+        let pick = |to: Option<i64>| -> message_versions::Pick {
+            Box::new(cx.listener(move |this, _, _, cx| this.show_chat_version(switch.key, to, cx)))
+        };
+        let switcher = message_versions::switcher("chat", id, switch, palette, |to| pick(Some(to)));
+        let note = version
+            .earlier
+            .then(|| message_versions::earlier_note("chat-version-back", id, switch, palette, pick(None)));
+        (Some(switcher), note)
     }
 
     /// Whether entry `id` comes after the message being edited: Send replaces it, so it dims.
