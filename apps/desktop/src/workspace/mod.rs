@@ -2539,6 +2539,8 @@ impl Workspace {
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
                 this.projects = projects;
+                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
+                this.claim_section_starts();
                 // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);

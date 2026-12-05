@@ -46,8 +46,8 @@ pub(super) struct GroupsState {
     /// New session opens again or the person leaves it (`sidebar_sections.rs`).
     pub section_pending: Option<String>,
     /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
-    /// made, however long that takes.
-    pub section_starts: std::collections::HashMap<String, String>,
+    /// made, however long that takes (`sidebar_sections.rs`).
+    pub section_starts: std::collections::HashMap<String, SectionStart>,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
     /// The name field is in the new session's project menu: Enter makes the project and starts a chat in it.
@@ -61,6 +61,20 @@ pub(super) struct GroupsState {
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
+}
+
+/// A Code session started for a section, until its runner says what it made. The store can list the session before
+/// that: it goes in the section as soon as it shows, so it never shows in its project first.
+pub(super) struct SectionStart {
+    pub section: String,
+    /// The project it starts in; None for a cloud start, whose project the cloud picks.
+    pub project: Option<String>,
+    /// The sessions listed when it started: none of them is the one it makes.
+    pub known: std::collections::HashSet<String>,
+    /// When it started (ms): a session older than that is not the one it makes.
+    pub since: i64,
+    /// The session taken for it once the store listed it, before the runner said.
+    pub claimed: Option<String>,
 }
 
 /// Before an organization's groups read, they hold the default section alone, so the sessions with no folder have
