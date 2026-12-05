@@ -277,6 +277,16 @@ impl Backend for FakeBackend {
         }
         Box::pin(async { Ok(()) })
     }
+    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let deleted = self
+            .server
+            .lock()
+            .expect("server")
+            .deleted
+            .iter()
+            .any(|gone| gone == thread);
+        Box::pin(async move { Ok(deleted) })
+    }
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut server = self.server.lock().expect("server");

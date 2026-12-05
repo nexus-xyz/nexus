@@ -1,6 +1,11 @@
 //! One archive on every device. A synced session archived on this computer is archived in Gateway, so the web app and
 //! the person's other devices leave it out. One archived elsewhere (the web app, Nexus, another computer) is archived
 //! here. The last archive both sides agreed on says which side changed since.
+//!
+//! One delete on every device too. Gateway leaves a deleted session out of its list, and keeps its deletion (410
+//! `thread_deleted`). A session it does not list is asked about, a few each comparison, and deleted here when Gateway
+//! kept its deletion. A session it never had (404) stays: its first upload may not have landed yet. The person chose
+//! the delete on the other device, so a worktree's uncommitted changes go with it. Its branch stays, with its commits.
 
 use std::time::Duration;
 
@@ -8,6 +13,14 @@ use crate::{ThreadPatch, Workbench};
 
 /// How often this computer compares archives with Gateway.
 pub(super) const ARCHIVE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many unlisted sessions one comparison asks Gateway about, one request each. The rest wait for the next one.
+pub(super) const DELETION_PROBES: usize = 8;
+
+/// Why a delete refused that a delete from another device overrides: work only this computer's worktree holds.
+fn kept_work(reason: &str) -> bool {
+    reason == crate::git::WORKTREE_UNCOMMITTED || reason == crate::git::WORKTREE_UNPUSHED
+}
 
 /// One synced session, as [`crate::store::Store::sync_archives`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,9 +83,11 @@ impl Workbench {
             return 0;
         };
         let mut changed = 0;
+        let mut unlisted = Vec::new();
         for row in rows {
-            // A session Gateway does not list (deleted there, or past the pages read) is left alone.
+            // A session Gateway does not list was deleted there, or is past the pages read: Gateway says which, below.
             let Some(&there) = there.get(&row.sync_id) else {
+                unlisted.push(row);
                 continue;
             };
             let (value, done) = match step(row.here, there, row.agreed) {
@@ -99,7 +114,38 @@ impl Workbench {
             let _ = self.store().sync_archive_agreed(&row.local, value);
             changed += usize::from(done);
         }
+        changed + self.pull_deletions(backend.as_ref(), unlisted).await
+    }
+
+    /// Deletes here the unlisted sessions that Gateway says the person deleted elsewhere. A running session waits until
+    /// it stops, as an archive does. Returns how many changed here.
+    async fn pull_deletions(&self, backend: &dyn super::Backend, unlisted: Vec<Row>) -> usize {
+        let mut changed = 0;
+        let unlisted = unlisted.into_iter().filter(|row| !self.is_live(&row.local));
+        for row in unlisted.take(DELETION_PROBES) {
+            if !matches!(backend.deleted(&row.sync_id).await, Ok(true)) {
+                continue;
+            }
+            let deleted = match self.delete_thread(&row.local).await {
+                Ok(_) => true,
+                // A delete that discards keeps the branch, so only uncommitted changes are lost.
+                Err(reason) if kept_work(&reason) => self.delete_thread_with_options(&row.local, true).await.is_ok(),
+                // Anything else (an agent that would not stop): the next comparison tries again.
+                Err(_) => false,
+            };
+            if deleted {
+                self.forget_attachments(&row.local);
+                changed += 1;
+            }
+        }
         changed
+    }
+
+    /// The attached files of a session deleted here; a file that will not go stays, as on any delete.
+    fn forget_attachments(&self, thread: &str) {
+        if let Some(root) = self.attachments_root() {
+            let _ = crate::attachments::remove(&root, thread);
+        }
     }
 }
 

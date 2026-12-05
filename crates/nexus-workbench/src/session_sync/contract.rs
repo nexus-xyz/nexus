@@ -94,6 +94,11 @@ pub trait Backend: Send + Sync {
     fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_ARCHIVES.to_string()) })
     }
+    /// Whether the person deleted this synced thread elsewhere: true only when Gateway keeps its deletion (410
+    /// `thread_deleted`). A thread Gateway never had (404) is not deleted: its first upload may not have landed yet.
+    fn deleted(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals

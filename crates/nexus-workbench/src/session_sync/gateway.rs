@@ -132,6 +132,11 @@ fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
 }
 
+/// Gateway keeps the thread's deletion (410 `thread_deleted`): the person deleted it on another device.
+fn deleted_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::Core(core) if core.status == 410 && core.code.as_deref() == Some("thread_deleted"))
+}
+
 /// `sessionContent` of `GET /v1/orgs/settings`. Absent or unknown is an error, never a default.
 pub(crate) fn content_policy(settings: &Value) -> std::result::Result<ContentPolicy, &'static str> {
     match settings.get("sessionContent").and_then(Value::as_str) {
@@ -841,6 +846,18 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
+        Box::pin(async move {
+            match self.client.get(&path?).await {
+                Ok(_) => Ok(false),
+                Err(error) if deleted_there(&error) => Ok(true),
+                Err(error) if not_found(&error) => Ok(false),
+                Err(error) => Err(refusal(&error)),
+            }
+        })
+    }
+
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let thread = thread_path(thread).map(str::to_string);
         Box::pin(async move {
@@ -956,6 +973,9 @@ mod tests {
         );
         assert!(not_found(&core(404, "thread_not_found")));
         assert!(!not_found(&core(410, "thread_deleted")));
+        assert!(deleted_there(&core(410, "thread_deleted")));
+        assert!(!deleted_there(&core(404, "thread_not_found")));
+        assert!(!deleted_there(&core(410, "other")));
     }
 
     #[test]
