@@ -92,15 +92,15 @@ _version: 2
 "Reduce motion":
   es: "Reducir movimiento"
   pt-BR: "Reduzir movimento"
-"Assistant sounds":
-  es: "Sonidos del asistente"
-  pt-BR: "Sons do assistente"
+"Nexus sounds":
+  es: "Sonidos de Nexus"
+  pt-BR: "Sons do Nexus"
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
-"Assistant":
-  es: "Asistente"
-  pt-BR: "Assistente"
+"Nexus":
+  es: "Nexus"
+  pt-BR: "Nexus"
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"

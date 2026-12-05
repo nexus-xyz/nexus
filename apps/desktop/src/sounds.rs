@@ -1,5 +1,5 @@
 //! The Assistant's two soft sounds, as Messages plays them: one when the person sends, one when Nexus's reply lands.
-//! They play only while the window is in front, never with the app's "Assistant sounds" off (`paths::assistant_sounds`)
+//! They play only while the window is in front, never with the app's "Nexus sounds" off (`paths::assistant_sounds`)
 //! and never under less motion, which asks for a calmer app.
 //!
 //! On macOS they are the system's own "Pop" and "Tink" at a low volume, through `NSSound`, so nothing is bundled. Other

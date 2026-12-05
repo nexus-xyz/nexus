@@ -64,7 +64,7 @@ export default function MainLayout() {
             (`settings-group/[key]`, titled with the row's name), as the desktop's Settings groups them. */}
         <Stack.Screen name="settings-group/[key]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="privacy" options={{ title: "Privacy", ...grouped }} />
-        <Stack.Screen name="assistant-settings" options={{ title: "Assistant", ...grouped }} />
+        <Stack.Screen name="assistant-settings" options={{ title: "Nexus", ...grouped }} />
         {/* The errands and their History (A12), and Projects (A14), from the Assistant's menu. A build without
             errands has no such routes (`scripts/route-blocklist.js`), so it declares no screens for them. */}
         {ERRANDS_ON ? <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} /> : null}

@@ -8,7 +8,7 @@ import type { MobilePlace, Role } from "@nexus/kit";
  * mark, not a symbol (`NavIcon`'s "mark").
  */
 
-const ASSISTANT = { id: "assistant", label: "Assistant", icon: "mark", href: "/agent" } as const;
+const ASSISTANT = { id: "assistant", label: "Nexus", icon: "mark", href: "/agent" } as const;
 const ARTIFACTS = { id: "artifacts", label: "Artifacts", icon: "artifacts", href: "/pages" } as const;
 const CUSTOMIZE = { id: "customize", label: "Customize", icon: "connector", href: "/customize" } as const;
 const MORE = { id: "more", label: "More", icon: "more", href: "/settings-group/more" } as const;

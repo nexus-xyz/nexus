@@ -60,10 +60,10 @@ describe("needs you", () => {
 
 describe("the row's label", () => {
   it("reads its states in words", () => {
-    expect(rowLabel({ unread: 0, needsYou: false, thinking: false })).toBe("Assistant");
-    expect(rowLabel({ unread: 2, needsYou: false, thinking: false })).toBe("Assistant, 2 unread");
-    expect(rowLabel({ unread: 0, needsYou: false, thinking: true })).toBe("Assistant, thinking");
-    expect(rowLabel({ unread: 1, needsYou: true, thinking: false })).toBe("Assistant, needs you, 1 unread");
+    expect(rowLabel({ unread: 0, needsYou: false, thinking: false })).toBe("Nexus");
+    expect(rowLabel({ unread: 2, needsYou: false, thinking: false })).toBe("Nexus, 2 unread");
+    expect(rowLabel({ unread: 0, needsYou: false, thinking: true })).toBe("Nexus, thinking");
+    expect(rowLabel({ unread: 1, needsYou: true, thinking: false })).toBe("Nexus, needs you, 1 unread");
   });
 });
 

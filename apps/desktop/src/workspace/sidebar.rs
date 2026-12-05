@@ -504,7 +504,7 @@ impl Workspace {
                                 place_row_with(
                                     "your-agent",
                                     assistant_mark(row.thinking, palette),
-                                    tr("Assistant"),
+                                    tr("Nexus"),
                                     matches!(self.view, View::Page(crate::pages::PageId::Agent)),
                                     palette,
                                 )

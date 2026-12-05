@@ -41,7 +41,7 @@ export function useErrandMenu(agent: AgentClient, onChanged: (view: AgentErrandV
           onChanged(read.view);
         } else Alert.alert("That was not done", read.kind === "gone" ? "That errand is gone." : read.failure.detail || "Try again in a moment.");
       },
-      () => Alert.alert("That was not done", "Nexus could not reach the Assistant. Try again in a moment."),
+      () => Alert.alert("That was not done", "Could not reach Nexus. Try again in a moment."),
     );
   };
 

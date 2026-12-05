@@ -1,7 +1,7 @@
 # The person's assistant
 
 Each person has an assistant of their own, with its memory and its saved model.
-The apps call its place "Assistant". The one the person talks to is Nexus. In Slack it is `@nexus`.
+The apps call it Nexus, the first row of the sidebar. In Slack it is `@nexus`.
 It is not you. You are the coding agent of this session. See the three agents in `overview`.
 Read this page when the person asks about `@nexus`. Slack, routines and the inbox are in `slack-and-inbox`.
 
@@ -17,7 +17,7 @@ nexus agent chat                                       # one conversation, in a 
 - A write that asks first runs only after the person approves it. It writes as an agent link of the person, never as their own key.
 - In the Assistant pane, the person approves or declines the write on its card. Elsewhere it prints the Nexus UI page for it.
 - A mail it sends as the person through Outlook ends with "Sent using Nexus", as its card shows.
-- The person turns that line off under Assistant › Approvals: "Sign messages with Sent using Nexus".
+- The person turns that line off under Nexus › Approvals: "Sign messages with Sent using Nexus".
 - A message it sends as itself ends with "Sent by Nexus, <name>'s assistant" instead.
 - It needs the agent API. The CLI reads its address from `NEXUS_AGENTS_API_URL`.
 - Nexus UI and Nexus for desktop show it as the Assistant pane, where the agent API is set up.

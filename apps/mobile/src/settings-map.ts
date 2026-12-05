@@ -86,7 +86,7 @@ export const SETTINGS: SettingsPart[] = [
         { label: "Notifications", icon: "bell", href: "/notification-settings", about: "What reaches you, and where.", words: ["push", "email"] },
       ]),
       // Account › Assistant (A4·B): Nexus, the person's own agent. Hidden in a build without the agent API (`settings.tsx`).
-      { label: "Assistant", icon: "comment", href: "/assistant-settings", words: ["nexus", "approvals", "always allow", "memory", "what nexus knows", "learning", "sounds", "mute"] },
+      { label: "Nexus", icon: "comment", href: "/assistant-settings", words: ["assistant", "approvals", "always allow", "memory", "what nexus knows", "learning", "sounds", "mute"] },
       { label: "Agents and plans", icon: "agents", href: "/agents", words: ["coding agents", "claude", "codex", "subscriptions", "who pays"] },
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
       hub("connections", "Connections", "connector", "Computers and integrations", [

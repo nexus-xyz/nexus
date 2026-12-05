@@ -94,7 +94,7 @@ function MemoryPage({ agent }: { agent: AgentClient }) {
           <Row label="Forget all" tone="danger" disabled={working} onPress={forgetAll} />
         </Section>
       ) : null}
-      {orgName && orgName !== "Personal" ? <Footnote>{`Kept by ${orgName}’s Assistant. Your personal memory is kept apart.`}</Footnote> : null}
+      {orgName && orgName !== "Personal" ? <Footnote>{`Kept by Nexus in ${orgName}. Your personal memory is kept apart.`}</Footnote> : null}
       <NoteSheet
         title={`A note for ${assistant}`}
         text={adding}
