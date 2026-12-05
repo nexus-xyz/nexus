@@ -1,5 +1,6 @@
 //! Session facts read from the same summary as the crew.
 use super::*;
+use crate::motion::TweenExt as _;
 use crate::palette::Palette;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
@@ -192,6 +193,16 @@ impl Workspace {
             .agents
             .as_ref()
             .is_some_and(|state| state.facts_open.contains(label));
+        // One chevron that turns a quarter as the fact opens, on the fold's own curve (as a server's details do). The
+        // "›" and "⌄" glyphs sat at different heights and widths, so the open one dropped below the label's line.
+        let chevron = crate::pages::ui::icon(gpui_kit::assets::IconName::ChevronRight, p.faint)
+            .size(px(12.))
+            .with_tween(
+                SharedString::from(format!("agent-fact-chevron-{label}")),
+                if open { 0.25 } else { 0. },
+                crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out),
+                |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
+            );
         div()
             .id(label)
             .mt_2()
@@ -202,7 +213,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(if open { "⌄" } else { "›" })
+                    .child(chevron)
                     .child(label)
                     .child(div().flex_1().min_w(px(0.)).truncate().text_color(p.faint).child(value)),
             )
