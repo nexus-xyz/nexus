@@ -27,8 +27,11 @@ use nexus_client::e2e::{self, DeviceKey};
 use serde_json::{Value, json};
 
 /// A stand-in `claude`: appends this run's turn to the transcript of `--session-id` or `--resume`, as Claude Code does.
+/// It writes no transcript for `claude auth status`, which the CLI runs on the subscription route: a stray transcript
+/// would let the test resume the wrong conversation, because it takes the first file `read_dir` lists.
 const CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && echo "9.9.9 (stand-in)" && exit 0
+[ "$1" = auth ] && exit 1
 id=""; prompt=""
 while [ $# -gt 0 ]; do
   case "$1" in
