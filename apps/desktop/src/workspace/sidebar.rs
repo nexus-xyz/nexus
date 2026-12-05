@@ -372,6 +372,7 @@ impl Workspace {
         // (`render_sidebar_card`), inset from the window's left and bottom, with a gap to the main pane.
         let frame = div()
             .id("sidebar-frame")
+            .debug_selector(|| "session-sidebar".into())
             .relative()
             .h_full()
             .flex_none()

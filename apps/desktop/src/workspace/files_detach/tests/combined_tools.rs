@@ -124,6 +124,7 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
     original_files.update_in(cx, |files, window, cx| {
         files.open_at("hello.rs".into(), Some(1), window, cx)
     });
+    cx.run_until_parked();
     let before = original_files.read_with(cx, |files, cx| files.snapshot(cx));
     let (page, page_probe) = crate::web::fixture_page(8101);
     let (browser_window, detached_browser, _, files_window, detached_files) =

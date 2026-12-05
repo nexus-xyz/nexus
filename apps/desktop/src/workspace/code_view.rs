@@ -1148,6 +1148,11 @@ impl Workspace {
         if !view.is_draft() || view.id != draft {
             return false;
         }
+        if let Some(pending) = &view.pending
+            && pending.cloud.is_none()
+        {
+            self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
+        }
         view.id = id.to_string();
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
