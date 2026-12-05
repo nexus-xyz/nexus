@@ -1,7 +1,8 @@
 //! Rewind and Edit on a person's message in the open Gateway chat, as the Nexus app's (`editable-prompt.tsx`,
 //! `session-view.tsx`'s `rewindMessage`). Rewind asks first, then puts the message back in the composer; Edit opens in
-//! the message's place, and Save & send rewinds, then sends the new text with the message's attachments. A rewound
-//! message and the later ones stay, dimmed. The rule is `nexus_desktop_core::chat_rewind`; the calls are
+//! the message's place with its attachments as chips the person can remove or add to, and Send rewinds, then sends the
+//! new text with the editor's attachments (the stored ones as they are while they had not loaded). A rewound message
+//! and the later ones stay, dimmed. The rule is `nexus_desktop_core::chat_rewind`; the calls are
 //! `Gateway::rewind`'s.
 
 use crate::workspace::glass::FloatingGround;
@@ -33,6 +34,9 @@ pub(super) struct ChatRewind {
     pub entry: usize,
     /// The editor in the message's place; `None` is Rewind's confirmation under it.
     pub editor: Option<(Entity<TextareaState>, Subscription)>,
+    /// The editor's attachments, once the message's own have loaded (`chat_attachments.rs`). `None` while they have
+    /// not: the message's stored attachments then go along as they are, and the editor says so.
+    pub attachments: Option<message_editor::EditAttachments>,
     pub busy: bool,
     pub error: Option<SharedString>,
     /// The rewind sent, so a late answer restores its prompt without changing another editor.
@@ -45,8 +49,45 @@ pub(super) struct ChatEdits {
     /// Rewind's confirmation or the editor, open on one of the person's messages, the last rewind sent.
     pub(super) rewind: Option<ChatRewind>,
     pub(super) rewind_ask: u64,
-    pub(super) rewind_edit: bool,
+    pub(super) rewind_edit: AfterRewind,
     pub(super) edit_sent: Option<EditSent>,
+}
+
+/// What the rewind under way does once Gateway answers.
+#[derive(Default)]
+pub(super) enum AfterRewind {
+    /// Rewind: the message goes back to the composer.
+    #[default]
+    PutBack,
+    /// Edit: the new text goes with the message's stored attachments, as they are.
+    Send,
+    /// Edit: the new text goes with the editor's attachments.
+    SendWith(attachments::Draft),
+}
+
+/// The editor's attachments as they go: a referenced artifact whose source the message stored as a data file gets it
+/// back from the rewind's `prompt`, so the chat reads the same source again (`attachments::chat_body`).
+pub(super) fn with_artifact_sources(mut draft: attachments::Draft, prompt: &RestoredPrompt) -> attachments::Draft {
+    for file in &mut draft.files {
+        let Some(reference) = file.artifact.as_ref().filter(|_| file.bytes.is_empty()) else {
+            continue;
+        };
+        let name = reference.source_file();
+        if let Some(source) = prompt.files.iter().find(|stored| stored.name == name) {
+            file.bytes = Arc::new(source.bytes.clone());
+        }
+    }
+    draft
+}
+
+/// Where the open chat holds the attachments of the message being edited ([`message_editor::Slot`]).
+pub(super) fn edit_attachments(this: &mut Workspace) -> Option<&mut message_editor::EditAttachments> {
+    this.chat_edits
+        .rewind
+        .as_mut()
+        .filter(|open| open.editor.is_some())?
+        .attachments
+        .as_mut()
 }
 
 /// A question an edit sent, until Gateway stores it: a send that fails before then gives the prompt back
@@ -94,6 +135,7 @@ impl Workspace {
         self.chat_edits.rewind = Some(ChatRewind {
             entry,
             editor: None,
+            attachments: None,
             busy: false,
             error: None,
             ask: self.chat_edits.rewind_ask,
@@ -118,7 +160,12 @@ impl Workspace {
         if self.chat_busy() {
             return;
         }
-        let Some(text) = self.entry_of(entry).map(|entry| entry.text.to_string()) else {
+        let Some((text, attachments)) = self.entry_of(entry).map(|entry| {
+            let loaded = entry.attachment_load.ready();
+            let attachments = loaded
+                .then(|| message_editor::EditAttachments::new(entry.attachments.clone(), attachments::Target::Chat));
+            (entry.text.to_string(), attachments)
+        }) else {
             return;
         };
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(3, 12));
@@ -135,6 +182,7 @@ impl Workspace {
         self.chat_edits.rewind = Some(ChatRewind {
             entry,
             editor: Some((input, subscription)),
+            attachments,
             busy: false,
             error: None,
             ask: self.chat_edits.rewind_ask,
@@ -145,12 +193,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Entry `entry`'s attachments finished loading: an editor open on it that still waited for them shows them as its
+    /// chips. One already sending keeps what it sends.
+    pub(super) fn chat_edit_loaded(&mut self, entry: usize, loaded: attachments::Draft) {
+        if let Some(open) = self
+            .chat_edits
+            .rewind
+            .as_mut()
+            .filter(|open| open.entry == entry && open.editor.is_some() && !open.busy && open.attachments.is_none())
+        {
+            open.attachments = Some(message_editor::EditAttachments::new(loaded, attachments::Target::Chat));
+        }
+    }
+
     /// Rewind's Rewind: the message goes back to the composer.
     pub(super) fn confirm_chat_rewind(&mut self, cx: &mut Context<Self>) {
         self.start_rewind(None, cx);
     }
 
-    /// The editor's Save & send: rewind, then send the edited text with the message's attachments.
+    /// The editor's Send: rewind, then send the edited text with the editor's attachments.
     pub(super) fn send_chat_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self
             .chat_edits
@@ -193,11 +254,20 @@ impl Workspace {
         let Some(session) = self.open_chat.id().map(String::from) else {
             return;
         };
-        if let Some(edit) = &edit
-            && !chat_rewind::can_send_edit(edit, refs.len(), false)
-        {
-            return;
-        }
+        // An edit whose attachments loaded sends the editor's list; one whose did not, the stored ones as they are.
+        let held = self
+            .chat_edits
+            .rewind
+            .as_ref()
+            .and_then(|open| open.attachments.as_ref());
+        let after = match (&edit, held) {
+            (None, _) => AfterRewind::PutBack,
+            (Some(edit), Some(held)) if message_editor::can_send(edit, held.count(), held.attaching, false) => {
+                AfterRewind::SendWith(held.draft.clone())
+            }
+            (Some(edit), None) if chat_rewind::can_send_edit(edit, refs.len(), false) => AfterRewind::Send,
+            (Some(_), _) => return,
+        };
         self.chat_open.read.mutated(Some(&session));
         self.chat_open.kept.mutated();
         self.chat_edits.rewind_ask += 1;
@@ -207,11 +277,13 @@ impl Workspace {
             open.error = None;
             open.ask = ask;
         }
-        self.chat_edits.rewind_edit = edit.is_some();
         // Send ends the editor's dictation first: the words in the field go, and none land after.
         if edit.is_some() {
             self.cancel_edit_dictation();
         }
+        self.chat_edits.rewind_edit = after;
+        // Every stored attachment is read even for an edit that removed some: the rewind cuts nothing it cannot give
+        // back, and an artifact's stored source comes back to go with it (`with_artifact_sources`).
         let attachments = refs.into_iter().map(|attachment| attachment.id).collect();
         account_gateway.rewind(ask, session, message, edit.unwrap_or(text), attachments);
         cx.notify();
@@ -249,12 +321,13 @@ impl Workspace {
         };
         let session = chat.id;
         let same_chat = active && self.open_chat.is(&session);
-        let edit = if active {
+        let after = if active {
             self.chat_edits.rewind = None;
-            std::mem::take(&mut self.chat_edits.rewind_edit) && same_chat
+            std::mem::take(&mut self.chat_edits.rewind_edit)
         } else {
-            false
+            AfterRewind::PutBack
         };
+        let edit = matches!(after, AfterRewind::Send) && same_chat;
         if same_chat {
             let entries = self.entries_from(chat.messages, cx);
             self.open_chat.set_entries(entries);
@@ -263,6 +336,12 @@ impl Workspace {
             self.close_page(window, cx);
         }
         account_gateway.list_sessions();
+        // The editor's attachments are ready: they go as they are, or back to the composer if the chat changed.
+        if let AfterRewind::SendWith(draft) = after {
+            let draft = with_artifact_sources(draft, &prompt);
+            self.give_back(same_chat, prompt.text, draft, None, window, cx);
+            return;
+        }
         let files = incoming(&prompt);
         if files.is_empty() {
             self.give_back(edit, prompt.text, attachments::Draft::default(), None, window, cx);
@@ -409,8 +488,8 @@ impl Workspace {
     }
 
     /// The editor in a question's place, when it is open on `entry`, as a session's (`message_editor.rs`): the
-    /// composer's field, the attachments that stay, then Esc, Cancel and Send, and under it the line that says what Send
-    /// replaces. Esc cancels.
+    /// composer's field, the message's attachments as chips (or, until they load, the line that says they stay), then
+    /// the + that attaches, Esc, Cancel and Send, and under it the line that says what Send replaces. Esc cancels.
     pub(super) fn render_prompt_editor(
         &self,
         entry: &Entry,
@@ -420,7 +499,11 @@ impl Workspace {
         let open = self.chat_edits.rewind.as_ref().filter(|open| open.entry == entry.id)?;
         let (input, _) = open.editor.as_ref()?;
         let busy = open.busy;
-        let sendable = chat_rewind::can_send_edit(&input.read(cx).value(), entry.stored.attachments.len(), busy);
+        let text = input.read(cx).value();
+        let sendable = match &open.attachments {
+            Some(held) => message_editor::can_send(&text, held.count(), held.attaching, busy),
+            None => chat_rewind::can_send_edit(&text, entry.stored.attachments.len(), busy),
+        };
         let cancel = super::code_dock::answer_button("chat-edit-cancel", "Cancel", false, !busy, palette)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_chat_rewind(window, cx)));
         let send = super::code_dock::answer_button(
@@ -444,10 +527,19 @@ impl Workspace {
                 .child(message_editor::enter_hint(palette))
                 .on_click(cx.listener(|this, _, window, cx| this.send_chat_edit(window, cx)))
         });
+        // The message's attachments as chips once they loaded; until then, the line that says they stay.
+        let (parts, note) = match &open.attachments {
+            Some(held) => (Some(held.parts(edit_attachments, palette, cx)), None),
+            None => (
+                None,
+                chat_rewind::attachments_note(&entry.stored.attachments).map(Into::into),
+            ),
+        };
         let dictation = self.render_edit_dictation(input, palette, cx);
         let editor = message_editor::render(
             input,
-            chat_rewind::attachments_note(&entry.stored.attachments).map(Into::into),
+            parts,
+            note,
             open.error.clone(),
             Some(dictation),
             false,
@@ -585,5 +677,57 @@ mod tests {
         assert_eq!(files[1].name, "notes.csv");
         assert_eq!(files[1].size, 3);
         assert!(matches!(&files[1].source, Source::Bytes(bytes) if bytes.as_slice() == b"abc"));
+    }
+
+    /// An edit that keeps a referenced artifact sends the source the message stored for it; one with bytes of its own,
+    /// or with no stored source, goes as it is.
+    #[test]
+    fn a_kept_artifact_gets_its_stored_source_back() {
+        use crate::artifact_refs::{ArtifactRef, Target};
+        use crate::attachments::{Attachment, Draft};
+        use std::sync::Arc;
+        let reference = |title: &str| {
+            Some(Arc::new(ArtifactRef {
+                title: title.into(),
+                kind: "Doc".into(),
+                target: Target::Page(format!("pag_{title}")),
+                version: None,
+                link: None,
+            }))
+        };
+        let file = |id: u64, artifact: Option<Arc<ArtifactRef>>, bytes: &[u8]| Attachment {
+            artifact,
+            id,
+            name: format!("file-{id}"),
+            bytes: Arc::new(bytes.to_vec()),
+            media_type: None,
+            thumbnail: None,
+        };
+        let kept = reference("Plan");
+        let source = kept
+            .as_ref()
+            .map(|reference| reference.source_file())
+            .unwrap_or_default();
+        let prompt = RestoredPrompt {
+            text: "Original".into(),
+            images: vec![],
+            files: vec![RestoredFile {
+                name: source,
+                media_type: "text/markdown".into(),
+                bytes: b"# Plan".to_vec(),
+            }],
+        };
+        let draft = Draft {
+            files: vec![
+                file(1, kept, b""),
+                file(2, reference("Other"), b""),
+                file(3, None, b"data"),
+            ],
+            ..Draft::default()
+        };
+        let sent = super::with_artifact_sources(draft, &prompt);
+        assert_eq!(sent.files[0].bytes.as_slice(), b"# Plan");
+        assert!(sent.files[1].bytes.is_empty(), "no stored source to give back");
+        assert_eq!(sent.files[2].bytes.as_slice(), b"data");
     }
 }

@@ -329,7 +329,12 @@ impl Workspace {
                 .editor
                 .as_ref()
                 .map(|(input, _)| input.read(cx).value().lines().count());
-            (lines, open.busy, &open.error).hash(&mut hasher);
+            // The editor's chips and attach problem change its height too.
+            let attachments = open
+                .attachments
+                .as_ref()
+                .map(|held| (held.count(), held.problem.is_some()));
+            (lines, attachments, open.busy, &open.error).hash(&mut hasher);
             (open.entry, hasher.finish())
         });
         self.chat_list

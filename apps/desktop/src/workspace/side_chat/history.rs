@@ -51,8 +51,9 @@ struct Row {
     place: Place,
     open: (bool, bool),
     text: bool,
-    /// The lines in the editor that rewrites this row's message, which grows as the person types (`edit.rs`).
-    editor: Option<usize>,
+    /// The lines in the editor that rewrites this row's message, which grows as the person types (`edit.rs`), and its
+    /// attachments, whose chips and attach problem change its height too.
+    editor: Option<(usize, usize)>,
 }
 
 impl HistoryList {
@@ -115,7 +116,9 @@ impl SideChat {
     pub(super) fn sync_history(&mut self, palette: Palette, cx: &App) {
         let editor = self.editing.as_ref().map(|editing| {
             let lines = editing.input.read(cx).value().lines().count();
-            (editing.seq, lines + usize::from(editing.error.is_some()))
+            let held = &editing.attachments;
+            let attachments = 2 * held.count() + usize::from(held.problem.is_some());
+            (editing.seq, (lines + usize::from(editing.error.is_some()), attachments))
         });
         self.history.edited_row = editor.and_then(|(seq, _)| {
             self.blocks

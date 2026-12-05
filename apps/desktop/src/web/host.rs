@@ -858,6 +858,7 @@ fn handle(command: Command, pages: &mut HashMap<u32, Page>) {
                 },
                 modifiers: key.modifiers,
                 windows_key_code: key.code,
+                native_key_code: key.native,
                 character: key.character,
                 unmodified_character: key.character,
                 ..Default::default()

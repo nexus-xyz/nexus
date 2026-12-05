@@ -3184,7 +3184,7 @@ impl Workspace {
         self.chat_list.minimap = Default::default();
         self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
-        self.chat_edits.rewind_edit = false;
+        self.chat_edits.rewind_edit = Default::default();
         self.chat_edits.edit_sent = None;
         self.chat_open.loading = false;
         self.notice = None;

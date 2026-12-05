@@ -1,6 +1,6 @@
 //! Rewind's confirmation and the editor in a message's place, drawn as the session's (`code_view.rs`'s
 //! `render_rewind_confirm` and `render_editor`).
-use super::edit::{Editing, Rewinding};
+use super::edit::{Editing, Rewinding, edit_attachments};
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_dock::answer_button;
@@ -61,12 +61,13 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field, then the mic, Esc,
-    /// Cancel and Send, or, while the agent runs, why it waits, the mic and Stop and send; under it, the line that says
-    /// what Send replaces.
+    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field with the
+    /// message's attachments, then the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it
+    /// waits, the mic and Stop and send; under it, the line that says what Send replaces.
     pub(super) fn render_editor(&self, editing: &Editing, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let phase = editing.phase;
         let running = self.summary.status.busy();
+        let parts = editing.attachments.parts(edit_attachments, p, cx);
         let cancel = answer_button("side-edit-cancel", "Cancel", false, phase.cancellable(), p)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
         let send = message_editor::send_button(
@@ -81,6 +82,7 @@ impl SideChat {
         let dictation = self.render_edit_dictation(&editing.input, p, cx);
         let editor = message_editor::render(
             &editing.input,
+            Some(parts),
             None,
             editing.error.clone().map(Into::into),
             dictation,

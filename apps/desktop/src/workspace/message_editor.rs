@@ -1,8 +1,18 @@
-//! The editor in a sent message's place, shared by a session (`code_view.rs`) and a side chat
-//! (`side_chat/edit_view.rs`): the composer's own field where the message was, its keys, and the line under it that says
+//! The editor in a sent message's place, shared by a session (`code_view.rs`), a side chat
+//! (`side_chat/edit_view.rs`) and a Gateway chat (`chat_rewind.rs`): the composer's own field where the message was, its keys, and the line under it that says
 //! what Send replaces. While it is open, the turns that Send replaces dim under that line. Its mic is the composer's,
 //! and the window's one dictation (`mic.rs`) writes at its caret.
+//!
+//! The message's attachments show in the field as the composer's own chips (`composer::attachment_chips`): × removes
+//! one, and the + at the start of the row, a paste or a drop adds more, as the composer's attach does
+//! (`attachments::take`, `prepare`, `merge`). They are the edit's own draft ([`EditAttachments`]), so Cancel leaves
+//! the message and the composer as they were.
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::runs::Runs;
 use super::{code_dock, composer};
+use crate::attachments::{self, Draft, Incoming, Target};
 use crate::code::Block;
 use crate::palette::Palette;
 use crate::tokens;
@@ -10,11 +20,208 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, Entity, SharedString, Stateful, div, px, relative};
-use std::time::Duration;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, PathPromptOptions, SharedString, Stateful, Window, div, px,
+    relative,
+};
+use serde_json::{Value, json};
 
 /// How far the turns after an edited message fade while the editor is open: still readable, plainly set aside.
 pub(super) const REPLACED_OPACITY: f32 = 0.4;
+
+/// The attachments of a message being edited: a draft of the edit's own, held apart from the composer's.
+pub(super) struct EditAttachments {
+    pub draft: Draft,
+    /// Attaches still being read and prepared. Send waits for them, as the composer's does.
+    pub attaching: usize,
+    /// Why an attach left a file out.
+    pub problem: Option<SharedString>,
+    /// What the message goes to: a chat takes images and data files only (`attachments::take`).
+    target: Target,
+    /// This edit, so an attach that ends after the editor closed or moved to another message lands nowhere.
+    edit: u64,
+}
+
+impl EditAttachments {
+    pub fn new(draft: Draft, target: Target) -> EditAttachments {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        EditAttachments {
+            draft,
+            attaching: 0,
+            problem: None,
+            target,
+            edit: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// How many attachments Send sends.
+    pub fn count(&self) -> usize {
+        self.draft.all().count()
+    }
+
+    /// The chips in the field, the + that starts the row, and what a paste in the field attaches, for the edit that
+    /// `slot` finds in view `V`.
+    pub fn parts<V: 'static>(&self, slot: Slot<V>, palette: Palette, cx: &Context<V>) -> AttachmentParts {
+        let view = cx.weak_entity();
+        let remove: Remove = {
+            let view = view.clone();
+            Rc::new(move |id, _, cx| {
+                let removed = view.update(cx, |this, cx| {
+                    if let Some(held) = slot(this) {
+                        held.draft.remove(id);
+                        held.problem = None;
+                        cx.notify();
+                    }
+                });
+                if removed.is_err() {
+                    log::debug!("an attachment's × outlived its editor");
+                }
+            })
+        };
+        let chips = (!self.draft.is_empty())
+            .then(|| composer::attachment_chips("edit-attachment", &self.draft, palette, Some(remove), None, None));
+        let add = {
+            let view = view.clone();
+            composer::attach_ring("edit-attach", false, palette)
+                .tooltip(|window, cx| Tooltip::new("Attach images or files").build(window, cx))
+                .on_click(move |_, _, cx| pick(view.clone(), slot, cx))
+                .into_any_element()
+        };
+        let paste = Rc::new(move |item: &ClipboardItem, _: &mut Window, cx: &mut App| {
+            let pasted = attachments::pasted(item);
+            if !pasted.files.is_empty() {
+                let attached = view.update(cx, |this, cx| attach(this, pasted.files, slot, cx));
+                if attached.is_err() {
+                    log::debug!("a paste outlived its editor");
+                }
+            }
+            pasted.take
+        });
+        AttachmentParts {
+            chips: chips.map(IntoElement::into_any_element),
+            add,
+            paste,
+            problem: self.problem.clone(),
+        }
+    }
+}
+
+/// Where a view holds its open edit's attachments, if it has one.
+pub(super) type Slot<V> = fn(&mut V) -> Option<&mut EditAttachments>;
+
+/// A chip's ×: removes attachment `id` from the edit.
+type Remove = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+/// A paste in the field: attaches its files and says whether it took the paste from the field.
+type Paste = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
+
+/// What [`render`] shows of the message's attachments ([`EditAttachments::parts`]).
+pub(super) struct AttachmentParts {
+    chips: Option<AnyElement>,
+    add: AnyElement,
+    paste: Paste,
+    problem: Option<SharedString>,
+}
+
+/// Whether the editor may send: some text or an attachment (`chat_rewind::can_send_edit`), no attach still being read,
+/// and no send under way.
+pub(super) fn can_send(text: &str, attachments: usize, attaching: usize, busy: bool) -> bool {
+    attaching == 0 && nexus_desktop_core::chat_rewind::can_send_edit(text, attachments, busy)
+}
+
+/// Read and prepare `files` off the UI thread, as the composer's attach does, then add what fits to the edit `slot`
+/// finds in `view` and say what did not. An attach that ends after its edit closed is dropped.
+pub(super) fn attach<V: 'static>(view: &mut V, files: Vec<Incoming>, slot: Slot<V>, cx: &mut Context<V>) {
+    let Some(held) = slot(view) else {
+        return;
+    };
+    if files.is_empty() {
+        return;
+    }
+    let (taken, after, folders) = attachments::take(held.target, files);
+    held.attaching += 1;
+    let edit = held.edit;
+    cx.notify();
+    cx.spawn(async move |this, cx| {
+        let mut prepared = cx
+            .background_executor()
+            .spawn(async move { attachments::prepare(taken) })
+            .await;
+        prepared.errors.extend(folders);
+        let landed = this.update(cx, |this, cx| {
+            if let Some(held) = slot(this).filter(|held| held.edit == edit) {
+                held.attaching -= 1;
+                held.problem = attachments::merge(&mut held.draft, prepared).or(after).map(Into::into);
+                cx.notify();
+            }
+        });
+        if landed.is_err() {
+            log::debug!("an attach outlived its editor");
+        }
+    })
+    .detach();
+}
+
+/// The + button's file picker, as the composer's "Attach images or files".
+fn pick<V: 'static>(view: gpui_kit::WeakEntity<V>, slot: Slot<V>, cx: &mut App) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: None,
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = picked.await {
+            let files = paths.iter().map(|path| attachments::from_path(path)).collect();
+            if view.update(cx, |this, cx| attach(this, files, slot, cx)).is_err() {
+                log::debug!("a file pick outlived its editor");
+            }
+        }
+    })
+    .detach();
+}
+
+/// Send an edited message to a Code session or a side chat once its rewind is done, as their composers send: images
+/// whole, files through `nexus_workbench` (a large one in pieces first, `attachments::sendable_files`). Without files it
+/// is the plain `wb_send`, so an older host takes it.
+pub(super) async fn send_edited(runs: Runs, thread: String, text: String, draft: Draft) -> Result<Value, String> {
+    let images = attachments::session_images(&draft);
+    if draft.files.is_empty() {
+        return runs
+            .call("wb_send", json!({"threadId": thread, "text": text, "images": images}))
+            .await
+            .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()));
+    }
+    let files = attachments::sendable_files(
+        &thread,
+        &draft,
+        |chunk| {
+            let read = runs.call(
+                "wb_attachment_chunk",
+                serde_json::to_value(chunk).unwrap_or(Value::Null),
+            );
+            async move {
+                read.await
+                    .map_err(|_| "The upload answer was lost.".to_string())?
+                    .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
+            }
+        },
+        |id| {
+            let read = runs.call("wb_attachment_cancel", json!({"uploadId": id, "threadId": thread}));
+            async move {
+                read.await
+                    .map_err(|_| "The upload cancellation was lost.".to_string())?
+                    .map(drop)
+            }
+        },
+    )
+    .await?;
+    runs.call(
+        "wb_send_files",
+        json!({"threadId": thread, "text": text, "images": images, "files": files}),
+    )
+    .await
+    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into()))
+}
 
 /// How far the composer fades while a message is edited.
 const QUIET_OPACITY: f32 = 0.55;
@@ -167,13 +374,15 @@ pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: P
         .into_any_element()
 }
 
-/// The editor: the message's text in the composer's field (its fill, ring and corners), a quiet `note` (what stays with
-/// the message), dictation's note, the error a send met, and the row of the mic, Esc, `cancel` and `send`. While the
-/// agent is `running`, the row says so at its start in place of the Esc cap. The caller wires the buttons and Esc,
-/// since each view owns its own edit.
+/// The editor: the message's text in the composer's field (its fill, ring and corners), the message's `attachments` as
+/// chips under it, a quiet `note` (what stays with the message), dictation's note, why an attach left a file out, the
+/// error a send met, and the row: the + that attaches, then the mic, Esc, `cancel` and `send`. While the agent is
+/// `running`, the row says so after the + in place of the Esc cap. The caller wires the buttons and Esc, since each
+/// view owns its own edit. Without `attachments` the field holds text only.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render(
     input: &Entity<TextareaState>,
+    attachments: Option<AttachmentParts>,
     note: Option<SharedString>,
     error: Option<SharedString>,
     dictation: Option<Dictation>,
@@ -185,6 +394,15 @@ pub(super) fn render(
     let (mic, dictation_note) = match dictation {
         Some(Dictation { mic, note }) => (Some(mic), note),
         None => (None, None),
+    };
+    let (chips, add, paste, problem) = match attachments {
+        Some(parts) => (parts.chips, Some(parts.add), Some(parts.paste), parts.problem),
+        None => (None, None, None, None),
+    };
+    let field = Textarea::new(input).appearance(false);
+    let field = match paste {
+        Some(paste) => field.on_paste(move |item, window, cx| paste(item, window, cx)),
+        None => field,
     };
     v_flex()
         .w(relative(0.8))
@@ -202,10 +420,20 @@ pub(super) fn render(
                 .line_height(px(22.))
                 // The field pads its own text; pulled out by that much, it lines up with the row under it.
                 .mx(px(-10.))
-                .child(Textarea::new(input).appearance(false)),
+                .child(field),
         )
+        .children(chips)
         .when_some(note, |card, note| card.child(note_line(note, None, palette)))
         .children(dictation_note)
+        .when_some(problem, |card, problem| {
+            card.child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(palette.muted)
+                    .child(problem),
+            )
+        })
         .when_some(error, |card, error| {
             card.child(
                 div()
@@ -217,15 +445,15 @@ pub(super) fn render(
         })
         .child(
             h_flex()
-                .justify_end()
                 .items_center()
                 .gap(px(8.))
+                .children(add)
                 // The composer's mic and microphone menu, before the buttons; it grows into the pill while it listens.
                 .map(|row| {
                     if running {
                         row.child(still_replying(palette)).child(div().flex_1()).children(mic)
                     } else {
-                        row.children(mic).child(key_hint("esc", palette))
+                        row.child(div().flex_1()).children(mic).child(key_hint("esc", palette))
                     }
                 })
                 .child(cancel)
@@ -337,6 +565,33 @@ mod tests {
     fn esc_stops_dictation_before_it_cancels() {
         assert_eq!(escape(true), Escape::StopDictation);
         assert_eq!(escape(false), Escape::Cancel);
+    }
+
+    #[test]
+    fn send_takes_text_or_an_attachment_once_every_attach_is_read() {
+        assert!(can_send("new text", 0, 0, false));
+        assert!(can_send("  ", 1, 0, false), "an image alone is a message");
+        assert!(!can_send("  ", 0, 0, false), "every attachment removed and no text");
+        assert!(!can_send("new text", 1, 1, false), "a file is still being read");
+        assert!(!can_send("new text", 1, 0, true), "a send is under way");
+    }
+
+    #[test]
+    fn an_edits_attachments_are_its_own() {
+        let image = attachments::image_attachment("shot.png".into(), "image/png", std::sync::Arc::new(vec![1]));
+        let id = image.id;
+        let mut held = EditAttachments::new(
+            Draft {
+                images: vec![image],
+                ..Draft::default()
+            },
+            Target::Code,
+        );
+        let other = EditAttachments::new(Draft::default(), Target::Code);
+        assert_ne!(held.edit, other.edit, "a late attach cannot land in the next edit");
+        assert_eq!(held.count(), 1);
+        held.draft.remove(id);
+        assert_eq!(held.count(), 0);
     }
 
     #[test]
