@@ -9,6 +9,10 @@
 //! Gateway's URL (`<dir>` is `NEXUS_INSTALL_DIR`, default `~/.nexus`). An update writes the new binary to a temporary file
 //! in `lib/`, keeps the current one as `lib/nexus.previous`, and renames the new one over `lib/nexus`, so the CLI is
 //! never half written. A binary not installed that way (cargo, a copy) is left alone, with how to update it instead.
+//! On Windows the installer is Gateway's `/install.ps1`: the binary is `<dir>\bin\nexus.exe` itself, on the user
+//! PATH, `<dir>\lib\install.json` marks the layout as the installer's, and the previous version is
+//! `<dir>\lib\nexus.previous`.
+//! A running `.exe` cannot be replaced there, only renamed, so an update renames it to the previous version first.
 //! The Gateway is asked with `GET /cli/version?target=<os>-<arch>`; a Gateway that does not serve native builds answers
 //! without `target` (it publishes the JavaScript bundle only), and nothing is changed. No request carries a
 //! credential.
@@ -52,6 +56,15 @@ pub fn target() -> String {
 
 pub use nexus_client::base::version::binary_version;
 
+/// The line that installs the CLI from this Gateway on this platform.
+pub fn installer_line(base: &str) -> String {
+    if cfg!(windows) {
+        format!("irm {base}/install.ps1 | iex")
+    } else {
+        format!("curl -fsSL {base}/install.sh | bash")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Published {
     pub version: String,
@@ -90,13 +103,13 @@ pub fn fetch_published(core_url: &str, timeout: Duration) -> Result<Published> {
                     "Nexus Gateway at {base} does not publish a nexus binary for {}.",
                     target()
                 ),
-                format!("Reinstall instead: `curl -fsSL {base}/install.sh | bash`."),
+                format!("Reinstall instead: `{}`.", installer_line(base)),
             )
             .into());
         }
         return Err(CliError::hint(
             format!("Nexus Gateway at {base} does not publish CLI versions yet."),
-            format!("Reinstall instead: `curl -fsSL {base}/install.sh | bash`."),
+            format!("Reinstall instead: `{}`.", installer_line(base)),
         )
         .into());
     }
@@ -142,13 +155,20 @@ pub enum Layout {
 /// seems to have been installed and how to update it.
 pub fn install_layout(exe: Option<&Path>, core_url: &str) -> Layout {
     let base = core_url.strip_suffix('/').unwrap_or(core_url);
-    let reinstall = format!("or install it with Nexus's installer: `curl -fsSL {base}/install.sh | bash`");
+    let line = installer_line(base);
+    let reinstall = format!("or install it with Nexus's installer: `{line}`");
     let Some(exe) = exe else {
         return Layout::Elsewhere {
             how: "This nexus is not running from a file.".into(),
-            hint: format!("Install it with Nexus's installer: `curl -fsSL {base}/install.sh | bash`."),
+            hint: format!("Install it with Nexus's installer: `{line}`."),
         };
     };
+    // Before canonicalize, which on Windows answers a `\\?\` path that would show in every message.
+    if cfg!(windows)
+        && let Some(installed) = windows_layout(exe)
+    {
+        return installed;
+    }
     let path = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let parent = path.parent();
@@ -187,6 +207,19 @@ pub fn install_layout(exe: Option<&Path>, core_url: &str) -> Layout {
         ),
         hint: format!("Update it the way you installed it, {reinstall}."),
     }
+}
+
+/// The Windows installer's layout (`install.ps1`): `<dir>\bin\nexus.exe`, with `<dir>\lib\install.json` beside it.
+/// `lib` in the answer is the binary itself, which an update swaps; the previous version waits in `<dir>\lib`.
+fn windows_layout(path: &Path) -> Option<Layout> {
+    let name = path.file_name()?.to_str()?;
+    let bin = path.parent()?;
+    let dir = bin.parent()?;
+    let named = name.eq_ignore_ascii_case("nexus.exe") && bin.file_name()?.to_str()?.eq_ignore_ascii_case("bin");
+    (named && dir.join("lib").join("install.json").is_file()).then(|| Layout::Installed {
+        lib: path.to_path_buf(),
+        previous: dir.join("lib").join("nexus.previous"),
+    })
 }
 
 /// The binary the installer's wrapper starts: `exec "<path>"`.
@@ -348,7 +381,13 @@ pub fn update_command(ctx: &Context, core_url: &str, args: &Args, json: bool, st
         .into());
     }
     let folder = lib.parent().map(Path::to_path_buf).unwrap_or_default();
-    let temp = folder.join(format!(".nexus-update-{}-{}", std::process::id(), random_hex()));
+    // With `.exe` on Windows, which starts only a file with that extension.
+    let temp = folder.join(format!(
+        ".nexus-update-{}-{}{}",
+        std::process::id(),
+        random_hex(),
+        std::env::consts::EXE_SUFFIX
+    ));
     let installed_result = (|| -> std::result::Result<(), CliError> {
         let fail = |error: std::io::Error| {
             CliError::hint(
@@ -371,12 +410,7 @@ pub fn update_command(ctx: &Context, core_url: &str, args: &Args, json: bool, st
                 "Try again; if it persists, tell your Gateway's administrator.",
             ));
         }
-        // Keep the current version for --rollback (written aside, then renamed), then swap.
-        let keep = PathBuf::from(format!("{}.{}.tmp", previous.display(), random_hex()));
-        std::fs::copy(&lib, &keep).map_err(fail)?;
-        std::fs::rename(&keep, &previous).map_err(fail)?;
-        std::fs::rename(&temp, &lib).map_err(fail)?;
-        Ok(())
+        swap_in(&temp, &lib, &previous).map_err(fail)
     })();
     if let Err(error) = installed_result {
         let _ = std::fs::remove_file(&temp);
@@ -469,6 +503,51 @@ fn download(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Put the checked new binary (`temp`) in place of `lib`, keeping the current one as `previous` for `--rollback`.
+/// Unix keeps a copy aside first, so `lib` is never missing: the last step is one atomic rename.
+#[cfg(not(windows))]
+fn swap_in(temp: &Path, lib: &Path, previous: &Path) -> std::io::Result<()> {
+    let keep = PathBuf::from(format!("{}.{}.tmp", previous.display(), random_hex()));
+    std::fs::copy(lib, &keep)?;
+    std::fs::rename(&keep, previous)?;
+    std::fs::rename(temp, lib)
+}
+
+/// Windows cannot replace or delete a running `.exe`, but it can rename one: the running binary becomes `previous`
+/// (in `lib\`, on the same disk), then the new one takes its name. If that fails, the old one gets its name back.
+#[cfg(windows)]
+fn swap_in(temp: &Path, lib: &Path, previous: &Path) -> std::io::Result<()> {
+    std::fs::rename(lib, previous)?;
+    std::fs::rename(temp, lib).inspect_err(|_| {
+        let _ = std::fs::rename(previous, lib);
+    })
+}
+
+/// `--rollback`'s swap of `lib` and `previous`. Unix copies `lib` aside, so `lib` is never missing.
+#[cfg(not(windows))]
+fn swap_back(lib: &Path, previous: &Path) -> std::io::Result<()> {
+    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
+    let swapped = std::fs::copy(lib, &aside)
+        .and_then(|_| std::fs::rename(previous, lib))
+        .and_then(|_| std::fs::rename(&aside, previous));
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(&aside);
+    }
+    swapped
+}
+
+/// Windows renames the running binary aside instead of copying it, as [`swap_in`] does.
+#[cfg(windows)]
+fn swap_back(lib: &Path, previous: &Path) -> std::io::Result<()> {
+    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
+    std::fs::rename(lib, &aside)?;
+    if let Err(error) = std::fs::rename(previous, lib) {
+        let _ = std::fs::rename(&aside, lib);
+        return Err(error);
+    }
+    std::fs::rename(&aside, previous)
+}
+
 fn random_hex() -> String {
     hex::encode(rand::random::<[u8; 4]>())
 }
@@ -545,13 +624,8 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         .ok()
         .and_then(|b| binary_version(&b))
         .unwrap_or_else(|| "the previous version".to_string());
-    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
     let folder = lib.parent().map(Path::to_path_buf).unwrap_or_default();
-    let swapped = std::fs::copy(lib, &aside)
-        .and_then(|_| std::fs::rename(previous, lib))
-        .and_then(|_| std::fs::rename(&aside, previous));
-    if let Err(error) = swapped {
-        let _ = std::fs::remove_file(&aside);
+    if let Err(error) = swap_back(lib, previous) {
         return Err(CliError::hint(
             format!("Could not roll back in {}: {error}.", folder.display()),
             "Check that you can write to that folder.",
@@ -628,5 +702,59 @@ mod tests {
             }
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn knows_the_windows_installers_layout() {
+        let dir = std::env::temp_dir().join(format!("nexus-layout-win-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("lib")).expect("lib");
+        std::fs::create_dir_all(dir.join("bin")).expect("bin");
+        let exe = dir.join("bin").join("nexus.exe");
+        std::fs::write(&exe, b"binary").expect("write");
+        assert_eq!(windows_layout(&exe), None, "no marker: not the installer's");
+        std::fs::write(dir.join("lib").join("install.json"), b"{}").expect("marker");
+        assert_eq!(
+            windows_layout(&exe),
+            Some(Layout::Installed {
+                lib: exe.clone(),
+                previous: dir.join("lib").join("nexus.previous"),
+            })
+        );
+        assert_eq!(
+            windows_layout(&dir.join("lib").join("nexus.exe")),
+            None,
+            "only bin\\nexus.exe"
+        );
+        assert_eq!(windows_layout(&dir.join("bin").join("other.exe")), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn swaps_in_the_new_binary_and_back() {
+        let dir = std::env::temp_dir().join(format!("nexus-swap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (lib, previous, temp) = (dir.join("nexus"), dir.join("nexus.previous"), dir.join(".new"));
+        std::fs::write(&lib, b"old").expect("lib");
+        std::fs::write(&temp, b"new").expect("temp");
+        swap_in(&temp, &lib, &previous).expect("swap");
+        assert_eq!(std::fs::read(&lib).expect("lib"), b"new");
+        assert_eq!(std::fs::read(&previous).expect("previous"), b"old");
+        assert!(!temp.exists());
+        swap_back(&lib, &previous).expect("rollback");
+        assert_eq!(std::fs::read(&lib).expect("lib"), b"old");
+        assert_eq!(std::fs::read(&previous).expect("previous"), b"new");
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
+        assert_eq!(left.len(), 2, "nothing left aside");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_the_platforms_installer() {
+        let line = installer_line("https://gw.test");
+        if cfg!(windows) {
+            assert_eq!(line, "irm https://gw.test/install.ps1 | iex");
+        } else {
+            assert_eq!(line, "curl -fsSL https://gw.test/install.sh | bash");
+        }
     }
 }
