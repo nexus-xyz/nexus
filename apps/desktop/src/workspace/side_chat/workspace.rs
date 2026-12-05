@@ -135,6 +135,12 @@ impl Workspace {
                     }
                     return;
                 }
+                SideEvent::StopEditDictation => {
+                    if this.dictation.listening_in(Some(chat.entity_id()), Field::Editor) {
+                        this.stop_dictation(cx);
+                    }
+                    return;
+                }
                 SideEvent::QuietDictation => {
                     this.quiet_side_dictation(chat.entity_id(), cx);
                     return;

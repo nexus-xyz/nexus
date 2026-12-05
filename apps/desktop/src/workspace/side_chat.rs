@@ -49,6 +49,8 @@ pub(super) enum SideEvent {
     /// The message editor sent or closed: its dictation ends, keeping what is already in it. The quiet composer's last
     /// words still land.
     EndEditDictation,
+    /// Esc in the message editor while it dictates: its dictation stops, keeping its words, and the editor stays open.
+    StopEditDictation,
     /// A message's editor opened over the quiet composer: the composer's dictation stops, keeping its words.
     QuietDictation,
 }

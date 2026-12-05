@@ -31,18 +31,18 @@ impl SideChat {
         Some(message_editor::Dictation { mic, note })
     }
 
-    /// Esc in the editor: stop its dictation while it dictates, else cancel the edit.
+    /// Esc in the editor: stop its dictation while it dictates, else cancel the edit. The workspace stops it from its
+    /// subscription, after this update: stopping redraws this side chat, which can't be updated while it already is.
     pub(super) fn editor_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = self.workspace.as_ref().and_then(WeakEntity::upgrade);
         let me = cx.entity_id();
-        let dictating = workspace
+        let dictating = self
+            .workspace
             .as_ref()
+            .and_then(WeakEntity::upgrade)
             .is_some_and(|workspace| workspace.read(cx).dictation.listening_in(Some(me), Field::Editor));
-        match (message_editor::escape(dictating), workspace) {
-            (message_editor::Escape::StopDictation, Some(workspace)) => {
-                workspace.update(cx, |workspace, cx| workspace.stop_dictation(cx));
-            }
-            _ => self.cancel_edit(window, cx),
+        match message_editor::escape(dictating) {
+            message_editor::Escape::StopDictation => cx.emit(SideEvent::StopEditDictation),
+            message_editor::Escape::Cancel => self.cancel_edit(window, cx),
         }
     }
 
