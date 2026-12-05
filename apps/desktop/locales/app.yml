@@ -194,6 +194,18 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Delete":
+  es: "Eliminar"
+  pt-BR: "Excluir"
+"Delete project":
+  es: "Eliminar proyecto"
+  pt-BR: "Excluir projeto"
+"Delete this project?":
+  es: "¿Eliminar este proyecto?"
+  pt-BR: "Excluir este projeto?"
+"It leaves your list. Its sessions move to Archived, and its folder stays on disk.":
+  es: "Sale de tu lista. Sus sesiones pasan a Archived y su carpeta se queda en el disco."
+  pt-BR: "Ele sai da sua lista. As sessões vão para Archived, e a pasta fica no disco."
 "Hide on this computer":
   es: "Ocultar en esta computadora"
   pt-BR: "Ocultar neste computador"

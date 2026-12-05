@@ -203,6 +203,7 @@ mod pay_bar;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
+mod project_delete;
 mod project_files;
 mod project_list;
 mod project_match;
