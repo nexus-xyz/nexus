@@ -1172,6 +1172,12 @@ export interface Session {
   machine: CloudMachine | null;
   fencingToken: number;
   runner: SessionRunner | null;
+  /** The session that started this one: a cloud session, or a local agent session. Absent on a root. */
+  parentSessionId?: string | null;
+  /** The first session of this one's tree. Absent on a root. */
+  rootSessionId?: string | null;
+  /** How deep in its tree: 0 for a root. */
+  depth?: number;
 }
 
 /** `GET /v1/sessions`: the caller's cloud agent sessions, newest first. */

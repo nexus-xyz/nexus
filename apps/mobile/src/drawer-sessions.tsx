@@ -1,5 +1,5 @@
 import type { ChatSessionSummary } from "@nexus/kit";
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { spokenAgo } from "@/ago";
 import { useCore, useStored } from "@/auth";
@@ -12,7 +12,7 @@ import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, t
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { NavIcon, NavRow, NavSection, SessionMark } from "@/nav-row";
+import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
@@ -272,11 +272,12 @@ export function DrawerSessions({
     );
   };
 
-  const cloudRow = (cloudSession: CloudListRow) => {
+  // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (no badge, P-154).
+  const cloudRow = (cloudSession: CloudListRow, child = false) => {
     const word = stateWord(cloudSession.state);
     const selected = currentCloud?.(cloudSession) ?? false;
     return (
-      <View key={cloudSession.key} style={[styles.rowWithActions, { backgroundColor: theme.sidebar }]}>
+      <View key={cloudSession.key} style={[styles.rowWithActions, child && styles.child, { backgroundColor: theme.sidebar }]}>
         <View style={styles.rowBody}>
           <NavRow
             leading={<NavIcon name="agents" />}
@@ -284,13 +285,14 @@ export function DrawerSessions({
             trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
             selected={selected}
             onPress={() => onOpenCloud?.(cloudSession)}
-            accessibilityLabel={[cloudSession.title, "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
+            accessibilityLabel={[cloudSession.title, child ? "Subsession" : "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
           />
         </View>
       </View>
     );
   };
-  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session) : cloudRow(item.cloud);
+  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session)
+    : <Fragment key={item.key}>{cloudRow(item.cloud)}{item.children.map((child) => cloudRow(child, true))}</Fragment>;
 
   const project = (group: EntryGroup) => {
     const key = group.key ?? group.name;
@@ -421,6 +423,7 @@ export function DrawerSessions({
 const styles = StyleSheet.create({
   rowWithActions: { flexDirection: "row", alignItems: "center" },
   rowBody: { flex: 1, minWidth: 0 },
+  child: { paddingLeft: SUBSESSION_INDENT },
   dragSource: { opacity: 0.35 },
   dropTarget: { ...StyleSheet.absoluteFill, borderWidth: 2, borderRadius: 12 },
   rowAction: { width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12 },

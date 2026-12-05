@@ -9,13 +9,13 @@ import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
-import { cloudHref } from "@/cloud-sessions";
+import { cloudHref, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { NavIcon, NavRow, SessionMark } from "@/nav-row";
+import { NavIcon, NavRow, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
@@ -116,18 +116,23 @@ export default function Sessions() {
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
-      const cloudRow = entry.cloud;
-      const second = [when(entry.state, cloudRow.updatedAt), cloudRow.project].filter(Boolean).join(" · ");
-      return (
-        <NavRow
-          leading={<NavIcon name="agents" />}
-          label={cloudRow.title}
-          detail={second}
-          trailing={entry.state === "idle" ? undefined : <SessionMark state={entry.state} />}
-          onPress={() => { haptic("tap"); router.push(cloudHref(cloudRow)); }}
-          accessibilityLabel={[cloudRow.title, "Cloud", second].filter(Boolean).join(", ")}
-        />
-      );
+      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154).
+      const cloudRow = (row: CloudListRow, child: boolean) => {
+        const second = [when(row.state, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        return (
+          <View key={row.key} style={child ? styles.child : undefined}>
+            <NavRow
+              leading={<NavIcon name="agents" />}
+              label={row.title}
+              detail={second}
+              trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
+              onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
+              accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
+            />
+          </View>
+        );
+      };
+      return <>{cloudRow(entry.cloud, false)}{entry.children.map((child) => cloudRow(child, true))}</>;
     }
     const item = entry.session;
     const title = sessionTitle(item, history.titles);
@@ -270,6 +275,7 @@ export default function Sessions() {
 
 const styles = StyleSheet.create({
   list: { paddingHorizontal: 8 },
+  child: { paddingLeft: SUBSESSION_INDENT },
   shelf: { ...text.caption, fontFamily: font.regular, paddingHorizontal: 20, marginTop: 18, marginBottom: 4 },
   round: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   dot: { position: "absolute", top: 9, right: 9, width: 9, height: 9, borderRadius: 5, borderWidth: 2 },
