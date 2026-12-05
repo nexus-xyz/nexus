@@ -44,15 +44,11 @@ impl Workspace {
             return None;
         }
         let code = self.code.as_ref()?;
-        if code.is_local_session(session) {
-            return None;
-        }
         let (data, scope) = code.store_source();
         if scope != format!("{}|{}", self.gateway.url(), account.org) {
             return None;
         }
-        code.summary(session).ok()??;
-        let folder = code.folder(session).ok()?;
+        let folder = code.local_source(session)?;
         Some(Key {
             identity: identity.clone(),
             source: Source::Local {
