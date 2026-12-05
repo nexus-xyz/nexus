@@ -97,3 +97,26 @@ fn a_pick_saves_to_gateway_and_a_refusal_puts_the_old_one_back(cx: &mut TestAppC
     );
     assert!(view.read_with(cx, |view, _| view.problem.is_some()), "and says why");
 }
+
+#[gpui_kit::test]
+fn a_gateway_without_the_route_shows_no_row(cx: &mut TestAppContext) {
+    let (view, gateway) = fixture(cx);
+    let missing = nexus_client::error::core_error(
+        405,
+        &json!({"error": {"message": "GET is not allowed on /v1/computers/default", "code": "method_not_allowed"}}),
+    );
+    answer(gateway.take(computers::DEFAULT), Err(missing.into()), cx);
+    let state = view.read_with(cx, |view, _| match &view.state {
+        Load::Ready(choice) => Some(choice.clone()),
+        _ => None,
+    });
+    assert_eq!(state, Some(Choice::NotOffered), "no raw error in Settings");
+}
+
+#[gpui_kit::test]
+fn another_failure_still_says_why(cx: &mut TestAppContext) {
+    let (view, gateway) = fixture(cx);
+    let down = nexus_client::error::core_error(503, &json!({"error": {"message": "Gateway is restarting"}}));
+    answer(gateway.take(computers::DEFAULT), Err(down.into()), cx);
+    assert!(view.read_with(cx, |view, _| matches!(view.state, Load::Failed(_))));
+}

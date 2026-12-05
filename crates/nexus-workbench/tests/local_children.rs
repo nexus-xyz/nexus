@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use nexus_workbench::event::{PermissionMode, WbEvent};
 use nexus_workbench::linked::cloud::CloudRefusal;
-use nexus_workbench::linked::local_child::{Delivered, LocalChildren, Queued, Turn, thread_request_id};
+use nexus_workbench::linked::local_child::{Delivered, LocalChildren, Pass, Queued, Turn, thread_request_id};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -19,13 +19,21 @@ struct FakeGateway {
     takes: Mutex<Vec<(String, String)>>,
     delivered: Mutex<Vec<(String, Delivered)>>,
     turns: Mutex<Vec<(String, Turn)>>,
+    /// The queue read's refusal, as a Gateway without the route answers it.
+    refusal: Option<CloudRefusal>,
 }
 
 impl LocalChildren for FakeGateway {
     fn queue(&self, computer: String) -> BoxFuture<'static, Result<Vec<Queued>, CloudRefusal>> {
         assert_eq!(computer, self.computer, "this computer reads its own queue");
         let queue = Value::Array(self.queue.lock().expect("queue").clone());
-        Box::pin(async move { Ok(serde_json::from_value(queue).expect("queue")) })
+        let refusal = self.refusal.clone();
+        Box::pin(async move {
+            match refusal {
+                Some(refusal) => Err(refusal),
+                None => Ok(serde_json::from_value(queue).expect("queue")),
+            }
+        })
     }
     fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
         self.takes.lock().expect("takes").push((session, computer));
@@ -225,4 +233,36 @@ async fn the_parent_messages_waits_for_and_stops_a_local_child_through_gateway()
         .expect("answered");
     assert_eq!(unknown.0, "cs_unknown");
     assert!(unknown.1.error.is_some());
+}
+
+#[tokio::test]
+async fn a_gateway_without_the_queue_route_is_read_again_only_every_five_minutes() {
+    let s = support::setup("local-child-not-offered", support::bounded());
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let refused = |status: u16, code: Option<&str>| {
+        Arc::new(FakeGateway {
+            computer: computer.clone(),
+            refusal: Some(CloudRefusal {
+                status,
+                code: code.map(str::to_string),
+                message: "refused".into(),
+            }),
+            ..FakeGateway::default()
+        })
+    };
+    let pass = |gateway: Arc<FakeGateway>| {
+        *s.host.local_children.lock().expect("host") = Some(gateway);
+        s.workbench.local_children_once()
+    };
+
+    assert_eq!(pass(refused(405, Some("method_not_allowed"))).await, Pass::NotOffered);
+    assert_eq!(pass(refused(404, Some("not_found"))).await, Pass::NotOffered);
+    assert_eq!(Pass::NotOffered.wait(), std::time::Duration::from_secs(300));
+    assert_eq!(
+        pass(refused(404, Some("computer_not_found"))).await,
+        Pass::Offered,
+        "a computer Gateway does not know is not a missing route"
+    );
+    assert_eq!(pass(refused(503, None)).await, Pass::Offered, "an outage polls on");
+    assert_eq!(Pass::Offered.wait(), std::time::Duration::from_secs(10));
 }

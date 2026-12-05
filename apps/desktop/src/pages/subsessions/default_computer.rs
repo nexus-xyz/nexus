@@ -4,7 +4,8 @@
 //! time": Gateway refuses a start it cannot place).
 //!
 //! The rules (which computers, what the row says) are plain functions here, tested in `default_computer_tests.rs`.
-//! [`DefaultComputer`] is the row's view: it reads the list and the saved pick, and saves a new pick.
+//! [`DefaultComputer`] is the row's view: it reads the list and the saved pick, and saves a new pick. A Gateway that
+//! does not offer the default computer route shows no row.
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -47,14 +48,16 @@ pub(super) fn computers(list: &Value) -> Vec<Computer> {
         .filter_map(|value| Computer::deserialize(value).ok())
         .filter(|computer| computer.enabled && !computer.computer_id.is_empty())
         .collect();
-    computers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    computers.sort_by_key(|computer| computer.name.to_lowercase());
     computers.dedup_by(|a, b| a.computer_id == b.computer_id);
     computers
 }
 
-/// What the row shows: no computer yet, the only one, or a pick among several.
+/// What the row shows: nothing (Gateway does not offer the route), no computer yet, the only one, or a pick among
+/// several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Choice {
+    NotOffered,
     None,
     Only(Computer),
     Pick {
@@ -120,9 +123,13 @@ impl DefaultComputer {
             .request_typed(Verb::Get, computers::DEFAULT.into(), None);
         cx.spawn(async move |this, cx| {
             let answer = async {
-                let list = list.await.map_err(|error| error.to_string())?;
-                let saved: Saved = serde_json::from_value(saved.await.map_err(|error| error.to_string())?)
+                let saved = match saved.await {
+                    Err(error) if error.is_not_offered() => return Ok(Choice::NotOffered),
+                    saved => saved.map_err(|error| error.to_string())?,
+                };
+                let saved: Saved = serde_json::from_value(saved)
                     .map_err(|_| "Nexus answered the default computer in an unknown form.".to_string())?;
+                let list = list.await.map_err(|error| error.to_string())?;
                 Ok::<_, String>(choice(self::computers(&list), saved.computer_id.as_deref()))
             }
             .await;
@@ -179,6 +186,7 @@ impl Render for DefaultComputer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let row = match &self.state {
+            Load::Ready(Choice::NotOffered) => return v_flex(),
             Load::Loading => ui::setting_row(TITLE, "Loading your computers…", div(), palette),
             Load::Failed(error) => ui::setting_row(TITLE, error.clone(), div(), palette),
             Load::Ready(Choice::None) => ui::setting_row(TITLE, NONE, div(), palette),

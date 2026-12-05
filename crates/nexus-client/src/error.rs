@@ -68,6 +68,18 @@ impl Error {
     pub fn is_version_mismatch(&self) -> bool {
         matches!(self, Error::Core(error) if error.status == 412)
     }
+
+    /// This Gateway does not offer the route ([`not_offered`]).
+    pub fn is_not_offered(&self) -> bool {
+        matches!(self, Error::Core(error) if not_offered(error.status, error.code.as_deref()))
+    }
+}
+
+/// Whether an answer says that Gateway does not offer the route: 405, or 404 with no code or the generic `not_found`.
+/// Gateway answers so for a route it does not have, and for a route that is off. A 404 for a missing resource carries
+/// its own code (`computer_not_found`).
+pub fn not_offered(status: u16, code: Option<&str>) -> bool {
+    status == 405 || (status == 404 && matches!(code, None | Some("not_found")))
 }
 
 /// A call's result: Gateway's answer or why it failed.
@@ -264,6 +276,23 @@ pub(crate) fn retryable(status: u16, text: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_missing_route_is_not_offered_and_a_missing_resource_is() {
+        let missing = |status, body: Value| Error::from(core_error(status, &body)).is_not_offered();
+        assert!(missing(405, json!({"error": {"message": "GET is not allowed"}})));
+        assert!(missing(404, json!({"error": {"message": "no such endpoint"}})));
+        assert!(missing(
+            404,
+            json!({"error": {"message": "no such endpoint", "code": "not_found"}})
+        ));
+        assert!(!missing(
+            404,
+            json!({"error": {"message": "no such computer", "code": "computer_not_found"}})
+        ));
+        assert!(!missing(500, json!({})));
+        assert!(!Error::Transport(Transport::Timeout).is_not_offered());
+    }
 
     #[test]
     fn reads_gateway_errors() {
