@@ -1076,10 +1076,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Files dropped on the window or picked: they attach to the composer on screen.
+    /// Files dropped on the window or picked: they attach to the composer on screen, or to the message being edited,
+    /// which is then the one place to type.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let files = paths.iter().map(|path| attachments::from_path(path)).collect();
-        self.attach(files, cx);
+        let edit: Option<super::message_editor::Slot<Self>> = match self.view {
+            View::Code(_) => Some(super::code_view::edit_attachments),
+            View::Chat => Some(super::chat_rewind::edit_attachments),
+            _ => None,
+        };
+        match edit {
+            Some(slot) if slot(self).is_some() => super::message_editor::attach(self, files, slot, cx),
+            _ => self.attach(files, cx),
+        }
     }
 
     /// Read and prepare `files` off the UI thread, then add what fits to the draft and say what did not, as the
