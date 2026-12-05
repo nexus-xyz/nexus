@@ -209,6 +209,7 @@ impl PagePanel {
             block: None,
             version_key: None,
             page_id: None,
+            view: None,
             opened_row: None,
             item: None,
             shared: false,
