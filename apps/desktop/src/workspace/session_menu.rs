@@ -342,12 +342,19 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap(px(6.))
+            // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
+                let name = crate::agents::ui(session.agent).short_name();
                 meta.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(crate::agents::ui(session.agent).short_name()),
+                        .id(SharedString::from(format!("session-agent-{}", session.id)))
+                        .flex_none()
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .child(super::model_menu::maker_mark(
+                            super::new_code::agent_maker(session.agent),
+                            12.,
+                            palette,
+                        )),
                 )
             })
             .children(pull)
