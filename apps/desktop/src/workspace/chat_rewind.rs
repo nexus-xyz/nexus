@@ -425,7 +425,16 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.cancel_chat_rewind(window, cx)));
         let send = super::code_dock::answer_button(
             "chat-edit-send",
-            message_editor::send_label(busy, open.error.is_some()),
+            // A Gateway chat's answer is not stopped from the editor: Edit waits for it (`chat_busy`).
+            message_editor::send_label(
+                if busy {
+                    message_editor::Phase::Sending
+                } else {
+                    message_editor::Phase::Open
+                },
+                false,
+                open.error.is_some(),
+            ),
             true,
             sendable,
             palette,
@@ -441,6 +450,7 @@ impl Workspace {
             chat_rewind::attachments_note(&entry.stored.attachments).map(Into::into),
             open.error.clone(),
             Some(dictation),
+            false,
             cancel,
             send,
             palette,

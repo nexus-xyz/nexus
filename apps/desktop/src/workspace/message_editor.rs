@@ -2,7 +2,7 @@
 //! (`side_chat/edit_view.rs`): the composer's own field where the message was, its keys, and the line under it that says
 //! what Send replaces. While it is open, the turns that Send replaces dim under that line. Its mic is the composer's,
 //! and the window's one dictation (`mic.rs`) writes at its caret.
-use super::composer;
+use super::{code_dock, composer};
 use crate::code::Block;
 use crate::palette::Palette;
 use crate::tokens;
@@ -10,7 +10,8 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, Entity, SharedString, div, px, relative};
+use gpui_kit::{AnyElement, Div, Entity, SharedString, Stateful, div, px, relative};
+use std::time::Duration;
 
 /// How far the turns after an edited message fade while the editor is open: still readable, plainly set aside.
 pub(super) const REPLACED_OPACITY: f32 = 0.4;
@@ -37,13 +38,81 @@ pub(super) fn replaced_label(replies: usize) -> String {
     format!("{what} · files, commands and pushes stay as they are")
 }
 
-/// The primary button's words: what pressing it does now.
-pub(super) fn send_label(busy: bool, failed: bool) -> &'static str {
-    match (busy, failed) {
-        (true, _) => "Sending…",
-        (false, true) => "Try again",
-        (false, false) => "Send",
+/// Where an open editor is: open to type in, stopping the agent's turn before it sends (Stop and send), or sending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Phase {
+    #[default]
+    Open,
+    Stopping,
+    Sending,
+}
+
+impl Phase {
+    /// Whether the editor waits on a stop or a send, so its primary takes no second press.
+    pub(super) fn busy(self) -> bool {
+        self != Phase::Open
     }
+
+    /// Whether Cancel and Esc close the editor. A send under way finishes first; a stop does not hold the editor, and
+    /// cancelling it leaves the turn stopped and the message as it was.
+    pub(super) fn cancellable(self) -> bool {
+        self != Phase::Sending
+    }
+}
+
+/// How often Stop and send looks whether the turn it stopped has ended.
+pub(super) const STOP_CHECK: Duration = Duration::from_millis(100);
+
+/// How many looks Stop and send takes before it gives up on the turn ending: twenty seconds.
+pub(super) const STOP_CHECKS: u32 = 200;
+
+/// What the editor says when the turn did not end after Stop and send.
+pub(super) const STOP_FAILED: &str = "The agent didn't stop. Your edit is still here, and nothing was replaced.";
+
+/// The primary button's words: what pressing it does now. While the agent runs it stops the turn, then sends.
+pub(super) fn send_label(phase: Phase, running: bool, failed: bool) -> &'static str {
+    match phase {
+        Phase::Stopping => "Stopping…",
+        Phase::Sending => "Sending…",
+        Phase::Open if running => "Stop and send",
+        Phase::Open if failed => "Try again",
+        Phase::Open => "Send",
+    }
+}
+
+/// The primary button. Send is filled, with its key. While the agent runs it is Stop and send: an outline with the
+/// stop glyph, since it ends the agent's work first. It takes no press while a stop or send is under way, or while
+/// there is nothing to send.
+pub(super) fn send_button(
+    id: &'static str,
+    phase: Phase,
+    running: bool,
+    failed: bool,
+    empty: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let enabled = !phase.busy() && !empty;
+    let label = send_label(phase, running, failed);
+    if running || phase == Phase::Stopping {
+        let stop = div().flex_none().size(px(8.)).rounded(px(1.5)).bg(palette.foreground);
+        code_dock::answer_button_with(id, Some(stop.into_any_element()), label, false, enabled, palette)
+    } else {
+        code_dock::answer_button(id, label, true, enabled, palette)
+            .when(enabled, |button| button.child(enter_hint(palette)))
+    }
+}
+
+/// Where the Esc cap sits while the agent runs: a still dot and why the primary stops the turn first.
+fn still_replying(palette: Palette) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(px(8.))
+        .items_center()
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        .text_color(palette.muted)
+        .child(div().size(px(6.)).rounded_full().bg(palette.muted))
+        .child("The agent is still replying.")
 }
 
 /// A key's name, set in a small cap beside the button it presses.
@@ -99,13 +168,16 @@ pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: P
 }
 
 /// The editor: the message's text in the composer's field (its fill, ring and corners), a quiet `note` (what stays with
-/// the message), dictation's note, the error a send met, and the row of the mic, Esc, `cancel` and `send`. The caller
-/// wires the buttons and Esc, since each view owns its own edit.
+/// the message), dictation's note, the error a send met, and the row of the mic, Esc, `cancel` and `send`. While the
+/// agent is `running`, the row says so at its start in place of the Esc cap. The caller wires the buttons and Esc,
+/// since each view owns its own edit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render(
     input: &Entity<TextareaState>,
     note: Option<SharedString>,
     error: Option<SharedString>,
     dictation: Option<Dictation>,
+    running: bool,
     cancel: impl IntoElement,
     send: impl IntoElement,
     palette: Palette,
@@ -149,8 +221,13 @@ pub(super) fn render(
                 .items_center()
                 .gap(px(8.))
                 // The composer's mic and microphone menu, before the buttons; it grows into the pill while it listens.
-                .children(mic)
-                .child(key_hint("esc", palette))
+                .map(|row| {
+                    if running {
+                        row.child(still_replying(palette)).child(div().flex_1()).children(mic)
+                    } else {
+                        row.children(mic).child(key_hint("esc", palette))
+                    }
+                })
                 .child(cancel)
                 .child(send),
         )
@@ -264,8 +341,28 @@ mod tests {
 
     #[test]
     fn the_primary_says_what_it_does_now() {
-        assert_eq!(send_label(false, false), "Send");
-        assert_eq!(send_label(false, true), "Try again");
-        assert_eq!(send_label(true, true), "Sending…");
+        assert_eq!(send_label(Phase::Open, false, false), "Send");
+        assert_eq!(send_label(Phase::Open, false, true), "Try again");
+        assert_eq!(send_label(Phase::Sending, false, true), "Sending…");
+    }
+
+    #[test]
+    fn while_the_agent_runs_the_primary_stops_it_first() {
+        assert_eq!(send_label(Phase::Open, true, false), "Stop and send");
+        // A failed stop or send leaves the turn running: the press still has to stop it first.
+        assert_eq!(send_label(Phase::Open, true, true), "Stop and send");
+        assert_eq!(send_label(Phase::Stopping, true, false), "Stopping…");
+        // The turn ended, by the stop or on its own: the normal Send.
+        assert_eq!(send_label(Phase::Open, false, false), "Send");
+    }
+
+    #[test]
+    fn a_stop_does_not_hold_the_editor_but_a_send_does() {
+        assert!(!Phase::Open.busy());
+        assert!(Phase::Stopping.busy());
+        assert!(Phase::Sending.busy());
+        assert!(Phase::Open.cancellable());
+        assert!(Phase::Stopping.cancellable());
+        assert!(!Phase::Sending.cancellable());
     }
 }
