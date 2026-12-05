@@ -303,6 +303,36 @@ pub struct CloudProgress {
     pub step: CloudStep,
     pub detail: Option<String>,
     pub error: Option<String>,
+    /// Gateway's code when Gateway refused the step (`cloud_trial_limit`), so the app words it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Why a step failed: its words, and Gateway's code when Gateway refused it.
+struct Failure {
+    message: String,
+    code: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure { message, code: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Failure {
+        message.to_string().into()
+    }
+}
+
+impl From<CloudError> for Failure {
+    fn from(error: CloudError) -> Failure {
+        Failure {
+            code: error.code().map(str::to_string),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// A repository a session can clone (`CloudRepo`).
@@ -1026,22 +1056,28 @@ impl Cloud {
 
     /// Asks Gateway for the machine of new session `session_id` (`t_<request id>`), saves it and returns it at once; it
     /// starts in the background (`cloud:progress`). Asked again for the same session, Gateway answers the same machine.
-    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, String> {
+    pub async fn create(&self, session_id: &str, title: &str) -> Result<MachineView, CloudError> {
         self.create_for(session_id, title, None).await
     }
 
     /// The same, for a session that clones `repo`: Gateway may start its machine from a saved copy of it.
-    pub async fn create_for(&self, session_id: &str, title: &str, repo: Option<&str>) -> Result<MachineView, String> {
+    /// A refusal keeps Gateway's code, so the app can say why.
+    pub async fn create_for(
+        &self,
+        session_id: &str,
+        title: &str,
+        repo: Option<&str>,
+    ) -> Result<MachineView, CloudError> {
         let inner = &self.inner;
-        let owner = inner.owner()?;
+        let owner = inner.owner().map_err(CloudError::Other)?;
         let session_id = session_id.trim();
         if !session_id.starts_with("t_") || !gateway::valid_id(session_id) {
-            return Err(format!("{session_id:?} is not a session id."));
+            return Err(CloudError::Other(format!("{session_id:?} is not a session id.")));
         }
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
         let _sync = inner.sync_lock.lock().await;
         // Asked after the wait: a sign-in that changed meanwhile asks Gateway for nothing.
-        let gateway = inner.provider(owner)?;
+        let gateway = inner.provider(owner).map_err(CloudError::Other)?;
         // The person's own GitHub sign-in for the machines: Gateway gives the saved copy only to a person GitHub lets
         // read the repository, and asks GitHub that with it. Without one, the machine clones as before.
         let github = repo
@@ -1050,22 +1086,19 @@ impl Cloud {
         let made = gateway
             .create_machine(session_id, title, repo, github.as_deref())
             .await
-            .map_err(|error| {
-                inner.refused(owner, &error);
-                error.to_string()
-            })?;
+            .inspect_err(|error| inner.refused(owner, error))?;
         // An answer for a sign-in the person left saves nothing.
         inner
             .while_owner(owner, || {
                 inner.set_unavailable(None);
-                let machine = inner.add(&made, repo)?;
+                let machine = inner.add(&made, repo).map_err(CloudError::Other)?;
                 let live = inner.live_of(&machine.id);
                 if !live.creating() && live.remote().is_none() {
                     inner.spawn_bring_up(owner, &machine.id, &live);
                 }
                 Ok(inner.view(machine))
             })
-            .ok_or_else(|| CHANGED.to_string())?
+            .ok_or_else(|| CloudError::Other(CHANGED.into()))?
     }
 
     /// Picks up a failed create or wake where it stopped.
@@ -2197,15 +2230,21 @@ impl Inner {
     /// Says a step of machine `id` on `cloud:progress`. A machine this device does not have (forgotten, or a sign-in
     /// the person left) says nothing.
     fn progress(&self, id: &str, step: CloudStep, detail: Option<&str>, error: Option<&str>) {
-        if self.setting(id).is_none() {
-            return;
-        }
-        let progress = CloudProgress {
+        self.say(CloudProgress {
             machine: id.to_string(),
             step,
             detail: detail.map(String::from),
             error: error.map(String::from),
-        };
+            code: None,
+        });
+    }
+
+    fn say(&self, progress: CloudProgress) {
+        let id = progress.machine.as_str();
+        if self.setting(id).is_none() {
+            return;
+        }
+        let step = progress.step;
         if let Some(live) = self.live_get(id) {
             if let Ok(mut last) = live.step.lock() {
                 *last = Some(step);
@@ -2219,18 +2258,24 @@ impl Inner {
     }
 
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
-    fn fail(&self, id: &str, step: CloudStep, error: impl Into<String>) -> String {
-        let error = error.into();
-        self.progress(id, step, None, Some(&error));
+    fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
+        let Failure { message, code } = failure.into();
+        self.say(CloudProgress {
+            machine: id.to_string(),
+            step,
+            detail: None,
+            error: Some(message.clone()),
+            code,
+        });
         if let Some(live) = self.live_get(id) {
-            live.set_failed(Some(error.clone()));
+            live.set_failed(Some(message.clone()));
         }
-        error
+        message
     }
 
     /// [`Inner::fail`] for a step of sign-in `owner`: once another sign-in replaced it, nothing is said or kept (the
     /// same machine may be listed again for the new one), and the step only ends.
-    fn fail_as(&self, owner: Owner, id: &str, step: CloudStep, error: impl Into<String>) -> String {
+    fn fail_as(&self, owner: Owner, id: &str, step: CloudStep, error: impl Into<Failure>) -> String {
         if self.owns(owner) {
             self.fail(id, step, error)
         } else {
@@ -2416,7 +2461,7 @@ impl Inner {
     fn stop(&self, owner: Owner, id: &str, step: CloudStep, error: CloudError) -> OpenError {
         OpenError {
             heals: error.heals(),
-            message: self.fail_as(owner, id, step, error.to_string()),
+            message: self.fail_as(owner, id, step, error),
         }
     }
 
