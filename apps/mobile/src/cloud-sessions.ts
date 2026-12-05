@@ -5,6 +5,8 @@ import { CLOUD_OFF, cloudOff } from "./cloud-off";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
 export const NOT_IN_ORG = "This session isn't in this organization.";
+/** What the lists say when a read of the cloud sessions failed: the rows shown are the last ones read. */
+export const STALE = "Couldn’t refresh cloud sessions.";
 
 /**
  * Gateway's message for a route it does not have: the router's fallback, and every sessions route while the sessions
@@ -85,6 +87,8 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
   const rows: CloudRow[] = [];
   const held = new Set<string>();
   for (const session of sessions) {
+    // A desktop session's machine lease: no repository and no thread of its own. Its machine's row stands for it.
+    if (session.agent === "desktop") continue;
     const machine = session.machine;
     if (machine) held.add(machine.id);
     const down = !!machine && MACHINE_DOWN.has(machine.state);

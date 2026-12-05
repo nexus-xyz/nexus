@@ -6,7 +6,7 @@ import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { forgetTitle } from "@/code-reader";
 import { confirmLabel, UNCONFIRMED_TEXT, type TitleState } from "@/code-sessions";
-import type { CloudListRow } from "@/cloud-sessions";
+import { STALE, type CloudListRow } from "@/cloud-sessions";
 import { drawerEntries, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
@@ -38,6 +38,8 @@ const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 export function DrawerSessions({
   sessions,
   cloud = [],
+  cloudStale,
+  onRetryCloud,
   currentCloud,
   onOpenCloud,
   drawerOpen,
@@ -60,8 +62,11 @@ export function DrawerSessions({
   chatActions,
 }: {
   sessions: readonly UnifiedSession[];
-  /** The person's cloud sessions (`use-cloud-rows.ts`). */
+  /** The person's cloud sessions (`cloud-store.ts`). */
   cloud?: readonly CloudListRow[];
+  /** The last read of the cloud sessions failed: the rows shown are the ones read before. */
+  cloudStale?: boolean;
+  onRetryCloud?: () => void;
   currentCloud?: (row: CloudListRow) => boolean;
   onOpenCloud?: (row: CloudListRow) => void;
   drawerOpen: boolean;
@@ -379,6 +384,12 @@ export function DrawerSessions({
         </View>
       ) : null}
       {groups.recent.map(entry)}
+      {cloudStale ? (
+        <>
+          <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE} accessibilityLiveRegion="polite">{STALE}</Text>
+          {onRetryCloud ? <NavRow leading={<NavIcon name="restore" />} label="Retry" accessibilityLabel="Retry cloud sessions" onPress={() => { haptic("tap"); onRetryCloud(); }} /> : null}
+        </>
+      ) : null}
       {!filtered.length && !cloud.length && !loading && !error ? <Text style={[styles.note, { color: theme.muted }]}>Your sessions show here.</Text> : null}
       {sessions.length || cloud.length ? <NavRow leading={null} label={<Text style={[styles.more, { color: theme.muted }]}>View all</Text>} accessibilityLabel="View all sessions" accessibilityHint="Filter and search every session" onPress={onSeeAll} /> : null}
       <Sheet visible={moving !== null || deleteTarget !== null} onClose={() => {

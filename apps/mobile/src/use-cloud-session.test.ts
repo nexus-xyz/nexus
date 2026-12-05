@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
 
-const { useCloudSession } = await import("./use-cloud-session");
+const { ownerOf, useCloudSession } = await import("./use-cloud-session");
 const { CLOUD_OFF } = await import("./cloud-off");
 
 type Query = { after?: number; before?: number; limit?: number };
@@ -138,4 +138,19 @@ it("runs a refresh asked for during a read right after it", async () => {
   await release();
   expect(core.cloudSession).toHaveBeenCalledTimes(2);
   expect(seqs()).toEqual([1, 2, 3]);
+});
+
+it("finds a push's Gateway session by its machine's id first, and by the list only when that is not it", async () => {
+  const signal = new AbortController().signal;
+  const session = (id: string, machine: string, threadId = "t_1") => ({ id, threadId, machine: { id: machine } }) as unknown as Session;
+  const core = {
+    cloudSession: vi.fn(async (id: string) => { if (id === "cs_1") return session("cs_1", "cm_1"); throw new CoreError(404, "no such session", "not_found"); }),
+    cloudSessions: vi.fn(async () => ({ sessions: [session("cs_9", "cm_desk")] })),
+  };
+  expect(await ownerOf(core, "cm_1", "t_1", signal)).toBe("cs_1");
+  expect(core.cloudSessions).not.toHaveBeenCalled();
+  // Another thread on that machine is not that session: the list says which one is, if any.
+  expect(await ownerOf(core, "cm_1", "t_2", signal)).toBeNull();
+  expect(await ownerOf(core, "cm_desk", undefined, signal)).toBe("cs_9");
+  expect(core.cloudSessions).toHaveBeenCalledTimes(2);
 });

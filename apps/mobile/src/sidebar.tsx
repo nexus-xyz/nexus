@@ -249,6 +249,8 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         <DrawerSessions
           sessions={history.sessions}
           cloud={cloud.rows}
+          cloudStale={!!cloud.error}
+          onRetryCloud={cloud.refresh}
           currentCloud={(row) => pathname === `/cloud-sessions/${row.sessionId ?? row.machineId}`}
           onOpenCloud={(row) => go(cloudHref(row))}
           drawerOpen={opened && !appRowsHidden}
