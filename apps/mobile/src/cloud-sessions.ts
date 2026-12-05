@@ -1,10 +1,8 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
 import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
+import { CLOUD_OFF, cloudOff } from "./cloud-off";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
-export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
-
-export const CLOUD_OFF = "This Gateway does not have Cloud sessions enabled.";
 export const NOT_IN_ORG = "This session isn't in this organization.";
 
 /**
@@ -37,17 +35,11 @@ export function cloudError(error: unknown, about: "list" | "session" = "list"): 
     if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
     if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
     if (error.code === "budget_exceeded") return LIMIT_REACHED;
-    if (error.status === 404) return about === "session" && sessionMissing(error) ? NOT_IN_ORG : CLOUD_OFF;
+    if (about === "session" && sessionMissing(error)) return NOT_IN_ORG;
+    if (cloudOff(error)) return CLOUD_OFF;
   }
   // Any other words that send the person to pay become a fact (`shown-error.ts`).
   return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";
-}
-
-export function cloudStatus(session: Session): string {
-  if (session.state === "stopped") return "Stopped";
-  if (session.state === "failed" || session.machine?.state === "failed" || session.machine?.state === "gone") return "Failed";
-  if (session.machine?.state === "sleeping" || session.machine?.state === "stopping") return "Sleeping";
-  return session.state === "starting" ? "Starting" : "Running";
 }
 
 /**

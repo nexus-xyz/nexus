@@ -9,7 +9,7 @@ import { haptic } from "./haptics";
 import { Icon } from "./icon";
 import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { font, text, useTheme } from "./theme";
-import { useCloudSessions } from "./use-cloud-sessions";
+import { useCloud } from "./cloud-store";
 
 /** Run on is available only before a session starts. Existing sessions keep their origin. */
 export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = true, disabled = false }: { computerId?: string; draft?: string; onLeaveChat?: () => void; canRunOnComputer?: boolean; disabled?: boolean }) {
@@ -18,7 +18,7 @@ export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = 
   const kept = useStored<string>("choice", "run-on");
   const [open, setOpen] = useState(false);
   const computers = useComputers();
-  const cloud = useCloudSessions(core, open);
+  const cloud = useCloud(core, open);
   const selected = computers.computers.find((c) => c.computerId === computerId);
   const choose = (id?: string) => {
     if (disabled) return;
@@ -41,15 +41,15 @@ export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = 
       <SheetTitle>Run on</SheetTitle>
       <ScrollView style={styles.options} keyboardShouldPersistTaps="handled">
         <SheetRow label={`${computerId ? "" : "✓ "}Chat`} onPress={() => choose()} />
-        {cloud.result?.state === "ready" ? <SheetRow label="Cloud" onPress={() => {
+        {cloud.availability === "ready" ? <SheetRow label="Cloud" onPress={() => {
           if (!canRunOnComputer) { Alert.alert("Cloud sessions accept text", "Remove attachments before choosing Cloud. Your message will stay here."); return; }
           keepCloudDraft(core, draft, onLeaveChat);
           setOpen(false);
           haptic("selection");
           router.push("/cloud-sessions/new");
         }} /> : null}
-        {cloud.result?.state === "error" ? <SheetRow label="Retry Cloud availability" onPress={cloud.refresh} /> : null}
-        {cloud.loading && !cloud.result ? <Text style={[styles.note, { color: theme.muted }]}>Checking Cloud availability…</Text> : null}
+        {cloud.availability === "error" ? <SheetRow label="Retry Cloud availability" onPress={cloud.refresh} /> : null}
+        {cloud.availability === "unknown" ? <Text style={[styles.note, { color: theme.muted }]}>Checking Cloud availability…</Text> : null}
         {computers.computers.map((computer) => <SheetRow key={computer.computerId} label={`${computerId === computer.computerId ? "✓ " : ""}${computer.name} · ${STATE_WORDS[computerState(computer, computers.awake(computer))]}`} onPress={() => choose(computer.computerId)} />)}
         {/* Listed but not usable here: shown with why, and not a choice. Computers says what fixes it. */}
         {computers.issues.map((issue, n) => <Text key={`${issue.computerId}:${n}`} style={[styles.note, { color: theme.muted }]} accessibilityLabel={`${issue.name}, ${issueText(issue.problem)}`}>{`${issue.name} · ${issueWords(issue.problem)}`}</Text>)}
