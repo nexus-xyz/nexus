@@ -611,8 +611,6 @@ pub struct Workspace {
     readiness: start_readiness::Readiness,
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
     claude_trust: claude_trust::Asks,
-    /// The project whose Delete asks first, in its menu's place or its archived row's (`project_delete.rs`).
-    project_delete: Option<String>,
     /// The height of the area Code sessions draw in, kept across sessions (`command_tray::Pane`).
     code_pane: crate::command_tray::Pane,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
@@ -1178,7 +1176,6 @@ impl Workspace {
             launch_motion: Default::default(),
             readiness: Default::default(),
             claude_trust: Default::default(),
-            project_delete: None,
             code_pane: Default::default(),
             dock_height: Default::default(),
             notices,

@@ -137,5 +137,7 @@ fn an_archived_project_is_deleted_after_its_row_asks(cx: &mut TestAppContext) {
         "one remove for the one computer that has it: {calls:?}"
     );
     assert_eq!(removes[0].1, serde_json::json!({ "projectId": "p-web" }));
-    workspace.update_in(cx, |workspace, _, _| assert_eq!(workspace.project_delete, None));
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.sidebar.state(cx).project_delete, None)
+    });
 }

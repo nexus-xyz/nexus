@@ -372,11 +372,10 @@ impl Workspace {
                     )
                 }));
             });
-            rows.extend(
-                self.archived_projects
-                    .iter()
-                    .map(|project| self.render_archived_project(project, palette, cx)),
-            );
+            rows.extend(self.archived_projects.iter().map(|project| {
+                let asking = sb.project_delete.as_deref() == Some(project.id.as_str());
+                self.render_archived_project(project, asking, palette, cx)
+            }));
             if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
                 && self.archived_projects.is_empty()
@@ -427,6 +426,7 @@ impl Workspace {
     fn render_archived_project(
         &self,
         project: &code::ArchivedProject,
+        asking_delete: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -442,7 +442,7 @@ impl Workspace {
             cx.stop_propagation();
             this.update_project(id.clone(), None, Some(false), cx);
         }));
-        if self.project_delete.as_deref() == Some(project.id.as_str()) {
+        if asking_delete {
             return div()
                 .pl(px(24.))
                 .text_size(px(ROW_TEXT))
