@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::event::{Decision, PermissionMode, TurnStatus};
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use super::answer_links::AnswerFiles;
 use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
+use super::message_editor;
 use super::message_text::MessageText;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
@@ -1690,6 +1691,11 @@ impl Workspace {
         let item = if rail { make_column().child(item) } else { item };
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
+        // While a message is edited, what Send would replace (every row after it) dims under the editor's line.
+        let replaced = view
+            .editing
+            .as_ref()
+            .is_some_and(|editing| row_seq.is_some_and(|seq| seq > editing.seq));
         let body = item.children(media);
         let body = if in_fold {
             crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
@@ -1698,6 +1704,7 @@ impl Workspace {
         };
         track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
+            .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
             .children(lead)
             .child(body)
             .into_any_element()
@@ -1839,22 +1846,30 @@ impl Workspace {
                 let content = match editing {
                     Some(editing) => v_flex()
                         .w_full()
+                        .items_end()
                         .gap(px(8.))
                         .children(images)
-                        .child(render_editor(editing, running, palette, cx)),
+                        .child(render_editor(editing, running, palette, cx))
+                        .child(message_editor::replaced_line(
+                            message_editor::replies_after(&view.blocks, seq),
+                            palette,
+                        )),
                     None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
                 };
                 column.child(div().w_full().when(rewound, |row| row.opacity(0.5)).child(content))
             })
-            .child(
-                // Keep the footer's height stable while its hidden actions take no horizontal space.
-                h_flex()
-                    .h(px(24.))
-                    .items_center()
-                    .children(time)
-                    .child(super::message_actions::render(seq, actions, count, at > 0, frame))
-                    .children(receipt),
-            )
+            // Keep the footer's height stable while its hidden actions take no horizontal space. While the message is
+            // edited, its time and actions step aside: the editor's own row is the only one.
+            .when(editing.is_none(), |column| {
+                column.child(
+                    h_flex()
+                        .h(px(24.))
+                        .items_center()
+                        .children(time)
+                        .child(super::message_actions::render(seq, actions, count, at > 0, frame))
+                        .children(receipt),
+                )
+            })
             // Not sent: the turn stopped before the agent read it. Waiting or on its way, it is on the composer instead.
             .when(
                 matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped)) && !rewound && !linked,
@@ -2015,14 +2030,14 @@ impl Workspace {
         if self.code_running() {
             return;
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12));
+        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        // Ctrl+Enter (Cmd+Enter on a Mac) sends, as the Nexus app's editor; Enter is a new line.
+        // Enter sends and Shift+Enter is a new line, as in the composer.
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.send_edit(window, cx);
             }
         });
@@ -3024,6 +3039,10 @@ impl Workspace {
         let dock = self.render_code_dock_card(view, palette, cx);
         // Taken over: the composer brightens in place while the line leaves.
         let dock = self.render_owned_dock(false, dock, palette, cx);
+        // While a message is edited, the editor is the one place to type.
+        if view.editing.is_some() {
+            return message_editor::quiet(dock);
+        }
         // Over a question or an approval too: a sub-agent's question outlives the Interrupt.
         match self.render_still_running(view, palette, cx) {
             Some(still) => v_flex()
@@ -4480,16 +4499,23 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`user-message.tsx`): the text, what sending does, then Cancel and Save & send.
+/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send.
 fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let busy = editing.busy;
     let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
-    v_flex()
-        .w(relative(0.8))
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(12.))
-        .bg(palette.bubble)
+    let enabled = !busy && !empty && !running;
+    let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
+        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
+    let send = super::code_dock::answer_button(
+        "edit-send",
+        message_editor::send_label(busy, editing.error.is_some()),
+        true,
+        enabled,
+        palette,
+    )
+    .when(enabled, |button| button.child(message_editor::enter_hint(palette)))
+    .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+    message_editor::render(&editing.input, None, editing.error.clone(), cancel, send, palette)
         // Esc leaves the editor, as the Nexus app's.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
@@ -4497,40 +4523,6 @@ fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Co
                 this.cancel_edit(window, cx);
             }
         }))
-        .child(
-            div()
-                .text_size(px(14.))
-                .line_height(px(22.))
-                // The field pads its own text; pulled out by that much, it lines up with the note under it.
-                .mx(px(-10.))
-                .child(Textarea::new(&editing.input).appearance(false)),
-        )
-        .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(palette.muted).child(
-            "Sending replaces this message and later replies. Files, past commands, connector changes, and pushes stay \
-             unchanged.",
-        ))
-        .when_some(editing.error.clone(), |card, error| {
-            card.child(div().text_size(px(12.5)).text_color(palette.destructive).child(error))
-        })
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                )
-                .child(
-                    super::code_dock::answer_button(
-                        "edit-send",
-                        if busy { "Sending…" } else { "Save & send" },
-                        true,
-                        !busy && !empty && !running,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx))),
-                ),
-        )
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and

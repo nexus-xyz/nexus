@@ -391,7 +391,12 @@ impl Workspace {
                         // The Nexus app keeps its composer about 30px off the window's foot.
                         .pb(px(28.))
                         .children(self.render_move_here(palette, cx))
-                        .child(self.composer.element());
+                        // While a message is edited, the editor is the one place to type.
+                        .child(if self.chat_editing() {
+                            super::message_editor::quiet(self.composer.element())
+                        } else {
+                            self.composer.element()
+                        });
                     self.floating_dock(dock, palette, cx)
                 }),
         )
@@ -432,7 +437,14 @@ impl Workspace {
         let item = match self.open_chat.entries().get(ix) {
             Some(entry) => {
                 let last = ix + 1 == self.open_chat.entries().len();
-                column.pt(top).child(self.render_entry(entry, last, palette, cx))
+                // While a message is edited, what Send would replace dims under the editor's line.
+                let replaced = self.replaced_by_edit(entry.id);
+                column
+                    .pt(top)
+                    .when(replaced, |column| {
+                        column.opacity(super::message_editor::REPLACED_OPACITY)
+                    })
+                    .child(self.render_entry(entry, last, palette, cx))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -720,14 +732,15 @@ impl Workspace {
                 let confirm = self.render_rewind_confirm(entry, palette, cx);
                 let editor = self.render_prompt_editor(entry, palette, cx);
                 let column = v_flex().group(group.clone()).w_full().items_end().gap(px(4.));
-                let column = match editor {
+                // While the message is edited, its actions step aside: the editor's own row is the only one.
+                match editor {
                     Some(editor) => column.child(editor),
-                    None => self.render_sent_question(column, entry, palette, cx),
-                };
-                column
-                    .child(actions(confirming).children(prompt_actions).child(copy))
-                    .children(confirm)
-                    .into_any_element()
+                    None => self
+                        .render_sent_question(column, entry, palette, cx)
+                        .child(actions(confirming).children(prompt_actions).child(copy)),
+                }
+                .children(confirm)
+                .into_any_element()
             }
             Role::Assistant => {
                 let thinking = entry.streaming && entry.streamed.is_empty();

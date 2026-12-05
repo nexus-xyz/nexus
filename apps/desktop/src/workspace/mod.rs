@@ -155,6 +155,7 @@ mod machine_source;
 mod measure_send;
 mod menu_side;
 mod message_actions;
+mod message_editor;
 pub(crate) mod message_text;
 mod mic;
 mod mic_actions;
