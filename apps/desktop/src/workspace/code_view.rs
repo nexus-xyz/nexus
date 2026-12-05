@@ -1036,7 +1036,7 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
-        self.hold_section_start(&view.id);
+        self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
@@ -1107,7 +1107,7 @@ impl Workspace {
         let draft = view.id.clone();
         self.open_new_code_form(window, cx);
         // A start from a section's "+" goes back to New session still meant for that section.
-        self.groups.section_pending = self.groups.section_starts.remove(&draft);
+        self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
             for message in start.waiting.take_all() {
                 pending.new.text = [pending.new.text.as_str(), message.text.as_str()]
