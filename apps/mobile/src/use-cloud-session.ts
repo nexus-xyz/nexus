@@ -9,6 +9,23 @@ const POLL_MS = 5_000;
 /** How often a session at rest is read: stopped, failed or asleep, only a message wakes it. */
 const REST_POLL_MS = 30_000;
 
+const holds = (session: Session, machineId: string, thread?: string) =>
+  session.agent !== "desktop" && session.machine?.id === machineId && (!thread || session.threadId === thread);
+
+/**
+ * The session Gateway started on machine `machineId` (a push names the machine), or null for a desktop session's machine.
+ * A Gateway session's machine shares its id's tail (`cs_x` runs on `cm_x`), so that one session is read first; the list
+ * is the fallback.
+ */
+export async function ownerOf(core: Pick<CoreClient, "cloudSession" | "cloudSessions">, machineId: string, thread: string | undefined, signal: AbortSignal): Promise<string | null> {
+  if (machineId.startsWith("cm_")) {
+    const guess = await core.cloudSession(`cs_${machineId.slice(3)}`, signal).catch(() => undefined);
+    if (guess && holds(guess, machineId, thread)) return guess.id;
+  }
+  const sessions = await core.cloudSessions(signal).then(({ sessions }) => sessions, () => []);
+  return sessions.find((session) => holds(session, machineId, thread))?.id ?? null;
+}
+
 /**
  * One cloud session, read again every 5 seconds while its screen is in front and the app is active, and every 30 while
  * it rests. After the first read, a read asks only for the events after the last one held. `id` is a session Gateway
@@ -55,9 +72,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       let machineId: string | null;
       let threadId: string | null;
       if (owner.current === undefined) {
-        const sessions = await core.cloudSessions(signal).then(({ sessions }) => sessions, () => []);
+        owner.current = await ownerOf(core, id, thread, signal);
         if (signal.aborted) return false;
-        owner.current = sessions.find((session) => session.machine?.id === id && (!thread || session.threadId === thread))?.id ?? null;
         setOwnerId(owner.current);
       }
       if (!owner.current) {

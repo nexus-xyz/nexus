@@ -3,7 +3,21 @@ import { CoreError, type CoreClient } from "@nexus/kit";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readCloud, useCloud, type CloudView } from "./cloud-store";
+import type { CloudListRow } from "./cloud-sessions";
+
+const cache = new Map<string, unknown>();
+// As the app's `useStored`: one handle for each key, so a render does not make a new one.
+const handles = new Map<string, unknown>();
+vi.mock("./auth", () => ({
+  useStored: (kind: string, name: string) => {
+    const key = `${kind}:${name}`;
+    if (!handles.has(key)) handles.set(key, { load: () => cache.get(key), save: (value: unknown) => cache.set(key, value), remove: () => cache.delete(key) });
+    return handles.get(key);
+  },
+}));
+
+const { readCloud, useCloud } = await import("./cloud-store");
+type CloudView = Awaited<ReturnType<typeof readCloud>>;
 
 // The drawer, Chats, Run on and New Cloud session share one read of the cloud lists, and a failed read keeps the rows.
 
@@ -34,6 +48,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  cache.clear();
   vi.unstubAllGlobals();
 });
 
@@ -60,4 +75,18 @@ it("keeps the last rows when a read fails, and says why", async () => {
   expect(view.error).toBe("the provider is down");
   const cold = await readCloud(gateway(async () => { throw new Error("offline"); }), empty, signal);
   expect(cold.availability).toBe("error");
+});
+
+it("shows the rows this device read last at once, keeps them when a read fails, and says the read failed", async () => {
+  cache.set("cache:cloud-rows", [{ key: "cloud:cs_old", sessionId: "cs_old", title: "From last time" } as CloudListRow]);
+  let fail = true;
+  const core = gateway(async () => { if (fail) throw new Error("offline"); return session; });
+  await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
+  expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_old"]);
+  expect(seen.drawer?.error).toBe("offline");
+  fail = false;
+  await act(async () => seen.drawer && (seen.drawer as unknown as { refresh: () => void }).refresh());
+  expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_1"]);
+  expect(seen.drawer?.error).toBeUndefined();
+  expect((cache.get("cache:cloud-rows") as CloudListRow[]).map((row) => row.sessionId)).toEqual(["cs_1"]);
 });

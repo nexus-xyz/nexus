@@ -9,7 +9,7 @@ import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
-import { cloudHref, type CloudListRow } from "@/cloud-sessions";
+import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
@@ -210,6 +210,7 @@ export default function Sessions() {
             </Pressable>
           ) : null}
           {history.error ? <Text style={[styles.note, { color: theme.danger }]}>{history.error}</Text> : null}
+          {cloud.error ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite">{`${STALE} Pull down to try again.`}</Text> : null}
           {/* Trusted on Gateway, approver not confirmed here: every computer session stays locked until it is. */}
           {history.approver ? (
             <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"

@@ -106,6 +106,12 @@ describe("the phone's cloud sessions, as one list", () => {
     ]);
   });
 
+  it("lists a desktop session's machine lease as its machine, not as a Gateway session", () => {
+    const lease = session("cs_desk", { agent: "desktop", repo: "", threadId: null, machine: machine("cm_desk", { sessionId: null }) });
+    const rows = cloudRows([lease], [machine("cm_desk", { sessionId: "t_desk" })]);
+    expect(rows.map(({ key, sessionId, threadId }) => [key, sessionId, threadId])).toEqual([["cloud:cm_desk", null, "t_desk"]]);
+  });
+
   it("reads a sleeping machine as asleep and not live, and a failed one as failed", () => {
     const [asleep] = cloudRows([], [machine("cm_1", { state: "sleeping", sleepingSince: at(1) })]);
     expect(asleep).toMatchObject({ live: false, asleep: true, failed: false, updatedAt: at(1) });
