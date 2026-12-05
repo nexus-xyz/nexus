@@ -497,29 +497,20 @@ impl SideChat {
         let keep = copied || asking.is_some();
         let shown = keep || self.history.hovered_message == Some(seq);
         let frame = self.footer_frame(seq, shown, cx);
-        // Rewind and Edit, as on a session's message: disabled while the agent runs (`edit.rs`).
+        // Rewind and Edit, as on a session's message: Rewind waits for the agent, Edit does not (`action_now`).
         let running = self.summary.status.busy();
         let actionable = self.can_edit(linked, rewound) && editing.is_none();
-        let action = |id: &'static str, icon: Lucide, tip: &'static str| {
-            answer_footer::hover_button((id, seq as u64), icon, tip, p).when(running, |button| button.opacity(0.4))
+        let action = |id: &'static str, icon: Lucide, which: code_view::MessageAction| {
+            let (now, tip) = code_view::action_now(which, running);
+            answer_footer::hover_button((id, seq as u64), icon, tip, p).when(!now, |button| button.opacity(0.4))
         };
         let rewind = actionable.then(|| {
-            let tip = if running {
-                "Stop the agent before rewinding"
-            } else {
-                "Rewind to this message"
-            };
-            action("side-user-rewind", Lucide::Undo2, tip)
+            action("side-user-rewind", Lucide::Undo2, code_view::MessageAction::Rewind)
                 .debug_selector(move || format!("side-rewind-{seq}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
         });
         let edit = actionable.then(|| {
-            let tip = if running {
-                "Stop the agent before editing"
-            } else {
-                "Edit this message"
-            };
-            action("side-user-edit", Lucide::Pencil, tip)
+            action("side-user-edit", Lucide::Pencil, code_view::MessageAction::Edit)
                 .debug_selector(move || format!("side-edit-message-{seq}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, window, cx)))
         });

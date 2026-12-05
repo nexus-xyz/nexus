@@ -303,6 +303,117 @@ fn an_edit_sends_the_images_left_in_the_editor(cx: &mut TestAppContext) {
     });
 }
 
+/// A side chat whose agent is replying, with an editor open on its sent message 5 holding `text`, and Send pressed.
+fn edit_while_running(chat: &Entity<SideChat>, cx: &mut VisualTestContext, text: &str) {
+    use crate::code::Block;
+    use nexus_workbench::event::ThreadStatus;
+    chat.update_in(cx, |chat, window, cx| {
+        chat.blocks = vec![Block::User {
+            seq: 5,
+            at: 110,
+            text: "old question".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: vec![],
+        }];
+        chat.summary.status = ThreadStatus::Running;
+        // Edit opens while the agent replies.
+        chat.start_edit(5, window, cx);
+        chat.editing
+            .as_ref()
+            .unwrap()
+            .input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        chat.send_edit(window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// While the agent replies, the editor's Send is Stop and send: it stops the turn as the composer's Stop does, waits
+/// until the side chat no longer runs, then rewinds and sends the rewrite.
+#[gpui_kit::test]
+fn stop_and_send_stops_the_turn_then_sends_the_edit(cx: &mut TestAppContext) {
+    use crate::workspace::message_editor::{Phase, STOP_CHECK};
+    use nexus_workbench::event::ThreadStatus;
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    edit_while_running(&chat, cx, "new question");
+    let stop = rpc.take("wb_interrupt");
+    assert_eq!(stop.args["threadId"], "send-side");
+    stop.answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    // The turn has not ended yet: nothing is rewound or sent.
+    cx.executor().advance_clock(STOP_CHECK * 3);
+    cx.run_until_parked();
+    assert_eq!(rpc.count("wb_rewind_message"), 0);
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(
+            chat.editing.as_ref().map(|editing| editing.phase),
+            Some(Phase::Stopping)
+        );
+    });
+    // A read says the turn ended: the edit goes as usual.
+    chat.update(cx, |chat, _| chat.summary.status = ThreadStatus::Interrupted);
+    cx.executor().advance_clock(STOP_CHECK);
+    cx.run_until_parked();
+    let rewind = rpc.take("wb_rewind_message");
+    assert_eq!(rewind.args["seq"], 5);
+    rewind.answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    let send = rpc.take("wb_send");
+    assert_eq!(send.args["text"], "new question");
+    send.answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| assert!(chat.editing.is_none()));
+    assert_eq!(rpc.count("wb_interrupt"), 1);
+}
+
+/// A refused stop shows in the editor as a send's error does, and nothing is rewound.
+#[gpui_kit::test]
+fn a_refused_stop_shows_in_the_editor(cx: &mut TestAppContext) {
+    use crate::workspace::message_editor::{Phase, STOP_CHECK};
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    edit_while_running(&chat, cx, "new question");
+    rpc.take("wb_interrupt")
+        .answer
+        .send(Err("The side chat is not reachable.".into()))
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(STOP_CHECK * 3);
+    cx.run_until_parked();
+    assert_eq!(rpc.count("wb_rewind_message"), 0);
+    chat.read_with(cx, |chat, cx| {
+        let editing = chat.editing.as_ref().expect("the editor stays open");
+        assert_eq!(editing.phase, Phase::Open);
+        assert_eq!(editing.error.as_deref(), Some("The side chat is not reachable."));
+        assert_eq!(editing.input.read(cx).value().as_ref(), "new question");
+    });
+}
+
+/// A turn that does not end after the stop gives up in time and says so in the editor.
+#[gpui_kit::test]
+fn a_turn_that_does_not_stop_gives_up_with_why(cx: &mut TestAppContext) {
+    use crate::workspace::message_editor::{Phase, STOP_CHECK, STOP_CHECKS, STOP_FAILED};
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    edit_while_running(&chat, cx, "new question");
+    rpc.take("wb_interrupt").answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    // Each look waits on its own timer.
+    for _ in 0..=STOP_CHECKS {
+        cx.executor().advance_clock(STOP_CHECK);
+        cx.run_until_parked();
+    }
+    assert_eq!(rpc.count("wb_rewind_message"), 0);
+    chat.read_with(cx, |chat, _| {
+        let editing = chat.editing.as_ref().expect("the editor stays open");
+        assert_eq!(editing.phase, Phase::Open);
+        assert_eq!(editing.error.as_deref(), Some(STOP_FAILED));
+    });
+}
+
 #[gpui_kit::test]
 fn a_refused_message_comes_back_ahead_of_what_was_typed_since(cx: &mut TestAppContext) {
     let rpc = Rpc::default();

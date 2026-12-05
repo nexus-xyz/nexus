@@ -5,7 +5,7 @@
 use super::*;
 use crate::attachments::Draft;
 use crate::workspace::code_view::{EditCall, edit_calls, restored_draft};
-use crate::workspace::message_editor::{self, EditAttachments};
+use crate::workspace::message_editor::{self, EditAttachments, Phase};
 use nexus_workbench::event::Image;
 
 /// Rewind's confirmation under message `seq`.
@@ -21,16 +21,18 @@ pub(super) struct Editing {
     pub(super) input: Entity<TextareaState>,
     /// The message's images, then what the person adds or removes while editing.
     pub(super) attachments: EditAttachments,
-    pub(super) busy: bool,
+    pub(super) phase: Phase,
     pub(super) error: Option<String>,
     _subscription: Subscription,
+    /// Stop and send's wait for the stopped turn to end. It goes with the editor.
+    _stop: Option<Task<()>>,
 }
 
 impl Editing {
-    /// Whether Send may go: some text or an attachment, every attach read, no send under way.
-    pub(super) fn sendable(&self, cx: &App) -> bool {
+    /// Whether Send has nothing to send yet: no text and no attachment, or an attach still being read.
+    pub(super) fn empty(&self, cx: &App) -> bool {
         let held = &self.attachments;
-        message_editor::can_send(&self.input.read(cx).value(), held.count(), held.attaching, self.busy)
+        !message_editor::can_send(&self.input.read(cx).value(), held.count(), held.attaching, false)
     }
 }
 
@@ -41,7 +43,7 @@ pub(super) fn edit_attachments(this: &mut SideChat) -> Option<&mut EditAttachmen
 
 impl SideChat {
     /// Whether a message takes Rewind and Edit: the person's own, still in the conversation, while the side chat is
-    /// reachable (`can_act_on`). While the agent runs they show, but disabled.
+    /// reachable (`can_act_on`). Whether each takes a click while the agent runs is `action_now`.
     pub(super) fn can_edit(&self, linked: bool, rewound: bool) -> bool {
         self.can_compose() && !linked && !rewound
     }
@@ -155,11 +157,9 @@ impl SideChat {
         }
     }
 
-    /// Edit message `seq` in place: its text goes in an editor where the message was.
+    /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
+    /// too; its primary then stops the turn before it sends (`stop_and_send`).
     pub(super) fn start_edit(&mut self, seq: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.summary.status.busy() {
-            return;
-        }
         let Some((text, images)) = self.user_message(seq) else {
             return;
         };
@@ -183,15 +183,16 @@ impl SideChat {
             seq,
             input,
             attachments,
-            busy: false,
+            phase: Phase::Open,
             error: None,
             _subscription: subscription,
+            _stop: None,
         });
         cx.notify();
     }
 
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editing.as_ref().is_some_and(|editing| editing.busy) {
+        if self.editing.as_ref().is_none_or(|editing| editing.phase.cancellable()) {
             self.editing = None;
             self.input.focus_handle(cx).focus(window, cx);
             cx.notify();
@@ -200,27 +201,34 @@ impl SideChat {
 
     /// Send the edited message: rewind to before it, then send the new text with the editor's attachments. A failed
     /// rewind keeps the editor open with the error; a send that fails after the rewind puts the text and attachments
-    /// back in the composer.
+    /// back in the composer. While the agent runs, it stops the turn first (`stop_and_send`).
     pub(super) fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.summary.status.busy() {
+            self.stop_and_send(window, cx);
             return;
         }
         let thread = self.summary.id.clone();
-        let Some(editing) = self
-            .editing
-            .as_mut()
-            .filter(|editing| !editing.busy && editing.attachments.attaching == 0)
-        else {
+        let Some(editing) = self.editing.as_mut().filter(|editing| editing.phase != Phase::Sending) else {
             return;
         };
+        if editing.attachments.attaching > 0 {
+            // An attach is still being read, perhaps one added while the turn stopped: nothing goes yet, and the
+            // editor takes keys again.
+            editing.phase = Phase::Open;
+            cx.notify();
+            return;
+        }
         let text = editing.input.read(cx).value().to_string();
         let draft = editing.attachments.draft.clone();
         let Some([EditCall::Rewind { seq, .. }, EditCall::Send { text, .. }]) =
             edit_calls(&thread, editing.seq, &text, editing.attachments.count())
         else {
+            // Emptied while the turn stopped: nothing goes, and the editor takes keys again.
+            editing.phase = Phase::Open;
+            cx.notify();
             return;
         };
-        editing.busy = true;
+        editing.phase = Phase::Sending;
         editing.error = None;
         let (runs, permit) = (self.runs.clone(), self.pending.permit());
         let rewind = runs.call("wb_rewind_message", json!({"threadId": thread, "seq": seq}));
@@ -249,7 +257,7 @@ impl SideChat {
                     }
                     Err(error) => {
                         if let Some(editing) = &mut this.editing {
-                            editing.busy = false;
+                            editing.phase = Phase::Open;
                             editing.error = Some(error);
                         }
                     }
@@ -259,5 +267,90 @@ impl SideChat {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Stop and send: stop the running turn as the composer's Stop does (`wb_interrupt`), wait until the side chat no
+    /// longer runs, then send the edit as usual (`send_edit`). A refused stop, or a turn that has not ended after
+    /// `STOP_CHECKS` looks, leaves the editor open with why, nothing replaced. Cancel drops the wait with the editor.
+    fn stop_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_compose() {
+            return;
+        }
+        let Some(seq) = self
+            .editing
+            .as_ref()
+            .filter(|editing| editing.phase == Phase::Open && !editing.empty(cx))
+            .map(|editing| editing.seq)
+        else {
+            return;
+        };
+        // As the composer's Stop (`command`): the partial answer's reads end with the turn.
+        self.suspend_partials();
+        let (runs, permit) = (self.runs.clone(), self.pending.permit());
+        let stop = runs.call("wb_interrupt", json!({"threadId": self.summary.id}));
+        let wait = cx.spawn_in(window, async move |this, cx| {
+            let stopped = stop.await.unwrap_or_else(|_| Err("The stop's answer was lost.".into()));
+            let refused = this.update(cx, |this, cx| {
+                if permit.check().is_err() || this.retired {
+                    return true;
+                }
+                match stopped {
+                    Ok(value) => {
+                        this.take_summary(&value);
+                        this.read_now();
+                        false
+                    }
+                    Err(error) => {
+                        if let Some(editing) = this.stopping_edit(seq) {
+                            editing.phase = Phase::Open;
+                            editing.error = Some(error);
+                            cx.notify();
+                        }
+                        true
+                    }
+                }
+            });
+            if refused.unwrap_or(true) {
+                return;
+            }
+            for _ in 0..message_editor::STOP_CHECKS {
+                let done = this.update_in(cx, |this, window, cx| {
+                    if permit.check().is_err() || this.retired || this.stopping_edit(seq).is_none() {
+                        return true;
+                    }
+                    if this.summary.status.busy() {
+                        return false;
+                    }
+                    this.send_edit(window, cx);
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+                cx.background_executor().timer(message_editor::STOP_CHECK).await;
+            }
+            if let Err(error) = this.update(cx, |this, cx| {
+                if let Some(editing) = this.stopping_edit(seq) {
+                    editing.phase = Phase::Open;
+                    editing.error = Some(message_editor::STOP_FAILED.into());
+                    cx.notify();
+                }
+            }) {
+                log::debug!("Stop and send outlived its side chat: {error}");
+            }
+        });
+        if let Some(editing) = &mut self.editing {
+            editing.phase = Phase::Stopping;
+            editing.error = None;
+            editing._stop = Some(wait);
+        }
+        cx.notify();
+    }
+
+    /// The editor on message `seq`, while Stop and send waits for its turn to end.
+    fn stopping_edit(&mut self, seq: i64) -> Option<&mut Editing> {
+        self.editing
+            .as_mut()
+            .filter(|editing| editing.seq == seq && editing.phase == Phase::Stopping)
     }
 }
