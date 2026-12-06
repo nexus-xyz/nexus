@@ -541,7 +541,7 @@ impl Workspace {
 }
 
 /// Settings › Assistant, inside the settings shell: the Assistant's page (`pages/assistant_views/overview.rs`), and each
-/// of its views under "Assistant › <view>". The views are the same entities the Assistant draws beside its chat
+/// of its views under "Nexus › <view>". The views are the same entities the Assistant draws beside its chat
 /// (`assistant_views::build_part`); a link in one that opens another of them stays in Settings. Without the Assistant
 /// here, the page says why (`settings_assistant.rs`).
 impl Workspace {
@@ -645,7 +645,7 @@ impl Workspace {
         focus.contains_focused(window, cx) && !focus.is_focused(window)
     }
 
-    /// An Assistant view inside Settings: "← Assistant › <view>", then the view in the rest of the pane.
+    /// An Assistant view inside Settings: "← Nexus › <view>", then the view in the rest of the pane.
     pub(super) fn render_assistant_part(
         &self,
         part: Part,

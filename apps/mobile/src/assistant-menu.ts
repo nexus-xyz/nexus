@@ -26,7 +26,7 @@ export function menuRows({ history, conversation, errands }: { history: boolean;
         { label: "Projects", icon: "repositories", href: "/assistant-projects" },
       ]
     : [];
-  const settings: MenuRow[] = [{ label: "Assistant settings", icon: "settings", href: "/assistant-settings" }];
+  const settings: MenuRow[] = [{ label: "Nexus settings", icon: "settings", href: "/assistant-settings" }];
   return [thread, pages, settings].filter((group) => group.length > 0);
 }
 

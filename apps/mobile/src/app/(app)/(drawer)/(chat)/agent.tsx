@@ -104,7 +104,7 @@ export default function YourAgent() {
   if (!agent) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + BAR_HEIGHT }]}>
-        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use the Assistant in Nexus UI for now." />
+        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Talk to Nexus on the web for now." />
         <AgentBar theme={theme} />
       </View>
     );
@@ -132,9 +132,11 @@ function AgentBar({ theme, right }: { theme: Theme; right?: React.ReactNode }) {
           <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
             {assistant}
           </Text>
-          <Text style={[styles.where, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-            {orgName ? `${orgName} · Assistant` : "Assistant"}
-          </Text>
+          {orgName ? (
+            <Text style={[styles.where, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
+              {orgName}
+            </Text>
+          ) : null}
         </View>
       }
       right={right}

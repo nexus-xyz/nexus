@@ -267,7 +267,7 @@ pub const REBINDABLE: [Rebindable; 30] = [
 pub fn fixed_keys() -> Vec<(String, Key)> {
     vec![
         ("Show or hide the sidebar".to_string(), Key::mod_key("b")),
-        ("Open the Assistant".to_string(), Key::mod_key("j")),
+        ("Open Nexus".to_string(), Key::mod_key("j")),
         ("Stash the draft".to_string(), Key::mod_key("s")),
         ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
         ("New terminal".to_string(), Key::at("`", "Backquote").shift().ctrl()),

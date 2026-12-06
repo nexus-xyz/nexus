@@ -114,7 +114,7 @@ export function ComposerReferences({ query, pending, onPick, onClose }: {
             .map((project) => ({
               id: project.id ?? `name:${project.name}`,
               title: project.name,
-              detail: project.repos[0] ?? "Assistant project",
+              detail: project.repos[0] ?? "Nexus project",
               project,
             }));
         }

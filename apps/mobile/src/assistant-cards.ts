@@ -187,7 +187,7 @@ export function endedView(decided: AgentWriteDecided): { text: string; url?: str
     text: decided.text,
     ...(url ? { url } : {}),
     ...(title ? { title } : {}),
-    ...(decided.always ? { always: "I won’t ask for this kind again. Change it in Account › Assistant › Approvals." } : {}),
+    ...(decided.always ? { always: "I won’t ask for this kind again. Change it in Account › Nexus › Approvals." } : {}),
     tone: decided.outcome === "failed" ? "danger" : decided.outcome === "written" ? "done" : "quiet",
   };
 }
