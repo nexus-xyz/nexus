@@ -28,6 +28,8 @@ type Approval = Extract<SessionEvent, { kind: "approval" }>;
 interface Props {
   core: CoreClient;
   threadId: string;
+  /** The computer the session runs on, once known: commands go over its device link while one is live. */
+  computerId?: string;
   reader: Extract<ReaderState, { kind: "ready" }>["reader"];
   events: readonly SessionEvent[];
   running: boolean;
@@ -51,7 +53,7 @@ interface Props {
  * draft is also saved encrypted per session, so it survives navigation and an app restart.
  */
 export function CodeControls(props: Props) {
-  const control = useCodeControl(props.core, props.threadId, props.reader);
+  const control = useCodeControl(props.core, props.threadId, props.reader, props.computerId);
   const { gateway } = useAuth();
   const stores = useCodeStores(props.core, gateway, props.threadId, props.reader);
   const { attachWaits } = control;

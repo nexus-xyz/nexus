@@ -4,7 +4,7 @@
  */
 import { recordClockOffset } from "./code-control-clock";
 import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
-import type { ComputerList, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
 import type { DevicePresence, DevicePresenceBeat, DevicePresenceList } from "./device-presence";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
@@ -888,6 +888,23 @@ export function createCoreClient(options: CoreClientOptions) {
     cancelCodeCommand: (threadId: string, id: string, body: CodeCommandCancel, signal?: AbortSignal) =>
       call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/cancel`, body, undefined, signal),
     computers: (signal?: AbortSignal) => call<ComputerList>("GET", "/v1/computers", undefined, undefined, signal),
+    /**
+     * Device link v1: your computers with a live link host connection now, on any Gateway copy. A plain read. An older
+     * Gateway answers 404: no computer speaks the link through it.
+     */
+    connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
+    /**
+     * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
+     * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
+     * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
+     */
+    computerLinkConnect: <T>(computerId: string, proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
+      if (!/^https?:\/\//.test(base)) throw new Error("A computer link needs the Gateway's full address.");
+      const headers: Record<string, string> = { ...options.headers, ...proof };
+      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+      if (options.client) headers["x-nexus-client"] = options.client;
+      return open(`${base.replace(/^http/, "ws")}/v1/computers/${encodeURIComponent(computerId)}/link/connect`, headers);
+    },
     /**
      * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
      * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway

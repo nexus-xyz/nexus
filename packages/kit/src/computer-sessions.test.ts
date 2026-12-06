@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { E2eDevice } from "./api";
 import { approvalMessage, b64u, importDeviceSecret, openEvent, sign, unlockContentKey, verify } from "./e2e";
-import { checkComputerPresence, computerPresenceMessage, computerReplyMessage, computerRequestHash, computerRequestMessage, openComputerReply, parseComputerPresence, parseComputerReplyEnvelope, parseComputerRequestEnvelope, readComputerModelSettings, readComputerResult, readComputerSelection, sealComputerRequest, verifyComputerPresence } from "./computer-sessions";
+import { checkComputerPresence, computerPresenceMessage, computerReplyMessage, computerRequestHash, computerRequestMessage, openComputerReply, parseComputerPresence, parseComputerReplyEnvelope, parseComputerRequestEnvelope, readComputerModelSettings, readComputerResult, readComputerSelection, computerRequestPayload, readLinkComputerReply, sealComputerRequest, verifyComputerPresence } from "./computer-sessions";
 import { binary, integer, object, sealObject, text } from "./computer-protocol";
 import type { ComputerOperation, ComputerPresence, ComputerSessionSettings } from "./computer-types";
 import { parsePhoneInvitation, phoneInvitationLink, phonePairingMessage, sealPhonePairing, verifyPhoneInvitation } from "./phone-link";
@@ -88,6 +88,26 @@ describe("computer request and reply interoperability", () => {
     await expect(sealComputerRequest({ scope: presence.scope, computer: presence, operation: { kind: "describeProjects" }, sender, devices, now: presence.expiresAt + 1 })).rejects.toThrow("offline");
     const revoked = devices.map((device) => device.id === "dev_runner" ? { ...device, state: "revoked" as const } : device);
     await expect(sealComputerRequest({ scope: presence.scope, computer: presence, operation: { kind: "describeProjects" }, sender, devices: revoked, now })).rejects.toThrow("trusted");
+  });
+
+  it("gives the device link the same plaintext the mailbox seals, and reads its reply", async () => {
+    const { sender, devices, runner } = await paired();
+    const operation: ComputerOperation = { kind: "describeBranches", projectId: "p1", revision: "r1" };
+    const sealed = await sealComputerRequest({ scope: presence.scope, computer: presence, operation, sender, devices, now, id: "0192f3a4-0000-7000-8000-0000000000aa" });
+    const key = await unlockContentKey(runner, sealed.id, 0, sealed.runnerDeviceId, binary(sealed.lockedKey));
+    const opened = JSON.parse(new TextDecoder().decode(await openEvent(key, sealed.id, 0, binary(sealed.sealed))));
+    // Online on the link, the presence's expiry no longer matters.
+    const linked = await computerRequestPayload({ scope: presence.scope, computer: presence, operation, sender, devices, now: presence.expiresAt + 60_000, online: true, id: sealed.id, expiresAt: presence.expiresAt + 70_000 });
+    expect(Object.keys(linked.payload).sort()).toEqual(Object.keys(opened).sort());
+    expect({ ...linked.payload, issuedAt: 0, expiresAt: 0 }).toEqual({ ...opened, issuedAt: 0, expiresAt: 0 });
+    await expect(computerRequestPayload({ scope: presence.scope, computer: presence, operation, sender, devices, now: presence.expiresAt + 1 })).rejects.toThrow("offline");
+
+    const route = { id: sealed.id, computerId: presence.computerId, runnerDeviceId: sealed.runnerDeviceId, senderDeviceId: sender.deviceId };
+    const reply = { version: 1, kind: "computerReply", scope: presence.scope, computerId: presence.computerId, requestId: sealed.id, requestHash: "x", runnerDeviceId: sealed.runnerDeviceId, recipientDeviceId: sender.deviceId, result: { kind: "branches", projectId: "p1", revision: "r1", branches: ["main"] } };
+    expect(readLinkComputerReply(route, reply)).toEqual({ kind: "branches", projectId: "p1", revision: "r1", branches: ["main"] });
+    expect(() => readLinkComputerReply(route, { ...reply, requestId: "0192f3a4-0000-7000-8000-0000000000bb" })).toThrow();
+    expect(() => readLinkComputerReply(route, { ...reply, recipientDeviceId: "dev_other" })).toThrow();
+    expect(() => readLinkComputerReply(route, reply.result)).toThrow();
   });
 
   it("keeps start admission short and the requested project inside recipient-only ciphertext", async () => {
