@@ -43,8 +43,16 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
-    /// The composer's message left: its dictation ends, as the session composer's does on send (`workspace.rs`).
+    /// The composer's message left: the side chat's dictation ends, as the session composer's does on send
+    /// (`workspace.rs`).
     EndDictation,
+    /// The message editor sent or closed: its dictation ends, keeping what is already in it. The quiet composer's last
+    /// words still land.
+    EndEditDictation,
+    /// Esc in the message editor while it dictates: its dictation stops, keeping its words, and the editor stays open.
+    StopEditDictation,
+    /// A message's editor opened over the quiet composer: the composer's dictation stops, keeping its words.
+    QuietDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 

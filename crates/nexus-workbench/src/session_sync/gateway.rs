@@ -17,7 +17,7 @@ use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
 use super::{
     Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
-    THREAD_GONE,
+    THREAD_GONE, Wakes,
 };
 use crate::Result;
 
@@ -737,8 +737,8 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.finish_control(&thread, &id, completed).await })
     }
 
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.watch_control(&wake).await })
+    fn control_watch(&self, wakes: Wakes) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.watch_control(&wakes).await })
     }
 
     fn identity(&self) -> &Identity {

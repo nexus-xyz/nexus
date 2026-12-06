@@ -28,6 +28,7 @@ use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
 use super::message_editor;
 use super::message_text::MessageText;
+use super::mic::Field;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
 use crate::code::{self, AgentEnd, AgentRow, Block, CodeSession, MOVED_ON, Status, Transcript};
@@ -1071,7 +1072,7 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
-        self.hold_section_start(&view.id);
+        self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
@@ -1142,7 +1143,7 @@ impl Workspace {
         let draft = view.id.clone();
         self.open_new_code_form(window, cx);
         // A start from a section's "+" goes back to New session still meant for that section.
-        self.groups.section_pending = self.groups.section_starts.remove(&draft);
+        self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
             for message in start.waiting.take_all() {
                 pending.new.text = [pending.new.text.as_str(), message.text.as_str()]
@@ -1912,7 +1913,7 @@ impl Workspace {
                         .w_full()
                         .items_end()
                         .gap(px(8.))
-                        .child(render_editor(editing, running, palette, cx))
+                        .child(render_editor(self, editing, running, palette, cx))
                         .child(message_editor::replaced_line(
                             message_editor::replies_after(&view.blocks, seq),
                             palette,
@@ -2138,6 +2139,9 @@ impl Workspace {
             _subscription: subscription,
             _stop: None,
         });
+        // A dictation that writes into an earlier editor goes with it.
+        self.cancel_edit_dictation();
+        self.quiet_composer_dictation(cx);
         cx.notify();
     }
 
@@ -2146,6 +2150,7 @@ impl Workspace {
             && view.editing.as_ref().is_none_or(|editing| editing.phase.cancellable())
         {
             view.editing = None;
+            self.cancel_edit_dictation();
             self.focus_composer(window, cx);
             cx.notify();
         }
@@ -2188,6 +2193,8 @@ impl Workspace {
         };
         editing.phase = message_editor::Phase::Sending;
         editing.error = None;
+        // Send ends the editor's dictation first: the words in the field go, and none land after.
+        self.cancel_edit_dictation();
         let Some(runs) = self.runs(&thread) else {
             return;
         };
@@ -4680,8 +4687,15 @@ pub(super) fn edit_attachments(this: &mut Workspace) -> Option<&mut message_edit
 }
 
 /// The editor in a message's place (`message_editor.rs`): the composer's field with the message's attachments, then
-/// the + that attaches, Esc, Cancel and Send, or, while the agent runs, why it waits and Stop and send.
-fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it waits, the mic and Stop and
+/// send.
+fn render_editor(
+    this: &Workspace,
+    editing: &Editing,
+    running: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let phase = editing.phase;
     let empty = editing.empty(cx);
     let parts = editing.attachments.parts(edit_attachments, palette, cx);
@@ -4689,21 +4703,27 @@ fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Co
         .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
     let send = message_editor::send_button("edit-send", phase, running, editing.error.is_some(), empty, palette)
         .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+    let dictation = this.render_edit_dictation(&editing.input, palette, cx);
     message_editor::render(
         &editing.input,
         Some(parts),
         None,
         editing.error.clone(),
+        Some(dictation),
         running,
         cancel,
         send,
         palette,
     )
-    // Esc leaves the editor, as the Nexus app's.
+    // Esc stops the editor's dictation, then leaves the editor, as the Nexus app's.
     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-        if event.keystroke.key == "escape" {
-            cx.stop_propagation();
-            this.cancel_edit(window, cx);
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        cx.stop_propagation();
+        match message_editor::escape(this.dictation.listening_in(None, Field::Editor)) {
+            message_editor::Escape::StopDictation => this.stop_dictation(cx),
+            message_editor::Escape::Cancel => this.cancel_edit(window, cx),
         }
     }))
 }

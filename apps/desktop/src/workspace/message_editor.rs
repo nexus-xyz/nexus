@@ -1,6 +1,7 @@
 //! The editor in a sent message's place, shared by a session (`code_view.rs`), a side chat
 //! (`side_chat/edit_view.rs`) and a Gateway chat (`chat_rewind.rs`): the composer's own field where the message was, its keys, and the line under it that says
-//! what Send replaces. While it is open, the turns that Send replaces dim under that line.
+//! what Send replaces. While it is open, the turns that Send replaces dim under that line. Its mic is the composer's,
+//! and the window's one dictation (`mic.rs`) writes at its caret.
 //!
 //! The message's attachments show in the field as the composer's own chips (`composer::attachment_chips`): × removes
 //! one, and the + at the start of the row, a paste or a drop adds more, as the composer's attach does
@@ -335,21 +336,65 @@ fn key_hint(key: &'static str, palette: Palette) -> Div {
         .child(key)
 }
 
+/// What Esc does in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Escape {
+    /// The editor dictates: Esc stops the dictation and keeps its words.
+    StopDictation,
+    /// Esc cancels the edit.
+    Cancel,
+}
+
+/// Esc stops the editor's dictation first, and a second Esc cancels the edit.
+pub(super) fn escape(dictating: bool) -> Escape {
+    if dictating {
+        Escape::StopDictation
+    } else {
+        Escape::Cancel
+    }
+}
+
+/// The editor's dictation, as the composer's (`mic_view.rs`): the mic, which grows into the listening pill, and
+/// dictation's note while the editor dictates.
+pub(super) struct Dictation {
+    pub mic: AnyElement,
+    pub note: Option<AnyElement>,
+}
+
+/// A quiet line in the editor, over its buttons, with the link that may end it (dictation's).
+pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: Palette) -> AnyElement {
+    h_flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        .text_color(palette.muted)
+        .child(note)
+        .children(link)
+        .into_any_element()
+}
+
 /// The editor: the message's text in the composer's field (its fill, ring and corners), the message's `attachments` as
-/// chips under it, a quiet `note` (what stays with the message), why an attach left a file out, the error a send met,
-/// and the row: the + that attaches, then Esc, `cancel` and `send`. While the agent is `running`, the row says so after
-/// the + in place of the Esc cap. The caller wires the buttons and Esc, since each view owns its own edit. Without
-/// `attachments` the field holds text only.
+/// chips under it, a quiet `note` (what stays with the message), dictation's note, why an attach left a file out, the
+/// error a send met, and the row: the + that attaches, then the mic, Esc, `cancel` and `send`. While the agent is
+/// `running`, the row says so after the + in place of the Esc cap. The caller wires the buttons and Esc, since each
+/// view owns its own edit. Without `attachments` the field holds text only.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render(
     input: &Entity<TextareaState>,
     attachments: Option<AttachmentParts>,
     note: Option<SharedString>,
     error: Option<SharedString>,
+    dictation: Option<Dictation>,
     running: bool,
     cancel: impl IntoElement,
     send: impl IntoElement,
     palette: Palette,
 ) -> Div {
+    let (mic, dictation_note) = match dictation {
+        Some(Dictation { mic, note }) => (Some(mic), note),
+        None => (None, None),
+    };
     let (chips, add, paste, problem) = match attachments {
         Some(parts) => (parts.chips, Some(parts.add), Some(parts.paste), parts.problem),
         None => (None, None, None, None),
@@ -378,15 +423,8 @@ pub(super) fn render(
                 .child(field),
         )
         .children(chips)
-        .when_some(note, |card, note| {
-            card.child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .text_color(palette.muted)
-                    .child(note),
-            )
-        })
+        .when_some(note, |card, note| card.child(note_line(note, None, palette)))
+        .children(dictation_note)
         .when_some(problem, |card, problem| {
             card.child(
                 div()
@@ -410,11 +448,12 @@ pub(super) fn render(
                 .items_center()
                 .gap(px(8.))
                 .children(add)
+                // The composer's mic and microphone menu, before the buttons; it grows into the pill while it listens.
                 .map(|row| {
                     if running {
-                        row.child(still_replying(palette)).child(div().flex_1())
+                        row.child(still_replying(palette)).child(div().flex_1()).children(mic)
                     } else {
-                        row.child(div().flex_1()).child(key_hint("esc", palette))
+                        row.child(div().flex_1()).children(mic).child(key_hint("esc", palette))
                     }
                 })
                 .child(cancel)
@@ -520,6 +559,12 @@ mod tests {
         );
         assert!(replaced_label(1).starts_with("Send replaces the reply below ·"));
         assert!(replaced_label(4).starts_with("Send replaces the 4 replies below ·"));
+    }
+
+    #[test]
+    fn esc_stops_dictation_before_it_cancels() {
+        assert_eq!(escape(true), Escape::StopDictation);
+        assert_eq!(escape(false), Escape::Cancel);
     }
 
     #[test]

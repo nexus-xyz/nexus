@@ -531,6 +531,99 @@ fn a_section_head_has_a_plus_beside_its_more(cx: &mut TestAppContext) {
     assert_eq!(new.origin.y, more.origin.y);
 }
 
+/// A session made `created_at` ms since 1970, started by the person (`linked` None) or by an agent.
+fn made(id: &str, project: &str, created_at: i64, by_agent: bool) -> CodeSession {
+    let mut made = session(id, project);
+    made.created_at = created_at;
+    if by_agent {
+        let summary = serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": project, "title": id, "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0,
+            "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+            "createdAt": created_at, "updatedAt": created_at, "archived": false
+        }))
+        .unwrap();
+        made.linked = Some(std::sync::Arc::new(summary));
+    }
+    made
+}
+
+#[gpui_kit::test]
+fn a_session_listed_before_its_start_ends_shows_in_its_section_at_once(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("desktop", vec![session("three", "desktop")]),
+            project("gateway", vec![session("old", "gateway")]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, window, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.hold_section_start("draft-early", Some("desktop"));
+        week
+    });
+    // The store lists the new session before the runner says it is made. Beside it: an agent's session, one in
+    // another project, and an old one that shows only now (a server that answers again). Only the new one is taken.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let now = crate::code::now_ms();
+        workspace.projects = vec![
+            project(
+                "desktop",
+                vec![
+                    made("fresh", "desktop", now, false),
+                    made("agents", "desktop", now, true),
+                    made("ancient", "desktop", now - 3_600_000, false),
+                    session("three", "desktop"),
+                ],
+            ),
+            project(
+                "gateway",
+                vec![made("elsewhere", "gateway", now, false), session("old", "gateway")],
+            ),
+        ];
+        workspace.claim_section_starts();
+        let section_of = |id: &str| workspace.groups.groups.section_of(id).map(|section| section.id.clone());
+        assert_eq!(
+            section_of("fresh"),
+            Some(week.clone()),
+            "in its section from its first listing"
+        );
+        for other in ["agents", "ancient", "elsewhere"] {
+            assert_eq!(section_of(other), None, "{other} stays in its project");
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let head = format!("section-{week}").leak();
+    assert!(top(cx, "code-fresh-title") > top(cx, head));
+    assert!(
+        top(cx, "code-fresh-title") < top(cx, "project-desktop"),
+        "not in its project"
+    );
+    // The runner names another session: the one taken goes back to its project, and the one made goes in.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-early".into(),
+                id: "real".into(),
+            }],
+            window,
+            cx,
+        );
+        let groups = &workspace.groups.groups;
+        assert!(groups.section_of("fresh").is_none());
+        assert_eq!(groups.section_of("real").map(|section| section.id.clone()), Some(week));
+        assert!(workspace.groups.section_starts.is_empty());
+    });
+}
+
 #[gpui_kit::test]
 fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppContext) {
     use crate::code_run::CodeEvent;
@@ -562,7 +655,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         assert_eq!(workspace.code_form.project.as_deref(), Some("desktop"));
         assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
         // The person sends: the start holds the section until the session is made, wherever they go meanwhile.
-        workspace.hold_section_start("draft-section");
+        workspace.hold_section_start("draft-section", Some("desktop"));
         workspace.set_view(crate::workspace::View::Chat, cx);
         workspace.on_code_events(
             vec![CodeEvent::Created {
@@ -607,7 +700,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         workspace.new_session_in_section(&week, window, cx);
         workspace.set_view(crate::workspace::View::Chat, cx);
         assert_eq!(workspace.groups.section_pending, None);
-        workspace.hold_section_start("draft-left");
+        workspace.hold_section_start("draft-left", Some("desktop"));
         workspace.on_code_events(
             vec![CodeEvent::Created {
                 draft: "draft-left".into(),
@@ -678,7 +771,7 @@ fn the_composers_section_chip_picks_where_a_new_session_goes(cx: &mut TestAppCon
                 .any(|section| section.id == fresh)
         );
         workspace.finish_section_rename(false, cx);
-        workspace.hold_section_start("draft-chip");
+        workspace.hold_section_start("draft-chip", Some("desktop"));
         workspace.on_code_events(
             vec![CodeEvent::Created {
                 draft: "draft-chip".into(),
