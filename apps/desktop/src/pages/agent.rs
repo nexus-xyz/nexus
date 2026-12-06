@@ -91,6 +91,7 @@ mod reactions;
 mod remembered;
 mod short_links;
 mod sign_in;
+mod text_card;
 mod thread_cards;
 mod thread_layout;
 mod thread_links;
@@ -198,6 +199,8 @@ pub struct AgentPage {
     /// Where each watch proposal in the thread stands (A3·b, `watch_card.rs`), and the Keep calls in flight.
     watch_stands: HashMap<(usize, usize), watch_card::Stand>,
     _watch_keeps: Vec<Task<()>>,
+    /// The texts Nexus prepared, each a card that finds the contact and opens Messages (`text_card.rs`). The Mac only.
+    texts: text_card::TextCards,
     /// The thread's quick replies and link cards, read when the thread changes (`thread_links.rs`).
     links: thread_links::Links,
     /// The arc of each card that runs now, by card key: a view each, so only the arc redraws.
@@ -247,6 +250,8 @@ impl AgentPage {
         cx: &mut Context<Self>,
     ) -> AgentPage {
         let (mut pane, read) = Pane::new(conversation.as_deref());
+        // The Mac's thread draws text cards, so its asks let the agent prepare them (`text_card.rs`).
+        pane.texts = nexus_desktop_core::agent_texts::TEXTS;
         let intro = pane.intro_call();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -379,6 +384,7 @@ impl AgentPage {
             open_draft: None,
             watch_stands: HashMap::new(),
             _watch_keeps: Vec::new(),
+            texts: text_card::TextCards::default(),
             links: thread_links::Links::default(),
             arcs: HashMap::new(),
             undos: HashMap::new(),
@@ -665,9 +671,11 @@ impl AgentPage {
             self.scroll.scroll_to_bottom();
             return;
         }
-        let (pane, read) = Pane::new(Some(conversation));
+        let (mut pane, read) = Pane::new(Some(conversation));
         let Some(call) = read else { return };
+        pane.texts = self.pane.texts;
         self.pane = pane;
+        self.texts.clear();
         self.answers.clear();
         self.arrivals = Arrivals::default();
         self.draft = None;
@@ -841,6 +849,7 @@ impl AgentPage {
         self.items = thread_layout::layout(&times, chrono::Local::now());
         self.links = thread_links::Links::of(&self.pane.entries);
         self.keep_arcs(cx);
+        self.start_text_cards(cx);
     }
 
     /// The tapback on a bubble of this conversation.
@@ -908,6 +917,7 @@ impl AgentPage {
             self._resend = None;
             self.arrivals = Arrivals::default();
             self.picking = None;
+            self.texts.clear();
             // The cards belong to the conversation left; dropping them also ends their poll.
             self.children = child_cards::ChildCards::default();
             self.relayout(cx);
@@ -936,6 +946,7 @@ impl AgentPage {
         let (mut pane, read) = Pane::new(Some(conversation));
         let Some(call) = read else { return false };
         pane.surface = self.pane.surface;
+        pane.texts = self.pane.texts;
         self.pane = pane;
         self.answers.clear();
         self.draft = None;
@@ -947,6 +958,7 @@ impl AgentPage {
         self.arrivals = Arrivals::default();
         self.picking = None;
         self.watch_stands.clear();
+        self.texts.clear();
         // The cards of the conversation left go, with their poll; this one's load beside its read-back.
         self.children = child_cards::ChildCards::default();
         self.read_children(cx);
@@ -1814,6 +1826,7 @@ impl AgentPage {
                             }),
                     )
                     .children(self.session_cards(key, palette, cx))
+                    .children(self.text_cards(key, palette, cx))
                     .children(self.remembered_rows(key, palette, cx))
                     .into_any_element()
             }

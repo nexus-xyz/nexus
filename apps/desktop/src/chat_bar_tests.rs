@@ -22,6 +22,22 @@ fn the_bar_asks_from_the_desktop_surface_in_the_threads_conversation() {
     assert_eq!(body["conversation"], "c1");
     assert_eq!(body["message"], "Summarise this");
     assert_eq!(body["stream"], true);
+    // The bar draws no text card, so it never asks for one; the Mac's thread does (`pages/agent/text_card.rs`).
+    assert!(body.get("texts").is_none());
+}
+
+#[test]
+fn the_macs_thread_asks_for_text_cards() {
+    let (mut pane, _) = Pane::new(None);
+    pane.texts = true;
+    let Some(crate::agent::Call::Ask { body }) = pane.ask("Text Ana that the demo works", Instant::now()) else {
+        panic!("an ask");
+    };
+    let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(
+        (body["surface"].as_str(), body["texts"].as_bool()),
+        (Some("desktop"), Some(true))
+    );
 }
 
 #[test]

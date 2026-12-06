@@ -549,6 +549,8 @@ pub struct Pane {
     pub intro: Option<Intro>,
     /// The surface the asks come from, when it is not the thread's (`desktop` for the Mac chat bar, `chat_bar.rs`).
     pub surface: Option<&'static str>,
+    /// The asks let the agent prepare text cards: the Mac's thread, which draws them (`pages/agent/text_card.rs`).
+    pub texts: bool,
     ask: Option<(Reading, Instant)>,
     read: Option<Reading>,
     intro_reading: Option<Reading>,
@@ -572,6 +574,7 @@ impl Pane {
             offline: false,
             intro: None,
             surface: None,
+            texts: false,
             ask: None,
             read: read.as_ref().map(|_| Reading::default()),
             intro_reading: None,
@@ -674,6 +677,7 @@ impl Pane {
             &wire.context,
             wire.skill,
             self.surface,
+            self.texts,
         );
         self.last_ask = Some((shown, wire));
         Some(Call::Ask { body })
