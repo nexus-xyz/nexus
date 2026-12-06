@@ -47,6 +47,9 @@ const OVERDRAW: Pixels = px(800.);
 /// How near the top, in blocks, the reader scrolls before the page before loads (`timeline-view.tsx` counts pixels).
 const OLDER_MARGIN: usize = 10;
 
+/// How much a message a rewind took back, and what answered an earlier version, fade.
+const REWOUND_OPACITY: f32 = 0.5;
+
 /// A session sent from New session that the runner is still making (`new-session.tsx`'s launch): the view opens at
 /// once under a draft id, shows the message, and takes the session's id when it is made.
 pub(super) struct Pending {
@@ -247,6 +250,8 @@ pub(super) struct CodeView {
     pub continued_at: Option<i64>,
     /// Up and Down's walk through the messages sent in this session (`prompt_history.rs`).
     pub recall: Option<super::prompt_history::Walk>,
+    /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
+    pub versions: super::message_versions::Versions,
 }
 
 impl CodeView {
@@ -322,6 +327,7 @@ impl CodeView {
             crew: Default::default(),
             continued_at: None,
             recall: None,
+            versions: Default::default(),
         }
     }
 
@@ -401,6 +407,7 @@ impl CodeView {
             cache,
             interrupted,
             crew,
+            versions,
             ..
         } = read;
         self.setup_scrolls.retain(|id, _| {
@@ -423,6 +430,8 @@ impl CodeView {
         self.context_estimate = context_estimate;
         // Snapshot the fold keys that correspond to `self.folds` before prepending any older page.
         let old_fold_keys = super::code_folds::fold_keys(&self.blocks, &self.starts);
+        // And the events the message versions' rows were laid out for.
+        let old_starts = self.starts.clone();
         // An older page landed above: its blocks go in before the ones shown. The list moves its anchor past them,
         // which keeps the reader on the block they were reading.
         let earlier = matches!((self.start, start), (Some(shown), Some(read)) if read < shown);
@@ -481,6 +490,8 @@ impl CodeView {
         self.turn_cost = turn_cost;
         self.cache = cache;
         self.relayout_from(&old_fold_keys);
+        self.versions.set_groups(versions);
+        self.relayout_versions(&old_starts);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -627,6 +638,31 @@ impl CodeView {
             }
         }
         true
+    }
+
+    /// Lay the message versions' rows out again after the blocks moved from `old_starts`, or the version shown
+    /// changed: the rows whose look changed are measured again.
+    pub fn relayout_versions(&mut self, old_starts: &[i64]) {
+        let old = self.versions.relayout(&self.blocks);
+        for run in super::message_versions::changed(old_starts, &old, &self.starts, self.versions.rows()) {
+            self.list.remeasure_items(run);
+        }
+    }
+
+    /// Show version `seq` of the message whose first version is `key`, or its latest (None), and scroll to it.
+    pub fn show_version(&mut self, key: i64, seq: Option<i64>) {
+        match seq {
+            Some(seq) => self.versions.show(key, seq),
+            None => self.versions.back(key),
+        }
+        let starts = self.starts.clone();
+        self.relayout_versions(&starts);
+        if let Some(row) = self.versions.shown_row(key) {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     /// What sub-agent `call` is still writing.
@@ -1455,6 +1491,17 @@ impl Workspace {
         };
         let row_seq = super::code_folds::event_seq(&view.starts, ix);
         let row_id = sync::row_element_id(entry, row_seq, ix);
+        // A row of an edited message's version not shown takes no room (`message_versions.rs`).
+        let version = view.versions.row(ix);
+        if version.hidden {
+            return div().id(row_id).w_full().into_any_element();
+        }
+        // What answered an earlier version shown read-only dims, unless it dims itself already.
+        let dim = version.dim
+            && !matches!(
+                entry.map(Block::inner),
+                Some(Block::User { rewound: true, .. } | Block::Turn { reverted: true, .. })
+            );
         // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
         if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
             let block = block.inner().clone();
@@ -1602,6 +1649,7 @@ impl Workspace {
                             linked: false,
                             rewound: *rewound,
                             marks: view.find_marks(ix, text),
+                            version,
                         },
                         images,
                         palette,
@@ -1717,6 +1765,7 @@ impl Workspace {
         track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
             .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
+            .when(dim, |row| row.opacity(REWOUND_OPACITY))
             .children(lead)
             .child(body)
             .into_any_element()
@@ -1741,6 +1790,7 @@ impl Workspace {
             linked,
             rewound,
             marks,
+            version,
         } = message;
         let copied = view.copied == Some(seq);
         let asking = view.rewinding.as_ref().filter(|rewinding| rewinding.seq == seq);
@@ -1825,6 +1875,21 @@ impl Workspace {
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
+        let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
+            Box::new(cx.listener(move |this, _, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    view.show_version(key, to);
+                    cx.notify();
+                }
+            }))
+        };
+        let switcher = version.switch.filter(|_| editing.is_none()).map(|switch| {
+            super::message_versions::switcher("session", seq, switch, palette, |to| pick(switch.key, Some(to)))
+        });
+        let earlier_note = version.switch.filter(|_| version.earlier).map(|switch| {
+            super::message_versions::earlier_note("version-back", seq, switch, palette, pick(switch.key, None))
+        });
         v_flex()
             .id(("user-message", seq as u64))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1855,7 +1920,14 @@ impl Workspace {
                         )),
                     None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
                 };
-                column.child(div().w_full().when(rewound, |row| row.opacity(0.5)).child(content))
+                // An earlier version being read shows as it was sent: what answered it dims instead.
+                let faded = rewound && !version.earlier;
+                column.child(
+                    div()
+                        .w_full()
+                        .when(faded, |row| row.opacity(REWOUND_OPACITY))
+                        .child(content),
+                )
             })
             // Keep the footer's height stable while its hidden actions take no horizontal space. While the message is
             // edited, its time and actions step aside: the editor's own row is the only one.
@@ -1864,6 +1936,7 @@ impl Workspace {
                     h_flex()
                         .h(px(24.))
                         .items_center()
+                        .children(switcher)
                         .children(time)
                         .child(super::message_actions::render(seq, actions, count, at > 0, frame))
                         .children(receipt),
@@ -1884,6 +1957,7 @@ impl Workspace {
             .when_some(asking, |column, rewinding| {
                 column.child(render_rewind_confirm(rewinding, palette, cx))
             })
+            .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
             .into_any_element()
     }
 
@@ -4504,6 +4578,8 @@ struct UserMessage<'a> {
     rewound: bool,
     /// Find's matches in the text.
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    /// Its place among an edited message's versions: the switcher, and whether it is an earlier one being read.
+    version: super::message_versions::Row,
 }
 
 /// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the

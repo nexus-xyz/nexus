@@ -378,6 +378,9 @@ impl SideChat {
             let after = self.events.last().map_or(0, |event| event.seq);
             self.events.extend(events.into_iter().filter(|event| event.seq > after));
             self.blocks = own_blocks(&self.events, self.summary.created_at);
+            self.history
+                .versions
+                .set_groups(own_versions(&self.events, self.summary.created_at));
             let placeholder = if self.is_empty() {
                 "Ask about this session…"
             } else {
@@ -558,6 +561,12 @@ fn own_blocks(events: &[StoredEvent], since: i64) -> Vec<Block> {
             .filter(|s| s.at >= since)
             .map(|s| (s.seq, s.at, s.event.clone())),
     )
+}
+
+/// Which of the side thread's own messages are versions of one edited message (`code::versions`), as `own_blocks`
+/// reads them.
+fn own_versions(events: &[StoredEvent], since: i64) -> Vec<Vec<i64>> {
+    code::versions::message_versions(events.iter().filter(|s| s.at >= since).map(|s| (s.seq, &s.event)))
 }
 
 /// Recognize only complete command names; /sideways is an agent message.
