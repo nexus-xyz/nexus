@@ -195,6 +195,10 @@ pub struct Controller {
     /// milliseconds by this computer's clock. None: never, as far as this computer kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
+    /// When it was last linked here over the device link, in Unix milliseconds by this computer's clock: its "last
+    /// seen", now that a linked phone sends Gateway no presence. None: never, as far as this computer kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_linked: Option<i64>,
 }
 
 /// How long after a device's command ran here its session says it was controlled from that device.
@@ -364,6 +368,7 @@ impl Workbench {
         // nosemgrep: rust-permissive-default -- an unreadable store lists no grants, so it grants nothing
         let granted = self.store().control_grants(identity).unwrap_or_default();
         let used = self.control_last_used(identity);
+        let linked = self.store().link_phones(identity).unwrap_or_default();
         // Commands wait while this device's trust does not verify, or content stays on the computer.
         let open = enabled
             && backend.control_hindrance().is_none()
@@ -379,6 +384,7 @@ impl Workbench {
                         .control_allows_in(identity, trust, &device_id)
                         .unwrap_or(false),
                 last_used: used.get(&device_id).copied(),
+                last_linked: linked.get(&device_id).copied(),
                 device_id,
             })
             .collect()
@@ -645,6 +651,18 @@ impl Workbench {
 struct Desktop<'a>(&'a Workbench);
 
 impl Performer for Desktop<'_> {
+    fn ready(&self) -> bool {
+        true
+    }
+    fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.0.perform_control(local, waited, action))
+    }
+}
+
+/// The desktop's runner, owned, for the device link's tasks.
+pub(crate) struct OwnedDesktop(pub(crate) Workbench);
+
+impl Performer for OwnedDesktop {
     fn ready(&self) -> bool {
         true
     }

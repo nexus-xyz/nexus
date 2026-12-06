@@ -414,7 +414,10 @@ impl Workbench {
                     continue;
                 }
                 last = tokio::time::Instant::now();
-                self.control_desktop_commands_once().await;
+                // Without the mailbox, the device link's host reads the inbox only at start, on wake and on connect.
+                if self.legacy_mailbox() {
+                    self.control_desktop_commands_once().await;
+                }
             }
         };
         // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
@@ -447,7 +450,10 @@ impl Workbench {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
-                self.control_leases_once().await;
+                // The link's `control` messages replace leases.
+                if self.legacy_mailbox() {
+                    self.control_leases_once().await;
+                }
             }
         };
         // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
@@ -527,7 +533,8 @@ impl Workbench {
 
     /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
-        self.persistent()
+        self.legacy_mailbox()
+            && self.persistent()
             && backend.supports_control()
             && self.sync_current(backend)
             && self

@@ -112,11 +112,19 @@ async fn attach(
     }
 }
 
-/// Runs phone control until `stop`, once the run's thread is known, then ends the thread's lease.
+/// Where the run finds its computer's device link: the link host's folder and the computer's store.
+pub struct Link {
+    pub dir: std::path::PathBuf,
+    pub computer: std::path::PathBuf,
+}
+
+/// Runs phone control until `stop`, once the run's thread is known, then ends the thread's lease. The device link
+/// (`run_thread_link`) runs beside the mailbox: the run attaches to its computer's link host, or hosts it.
 pub async fn run(
     workbench: Workbench,
     mut thread: watch::Receiver<Option<String>>,
     performer: Arc<dyn Performer>,
+    link: Link,
     mut stop: watch::Receiver<bool>,
 ) {
     let control = tokio::select! {
@@ -129,10 +137,12 @@ pub async fn run(
     };
     // Its lease renews beside its commands (`run_thread_control`), so a long command leaves the terminal online. A
     // pass dropped at the run's end is safe: a command is reserved before it runs, and is never run twice.
+    let local = control.local().to_string();
+    let linked = workbench.run_thread_link(local, performer.clone(), link.dir, link.computer, stop.clone());
     tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => {}
-        () = workbench.run_thread_control(&control, performer.as_ref()) => {}
+        () = async { tokio::join!(workbench.run_thread_control(&control, performer.as_ref()), linked); } => {}
     }
     let _ = tokio::time::timeout(END, workbench.control_thread_end(&control)).await;
 }

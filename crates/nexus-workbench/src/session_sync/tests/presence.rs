@@ -137,6 +137,7 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
         connected_here,
         allowed,
         last_used: None,
+        last_linked: None,
     };
     // Remote control off: listed, and neither can control this computer.
     assert_eq!(
