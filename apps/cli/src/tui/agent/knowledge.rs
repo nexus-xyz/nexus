@@ -226,11 +226,6 @@ fn topics() -> Vec<Topic> {
         ),
         topic!(
             &places,
-            "errands",
-            "the assistant's errands: their threads, the Errands view and errands in projects"
-        ),
-        topic!(
-            &places,
             "desktop",
             "Nexus for desktop: Code sessions, the side pane and the app's tools"
         ),
@@ -306,7 +301,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("routines", "slack-and-inbox"),
     ("notifications", "slack-and-inbox"),
     ("inbox", "slack-and-inbox"),
-    ("errand", "errands"),
     ("app", "desktop"),
     ("workbench", "desktop"),
     ("sessions", "desktop-sessions"),
