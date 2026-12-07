@@ -638,6 +638,11 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+mod antigravity_grants;
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+pub use antigravity_grants::antigravity_allow_rules;
+
 /// Built-in Nexus tools that can run without approval. Ask can spend model budget.
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {

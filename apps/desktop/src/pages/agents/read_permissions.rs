@@ -1,6 +1,4 @@
-//! Antigravity's read-only Nexus MCP allow list (Settings › Agents › Antigravity): inspects
-//! `~/.gemini/config/config.json` (`userSettings.globalPermissionGrants`), previews the exact
-//! `mcp(nexus/...)` rules that will be added, and writes or removes them on confirmation.
+//! Preview and edit Antigravity's global Nexus tool grants.
 
 use std::path::{Path, PathBuf};
 
@@ -12,16 +10,6 @@ use nexus_client::local_agents::antigravity_permissions::{self, AllowlistStatus}
 use super::super::desktop_app::{off_thread, tilde};
 use super::super::{palette, ui};
 use crate::palette::Palette;
-
-/// Every free, read-only tool exposed by Nexus's built-in `nexus` MCP server, formatted as an Antigravity
-/// `mcp(nexus/<tool>)` permission rule, sorted and deduplicated.
-/// Excludes `ask` because it spends model budget and can create chat sessions.
-pub(super) fn nexus_read_only_rules() -> Vec<String> {
-    nexus_workbench::mcp_servers::nexus_tools_safe_without_approval()
-        .into_iter()
-        .map(|name| format!("mcp(nexus/{name})"))
-        .collect()
-}
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -50,10 +38,12 @@ pub(super) struct ReadPermissions {
     write_error: Option<SharedString>,
 }
 
+const HELP: &str = "Allow Antigravity to use read-only Nexus tools without asking.";
+
 impl ReadPermissions {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            rules: nexus_read_only_rules(),
+            rules: nexus_workbench::mcp_servers::antigravity_allow_rules(),
             status: None,
             preview_open: false,
             confirm_remove: false,
@@ -197,7 +187,7 @@ impl ReadPermissions {
             return if self.loading {
                 "Checking ~/.gemini/config/config.json…".to_string()
             } else {
-                "Allow Antigravity to run read-only Nexus MCP tools without asking.".to_string()
+                HELP.to_string()
             };
         };
         let path = tilde(&status.path.to_string_lossy());
@@ -209,19 +199,18 @@ impl ReadPermissions {
                 format!("Covered by {wildcard} in {path}. Applies to new Antigravity sessions.")
             } else {
                 format!(
-                    "All {} read-only Nexus tools are allowed in {path}. Applies to new Antigravity sessions.",
+                    "All {} Nexus tool rules are allowed in {path}. Applies to new Antigravity sessions.",
                     self.rules.len()
                 )
             }
         } else if !status.present.is_empty() {
             format!(
-                "{} of {} read-only Nexus tools still ask for approval.",
+                "{} of {} Nexus tool rules are missing.",
                 status.missing.len(),
                 self.rules.len()
             )
         } else {
-            "Allow Antigravity to run read-only Nexus MCP tools (shared memory, connectors, pages) without asking."
-                .to_string()
+            HELP.to_string()
         }
     }
 
@@ -243,7 +232,7 @@ impl ReadPermissions {
         } else if status.missing.is_empty() {
             "View"
         } else {
-            "Allow reads"
+            "Review rules"
         };
         if status.all_allowed() {
             return h_flex()
@@ -293,13 +282,13 @@ impl ReadPermissions {
         } else if let Some(wildcard) = &status.covered_by {
             if !status.present.is_empty() {
                 format!(
-                    "Covered by {wildcard} ({} verbatim entries also saved) in {path}. Read-only Nexus tools ({}):",
+                    "Covered by {wildcard} ({} verbatim entries also saved) in {path}. Nexus tool rules ({}):",
                     status.present.len(),
                     self.rules.len()
                 )
             } else {
                 format!(
-                    "Covered by {wildcard} in {path}. Read-only Nexus tools ({}):",
+                    "Covered by {wildcard} in {path}. Nexus tool rules ({}):",
                     self.rules.len()
                 )
             }
@@ -360,7 +349,7 @@ impl ReadPermissions {
         };
 
         let footer_note = if adding {
-            "Saved to Antigravity's global config. Applies to new agy sessions with a server named nexus. Write tools and ask still prompt."
+            "Applies to new Antigravity sessions."
         } else if !status.present.is_empty() {
             "Removes only these Nexus rules. Other rules in config.json stay."
         } else {
@@ -438,7 +427,7 @@ impl Render for ReadPermissions {
             .w_full()
             .min_w(px(0.))
             .child(ui::setting_row(
-                "Read-only Nexus tools",
+                "Read-only Nexus access",
                 self.detail(),
                 control,
                 palette,
@@ -492,7 +481,10 @@ mod tests {
         expected.sort();
         expected.dedup();
 
-        let rules = nexus_read_only_rules();
+        let rules: Vec<_> = nexus_workbench::mcp_servers::antigravity_allow_rules()
+            .into_iter()
+            .filter(|rule| rule.starts_with("mcp(nexus/"))
+            .collect();
         assert_eq!(rules, expected);
         assert!(rules.contains(&"mcp(nexus/recall)".to_string()));
         assert!(rules.contains(&"mcp(nexus/readConnector)".to_string()));

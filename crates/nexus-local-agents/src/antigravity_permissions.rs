@@ -447,15 +447,22 @@ mod tests {
         )
         .expect("write");
 
-        let status = inspect(&path, &rules()).expect("inspect");
+        let mut expanded = rules();
+        expanded.extend([
+            "mcp(nexus_app/list_sessions)".into(),
+            "mcp(nexus_browser/browser_read)".into(),
+        ]);
+
+        let status = inspect(&path, &expanded).expect("inspect");
         assert_eq!(status.present, vec!["mcp(nexus/recall)"]);
-        assert_eq!(status.missing, vec!["mcp(nexus/listPages)"]);
+        assert_eq!(status.missing, expanded[1..]);
         assert!(status.overridden_by.is_empty());
 
-        let after = add(&path, &rules()).expect("add");
+        let after = add(&path, &expanded).expect("add");
         assert!(after.all_allowed());
-        let again = add(&path, &rules()).expect("add again");
+        let again = add(&path, &expanded).expect("add again");
         assert!(again.all_allowed());
+        assert_eq!(again.present, expanded);
 
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
         assert_eq!(
@@ -465,7 +472,10 @@ mod tests {
                 "userSettings": {
                     "theme": "dark",
                     "globalPermissionGrants": {
-                        "allow": ["command(git status)", "mcp(nexus/recall)", "mcp(nexus/listPages)"],
+                        "allow": [
+                            "command(git status)", "mcp(nexus/recall)", "mcp(nexus/listPages)",
+                            "mcp(nexus_app/list_sessions)", "mcp(nexus_browser/browser_read)"
+                        ],
                         "ask": ["mcp(nexus/createPage)"],
                         "deny": ["write_file(.env)"]
                     }
