@@ -1,4 +1,4 @@
-//! Dragging a project in the sidebar to give the list the person's own order. A project's head lifts into a raised
+//! Dragging a project or section in the sidebar to give the list the person's own order. A project's head lifts into a raised
 //! copy under the pointer, and its place dims. Over another project, a line shows where it lands: above it with the
 //! pointer on its head's upper half, below it anywhere else. Pinned projects stay above the others, so a project
 //! lands only among the ones pinned as it is. The order keeps (`workspace/project_groups.rs`) and `project_list::arrange` reads
@@ -67,13 +67,14 @@ impl ProjectDragState {
     }
 
     /// The pointer moved, `inside` the project `slot` or out of it, on the half that lands `after` it or before it.
-    /// Only a project pinned as the lifted one is takes it, and never the lifted one itself. True when the spot
+    /// Only the same kind of group, pinned as the lifted one is, takes it; never the lifted one itself. True when the spot
     /// changed. GPUI tells every project of each move, so leaving one never clears another's spot.
     fn moved(&mut self, slot: &ProjectSlot, inside: bool, after: bool) -> bool {
         let Some(lifted) = &self.lifted else {
             return false;
         };
-        let takes = inside && slot.pinned == lifted.pinned && slot.key != lifted.key;
+        let same_kind = slot.key.starts_with("section:") == lifted.key.starts_with("section:");
+        let takes = inside && same_kind && slot.pinned == lifted.pinned && slot.key != lifted.key;
         let next = if takes {
             Some(Spot {
                 key: slot.key.clone(),
@@ -232,7 +233,14 @@ impl Workspace {
                 if let Some(order) = sb.project_drag.dropped(&dropped) {
                     // Keeping the order is the window's (`on_sidebar_event`). Gateway projects keep an order of their
                     // own, so Local mode's stays as it was.
-                    cx.emit(if dropped.key.starts_with(super::gateway_groups::GATEWAY_KEY) {
+                    cx.emit(if dropped.key.starts_with("section:") {
+                        SidebarEvent::ReorderSections(
+                            order
+                                .into_iter()
+                                .filter_map(|key| key.strip_prefix("section:").map(str::to_string))
+                                .collect(),
+                        )
+                    } else if dropped.key.starts_with(super::gateway_groups::GATEWAY_KEY) {
                         SidebarEvent::ReorderGatewayProjects(order)
                     } else {
                         SidebarEvent::ReorderProjects(order)
