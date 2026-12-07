@@ -641,7 +641,7 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 mod antigravity_grants;
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
-pub use antigravity_grants::antigravity_allow_rules;
+pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
 /// Built-in Nexus tools that can run without approval. Ask can spend model budget.
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]

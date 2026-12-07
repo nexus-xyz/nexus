@@ -10,6 +10,7 @@ If Nexus implements Auto by approving permission requests, it grants Full access
 
 ## What to flag
 
+- An Antigravity grant to a tool that is not read-only: a grant skips Antigravity's check in every mode, Plan included.
 - A new automatic answer to a coding agent's permission request. Use the agent's own Auto mechanism.
 - An answer that grants more than the person chose, such as a session grant after a one-time approval.
 - A setting looser than the selected mode. Use a stricter fallback if the agent rejects the requested setting.

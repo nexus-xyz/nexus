@@ -3,7 +3,12 @@ use serde_json::Value;
 use super::{BROWSER, BUILTIN, nexus_tools_safe_without_approval};
 use crate::{browser_routing, linked::SubsessionAgents, orchestra};
 
-/// Antigravity grants for read-only tools from the built-in Nexus servers.
+/// Built-in MCP servers with Antigravity tool grants.
+pub const ANTIGRAVITY_GRANT_SERVERS: [&str; 3] = [BUILTIN, orchestra::SERVER, BROWSER];
+
+/// These grants skip Antigravity's check in every mode, including Auto, Default, and Plan.
+/// Grant only read-only tools. Terminal tools are excluded on purpose.
+/// Confirm a tool has no side effects before adding its name to the expected set.
 pub fn antigravity_allow_rules() -> Vec<String> {
     let mut rules: Vec<_> = nexus_tools_safe_without_approval()
         .into_iter()
@@ -36,30 +41,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn antigravity_grants_cover_app_reads_and_exclude_terminal_tools() {
-        let rules = antigravity_allow_rules();
-        let tools: Vec<_> = rules
-            .iter()
-            .filter_map(|rule| rule.strip_prefix("mcp(nexus_app/")?.strip_suffix(')'))
-            .collect();
+    fn antigravity_grants_match_the_reviewed_read_only_set() {
+        let expected = [
+            "mcp(nexus/checkPage)",
+            "mcp(nexus/connectors)",
+            "mcp(nexus/currentTenant)",
+            "mcp(nexus/describeConnector)",
+            "mcp(nexus/getAgentAdoption)",
+            "mcp(nexus/getAgentPolicy)",
+            "mcp(nexus/getAgentSession)",
+            "mcp(nexus/getBilling)",
+            "mcp(nexus/getBillingStatement)",
+            "mcp(nexus/getChatUsage)",
+            "mcp(nexus/getDesignSystem)",
+            "mcp(nexus/getOrgSettings)",
+            "mcp(nexus/getOrganizationPolicy)",
+            "mcp(nexus/getPage)",
+            "mcp(nexus/getPageSource)",
+            "mcp(nexus/getPersonBudget)",
+            "mcp(nexus/getProviderKey)",
+            "mcp(nexus/getSpendCall)",
+            "mcp(nexus/getTeam)",
+            "mcp(nexus/getTeamBudget)",
+            "mcp(nexus/getTeamPolicy)",
+            "mcp(nexus/githubApp)",
+            "mcp(nexus/listAgentSessions)",
+            "mcp(nexus/listAuditEvents)",
+            "mcp(nexus/listBillingStatements)",
+            "mcp(nexus/listBudgets)",
+            "mcp(nexus/listDesignSystems)",
+            "mcp(nexus/listMembers)",
+            "mcp(nexus/listModels)",
+            "mcp(nexus/listNotifications)",
+            "mcp(nexus/listOperatorControls)",
+            "mcp(nexus/listOrgDomains)",
+            "mcp(nexus/listOrgs)",
+            "mcp(nexus/listPageComments)",
+            "mcp(nexus/listPageTrash)",
+            "mcp(nexus/listPages)",
+            "mcp(nexus/listPendingTeamMembers)",
+            "mcp(nexus/listProviderKeys)",
+            "mcp(nexus/listRepositories)",
+            "mcp(nexus/listSpendCalls)",
+            "mcp(nexus/listTeams)",
+            "mcp(nexus/listTokens)",
+            "mcp(nexus/listWriteGrants)",
+            "mcp(nexus/modules)",
+            "mcp(nexus/readConnector)",
+            "mcp(nexus/recall)",
+            "mcp(nexus/spend)",
+            "mcp(nexus/usage)",
+            "mcp(nexus_app/list_projects)",
+            "mcp(nexus_app/list_schedules)",
+            "mcp(nexus_app/list_sessions)",
+            "mcp(nexus_browser/browser_console)",
+            "mcp(nexus_browser/browser_read)",
+            "mcp(nexus_browser/browser_screenshot)",
+            "mcp(nexus_browser/browser_tabs)",
+        ];
 
-        assert_eq!(tools, ["list_projects", "list_schedules", "list_sessions"]);
-        assert!(!tools.iter().any(|name| name.starts_with("terminal_")));
-    }
-
-    #[test]
-    fn antigravity_grants_cover_browser_reads_but_leave_actions_to_the_agent() {
-        let rules = antigravity_allow_rules();
-        let tools: Vec<_> = rules
-            .iter()
-            .filter_map(|rule| rule.strip_prefix("mcp(nexus_browser/")?.strip_suffix(')'))
-            .collect();
-
-        assert_eq!(
-            tools,
-            ["browser_console", "browser_read", "browser_screenshot", "browser_tabs"]
-        );
-        assert!(rules.iter().any(|rule| rule == "mcp(nexus/recall)"));
-        assert!(!rules.iter().any(|rule| rule == "mcp(nexus/ask)"));
+        assert_eq!(antigravity_allow_rules(), expected);
     }
 }
