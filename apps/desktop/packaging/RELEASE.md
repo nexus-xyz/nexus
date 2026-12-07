@@ -17,11 +17,12 @@ take only the branch `main`, so a run on a tag or another branch could read no s
 To join the beta, a person picks Beta in Settings › App and gets the newer of beta and stable. To leave, they pick
 Stable there, and the app keeps its beta until a stable release is newer.
 
-A stable install never moves to the beta by itself, and Nexus staff on the internal channel get no choice. A version
+A stable install never moves to the beta by itself. Nexus staff choose like everyone else. A version
 without the choice refuses a beta version. On such a version, install a beta by hand from this repository's releases.
 The beta's GitHub release says so too.
 
-Internal and beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each
+Beta installs also read the stable feed and take the newer release, so no one stays behind stable. An internal build
+follows the beta unless its person chose stable: no build reads the internal feed any more. Each
 feed's files are checked with that feed's keys. A build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY`, the
 stable keys in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an
 older version.

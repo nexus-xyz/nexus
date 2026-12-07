@@ -3,12 +3,10 @@
 //! under `platforms["<os>-<arch>-<format>"]` (`manifest::package_target`); older builds read the bare `<os>-<arch>`
 //! keys, which the feed no longer lists.
 //!
-//! The channel: a verified employee session on Nexus's Gateway reads the internal channel, and anyone else the channel
-//! they chose in Settings › App, stable or the beta ([`set_channel`]). An internal build never moves to stable. Internal
-//! and beta also read the stable feed and take the newer release (`Channel::feeds`), so no one stays behind stable when
-//! their own feed stops moving. A public build reads its chosen channel when the employee check fails for any
-//! reason, and the check's answer is held for a while, so focus and wake do not call Gateway each time
-//! (`held_access::channel`). A verified
+//! The channel: everyone, Nexus staff included, reads the channel they chose in Settings › App, stable or the beta
+//! ([`set_channel`]). A stable build follows stable until its person chooses the beta; a beta or internal build follows
+//! the beta until its person chooses stable (`ChannelChoice::of`). The beta also reads the stable feed and takes the
+//! newer release (`Channel::feeds`). No build reads the internal feed, and no account decides the feed. A verified
 //! update waits until the person chooses Restart to update in Settings › App or in the tray's menu (`tray.rs`, from
 //! [`offered`]); `install.rs` installs it, including the macOS app bundle from its signed `.dmg`.
 //!
@@ -55,10 +53,9 @@ struct Updates {
     /// The ready release's verified bytes.
     pending: Mutex<Option<Prepared>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The Gateway and whether someone is signed in to it: the session the channel is decided for.
+    /// The Gateway and whether someone is signed in to it. The first one starts the launch check; a new one drops the
+    /// old offer.
     session: Mutex<Option<(String, Option<String>)>>,
-    /// The employee check's last answer, held so a focus or a wake does not ask Gateway again.
-    access: nexus_desktop_updates::held_access::Held,
     /// The update channel the person chose in Settings › App, None when they never chose one.
     chosen: Mutex<Option<ChannelChoice>>,
     runtime: tokio::runtime::Handle,
@@ -117,6 +114,8 @@ pub fn start() {
     let saved = crate::paths::update_channel();
     let keep = ChannelChoice::to_keep(saved, crate::channel::VERSION)
         .filter(|_| coordinator.snapshot.phase != Phase::Disabled);
+    // Settings shows the channel this build reads from launch, before the first check.
+    coordinator.select_channel(ChannelChoice::of(saved.or(keep), crate::channel::VERSION).channel());
     let snapshot = coordinator.snapshot.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -133,7 +132,6 @@ pub fn start() {
         pending: Mutex::new(None),
         task: Mutex::new(None),
         session: Mutex::new(None),
-        access: Default::default(),
         chosen: Mutex::new(saved.or(keep)),
         runtime: runtime.clone(),
         snapshots: tokio::sync::watch::Sender::new(snapshot),
@@ -343,10 +341,10 @@ pub fn request(trigger: Trigger) {
     if standing_in() {
         return;
     }
-    // The channel depends on the session: no check before the workspace says which one (`session`), which then runs
-    // a manual one that was asked for.
+    // No check before the workspace says which session it is (`session`), which then runs the launch check, or a
+    // manual one that was asked for.
     let session = lock(&updates.session);
-    let Some((gateway, token)) = session.clone() else {
+    let Some(_) = session.as_ref() else {
         // Under the session's lock, so the first `session` cannot miss it.
         if matches!(trigger, Trigger::Manual) {
             updates.asked.store(true, Ordering::SeqCst);
@@ -368,8 +366,7 @@ pub fn request(trigger: Trigger) {
     let generation = coordinator.generation;
     drop(coordinator);
     let task = updates.runtime.spawn(async move {
-        let manual = matches!(trigger, Trigger::Manual);
-        let result = check_feed(updates, generation, gateway, token, &installed, manual).await;
+        let result = check_feed(updates, generation, &installed).await;
         let mut coordinator = lock(&updates.coordinator);
         if coordinator.generation != generation {
             return;
@@ -397,21 +394,9 @@ pub fn request(trigger: Trigger) {
 async fn check_feed(
     updates: &'static Updates,
     generation: u64,
-    gateway: String,
-    token: Option<String>,
     installed: &str,
-    manual: bool,
 ) -> Result<Option<nexus_desktop_updates::Release<Prepared>>, Failure> {
-    let chosen = *lock(&updates.chosen);
-    let (channel, authorization) = nexus_desktop_updates::held_access::channel(
-        &updates.access,
-        &gateway,
-        token.as_deref(),
-        installed,
-        chosen,
-        manual,
-    )
-    .await?;
+    let channel = ChannelChoice::of(*lock(&updates.chosen), installed).channel();
     let ready = {
         let mut coordinator = lock(&updates.coordinator);
         if coordinator.generation != generation {
@@ -442,10 +427,8 @@ async fn check_feed(
                     target: target.clone(),
                     installed: installed.to_string(),
                     pubkey: key.to_string(),
-                    // The download credential is the internal folder's only.
-                    authorization: authorization
-                        .clone()
-                        .filter(|_| served == nexus_desktop_updates::Channel::Internal),
+                    // The stable and beta feeds are public.
+                    authorization: None,
                     mode: MODE,
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
