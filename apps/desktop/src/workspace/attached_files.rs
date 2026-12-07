@@ -146,12 +146,17 @@ mod tests {
     #[test]
     fn the_list_prepare_writes_reads_back_as_its_files() {
         let root = std::env::temp_dir().join(format!("nexus-attached-files-{}", uuid::Uuid::new_v4()));
-        let names = [
+        // Windows can't store a name with `"` or `:`, so there the quoted name is left to
+        // `a_quoted_name_reads_back_from_its_json`.
+        let names: Vec<&str> = [
             "Proposta_TCC.pdf",
             "README.md",
             "a \"quoted\": name.doc",
             "relatório ünïcode.txt",
-        ];
+        ]
+        .into_iter()
+        .filter(|name| cfg!(not(windows)) || !name.contains(['"', ':']))
+        .collect();
         let files: Vec<FileInput> = names.iter().map(|name| inline(name)).collect();
         let (sent, _) = prepare(&root, "t_1", "What is this?", &files).unwrap_or_else(|e| panic!("{e}"));
         let (text, read) = split(&sent);
@@ -164,6 +169,28 @@ mod tests {
         let (text, read) = split(&sent);
         assert_eq!((text.as_str(), read.len()), ("", 1));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A name with quotes and a colon, JSON-escaped as `prepare` writes it, reads back whole on every platform.
+    #[test]
+    fn a_quoted_name_reads_back_from_its_json() {
+        let name = "a \"quoted\": name.doc";
+        let path = "C:\\s\\1-a \"quoted\": name.doc";
+        let sent = format!(
+            "Hi\n\n{HEADER}\n- {}: {}",
+            serde_json::json!(name),
+            serde_json::json!(path)
+        );
+        assert_eq!(
+            split(&sent),
+            (
+                "Hi".to_string(),
+                vec![SentFile {
+                    name: name.into(),
+                    path: path.into()
+                }]
+            )
+        );
     }
 
     #[test]
