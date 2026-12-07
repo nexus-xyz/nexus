@@ -15,7 +15,6 @@ const REVIEWS_SHOWN: usize = 6;
 pub(super) fn body(
     watch: &nexus_pull_requests::watch::PullWatch,
     summary: &nexus_pull_requests::summary::Summary,
-    reduce_motion: bool,
     palette: Palette,
 ) -> Option<AnyElement> {
     use nexus_pull_requests::summary::Tone;
@@ -109,8 +108,6 @@ pub(super) fn body(
                             pull,
                             // The card's other lines draw 14px icons; at 12px the mark's strokes thin out and fade.
                             14.,
-                            palette.menu,
-                            reduce_motion,
                             palette,
                         ))
                         .child(summary.headline),
