@@ -590,7 +590,7 @@ impl Terminals {
                 .ok_or("terminal_limit: Close a terminal before starting another.")?;
             entries.remove(at);
         }
-        let pending_parent = registry.pending_parent(thread, &key);
+        let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
             scope: scope.into(),
             thread: thread.into(),

@@ -20,12 +20,21 @@ mod tests;
 /// How many commands the notice names. The rest are counted.
 const NAMED: usize = 5;
 
+/// Who started a named command, when it was a sub-agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subagent {
+    /// The task book has this sub-agent's title.
+    Named(String),
+    /// The command has a parent the task book does not know.
+    Unknown,
+}
+
 /// One command the agent left running: its id and the name it may see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leftover {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) subagent: Option<String>,
+    subagent: Option<Subagent>,
 }
 
 impl Terminals {
@@ -56,9 +65,13 @@ impl Terminals {
                         Some((TaskStatus::Running, _)) => return None,
                         Some((TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Stopped, title)) => {
                             let title = notice_name(title);
-                            Some(if title.is_empty() { notice_name(parent) } else { title })
+                            Some(Subagent::Named(if title.is_empty() {
+                                notice_name(parent)
+                            } else {
+                                title
+                            }))
                         }
-                        None => Some(notice_name(parent)),
+                        None => Some(Subagent::Unknown),
                     },
                 };
                 state.reminded = true;
@@ -88,10 +101,10 @@ pub(crate) fn format_notice(leftovers: &[Leftover]) -> String {
                 "" => leftover.id.clone(),
                 name => format!("\"{name}\" ({})", leftover.id),
             };
-            if let Some(subagent) = &leftover.subagent {
-                format!("{command}, started by sub-agent \"{subagent}\"")
-            } else {
-                command
+            match &leftover.subagent {
+                None => command,
+                Some(Subagent::Unknown) => format!("{command}, started by a sub-agent"),
+                Some(Subagent::Named(subagent)) => format!("{command}, started by sub-agent \"{subagent}\""),
             }
         })
         .collect();
