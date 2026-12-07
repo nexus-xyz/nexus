@@ -5873,6 +5873,9 @@ impl Workbench {
                 }
             }
             Out::Event(event) => {
+                self.inner
+                    .terminals
+                    .observe_command_parent(&live.scope, &live.identity, thread_id, &event);
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
@@ -6381,7 +6384,7 @@ impl Workbench {
                     self.forward_due_name(thread_id, live);
                     // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
                     if settles && status == TurnStatus::Completed {
-                        self.remind_leftover_commands(thread_id);
+                        self.remind_leftover_commands(thread_id, live);
                     }
                 }
                 recorded?;

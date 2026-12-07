@@ -399,6 +399,13 @@ impl TaskBook {
             .or_else(|| self.tasks.get(owner))
     }
 
+    /// A sub-agent's status and title by the call or task id that names it.
+    pub(crate) fn subagent(&self, owner: &str) -> Option<(TaskStatus, &str)> {
+        self.task_of(owner)
+            .filter(|task| task.agent)
+            .map(|task| (task.status, task.title.as_str()))
+    }
+
     /// The call that started the task, when it is known.
     pub fn call_of(&self, task: &str) -> Option<&str> {
         self.calls
