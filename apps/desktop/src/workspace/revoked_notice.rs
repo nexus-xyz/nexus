@@ -1,4 +1,4 @@
-//! The notice for a withdrawn build (`revoked.rs`), as the Nexus app's `desktop/src/revoked-notice.tsx`: one card at
+//! The notice for a withdrawn build (`services/revoked.rs`), as the Nexus app's `desktop/src/revoked-notice.tsx`: one card at
 //! the bottom center of each app window, over every page, until the app restarts. It has no Close: the build stays
 //! withdrawn. It says Gateway's words, follows the update check that the refusal started, and offers the way out:
 //! Restart to update when a verified update is ready, else the download page (`nexus_desktop_updates::DOWNLOAD_PAGE`,
