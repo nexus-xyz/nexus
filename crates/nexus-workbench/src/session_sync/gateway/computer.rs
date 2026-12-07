@@ -155,8 +155,11 @@ struct PairPayload {
 }
 impl GatewayBackend {
     async fn listed(&self) -> Result<Vec<DirectoryDevice>> {
-        let answer = self.client.get("/v1/devices").await.map_err(|e| refusal(&e))?;
-        self.note_trust(&answer);
+        let answer = self.devices_now().await?;
+        self.listed_in(&answer)
+    }
+    fn listed_in(&self, answer: &Value) -> Result<Vec<DirectoryDevice>> {
+        self.note_trust(answer);
         serde_json::from_value(answer["devices"].clone()).map_err(|_| INVALID.into())
     }
     /// This device's id as Gateway lists it, whether or not its trust verifies here.
@@ -165,6 +168,9 @@ impl GatewayBackend {
     }
     async fn own_device(&self) -> Result<(Vec<DirectoryDevice>, String)> {
         let listed = self.listed().await?;
+        self.own_in(listed)
+    }
+    fn own_in(&self, listed: Vec<DirectoryDevice>) -> Result<(Vec<DirectoryDevice>, String)> {
         let id = listed
             .iter()
             .filter(|d| {
@@ -236,8 +242,11 @@ impl Transport for GatewayBackend {
             if self.computer_scope.tenant_id.is_empty() {
                 return Err(INVALID.into());
             }
-            let (listed, id) = self.own_device().await?;
-            let trusted = self.directory().await.is_ok();
+            // This computer's own record, which the device link's host reads every few seconds: from the cached
+            // directory. Nothing here opens another device's command or request.
+            let answer = self.devices_cached().await?;
+            let (listed, id) = self.own_in(self.listed_in(&answer)?)?;
+            let trusted = self.directory_cached().await.is_ok();
             let name = listed
                 .iter()
                 .find(|d| d.id == id)
@@ -288,7 +297,14 @@ impl Transport for GatewayBackend {
                 }
                 result => result,
             };
-            result.map(|_| ()).map_err(|error| refusal(&error))
+            result.map(|_| ()).map_err(|error| match &error {
+                ClientError::Core(core)
+                    if core.status == 409 && core.code.as_deref() == Some("computer_binding_changed") =>
+                {
+                    c::BINDING_CHANGED.to_string()
+                }
+                _ => refusal(&error),
+            })
         })
     }
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {

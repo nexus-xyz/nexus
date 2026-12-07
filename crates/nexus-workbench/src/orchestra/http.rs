@@ -442,7 +442,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if !still_granted(&workbench, &caller, &grant) {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
-            if grant.toolsets.terminal && grant.choice_identity != workbench.inner.host.session_choice_identity() {
+            if grant.choice_identity != workbench.inner.host.session_choice_identity() {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
             if grant.toolsets.terminal

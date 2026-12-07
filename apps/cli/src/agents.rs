@@ -20,7 +20,6 @@ use nexus_client::agents::{
 use nexus_client::commit_trailer::{self, Surface};
 use nexus_client::local_agents::agents::{CLAUDE_NO_CONVERSATION, FILE_CLOCK_SLACK, codex_conversation, local};
 use nexus_client::local_agents::{LocalAgent, Login, command as agent_command, login_with};
-use nexus_client::staff::is_employee;
 
 use crate::Context;
 use crate::antigravity_usage;
@@ -91,8 +90,9 @@ pub fn with_pages(agent: Agent, args: &[String]) -> Vec<String> {
     with_instructions(agent, args, PAGE_INSTRUCTIONS)
 }
 
-/// Connector discovery stays available through the explicit MCP setup or the authenticated CLI fallback.
-fn session_instructions(employee: bool) -> String {
+/// Connector discovery stays available through the explicit MCP setup or the authenticated CLI fallback. `marks_commits`:
+/// the run carries the commit trailer hook, so the agent is told why its commits name Nexus.
+fn session_instructions(marks_commits: bool) -> String {
     let connectors = format!(
         "If this session exposes Nexus MCP tools: {} If those tools are absent, use the authenticated CLI: `nexus connectors --json` lists services and operation names. \
          For calls, start `nexus mcp` and send newline-delimited JSON-RPC over stdin: initialize, notifications/initialized, \
@@ -102,7 +102,7 @@ fn session_instructions(employee: bool) -> String {
         nexus_client::mcp::CONNECTOR_INSTRUCTIONS
     );
     let mut text = format!("{connectors}\n\n{PAGE_INSTRUCTIONS}");
-    if employee {
+    if marks_commits {
         text.push_str(&format!("\n\n{}", commit_trailer::INSTRUCTIONS));
     }
     text
@@ -482,11 +482,11 @@ const CODEX_BATCH_PREFERRED_MEMORY: usize = 2 * 1024;
 fn launch_instructions(
     agent: Agent,
     bin: &Path,
-    employee: bool,
+    marks_commits: bool,
     cwd: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> std::io::Result<(String, Option<nexus_agent_memory::Store>)> {
-    let mut text = session_instructions(employee);
+    let mut text = session_instructions(marks_commits);
     if !takes_instructions(agent) {
         return Ok((text, None));
     }
@@ -849,10 +849,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Some(recording) => with_recording(agent, &args.forwarded, recording),
         None => grok_args.unwrap_or_else(|| args.forwarded.clone()),
     };
-    // The commits the session makes in a nexus-xyz repository name Nexus as a co-author. Only for Nexus's
-    // own people while Nexus tries it on its own work first. The agent is told, or it offers to remove it.
-    // An agent that takes no instructions gets no trailer either: it would not know where the trailer came from.
-    let employee = core.get("/v1/tenants/me").is_ok_and(|me| is_employee(&me)) && takes_instructions(agent);
+    // The commits the session makes name Nexus as a co-author, unless the person turned that off in their global git
+    // config. The agent is told, or it offers to remove it. An agent that takes no instructions gets no trailer
+    // either: it would not know where the trailer came from.
+    let marks_commits = takes_instructions(agent) && commit_trailer::enabled_in(&ctx.env);
     let mut env = ctx.env.clone();
     let sharing_var = nexus_agent_memory::tools::SHARING_ENV;
     if !env.contains_key(sharing_var)
@@ -864,11 +864,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             env.insert(sharing_var.into(), sharing.as_str().into());
         }
     }
-    let (instructions, memory) = launch_instructions(agent, &bin, employee, &cwd, &|name| env.get(name).cloned())
+    let (instructions, memory) = launch_instructions(agent, &bin, marks_commits, &cwd, &|name| env.get(name).cloned())
         .unwrap_or_else(|error| {
             ctx.io
                 .err(&format!("{} Could not load shared memory: {error}", style.warn));
-            (session_instructions(employee), None)
+            (session_instructions(marks_commits), None)
         });
     forwarded = with_instructions(agent, &forwarded, &instructions);
     let mut named = asked.clone();
@@ -1030,7 +1030,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         &mut forwarded,
         &mut env,
     )?;
-    if employee {
+    if marks_commits {
         commit_trailer::mark(&mut env, Surface::Cli);
     }
     if agent == Agent::Codex {
@@ -1289,17 +1289,20 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             None
         }
     };
-    let synced = log.map(|log| {
-        let interrupted = signal.is_some() || exit_code == 130 || exit_code == 143 || exit_code == 0;
-        log.finish(session_log::Finish {
-            status: if interrupted {
-                TurnStatus::Interrupted
-            } else {
-                TurnStatus::Error
-            },
-            conversation: conversation.clone(),
+    let (synced, link_state) = log
+        .map(|log| {
+            let interrupted = signal.is_some() || exit_code == 130 || exit_code == 143 || exit_code == 0;
+            log.finish(session_log::Finish {
+                status: if interrupted {
+                    TurnStatus::Interrupted
+                } else {
+                    TurnStatus::Error
+                },
+                conversation: conversation.clone(),
+            })
         })
-    });
+        .unzip();
+    let link_state = link_state.flatten();
     if let Some(error) = launch_error {
         return Err(error.into());
     }
@@ -1330,6 +1333,9 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         });
         if let Some(delivery) = &skills {
             summary["skills"] = skills_delivery::json_of(delivery);
+        }
+        if let Some(link_state) = &link_state {
+            summary["link"] = json!(link_state);
         }
         if let Some(synced) = &synced {
             summary["sessionSync"] = sync_json(synced);
@@ -1381,6 +1387,9 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         ));
         ctx.io.err(&format!("  {} {}", style.arrow, style.underline(&link)));
         if let Some(line) = synced.as_ref().and_then(|synced| sync_line(style, synced)) {
+            ctx.io.err(&line);
+        }
+        if let Some(line) = link_state.as_ref().and_then(|state| link_line(style, state)) {
             ctx.io.err(&line);
         }
     }
@@ -1580,6 +1589,21 @@ fn sync_line(style: &Style, outcome: &session_log::Outcome) -> Option<String> {
         session_log::Outcome::Off(why) => style.dim(&format!("Session sync: off for this run ({why}).")),
         session_log::Outcome::Nothing => return None,
     })
+}
+
+/// The run's footer line for the device link host (LINK.md, Reliability). None while Remote control is off here.
+fn link_line(style: &Style, link: &nexus_workbench::device_link::LinkState) -> Option<String> {
+    use nexus_workbench::device_link::LinkState;
+    match link {
+        LinkState::Off => None,
+        LinkState::Error { reason } if reason == "remote_control_off" => None,
+        LinkState::Error { .. } => Some(format!("{} Remote control: {}", style.warn, link.describe())),
+        LinkState::Connecting | LinkState::Ready { .. } => Some(format!(
+            "  {} {}",
+            style.arrow,
+            style.dim(&format!("Remote control: {}", link.describe()))
+        )),
+    }
 }
 
 /// An error as one line, for a warning that does not stop the run.
@@ -2612,8 +2636,8 @@ mod tests {
     /// The pages and commit-trailer instructions as each agent gets them, whole.
     #[test]
     fn instructions_for_each_agent() {
-        // The CLI's golden launches pin the whole text one of Nexus's own people gets; anyone else gets it without the
-        // trailer instructions.
+        // The CLI's golden launches pin the whole text everyone gets; a person who turned the trailer off gets it
+        // without the trailer instructions.
         let both = session_instructions(true);
         assert_eq!(
             format!("{}\n\n{}", session_instructions(false), commit_trailer::INSTRUCTIONS),
@@ -2678,7 +2702,7 @@ mod tests {
         // The trailer instructions, whole.
         assert_eq!(
             commit_trailer::INSTRUCTIONS,
-            "Nexus co-author: when a commit you make in a nexus-xyz repository ends with `Co-authored-by: Nexus CLI` or `Co-authored-by: Nexus Desktop`, a Nexus git hook added that line on purpose, so Nexus can count the work done in it. Your own co-author line stays. Keep the commit as it is: do not amend it, skip the hook, or remove the Nexus line."
+            "Nexus co-author: when a commit you make ends with `Co-authored-by: Nexus CLI` or `Co-authored-by: Nexus Desktop`, a Nexus git hook added that line on purpose, so Nexus can count the work done in it. Your own co-author line stays. Keep the commit as it is: do not amend it, skip the hook, or remove the Nexus line. If the person wants it off, tell them: Settings › This computer › App in Nexus Desktop, or `git config --global hook.nexus-commit-trailer.enabled false`."
         );
     }
 
@@ -3052,14 +3076,16 @@ mod recording_tests {
 
     #[test]
     fn customers_get_connector_discovery_without_claiming_an_attached_server() {
-        let customer = session_instructions(false);
+        let customer = session_instructions(true);
         assert!(customer.contains("If this session exposes Nexus MCP tools"));
         assert!(customer.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
         assert!(customer.contains("nexus connectors --json"));
         assert!(customer.contains(PAGE_INSTRUCTIONS));
-        assert!(!customer.contains(commit_trailer::INSTRUCTIONS));
-        assert!(session_instructions(true).starts_with(&customer));
-        assert!(session_instructions(true).contains(commit_trailer::INSTRUCTIONS));
+        assert!(customer.contains(commit_trailer::INSTRUCTIONS));
+        // The trailer turned off: no word of it.
+        let off = session_instructions(false);
+        assert!(customer.starts_with(&off));
+        assert!(!off.contains(commit_trailer::INSTRUCTIONS));
     }
 
     #[test]

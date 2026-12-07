@@ -196,6 +196,11 @@ fn topics() -> Vec<Topic> {
         topic!(&places, "plan-agents", plan_agents_covers()),
         topic!(
             &places,
+            "commits",
+            "the Nexus co-author line on commits made in Nexus sessions, and how to turn it off"
+        ),
+        topic!(
+            &places,
             "organization",
             "organizations, roles, members, teams and the audit log"
         ),
@@ -286,6 +291,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),
+    ("commit", "commits"),
+    ("co-author", "commits"),
+    ("trailer", "commits"),
     ("org", "organization"),
     ("orgs", "organization"),
     ("team", "organization"),

@@ -156,6 +156,10 @@ pub struct Settings {
         deserialize_with = "lenient_keep_awake_sessions"
     )]
     pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
+    /// "Keep this computer awake while Remote control is on" (Settings › Keep awake). Off unless the person turned it
+    /// on; on a laptop it holds only while on power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake_remote_control: Option<bool>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -263,6 +267,11 @@ impl Settings {
     /// Settings › Keep awake's choices below its master switch, with the defaults for what the file does not say.
     pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
         self.keep_awake_options.unwrap_or_default()
+    }
+
+    /// "Keep this computer awake while Remote control is on": off unless the person turned it on.
+    pub fn keeps_awake_for_remote_control(&self) -> bool {
+        self.keep_awake_remote_control.unwrap_or(false)
     }
 }
 

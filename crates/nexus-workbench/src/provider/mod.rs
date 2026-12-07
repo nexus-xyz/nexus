@@ -230,7 +230,7 @@ impl ProviderSet {
 /// What Settings shows of a kind before any instance of it exists.
 pub trait ProviderUi {
     fn entry(&self) -> &'static KindEntry;
-    /// One sentence on what the kind runs on.
+    /// A line on what the kind runs on and what it needs.
     fn summary(&self) -> &'static str;
 }
 
@@ -248,7 +248,10 @@ impl ProviderUi for ProviderKind {
             ProviderKind::OpenAiCompatible => {
                 "An agent runs on a model server you choose, such as one on this computer."
             }
-            ProviderKind::NexusCloud => "Agents run through Nexus Gateway, on your organization's models and policies.",
+            ProviderKind::NexusCloud => {
+                "Sign in with your Nexus account. Agents use your organization's models and policies through Nexus \
+                 Gateway, and can run on Nexus cloud machines."
+            }
         }
     }
 }

@@ -1071,7 +1071,8 @@ impl Cloud {
         let inner = &self.inner;
         let owner = inner.owner().map_err(CloudError::Other)?;
         let session_id = session_id.trim();
-        if !session_id.starts_with("t_") || !gateway::valid_id(session_id) {
+        // The desktop's own session id (`t_`), not Gateway's (`cs_`): it goes in a machine's path.
+        if !session_id.starts_with("t_") || !gateway::valid_machine_id(session_id) {
             return Err(CloudError::Other(format!("{session_id:?} is not a session id.")));
         }
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.

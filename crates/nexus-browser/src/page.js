@@ -63,9 +63,9 @@
     }
   }, true);
   Object.defineProperty(window, '__nxPreview', { value: {
-    info() { const selection = picked; picked = null; return { url: location.href, title: document.title, logs: [...logs], picked: selection, picking }; },
+    info() { return { url: location.href, title: document.title, logs: [...logs], picked, picking }; },
     pick() { picking = true; picked = null; document.documentElement.style.cursor = 'crosshair'; },
-    cancelPick() { picking = false; document.documentElement.style.cursor = ''; },
+    cancelPick() { picking = false; picked = null; document.documentElement.style.cursor = ''; },
     read() { const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[contenteditable=true]')].filter(visible); return { url: location.href, title: document.title, text: document.body?.innerText.slice(0, 16000) || '', elements: elements.slice(0, 100).map(field) }; },
     click(selector) { const element = document.querySelector(selector); if (!(element instanceof HTMLElement)) throw Error('Element not found'); interactable(element); element.scrollIntoView({ block: 'center' }); element.focus(); element.click(); return 'Clicked'; },
     type(selector, text) {
