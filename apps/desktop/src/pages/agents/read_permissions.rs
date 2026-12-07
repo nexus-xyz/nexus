@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client::local_agents::antigravity_permissions::{self, AllowlistStatus};
+use nexus_client::local_agents::antigravity_permissions::{self, AllowlistStatus, GrantGroup};
 use nexus_workbench::mcp_servers::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
 use super::super::desktop_app::{off_thread, tilde};
@@ -30,7 +30,7 @@ pub(super) struct ReadPermissions {
     rules: Vec<String>,
     status: Option<AllowlistStatus>,
     preview_open: bool,
-    confirm_remove: bool,
+    confirm_remove: Option<GrantGroup>,
     loading: bool,
     saving: bool,
     /// Monotonic request counter: drops out-of-order async results from earlier refreshes or writes.
@@ -47,7 +47,7 @@ impl ReadPermissions {
             rules: antigravity_allow_rules(),
             status: None,
             preview_open: false,
-            confirm_remove: false,
+            confirm_remove: None,
             loading: false,
             saving: false,
             revision: 0,
@@ -95,14 +95,14 @@ impl ReadPermissions {
                 match result {
                     Ok(status) => {
                         if this.status.as_ref() != Some(&status) {
-                            this.confirm_remove = false;
+                            this.confirm_remove = None;
                         }
                         this.status = Some(status);
                         this.read_error = None;
                     }
                     Err(error) => {
                         this.status = None;
-                        this.confirm_remove = false;
+                        this.confirm_remove = None;
                         this.read_error = Some(error.into());
                     }
                 }
@@ -112,7 +112,7 @@ impl ReadPermissions {
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_open = !self.preview_open;
-        self.confirm_remove = false;
+        self.confirm_remove = None;
         self.write_error = None;
         cx.notify();
     }
@@ -125,7 +125,7 @@ impl ReadPermissions {
         let rev = self.revision;
         self.loading = false;
         self.saving = true;
-        self.confirm_remove = false;
+        self.confirm_remove = None;
         self.read_error = None;
         self.write_error = None;
         let rules = self.rules.clone();
@@ -151,22 +151,22 @@ impl ReadPermissions {
         cx.notify();
     }
 
-    fn request_remove(&mut self, cx: &mut Context<Self>) {
+    fn request_remove(&mut self, group: GrantGroup, cx: &mut Context<Self>) {
         let Some(status) = &self.status else { return };
-        if self.saving || status.removable_rules().next().is_none() {
+        if self.saving || group.rules(status).is_empty() {
             return;
         }
-        if !self.confirm_remove {
-            self.confirm_remove = true;
+        if self.confirm_remove != Some(group) {
+            self.confirm_remove = Some(group);
             cx.notify();
             return;
         }
-        let reviewed: Vec<_> = status.removable_rules().cloned().collect();
+        let reviewed = group.rules(status).to_vec();
         self.revision += 1;
         let rev = self.revision;
         self.loading = false;
         self.saving = true;
-        self.confirm_remove = false;
+        self.confirm_remove = None;
         self.read_error = None;
         self.write_error = None;
         let rules = self.rules.clone();
@@ -174,7 +174,7 @@ impl ReadPermissions {
             cx,
             move || {
                 config_path().and_then(|path| {
-                    antigravity_permissions::remove(&path, &rules, &ANTIGRAVITY_GRANT_SERVERS, &reviewed)
+                    antigravity_permissions::remove(&path, &rules, &ANTIGRAVITY_GRANT_SERVERS, group, &reviewed)
                 })
             },
             move |this: &mut ReadPermissions, result, _| {
@@ -264,8 +264,9 @@ impl ReadPermissions {
 
     fn preview(&self, status: &AllowlistStatus, palette: Palette, cx: &mut Context<Self>) -> Div {
         let path = tilde(&status.path.to_string_lossy());
-        let adding = !status.missing.is_empty() && !self.confirm_remove;
-        let (heading, shown_rules) = if self.confirm_remove {
+        let adding = !status.missing.is_empty();
+        let removing_read_only = self.confirm_remove == Some(GrantGroup::ReadOnly);
+        let (heading, shown_rules) = if removing_read_only {
             (
                 format!("Remove these saved rules from {path}."),
                 status.present.as_slice(),
@@ -291,22 +292,11 @@ impl ReadPermissions {
 
         let list = (!shown_rules.is_empty()).then(|| tool_list("agents-antigravity-reads-list", shown_rules, palette));
 
-        let stale = (!status.stale.is_empty()).then(|| {
-            v_flex()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(palette.warning)
-                        .child("Stale rules"),
-                )
-                .child(tool_list("agents-antigravity-stale-rules", &status.stale, palette))
-        });
-        let cancel = (adding || self.confirm_remove).then(|| {
+        let cancel = (removing_read_only || (adding && self.confirm_remove.is_none())).then(|| {
             ui::ghost_button("agents-antigravity-reads-cancel", "Cancel", palette)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
         });
-        let add = adding.then(|| {
+        let add = (adding && self.confirm_remove.is_none()).then(|| {
             let count = status.missing.len();
             let label = if count == 1 {
                 "Add 1 rule".to_string()
@@ -316,14 +306,14 @@ impl ReadPermissions {
             ui::primary_button("agents-antigravity-reads-apply", label, palette)
                 .on_click(cx.listener(|this, _, _, cx| this.apply(cx)))
         });
-        let remove = (!status.stale.is_empty() || (!adding && !status.present.is_empty())).then(|| {
-            let label = if self.confirm_remove {
+        let remove = (!status.present.is_empty() && self.confirm_remove != Some(GrantGroup::Other)).then(|| {
+            let label = if removing_read_only {
                 "Confirm remove"
             } else {
                 "Remove rules"
             };
             ui::danger_button("agents-antigravity-reads-remove", label, palette)
-                .on_click(cx.listener(|this, _, _, cx| this.request_remove(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.request_remove(GrantGroup::ReadOnly, cx)))
         });
 
         div().w_full().min_w(px(0.)).px(px(16.)).pb(px(12.)).child(
@@ -347,7 +337,6 @@ impl ReadPermissions {
                 .children(override_note)
                 .children(wildcard_note.map(|note| div().text_size(px(11.5)).text_color(palette.faint).child(note)))
                 .children(list)
-                .children(stale)
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -368,8 +357,47 @@ impl ReadPermissions {
                         .children(cancel)
                         .children(remove)
                         .children(add),
-                ),
+                )
+                .when(!removing_read_only && !status.other.is_empty(), |preview| {
+                    preview.child(self.other_grants(status, palette, cx))
+                }),
         )
+    }
+
+    fn other_grants(&self, status: &AllowlistStatus, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let confirming = self.confirm_remove == Some(GrantGroup::Other);
+        let label = if confirming {
+            "Confirm remove"
+        } else {
+            "Remove other grants"
+        };
+        v_flex()
+            .gap(px(4.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(div().text_size(px(12.)).child("Other grants for Nexus tools"))
+            .child(
+                div().text_size(px(11.5)).text_color(palette.faint).child(
+                    "These skip Antigravity's check in Auto and Default unless an ask or deny rule overrides them.",
+                ),
+            )
+            .child(tool_list("agents-antigravity-other-grants", &status.other, palette))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .justify_end()
+                    .when(confirming, |row| {
+                        row.child(
+                            ui::ghost_button("agents-antigravity-other-cancel", "Cancel", palette)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
+                        )
+                    })
+                    .child(
+                        ui::danger_button("agents-antigravity-other-remove", label, palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.request_remove(GrantGroup::Other, cx))),
+                    ),
+            )
     }
 }
 
@@ -385,16 +413,16 @@ fn permission_detail(status: &AllowlistStatus, total: usize) -> String {
         )
     } else if status.missing.len() < total {
         format!(
-            "Antigravity asks before {} of {total} read-only Nexus tools.",
+            "{} of {total} read-only Nexus tools have no grant.",
             status.missing.len()
         )
     } else {
         HELP.to_string()
     };
-    if !status.stale.is_empty() {
-        let count = status.stale.len();
-        let noun = if count == 1 { "rule" } else { "rules" };
-        detail.push_str(&format!(" {count} stale {noun}."));
+    if !status.other.is_empty() {
+        let count = status.other.len();
+        let noun = if count == 1 { "grant" } else { "grants" };
+        detail.push_str(&format!(" {count} other {noun}."));
     }
     detail
 }
@@ -450,19 +478,19 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn read_permissions_show_partial_wildcard_coverage_and_stale_rules() {
+    fn read_permissions_show_partial_wildcard_coverage_and_other_grants() {
         let status = AllowlistStatus {
             path: PathBuf::new(),
             missing: vec!["mcp(nexus_app/list_sessions)".into()],
             present: Vec::new(),
-            stale: vec!["mcp(nexus_app/oldTool)".into()],
+            other: vec!["mcp(nexus_app/oldTool)".into()],
             covered_by: vec!["mcp(nexus/*)".into()],
             overridden_by: Vec::new(),
         };
 
         assert_eq!(
             permission_detail(&status, 2),
-            "Antigravity asks before 1 of 2 read-only Nexus tools. 1 stale rule."
+            "1 of 2 read-only Nexus tools have no grant. 1 other grant."
         );
         assert_eq!(
             wildcard_note(&status).as_deref(),

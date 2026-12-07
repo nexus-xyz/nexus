@@ -6,7 +6,7 @@ use crate::{browser_routing, linked::SubsessionAgents, orchestra};
 /// Built-in MCP servers with Antigravity tool grants.
 pub const ANTIGRAVITY_GRANT_SERVERS: [&str; 3] = [BUILTIN, orchestra::SERVER, BROWSER];
 
-/// These grants skip Antigravity's check in every mode, including Auto, Default, and Plan.
+/// These grants skip Antigravity's check in Auto and Default, as the live probe confirmed.
 /// Grant only read-only tools. Terminal tools are excluded on purpose.
 /// Confirm a tool has no side effects before adding its name to the expected set.
 pub fn antigravity_allow_rules() -> Vec<String> {

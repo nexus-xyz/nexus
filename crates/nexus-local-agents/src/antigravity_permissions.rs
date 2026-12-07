@@ -25,7 +25,7 @@ pub struct AllowlistStatus {
     /// Desired rules present verbatim in `userSettings.globalPermissionGrants.allow`.
     pub present: Vec<String>,
     /// Exact allow entries for the managed servers outside the desired set.
-    pub stale: Vec<String>,
+    pub other: Vec<String>,
     /// Wildcards (such as `mcp(nexus/*)`) covering rules not listed verbatim.
     pub covered_by: Vec<String>,
     /// Distinct `ask` or `deny` rules that override one or more desired rules (`Deny > Ask > Allow`).
@@ -33,14 +33,26 @@ pub struct AllowlistStatus {
 }
 
 impl AllowlistStatus {
-    /// Saved rules the Settings preview can offer to remove.
-    pub fn removable_rules(&self) -> impl Iterator<Item = &String> {
-        self.present.iter().chain(&self.stale)
-    }
-
     /// True when every desired rule is allowed and no `ask` or `deny` rule overrides it.
     pub fn all_allowed(&self) -> bool {
         self.missing.is_empty() && self.overridden_by.is_empty()
+    }
+}
+
+/// Which exact grants the person reviewed for removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantGroup {
+    ReadOnly,
+    Other,
+}
+
+impl GrantGroup {
+    /// The saved allow entries in this group.
+    pub fn rules(self, status: &AllowlistStatus) -> &[String] {
+        match self {
+            Self::ReadOnly => &status.present,
+            Self::Other => &status.other,
+        }
     }
 }
 
@@ -95,11 +107,12 @@ pub fn add(path: &Path, desired: &[String], servers: &[&str]) -> Result<Allowlis
     Ok(summarize(path, desired, servers, &updated))
 }
 
-/// Removes current and stale allow entries from the preview, preserving wildcards and other rules.
+/// Removes reviewed entries from one group, preserving the other group and wildcards.
 pub fn remove(
     path: &Path,
     desired: &[String],
     servers: &[&str],
+    group: GrantGroup,
     reviewed: &[String],
 ) -> Result<AllowlistStatus, String> {
     let target = resolve_target(path)?;
@@ -113,8 +126,9 @@ pub fn remove(
     let grants = read_grants(&doc, &target)?;
     let before = summarize(path, desired, servers, &grants);
     let reviewed: HashSet<&str> = reviewed.iter().map(String::as_str).collect();
-    let targets: HashSet<&str> = before
-        .removable_rules()
+    let targets: HashSet<&str> = group
+        .rules(&before)
+        .iter()
         .map(String::as_str)
         .filter(|rule| reviewed.contains(rule))
         .collect();
@@ -190,12 +204,12 @@ fn summarize(path: &Path, desired: &[String], servers: &[&str], grants: &Grants)
         }
     }
 
-    let mut seen_stale = HashSet::new();
-    let stale = grants
+    let mut seen_other = HashSet::new();
+    let other = grants
         .allow
         .iter()
         .filter(|rule| !seen_desired.contains(rule.as_str()) && is_exact_rule_for(rule, servers))
-        .filter(|rule| seen_stale.insert(rule.as_str()))
+        .filter(|rule| seen_other.insert(rule.as_str()))
         .cloned()
         .collect();
 
@@ -203,7 +217,7 @@ fn summarize(path: &Path, desired: &[String], servers: &[&str], grants: &Grants)
         path: path.to_path_buf(),
         missing,
         present,
-        stale,
+        other,
         covered_by,
         overridden_by,
     }
@@ -432,8 +446,8 @@ fn write_doc(target: &Path, doc: &Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "antigravity_permissions_stale_tests.rs"]
-mod stale_tests;
+#[path = "antigravity_permissions_other_tests.rs"]
+mod other_tests;
 
 #[cfg(test)]
 mod tests {
@@ -609,7 +623,7 @@ mod tests {
         )
         .expect("write");
 
-        let after = remove(&path, &rules(), SERVERS, &rules()).expect("remove");
+        let after = remove(&path, &rules(), SERVERS, GrantGroup::ReadOnly, &rules()).expect("remove");
         assert_eq!(after.missing, rules());
         assert!(after.present.is_empty());
 
