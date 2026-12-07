@@ -184,7 +184,7 @@ impl Sidebar {
         let input = match self.filter.input.clone() {
             Some(input) => input,
             None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search sessions")));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a session")));
                 self.filter._subscription =
                     Some(
                         cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
@@ -206,7 +206,7 @@ impl Sidebar {
                 if scope == Scope::Projects {
                     tr("Search projects…")
                 } else {
-                    tr("Search sessions")
+                    tr("Find a session")
                 },
                 window,
                 cx,
@@ -558,8 +558,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if keystroke.key == "escape" && !keystroke.modifiers.modified() && self.picked_escape(cx) {
-            return true;
+        let filter_focused = {
+            let filter = &self.sidebar.state(cx).filter;
+            filter.open
+                && filter
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+        };
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            // The More menu first, then select mode (its menus, the field's own Esc, then the mode).
+            if self.sidebar.edit(cx, |sb, cx| sb.close_more(cx)) || self.picked_escape(filter_focused, cx) {
+                return true;
+            }
         }
         if !matches!(self.view, super::View::Settings(_)) {
             let modifiers = &keystroke.modifiers;
@@ -573,6 +584,17 @@ impl Workspace {
                 return true;
             }
             let typing = window.context_stack().iter().any(|context| context.contains("Input"));
+            // Select mode's Ctrl+A (Cmd+A) picks every row shown; in a text field it stays the field's.
+            if keystroke.key == "a"
+                && chord
+                && !modifiers.shift
+                && !modifiers.alt
+                && !typing
+                && self.selecting(self.sidebar.state(cx))
+            {
+                self.pick_all_shown(cx);
+                return true;
+            }
             if keystroke.key == "/" && !modifiers.modified() && !typing && !self.overlay.palette().is_some() {
                 self.open_filter(window, cx);
                 return true;
@@ -609,7 +631,8 @@ impl Workspace {
         }
     }
 
-    /// The field: a search glyph and the input on a filled 28px bar, with no border.
+    /// The field: a filter glyph (not the Search row's magnifier: this narrows the list, Search goes everywhere) and
+    /// the input on a filled 28px bar, with no border.
     pub(super) fn render_filter_field(&self, sb: &Sidebar, palette: Palette) -> Option<AnyElement> {
         let input = sb
             .filter
@@ -626,7 +649,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_xs()
-                .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
+                .child(glyph(Lucide::ListFilter, palette.muted).size(px(13.)))
                 .child(div().flex_1().min_w(px(0.)).child(Input::new(input).appearance(false)))
                 .into_any_element(),
         )
