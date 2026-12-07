@@ -55,7 +55,8 @@ published.
    `desktop/stable/<version>/`, the GitHub release, and then moves `desktop/stable/latest.json`, which installed stable
    builds, the one-line installers and the AUR package read.
 4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
-   internal build sorts below the stable that just shipped.
+   internal build sorts below the stable that just shipped. The `plan` job refuses a beta or internal request whose
+   version does not sort above `desktop/stable/latest.json` (`above_stable.py`), and says to raise `version`.
 
 If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
