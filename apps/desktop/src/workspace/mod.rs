@@ -178,6 +178,7 @@ mod no_key;
 mod notify_allow_tests;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_list;
 mod artifact_media;
 mod artifact_slots;
 #[cfg(test)]
