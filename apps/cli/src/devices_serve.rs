@@ -194,6 +194,10 @@ pub fn desktop_serves(computers: &Value, desktop: &str, now: i64) -> bool {
 
 /// Asks once whether the desktop app answers the phone here. None: Gateway did not say, so nothing changes.
 async fn desktop_check(host: &ServeHost, desktop: Option<&Path>) -> Option<bool> {
+    // Without the mailbox the desktop's record no longer expires: its link host's lock says whether it runs.
+    if !nexus_workbench::device_link::legacy_mailbox(&|name| std::env::var(name).ok()) {
+        return Some(desktop.is_some_and(nexus_workbench::device_link::host_running));
+    }
     let Some(desktop) = desktop.and_then(desktop_computer) else {
         return Some(false);
     };

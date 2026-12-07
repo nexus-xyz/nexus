@@ -216,6 +216,17 @@ impl DeviceKey {
         signature
     }
 
+    /// The Ed25519 signature over the device link's `auth` bytes: its domain text, then the 32 raw bytes of the Noise
+    /// handshake hash. Only `nexus-link-auth-v1` messages come here; text messages use [`DeviceKey::sign`].
+    pub fn sign_link_auth(&self, message: &[u8]) -> Option<[u8; SIGNATURE_LEN]> {
+        if !message.starts_with(b"nexus-link-auth-v1\n") {
+            return None;
+        }
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature.copy_from_slice(self.signing_pair().sign(message).as_ref());
+        Some(signature)
+    }
+
     fn signing_pair(&self) -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed_unchecked(&self.signing_seed[..]).expect("any 32 bytes are an Ed25519 seed")
     }
