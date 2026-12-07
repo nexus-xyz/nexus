@@ -266,7 +266,13 @@ impl Workspace {
             }
             Target::File(path, line) => {
                 if let Some(files) = &self.side.files {
-                    files.update(cx, |files, cx| files.open_at(path, line, window, cx));
+                    files.update(cx, |files, cx| {
+                        if automatic {
+                            files.follow_at(path, line, window, cx);
+                        } else {
+                            files.open_at(path, line, window, cx);
+                        }
+                    });
                 }
             }
             Target::Page(id) => self.open_code_page(&id, automatic, cx),

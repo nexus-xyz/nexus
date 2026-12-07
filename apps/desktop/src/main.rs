@@ -125,6 +125,13 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("s"), StashPrompt, Some("Workspace")),
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
+        KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
+        KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
+        KeyBinding::new(
+            "ctrl-space",
+            gpui_kit::component::input::ShowCompletions,
+            Some("FileView"),
+        ),
         // Shift+` is ~ on most layouts, and some platforms report the shifted key.
         KeyBinding::new(shortcut_label::NEW_TERMINAL, NewTerminal, Some("Workspace")),
         KeyBinding::new("ctrl-~", NewTerminal, Some("Workspace")),
@@ -278,6 +285,7 @@ fn main() {
         gpui_kit::init(cx);
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
+        side::file_view::init_highlighting();
         // Grayscale text, as browsers draw it on Linux and macOS draws it today: GPUI's subpixel (ClearType-style) text
         // fringes every glyph with red and blue, which reads as cheap next to the web, and is wrong over a frosted
         // window anyway.
