@@ -816,7 +816,14 @@ async fn a_listed_side_chat_turns_private_once_and_a_session_never() {
     f.wb.sync_archives_once().await;
     f.wb.sync_archives_once().await;
     f.wb.sync_archives_once().await;
-    let calls: Vec<String> = f.backend.private_calls.lock().expect("calls").iter().map(|call| call.0.clone()).collect();
+    let calls: Vec<String> = f
+        .backend
+        .private_calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|call| call.0.clone())
+        .collect();
     // The first try failed, the second made it private, the third had nothing left to do.
     assert_eq!(calls, [side.clone(), side]);
 }
