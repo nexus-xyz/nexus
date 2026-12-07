@@ -15,6 +15,10 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use nexus_client::config::{create_private_dir, write_private};
+use nexus_credentials::{
+    host_socket::TOKEN_FILE,
+    machine_key::{CREDENTIALS_FILE, HOST_DIR_ENV},
+};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
@@ -36,7 +40,7 @@ impl Paths {
 
     /// `NEXUS_HOST_DIR`, else `<home>/.nexus/host`.
     pub fn from_env(home: &Path) -> Paths {
-        let dir = std::env::var_os("NEXUS_HOST_DIR")
+        let dir = std::env::var_os(HOST_DIR_ENV)
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".nexus").join("host"));
@@ -44,11 +48,11 @@ impl Paths {
     }
 
     pub fn token(&self) -> PathBuf {
-        self.dir.join("token")
+        self.dir.join(TOKEN_FILE)
     }
 
     pub fn credentials(&self) -> PathBuf {
-        self.dir.join("credentials")
+        self.dir.join(CREDENTIALS_FILE)
     }
 
     /// The server's device key for session sync ([`crate::session_sync`]), beside the token.

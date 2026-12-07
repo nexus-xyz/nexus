@@ -1,9 +1,12 @@
 //! A phone watching one session: its backlog after `after`, then live events from the local store, the session's
-//! summary when it changes, and the control state on `watch` and whenever it changes.
+//! summary when it changes, and the control state on `watch` and whenever it changes. Each send waits for room on the
+//! link, so a backlog larger than the link's outbox goes out in full. A watch that has to end says so with an `error`
+//! that names its thread.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use nexus_link::message::{Control, EVENTS_PER_MESSAGE, Events, Message, Thread};
 use serde_json::{Map, Value, json};
 
@@ -16,8 +19,8 @@ const TICK: Duration = Duration::from_millis(250);
 /// How often the control state is worked out again.
 const CONTROL_EVERY: u32 = 8;
 
-/// Sends one message to the phone. False once the link is gone or full.
-pub(crate) type Send = Arc<dyn Fn(Message) -> bool + std::marker::Send + Sync>;
+/// Sends one message to the phone, waiting for room on its link. False once the link is gone, or stuck too long.
+pub(crate) type Send = Arc<dyn Fn(Message) -> BoxFuture<'static, bool> + std::marker::Send + Sync>;
 
 /// One event as the phone opens it from history: the sealed plaintext, and its zero-based number.
 fn event_object(header: &crate::session_sync::PrivateThread, event: crate::session_sync::RawEvent) -> Value {
@@ -72,16 +75,19 @@ pub(crate) async fn watch(
                 Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
             );
             if !content {
-                send(Message::Control(Control {
+                let off = Message::Control(Control {
                     thread_id: thread.clone(),
                     enabled: false,
                     reason: Some("policy".into()),
-                }));
-                send(Message::error(
-                    None,
-                    "content_stays",
-                    Some("Your organization keeps session content on this computer."),
-                ));
+                });
+                if send(off).await {
+                    send(Message::watch_error(
+                        &thread,
+                        "content_stays",
+                        "Your organization keeps session content on this computer.",
+                    ))
+                    .await;
+                }
                 return;
             }
             let now = wb
@@ -94,16 +100,29 @@ pub(crate) async fn watch(
                     thread_id: thread.clone(),
                     enabled,
                     reason: reason.map(String::from),
-                })) {
+                }))
+                .await
+                {
                     return;
                 }
             }
         }
         tick = tick.wrapping_add(1);
         loop {
-            let target = match wb.store().sync_target(&local) {
+            // Bound first: the store's guard is not held across the send.
+            let target = wb.store().sync_target(&local);
+            let target = match target {
                 Ok(Some(target)) if target.identity == *backend.identity() && target.sync_id == thread => target,
-                _ => return,
+                _ => {
+                    // The session is no longer synced here for this account: the phone follows it from Gateway.
+                    send(Message::watch_error(
+                        &thread,
+                        "watch_ended",
+                        "This session is no longer followed on this computer.",
+                    ))
+                    .await;
+                    return;
+                }
             };
             let read = wb.store().link_events(&target, cursor, EVENTS_PER_MESSAGE);
             let Ok((header, events)) = read else { break };
@@ -116,7 +135,9 @@ pub(crate) async fn watch(
             if !send(Message::Events(Events {
                 thread_id: thread.clone(),
                 events,
-            })) {
+            }))
+            .await
+            {
                 return;
             }
             if !full {
@@ -138,7 +159,9 @@ pub(crate) async fn watch(
                 if !send(Message::Thread(Thread {
                     thread_id: thread.clone(),
                     summary: fields,
-                })) {
+                }))
+                .await
+                {
                     return;
                 }
             }

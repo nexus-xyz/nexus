@@ -194,6 +194,9 @@ pub struct Control {
 pub struct ErrorMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The watch the error is about (`unknown_thread`, `content_stays`, a watch that ended): the phone drops it.
+    #[serde(default, rename = "threadId", skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -227,8 +230,19 @@ impl Message {
     pub fn error(id: Option<String>, code: &str, message: Option<&str>) -> Message {
         Message::Error(ErrorMessage {
             id,
+            thread_id: None,
             code: code.into(),
             message: message.map(String::from),
+        })
+    }
+
+    /// An error about the watch of `thread`: the phone drops that watch.
+    pub fn watch_error(thread: &str, code: &str, message: &str) -> Message {
+        Message::Error(ErrorMessage {
+            id: None,
+            thread_id: Some(thread.into()),
+            code: code.into(),
+            message: Some(message.into()),
         })
     }
 }
@@ -280,6 +294,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Message::error(None, "auth_failed", None)).expect("json"),
             json!({"type":"error","code":"auth_failed"})
+        );
+        assert_eq!(
+            serde_json::to_value(Message::watch_error("t", "unknown_thread", "No such session.")).expect("json"),
+            json!({"type":"error","threadId":"t","code":"unknown_thread","message":"No such session."})
         );
     }
 }

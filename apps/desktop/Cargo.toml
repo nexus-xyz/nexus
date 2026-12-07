@@ -24,6 +24,7 @@ default = ["grok"]
 grok = ["nexus-workbench/grok"]
 
 [dependencies]
+nexus-credentials.workspace = true
 # OS idle-sleep and display inhibitors, held on one worker thread (Windows uses thread-local execution state).
 keepawake = "=0.6.1"
 keyring = "=4.2.0"

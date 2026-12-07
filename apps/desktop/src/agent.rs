@@ -41,6 +41,15 @@ pub enum Call {
     Conversations {
         path: String,
     },
+    /// `POST /agent/conversations/{id}/read`, up to the row shown when there is a body, from [`Call::mark_read`].
+    MarkRead {
+        path: String,
+        body: Option<String>,
+    },
+    /// `POST /agent/conversations/{id}/archive`, from [`Call::archive`].
+    Archive {
+        path: String,
+    },
     /// `GET /agent/intro`: the first open.
     Intro,
     /// `POST /agent/intro/seen`: the first open showed, so no app shows it again.
@@ -172,6 +181,20 @@ impl Call {
     /// One page of the conversations list, after `before`; None for a cursor the list would refuse.
     pub fn conversations(before: Option<&str>) -> Option<Call> {
         nexus_desktop_core::agent_conversations::list_path(before).map(|path| Call::Conversations { path })
+    }
+
+    /// The person read conversation `id`, up to `up_to` (the row's last activity shown) or up to now.
+    pub fn mark_read(id: &str, up_to: Option<chrono::DateTime<chrono::Utc>>) -> Option<Call> {
+        use nexus_desktop_core::agent_conversations::{read_body, read_path};
+        read_path(id).map(|path| Call::MarkRead {
+            path,
+            body: read_body(up_to),
+        })
+    }
+
+    /// Archive conversation `id`.
+    pub fn archive(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::archive_path(id).map(|path| Call::Archive { path })
     }
 
     pub fn errand(id: &str) -> Option<Call> {
@@ -388,6 +411,8 @@ impl Call {
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
             Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),
+            Call::Archive { path } => (Method::POST, path.clone(), None),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),

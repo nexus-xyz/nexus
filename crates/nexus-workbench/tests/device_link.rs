@@ -138,8 +138,9 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
     let hub = Arc::new(Hub::default());
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     let (replied, mut replies) = tokio::sync::mpsc::unbounded_channel();
-    let reply: Arc<dyn Fn(u64, Message) + Send + Sync> = Arc::new(move |peer, message| {
+    let reply: nexus_link::local::Reply = Arc::new(move |peer, message| {
         let _ = replied.send((peer, message));
+        Box::pin(async {})
     });
     let serving = tokio::spawn({
         let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
@@ -168,7 +169,7 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         thread_id: sync.clone(),
         action: serde_json::json!({"kind": "send", "text": "from the phone"}),
     });
-    assert!(hub.forward(&sync, 7, "dev_phone", command.clone()));
+    assert!(hub.forward(&sync, 7, "dev_phone", command.clone()).await);
     let states = [next(&mut replies).await, next(&mut replies).await];
     let states: Vec<(String, String)> = states
         .iter()
@@ -182,7 +183,7 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         [(id.clone(), "claimed".into()), (id.clone(), "completed".into())]
     );
     assert_eq!(agent.sent.load(Ordering::SeqCst), 1);
-    assert!(hub.forward(&sync, 7, "dev_phone", command));
+    assert!(hub.forward(&sync, 7, "dev_phone", command).await);
     match next(&mut replies).await {
         Message::CommandState(state) => assert_eq!(
             (state.state.as_str(), state.reason.as_deref()),
@@ -197,7 +198,7 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
         thread_id: sync.clone(),
         after: None,
     });
-    assert!(hub.forward(&sync, 7, "dev_phone", watch));
+    assert!(hub.forward(&sync, 7, "dev_phone", watch).await);
     let mut control = None;
     let mut events = Vec::new();
     while control.is_none() || events.is_empty() {
@@ -212,6 +213,198 @@ async fn a_run_answers_its_threads_command_once_and_its_watch() {
     assert!(control.enabled, "{control:?}");
     assert_eq!(events[0]["seq"], 0, "numbered as the history numbers them");
     assert!(events[0]["event_json"].is_string());
+
+    let _ = stop_tx.send(true);
+    let _ = run.await;
+    let _ = serving.await;
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A watch whose backlog is far larger than everything between the run and the phone can hold (the run's socket, the
+/// host's queue, the link's outbox): the host passes each message on before the run sends the next, so every event
+/// arrives, in order, with no gap the phone would never ask for again.
+#[tokio::test]
+async fn a_watch_backlog_larger_than_the_outbox_arrives_whole() {
+    let s = setup("device-link-backlog", bounded());
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let thread = root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    s.workbench.set_code_control(true).expect("enable");
+    let sync = sync_id(&backend);
+
+    // A long session: far more events than 256 messages of 100.
+    const MORE: i64 = 40_000;
+    let first = {
+        let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("store");
+        let last: i64 = db
+            .query_row(
+                "select coalesce(max(seq), 0) from events where thread_id = ?1",
+                [&thread.id],
+                |row| row.get(0),
+            )
+            .expect("last");
+        let tx = db.unchecked_transaction().expect("tx");
+        for seq in last + 1..=last + MORE {
+            tx.execute(
+                "insert into events(thread_id, seq, at, body) values(?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    thread.id,
+                    seq,
+                    seq,
+                    serde_json::json!({"kind": "text", "text": "x"}).to_string()
+                ],
+            )
+            .expect("event");
+        }
+        tx.commit().expect("commit");
+        last
+    };
+
+    let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-backlog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let lock = nexus_link::local::try_lock(&dir).expect("lock").expect("held");
+    let hub = Arc::new(Hub::default());
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let (replied, mut replies) = tokio::sync::mpsc::channel(1);
+    // A phone's link that reads slowly: each message waits a moment for room.
+    let reply: nexus_link::local::Reply = Arc::new(move |peer, message| {
+        let replied = replied.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let _ = replied.send((peer, message)).await;
+        })
+    });
+    let serving = tokio::spawn({
+        let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
+        async move { hub.serve(&dir, reply, stop).await }
+    });
+    let run = tokio::spawn({
+        let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
+        async move {
+            workbench
+                .run_thread_link(
+                    local,
+                    Arc::new(Agent::default()),
+                    dir.clone(),
+                    dir.join("computer.sqlite3"),
+                    stop,
+                )
+                .await
+        }
+    });
+    attached(&hub, &sync).await;
+    let watch = Message::Watch(Watch {
+        thread_id: sync.clone(),
+        after: None,
+    });
+    assert!(hub.forward(&sync, 7, "dev_phone", watch).await);
+    let mut seqs = Vec::new();
+    while seqs.len() < (first + MORE) as usize {
+        match tokio::time::timeout(Duration::from_secs(30), replies.recv())
+            .await
+            .expect("the backlog keeps coming")
+            .expect("the host is up")
+        {
+            (7, Message::Events(batch)) => {
+                seqs.extend(batch.events.iter().map(|event| event["seq"].as_i64().expect("seq")));
+            }
+            (7, Message::Control(_) | Message::Thread(_)) => {}
+            other => panic!("a watch's message: {other:?}"),
+        }
+    }
+    let expected: Vec<i64> = (0..first + MORE).collect();
+    assert_eq!(seqs.len(), expected.len());
+    assert!(seqs == expected, "every event, in order, with no gap");
+
+    let _ = stop_tx.send(true);
+    let _ = run.await;
+    let _ = serving.await;
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A `nexus claude` run that hosts the link hands it over when `nexus devices serve` wants it, and attaches to the new
+/// host as a run: the phone's requests then reach a computer that can start sessions.
+#[tokio::test]
+async fn a_run_hosting_the_link_hands_it_over_and_attaches() {
+    let s = setup("device-link-handover", bounded());
+    let backend = Arc::new(Phone {
+        identity: Identity {
+            scope: "gw|org".into(),
+            user: "person-a".into(),
+        },
+        heads: Mutex::default(),
+    });
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let thread = root(&s, new_root(&s.project, "Hello")).await;
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let sync = sync_id(&backend);
+
+    // No host runs: the run hosts the link itself.
+    let dir = std::path::PathBuf::from("/tmp").join(format!("nxl-hand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let run = tokio::spawn({
+        let (workbench, local, dir, stop) = (s.workbench.clone(), thread.id.clone(), dir.clone(), stop.clone());
+        async move {
+            workbench
+                .run_thread_link(
+                    local,
+                    Arc::new(Agent::default()),
+                    dir.clone(),
+                    dir.join("computer.sqlite3"),
+                    stop,
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !nexus_link::local::held(&dir) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run takes the lock");
+    assert!(
+        nexus_link::local::try_lock(&dir).expect("lock").is_none(),
+        "the run holds it"
+    );
+
+    // `nexus devices serve` asks for it, and gets it.
+    nexus_link::local::want(&dir)
+        .await
+        .expect("the run's host takes the notice");
+    let lock = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(Some(lock)) = nexus_link::local::try_lock(&dir) {
+                return lock;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run hands the lock over");
+
+    // The new host serves the socket; the run attaches to it as a run.
+    let hub = Arc::new(Hub::default());
+    let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
+    let serving = tokio::spawn({
+        let (hub, dir, stop) = (hub.clone(), dir.clone(), stop.clone());
+        async move { hub.serve(&dir, reply, stop).await }
+    });
+    attached(&hub, &sync).await;
 
     let _ = stop_tx.send(true);
     let _ = run.await;

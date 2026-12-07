@@ -196,6 +196,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A pick on the new session's section chip (`section_pick.rs`): the session goes in section `to` once it is made,
+    /// or, with None, stays in its project.
+    pub(super) fn pick_new_session_section(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.groups.section_pending = to;
+        cx.notify();
+    }
+
+    /// New section on the new session's section chip: a section over the projects, picked for the session, with its
+    /// name to type in its head, as the session menu's New section does (board M2).
+    pub(super) fn new_section_for_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.finish_section_rename(false, cx);
+        let id = self
+            .groups
+            .groups
+            .add_section(&tr("New section"), crate::code::now_ms());
+        self.save_groups();
+        self.groups.section_pending = Some(id.clone());
+        self.begin_section_rename(&id, true, window, cx);
+    }
+
     /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
     /// a server that answers.
     pub(super) fn section_lead_project(&self, id: &str) -> Option<String> {

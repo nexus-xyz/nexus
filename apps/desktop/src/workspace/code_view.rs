@@ -726,7 +726,6 @@ impl Workspace {
         {
             let source = runner.source_guard();
             let signed_out = self.gateway.signed_out_guard();
-            self.sync_draft(window, cx);
             let agent = self.code_form.agent;
             let project = self.code_form.project.clone();
             let model = self.code_form.model.clone();
@@ -819,7 +818,6 @@ impl Workspace {
         if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
             return;
         }
-        self.sync_draft(window, cx);
         let submitted = self.draft_submission(cx);
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`stacked_replies.rs`).
         let prompt = self.compose_code_prompt(&prompt);
@@ -1127,8 +1125,7 @@ impl Workspace {
         } else {
             self.code_form.project = Some(pending.new.project_id);
         }
-        // The text goes back into its project's draft, not the one open_new_code showed.
-        self.sync_draft(window, cx);
+        // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
         let text = pending.new.text;
         self.composer

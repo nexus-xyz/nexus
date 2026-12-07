@@ -192,6 +192,15 @@ pub async fn accept<S: Socket>(
             .map_err(|_| Failure::Closed)?;
         let mut transport = handshake.split().map_err(|_| Failure::Handshake)?;
         let hash = transport.hash();
+        // The phone proves who it is first: a peer that does not gets nothing from this computer, not even who it is.
+        let mut joiner = Joiner::with_limit(AUTH_MAX);
+        let theirs = match read_message(&mut socket, &mut transport, &mut joiner).await? {
+            Message::Auth(theirs) if theirs.computer.is_none() => match verifier.phone(&theirs.device).await {
+                Some(key) if auth::verify(&key, &auth::auth_message(Side::Phone, &hash), &theirs.sig) => theirs,
+                _ => return Err(Failure::Auth),
+            },
+            _ => return Err(Failure::Auth),
+        };
         let mine = Message::Auth(Auth {
             device: responder.device.clone(),
             computer: Some(responder.binding.computer_id.clone()),
@@ -203,24 +212,7 @@ pub async fn accept<S: Socket>(
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
         }
-        let mut joiner = Joiner::with_limit(AUTH_MAX);
-        let verified = match read_message(&mut socket, &mut transport, &mut joiner).await {
-            Ok(Message::Auth(theirs)) if theirs.computer.is_none() => match verifier.phone(&theirs.device).await {
-                Some(key) if auth::verify(&key, &auth::auth_message(Side::Phone, &hash), &theirs.sig) => Ok(theirs),
-                _ => Err(Failure::Auth),
-            },
-            Ok(_) => Err(Failure::Auth),
-            Err(failure) => Err(failure),
-        };
-        match verified {
-            Ok(theirs) => Ok((theirs, transport)),
-            Err(failure) => {
-                if failure == Failure::Auth {
-                    let _ = send_message(&mut socket, &mut transport, &Message::error(None, "auth_failed", None)).await;
-                }
-                Err(failure)
-            }
-        }
+        Ok((theirs, transport))
     })
     .await;
     let (theirs, transport) = match opened {

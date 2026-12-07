@@ -246,6 +246,7 @@ mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod restart_prompt;
 mod revoked_notice;
+mod section_pick;
 mod session_drag;
 mod session_drag_edge;
 mod session_drag_machine;
@@ -667,12 +668,8 @@ pub struct Workspace {
     /// The images and files attached in the composer (`attachments.rs`), how many attaches are still being read, and
     /// whether files from outside are being dragged over the window.
     draft: crate::attachments::Draft,
-    /// The key of the draft the composer holds (`drafts.rs`), and its text as last stored.
-    draft_at: Option<drafts::DraftOwner>,
-    draft_revision: u64,
-    draft_memory_identity: uuid::Uuid,
-    draft_attachments: Vec<(bool, u64)>,
-    draft_text: SharedString,
+    /// The owner of the draft the composer holds (`drafts.rs`), and its text and files as last stored.
+    draft_slot: drafts::DraftSlot,
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
@@ -1215,11 +1212,7 @@ impl Workspace {
             slash: Default::default(),
             mic_note: None,
             draft: Default::default(),
-            draft_at: None,
-            draft_revision: 0,
-            draft_memory_identity: uuid::Uuid::new_v4(),
-            draft_attachments: Vec::new(),
-            draft_text: SharedString::default(),
+            draft_slot: Default::default(),
             replies: stacked_replies::Replies::new(window, cx),
             uploading: None,
             file_drag: false,
@@ -2619,7 +2612,7 @@ impl Workspace {
             match machine {
                 Some(machine) => machines
                     .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), None))),
+                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))

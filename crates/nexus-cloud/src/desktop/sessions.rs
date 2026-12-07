@@ -6,14 +6,12 @@
 //! A start from a repository alone does not come here: it stays on `POST /v1/cloud/machines` ([`super::gateway`]).
 
 use nexus_client::Method;
+use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
 use serde_json::{Value, json};
 
 use super::gateway::{GatewayCloud, GatewayMachine, error, valid_id};
 use super::{CHANGED, Cloud, MachineView};
 use crate::{Error, Result};
-
-/// The person's own GitHub token for the machine, as the machine create sends it.
-const GITHUB_TOKEN_HEADER: &str = "x-nexus-github-token";
 
 /// A start from a project: what `POST /v1/sessions` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

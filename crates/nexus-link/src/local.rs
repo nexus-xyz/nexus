@@ -6,7 +6,11 @@
 //!
 //! The socket speaks JSON lines. A run sends `{"type":"attach","threads":[…]}` (again whenever its threads change) and
 //! `{"type":"send","peer":<n>,"message":{…}}`. The host sends `{"type":"deliver","peer":<n>,"device":"…","message":{…}}`
-//! and `{"type":"gone","peer":<n>}` when that phone's link ends.
+//! and `{"type":"gone","peer":<n>}` when that phone's link ends. A process that answers requests (the desktop app,
+//! `nexus devices serve`) and finds a run hosting sends `{"type":"yield"}`: that run hands the host over ([`want`]).
+//!
+//! Nothing a run sends is dropped: the host reads its next line only once the last one is on the phone's link, so a run
+//! that sends faster than the phone reads waits ([`Replier::send`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -14,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 #[cfg(unix)]
@@ -27,6 +32,12 @@ pub const LOCK_FILE: &str = "host.lock";
 pub const SOCKET_FILE: &str = "host.sock";
 /// The longest line on the socket: a whole link message and its envelope.
 const MAX_LINE: u64 = crate::frame::MAX_OBJECT as u64 + 4096;
+/// How long a phone's message waits for room on the run's socket before the host gives up on that run.
+const FORWARD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How the host passes a run's answer to the phone on link `peer`: it resolves once the answer is on that link (or the
+/// link is gone), so the run's next line waits for it.
+pub type Reply = Arc<dyn Fn(u64, Message) -> BoxFuture<'static, ()> + Send + Sync>;
 
 fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -105,6 +116,8 @@ enum Line {
     },
     /// The OS is about to sleep (LINK.md, Reliability): the host says `bye{computer_sleeping}` to its phones.
     Sleep,
+    /// A process that answers requests wants the host's lock: a run hosting hands it over.
+    Yield,
 }
 
 /// A message for an attached run's thread, from the phone on link `peer`.
@@ -126,6 +139,7 @@ pub struct Hub {
     runs: Mutex<HashMap<u64, Run>>,
     next: Mutex<u64>,
     sleep: tokio::sync::Notify,
+    wanted: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -146,22 +160,26 @@ impl Hub {
             .collect()
     }
 
-    /// Hands `message` for `thread` to the run that owns it. False when none does, or it is gone.
-    pub fn forward(&self, thread: &str, peer: u64, device: &str, message: Message) -> bool {
+    /// Hands `message` for `thread` to the run that owns it, waiting for room on its socket. False when none does, or it
+    /// is gone or stuck.
+    pub async fn forward(&self, thread: &str, peer: u64, device: &str, message: Message) -> bool {
         let lines = self
             .runs()
             .values()
             .find(|run| run.threads.contains(thread))
             .map(|run| run.lines.clone());
-        lines.is_some_and(|lines| {
-            lines
-                .try_send(Line::Deliver {
-                    peer,
-                    device: device.to_string(),
-                    message,
-                })
-                .is_ok()
-        })
+        let Some(lines) = lines else { return false };
+        let line = Line::Deliver {
+            peer,
+            device: device.to_string(),
+            message,
+        };
+        lines.send_timeout(line, FORWARD_WAIT).await.is_ok()
+    }
+
+    /// Waits until a process that answers requests wants this host's lock ([`want`]).
+    pub async fn wanted(&self) {
+        self.wanted.notified().await;
     }
 
     /// Waits for a will-sleep notice ([`will_sleep`]).
@@ -178,12 +196,7 @@ impl Hub {
 
     /// Serves the socket in `dir` until `stop`. A run's `send` goes to `reply(peer, message)`.
     #[cfg(unix)]
-    pub async fn serve(
-        self: Arc<Self>,
-        dir: &Path,
-        reply: Arc<dyn Fn(u64, Message) + Send + Sync>,
-        stop: watch::Receiver<bool>,
-    ) -> io::Result<()> {
+    pub async fn serve(self: Arc<Self>, dir: &Path, reply: Reply, stop: watch::Receiver<bool>) -> io::Result<()> {
         private_dir(dir)?;
         let path = dir.join(SOCKET_FILE);
         // The lock is held, so a socket file left here is a dead host's.
@@ -211,12 +224,7 @@ impl Hub {
     }
 
     #[cfg(unix)]
-    async fn run(
-        self: Arc<Self>,
-        id: u64,
-        stream: tokio::net::UnixStream,
-        reply: Arc<dyn Fn(u64, Message) + Send + Sync>,
-    ) {
+    async fn run(self: Arc<Self>, id: u64, stream: tokio::net::UnixStream, reply: Reply) {
         use tokio::io::AsyncWriteExt;
         let (read, mut write) = stream.into_split();
         let (lines, mut queue) = mpsc::channel::<Line>(256);
@@ -246,8 +254,10 @@ impl Hub {
                         run.threads = threads.into_iter().take(1024).collect();
                     }
                 }
-                Line::Send { peer, message } => reply(peer, message),
+                // The next line waits until this one is on the phone's link.
+                Line::Send { peer, message } => reply(peer, message).await,
                 Line::Sleep => self.sleep.notify_waiters(),
+                Line::Yield => self.wanted.notify_waiters(),
                 Line::Deliver { .. } | Line::Gone { .. } => {}
             }
         }
@@ -304,16 +314,17 @@ pub struct Attachment {
 pub struct Replier(mpsc::Sender<Line>);
 
 impl Replier {
-    /// Sends `message` to the phone on link `peer`.
-    pub fn send(&self, peer: u64, message: Message) -> bool {
-        self.0.try_send(Line::Send { peer, message }).is_ok()
+    /// Sends `message` to the phone on link `peer`, waiting while the host passes earlier ones on. False once the host
+    /// is gone.
+    pub async fn send(&self, peer: u64, message: Message) -> bool {
+        self.0.send(Line::Send { peer, message }).await.is_ok()
     }
 }
 
 impl Attachment {
-    /// Sends `message` to the phone on link `peer`.
-    pub fn send(&self, peer: u64, message: Message) -> bool {
-        self.lines.try_send(Line::Send { peer, message }).is_ok()
+    /// Sends `message` to the phone on link `peer`, as [`Replier::send`].
+    pub async fn send(&self, peer: u64, message: Message) -> bool {
+        self.lines.send(Line::Send { peer, message }).await.is_ok()
     }
 
     pub fn replier(&self) -> Replier {
@@ -362,7 +373,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                 Line::Gone { peer } => {
                     let _ = ended.try_send(peer);
                 }
-                Line::Attach { .. } | Line::Send { .. } | Line::Sleep => {}
+                Line::Attach { .. } | Line::Send { .. } | Line::Sleep | Line::Yield => {}
             }
         }
     });
@@ -371,6 +382,22 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
         gone,
         lines,
     })
+}
+
+/// Asks the link host in `dir` to hand its lock over, when a run hosts it: the desktop app and `nexus devices serve`
+/// answer requests a run cannot. Waits until the host took the notice. Fails when no host serves there.
+#[cfg(unix)]
+pub async fn want(dir: &Path) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(dir.join(SOCKET_FILE)).await?;
+    let mut bytes = serde_json::to_vec(&Line::Yield).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes).await?;
+    stream.shutdown().await?;
+    // The host checks who connected when it accepts, so the socket stays open until it has read the line and closed.
+    let mut rest = [0u8; 64];
+    while stream.read(&mut rest).await? > 0 {}
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -413,8 +440,9 @@ mod tests {
         let hub = Arc::new(Hub::default());
         let (stop_tx, stop) = watch::channel(false);
         let (replied, mut replies) = mpsc::unbounded_channel();
-        let reply: Arc<dyn Fn(u64, Message) + Send + Sync> = Arc::new(move |peer, message| {
+        let reply: Reply = Arc::new(move |peer, message| {
             let _ = replied.send((peer, message));
+            Box::pin(async {})
         });
         let serving = tokio::spawn({
             let (hub, dir) = (hub.clone(), dir.clone());
@@ -431,8 +459,11 @@ mod tests {
         }
         assert!(!hub.owns("t2"));
         let watch = Message::Unwatch { thread_id: "t1".into() };
-        assert!(hub.forward("t1", 7, "dev_phone", watch.clone()));
-        assert!(!hub.forward("t2", 7, "dev_phone", watch.clone()), "no run owns t2");
+        assert!(hub.forward("t1", 7, "dev_phone", watch.clone()).await);
+        assert!(
+            !hub.forward("t2", 7, "dev_phone", watch.clone()).await,
+            "no run owns t2"
+        );
         assert_eq!(
             run.deliveries.recv().await,
             Some(Delivery {
@@ -441,7 +472,7 @@ mod tests {
                 message: watch
             })
         );
-        assert!(run.send(7, Message::Pong { t: 1 }));
+        assert!(run.send(7, Message::Pong { t: 1 }).await);
         assert_eq!(replies.recv().await, Some((7, Message::Pong { t: 1 })));
         hub.gone(7);
         assert_eq!(run.gone.recv().await, Some(7));
@@ -455,6 +486,60 @@ mod tests {
             .await
             .expect("the will-sleep notice reaches the host")
             .expect("task");
+        let wanted = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.wanted().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        want(&dir).await.expect("the host takes the notice");
+        tokio::time::timeout(std::time::Duration::from_secs(5), wanted)
+            .await
+            .expect("a host is asked to hand over")
+            .expect("task");
+        let _ = stop_tx.send(true);
+        let _ = serving.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that sends far more than the host can pass on at once waits: every message reaches the phone, in order.
+    #[tokio::test]
+    async fn a_run_that_sends_faster_than_the_phone_reads_waits_and_loses_nothing() {
+        let dir = dir();
+        let hub = Arc::new(Hub::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let (replied, mut replies) = mpsc::channel(1);
+        let reply: Reply = Arc::new(move |peer, message| {
+            let replied = replied.clone();
+            Box::pin(async move {
+                // A phone's link that reads slowly.
+                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+                let _ = replied.send((peer, message)).await;
+            })
+        });
+        let serving = tokio::spawn({
+            let (hub, dir) = (hub.clone(), dir.clone());
+            async move { hub.serve(&dir, reply, stop).await }
+        });
+        let run = loop {
+            if let Ok(run) = attach(&dir, vec!["t1".into()]).await {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        const MANY: i64 = 2_000;
+        let replier = run.replier();
+        let sending = tokio::spawn(async move {
+            for t in 0..MANY {
+                assert!(replier.send(7, Message::Pong { t }).await, "the host is up");
+            }
+        });
+        for t in 0..MANY {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+                .await
+                .expect("in time");
+            assert_eq!(got, Some((7, Message::Pong { t })));
+        }
+        sending.await.expect("every send went through");
         let _ = stop_tx.send(true);
         let _ = serving.await;
         let _ = std::fs::remove_dir_all(dir);

@@ -33,6 +33,7 @@ grok = ["nexus-workbench/grok"]
 page-short-links = []
 
 [dependencies]
+nexus-credentials.workspace = true
 # Client crates only: tests/dependencies.rs fails if the tree reaches a Gateway server crate.
 # The providers an organization may bring a key for (`nexus keys`), and the agent routes (`agent_routes.rs`).
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).

@@ -154,7 +154,8 @@ impl Rate {
 pub trait Direct: Send + Sync + 'static {
     /// The computer's identity for a new link, or None while it takes no phone (signed out, Remote control off).
     fn responder(&self) -> Option<Responder>;
-    fn verifier(&self) -> Arc<dyn Verifier>;
+    /// Checks the phones that dial from `from`: an unknown device's directory reads are limited per address.
+    fn verifier(&self, from: SocketAddr) -> Arc<dyn Verifier>;
     /// A phone linked directly.
     fn linked(&self, accepted: Accepted, from: SocketAddr);
 }
@@ -237,7 +238,7 @@ async fn serve(listener: TcpListener, direct: Arc<dyn Direct>, gate: Arc<Semapho
         }
         let direct = direct.clone();
         tokio::spawn(async move {
-            let opened = handshake(stream, direct.as_ref()).await;
+            let opened = handshake(stream, from, direct.as_ref()).await;
             drop(permit);
             if let Some(opened) = opened {
                 direct.linked(opened, from);
@@ -258,12 +259,12 @@ fn only_link_path(request: &Request, response: Response) -> Result<Response, Err
     }
 }
 
-async fn handshake(stream: TcpStream, direct: &dyn Direct) -> Option<Accepted> {
+async fn handshake(stream: TcpStream, from: SocketAddr, direct: &dyn Direct) -> Option<Accepted> {
     let _ = stream.set_nodelay(true);
     let responder = direct.responder()?;
     let upgrade = tokio_tungstenite::accept_hdr_async(stream, only_link_path);
     let socket = tokio::time::timeout(channel::AUTH_DEADLINE, upgrade).await.ok()?.ok()?;
-    channel::accept(socket, &responder, direct.verifier().as_ref())
+    channel::accept(socket, &responder, direct.verifier(from).as_ref())
         .await
         .ok()
 }

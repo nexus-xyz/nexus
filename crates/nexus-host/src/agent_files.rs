@@ -1,10 +1,8 @@
 //! What a person puts in the host's folder for the agents it starts: `agent.env` (credentials) and `mcp.json` (tools).
 //!
-//! The desktop app provisions Claude's plan sign-in in `<root>/agent.env` and the browser tool in `<root>/mcp.json`.
-//! The host uses the provisioned GitHub token to sign in to `gh`.
-//! These files live outside the host settings for three reasons: the host is a long-lived process, and a
-//! token replaced or removed in the app has to reach the very next session without restarting it; a token passed as an
-//! argument would show in the process list; and a person who set the machine up by hand can use the same files.
+//! Desktop writes the person's Claude token to `<root>/agent.env` and the browser tool to `<root>/mcp.json`.
+//! The files let the next session pick up changes without a host restart or a token in command arguments.
+//! A person who sets up the machine by hand can use the same files.
 //!
 //! Both are read fresh at every agent start ([`AgentFiles::apply`]), never cached.
 //!
@@ -19,17 +17,14 @@
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
-//! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
+//! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
+//!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
 //! Repository resume hooks wait until `agent.env` contains an allowed pair. The hooks receive the host environment
 //! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
 //!
-//! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
-//! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
-//! in with ChatGPT partner program, which Nexus is not part of yet. So on a cloud machine (one with Gateway's
-//! `cloud.json`) Codex runs through Nexus only, and a start on a ChatGPT plan is refused
-//! ([`AgentFiles::launch_refusal`]). When Nexus joins that program, Codex's entry gets its token's variable, and the
-//! rest follows.
+//! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
+//! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is
@@ -73,12 +68,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nexus_workbench::cloud_agent::{cloud_agent, token_vars};
+use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH};
+use nexus_credentials::{AGENT_ENV_FILE, person_github};
+use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
-pub const GITHUB_KEYS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
 
 /// Whether a session may be handed `key` from `agent.env`: an agent's plan sign-in ([`plan_credentials`]) or one of
 /// [`GITHUB_KEYS`]. No other key is ever read.
@@ -86,23 +83,18 @@ pub fn is_agent_env_key(key: &str) -> bool {
     GITHUB_KEYS.contains(&key) || plan_credentials().contains(&key)
 }
 
-/// Every agent's plan sign-in variable in `agent.env`: its `CloudAgent::token_var`, from its `nexus-agents` entry.
-/// Codex has none yet (see the module's notes on Sign in with ChatGPT).
+/// Every agent's plan sign-in variable in `agent.env`.
 pub fn plan_credentials() -> Vec<&'static str> {
     token_vars()
 }
 
 /// The variable that holds `agent`'s plan sign-in in `agent.env`, if it has one.
 pub fn plan_credential(agent: SessionAgent) -> Option<&'static str> {
-    cloud_agent(agent).token_var()
+    plan_sign_in_env(agent)
 }
 
 /// Gateway's file on a cloud machine (crate::cloud): with it, this folder is a cloud machine's.
 const CLOUD_FILE: &str = "cloud.json";
-
-/// The variable that moves the Nexus CLI's config, and the file the host writes for it on a cloud machine.
-const NEXUS_CONFIG: &str = "NEXUS_CONFIG";
-const NEXUS_CLI_FILE: &str = "nexus-cli.json";
 
 /// More than any real file; a bigger one is something else, and is not read.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -294,7 +286,7 @@ impl AgentFiles {
         if config::load_config(&own, &|_| None).api_key.is_some() {
             return;
         }
-        let path = self.root.join("run").join(NEXUS_CLI_FILE);
+        let path = self.root.join(CLI_CONFIG_PATH);
         let mut cli = config::load_config(&path, &|_| None);
         cli.url = gateway.trim_end_matches('/').to_string();
         cli.api_key = Some(token.to_string());
@@ -320,7 +312,7 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read("agent.env") else {
+        let Some(text) = self.read(AGENT_ENV_FILE) else {
             return Vec::new();
         };
         parse_env(&text)

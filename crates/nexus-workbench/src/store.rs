@@ -988,6 +988,14 @@ impl Store {
         Ok(())
     }
 
+    /// Names the project in the list. Its folder keeps its own name.
+    pub fn set_project_name(&self, id: &str, name: &str) -> Result<()> {
+        self.db
+            .execute("update projects set name = ?2 where id = ?1", params![id, name])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     pub(crate) fn start_preference(&self, scope: &str, identity: &str, project: &str) -> Result<Option<String>> {
         self.db
             .query_row(

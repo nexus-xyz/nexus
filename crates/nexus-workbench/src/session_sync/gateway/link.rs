@@ -35,8 +35,9 @@ impl GatewayBackend {
     }
 
     /// The phone's signing key when the directory names it a holder other than this device. A device the cached
-    /// directory does not know reads it again, at most every `cache::UNKNOWN_EVERY`.
-    pub(super) async fn phone_key(&self, device: &str) -> Option<[u8; 32]> {
+    /// directory does not know, dialing from `source`, reads it again (`cache::Cache::may_refresh`); a known phone's
+    /// recheck (`source` None) never does.
+    pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
         let find = |trusted: &Trusted| {
             trusted
                 .holders
@@ -48,7 +49,7 @@ impl GatewayBackend {
         if let Some(key) = find(&trusted) {
             return Some(key);
         }
-        let again = self.directory_again().await?.ok()?;
+        let again = self.directory_again(source?).await?.ok()?;
         find(&again)
     }
 }

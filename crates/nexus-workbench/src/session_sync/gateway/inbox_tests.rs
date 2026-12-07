@@ -240,7 +240,7 @@ async fn the_links_cache_does_not_delay_a_revocation_in_the_mailbox() {
     let thread = uuid::Uuid::new_v4().to_string();
     fixture.thread_inbox(&thread, vec![fixture.sent(&thread, "mine")]);
     assert!(
-        fixture.backend.link_phone("dev_phone").await.is_some(),
+        fixture.backend.link_phone("dev_phone", None).await.is_some(),
         "the link's read warms the cache"
     );
     let before = fixture.inbox.directory_reads();

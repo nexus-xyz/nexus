@@ -127,12 +127,50 @@ async fn an_unknown_phone_is_refused() {
     );
     let (computer, phone) = tokio::join!(computer, phone);
     assert_eq!(computer.err(), Some(Failure::Auth));
-    let mut phone = phone.expect("the phone verified the computer");
-    assert_eq!(
-        phone.link.inbox.recv().await,
-        Some(serde_json::json!({"type": "error", "code": "auth_failed"}))
+    assert!(
+        phone.is_err(),
+        "the computer never says who it is to a phone it refused"
     );
-    assert_eq!(phone.link.inbox.recv().await, None);
+}
+
+/// A LAN peer that runs the handshake but cannot sign as a trusted phone gets nothing after message 2: no `auth` with
+/// the computer's ids, no error, only the close.
+#[tokio::test]
+async fn an_unauthenticated_peer_receives_nothing() {
+    let (stranger_sign, _) = pair(9);
+    let (_, phone_key) = pair(1);
+    let (computer_sign, _) = pair(2);
+    let (mut peer_socket, computer_socket) = sockets().await;
+    let responder = Responder {
+        binding: binding(),
+        device: "dev_computer".into(),
+        sign: computer_sign,
+    };
+    let phones = Phones(vec![("dev_phone".into(), phone_key)]);
+    let computer = tokio::spawn(async move { accept(computer_socket, &responder, &phones).await.err() });
+    // Even with the right prologue, a peer without a trusted phone's key learns nothing.
+    let mut handshake = Handshake::new(Role::Initiator, &binding().prologue());
+    let first = handshake.write_message(&[]).expect("message 1");
+    peer_socket.send(Frame::Binary(first.into())).await.expect("send");
+    let second = next_binary(&mut peer_socket).await.expect("message 2");
+    handshake.read_message(&second).expect("read 2");
+    let mut transport = handshake.split().expect("split");
+    let hash = transport.hash();
+    let claim = Message::Auth(Auth {
+        device: "dev_phone".into(),
+        computer: None,
+        sig: auth::b64(&stranger_sign(&auth::auth_message(Side::Phone, &hash))),
+        ..Auth::default()
+    });
+    assert!(send_message(&mut peer_socket, &mut transport, &claim).await);
+    assert_eq!(computer.await.expect("task"), Some(Failure::Auth));
+    loop {
+        match peer_socket.next().await {
+            Some(Ok(Frame::Binary(_))) => panic!("an unauthenticated peer was sent a message"),
+            Some(Ok(Frame::Close(_))) | None | Some(Err(_)) => break,
+            Some(Ok(_)) => continue,
+        }
+    }
 }
 
 #[tokio::test]
