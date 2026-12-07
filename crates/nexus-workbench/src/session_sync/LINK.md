@@ -255,6 +255,28 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
   `auth.resume` → `hello.resumed:true` → both replays → continued numbering; and a failed resume (`resumed:false`).
   The phone side replays it against its implementation.
 
+### 10.8 Review decisions (apply to v1 itself)
+
+- **Gateway origin** (prologue, relay proof): the browser's origin: lowercase scheme and host, no userinfo, no path,
+  and the scheme's default port dropped (`https://GW.example:443/api` → `https://gw.example`; `http://127.0.0.1:8080`
+  stays). Shared cases in `packages/kit/src/link/origin-v1.fixture.json` (`[{"input","origin"}]`), tested on both
+  sides.
+- **Errors name their watch**: `{"type":"error","id"?,"threadId"?,"code","message"}`. Every error about a watch carries
+  `threadId` (`unknown_thread`, `content_stays`, a watch that has to end). The phone removes that watch and falls back
+  to Gateway's stream for the thread; for `unknown_thread` it first re-sends the watch after 5 s, up to 3 times (a
+  `nexus claude` run may be re-attaching to the host).
+- **Replies always route**: every `reply.reply` carries `requestId` and `computerId` copied from the request whenever
+  the request's `id` is readable, including refusals. The phone, on the link, accepts a reply missing them (the link
+  already matched it by `id`) but still rejects one where they are present and wrong.
+- **Auth order**: the computer reads and verifies the phone's `auth` before it sends its own. (No wire change: the
+  phone already sends its `auth` right after message 2 without waiting.)
+- **Direct path and Gateway**: the direct path carries traffic without Gateway, but identity re-checks of a linked
+  phone (every 60 s) need the directory. If Gateway is unreachable, the computer keeps using the last verified
+  directory for up to 10 min, then fails closed (drops the link, refuses new handshakes). Section 3 says this.
+- **Backpressure**: nothing the computer sends on a link may be dropped silently. Sends wait for room in a bounded
+  outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
+- **Direct listener** runs only while Remote control is on.
+
 ## This repository
 
 `crates/nexus-link` is the wire: the Noise handshake (`noise.rs`), the signed texts (`auth.rs`), the framing
@@ -296,7 +318,9 @@ The organization's settings, which carry the content policy, stand one minute.
 ### Reliability here
 
 `nexus-link/src/session.rs` is section 10's sessions: `Core` numbers, acks, buffers and replays with no I/O, and
-`Sessions` runs each session in a task between the app and whichever link carries it now. A link that resumes joins
+`Sessions` runs each session in a task between the app and whichever link carries it now. The app's sends wait: the session takes
+its next message only while a link carries it and once the last is on that link, so through a drop a watch waits for
+the resume instead of filling the buffer, and a `command.state` or `reply` is never lost. A link that resumes joins
 its kept session, so the session's watches and pending commands go on; a phone without `resume` gets a session with no
 numbers that ends with its link. `channel.rs` carries JSON documents and close codes; it pings after 10 s without
 sending and drops a link silent for 30 s, for every phone (an older phone answers the pings, so it is never dropped
