@@ -3166,6 +3166,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The sign-in methods on Nexus UI's account page, in the browser. This app signs in through the web's device
+    /// approval, so the web page connects and removes Google, Apple and the email code.
+    fn open_sign_in_methods(&mut self, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account_gateway() else { return };
+        self.overlay.close_person_menu();
+        crate::external_link::open(&nexus_desktop_core::web_url::sign_in_methods(&gateway.site_url()), cx);
+        cx.notify();
+    }
+
     fn reset_chat(&mut self, cx: &mut Context<Self>) {
         self.clear_chat(cx);
         self.set_view(View::Chat, cx);

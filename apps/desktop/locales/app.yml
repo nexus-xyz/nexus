@@ -314,6 +314,9 @@ _version: 2
 "Sign out":
   es: "Cerrar sesión"
   pt-BR: "Sair"
+"Sign-in methods":
+  es: "Métodos de inicio de sesión"
+  pt-BR: "Métodos de login"
 "Paused":
   es: "En pausa"
   pt-BR: "Pausado"
