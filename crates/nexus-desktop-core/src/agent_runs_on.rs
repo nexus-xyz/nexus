@@ -169,12 +169,12 @@ mod tests {
         let Read::Ok(view) = runs_on_read(200, Some(&limited)) else {
             panic!("a view")
         };
-        assert!(view.notice().unwrap().contains("no longer allows"));
+        assert!(view.notice().is_some_and(|line| line.contains("no longer allows")));
         let unread = json!({ "runsOn": "cloud", "allowed": ["cloud"], "limitError": "timeout" });
         let Read::Ok(view) = runs_on_read(200, Some(&unread)) else {
             panic!("a view")
         };
-        assert!(view.notice().unwrap().contains("only Nexus Cloud"));
+        assert!(view.notice().is_some_and(|line| line.contains("only Nexus Cloud")));
         // `limited` must be exactly true, and an empty error is no error.
         let odd = json!({ "runsOn": "cloud", "allowed": ["cloud"], "limited": "yes", "limitError": "" });
         let Read::Ok(view) = runs_on_read(200, Some(&odd)) else {
