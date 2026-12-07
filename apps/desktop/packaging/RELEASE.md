@@ -3,6 +3,8 @@
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
+To release without reading the design, follow [RELEASE-YOURSELF.md](RELEASE-YOURSELF.md), step by step.
+
 Every release is a "Run workflow" on `release.yml`, from `main`. A tag pushed by hand starts nothing: the environments
 take only the branch `main`, so a run on a tag or another branch could read no secret.
 
