@@ -6503,7 +6503,6 @@ impl Workbench {
                     && summary.permission_mode == PermissionMode::Auto
                     && let Some(grant) = state.grant.as_mut()
                 {
-                    grant.toolsets.terminal = false;
                     grant.toolsets.crew = false;
                 }
             }
