@@ -6,12 +6,12 @@ import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CLOUD_OFF, cloudOff } from "@/cloud-off";
 import { cloudError } from "@/cloud-sessions";
+import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
 import { haptic } from "@/haptics";
 import { Field, Footnote, Loading, Page, Row, Section } from "@/list";
 import { ProviderMark } from "@/provider-mark";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
-import { useCloudSessions } from "@/use-cloud-sessions";
 import { openWeb } from "@/web-links";
 
 /**
@@ -26,7 +26,7 @@ function CloudForm() {
   const core = useCore();
   const { ui } = useAuth();
   const focused = useIsFocused();
-  const availability = useCloudSessions(core, focused);
+  const cloud = useCloud(core, focused);
   const { height } = useWindowDimensions();
   const [catalog, setCatalog] = useState<ModelEntry[]>();
   const [catalogError, setCatalogError] = useState("");
@@ -62,7 +62,7 @@ function CloudForm() {
   const last = useRef<{ signature: string; id: string } | null>(null);
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const ready = availability.result?.state === "ready" && !off;
+  const ready = cloud.availability === "ready" && !off;
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -123,10 +123,10 @@ function CloudForm() {
   };
   return <Page>
     <Stack.Screen options={{ title: "New Cloud session" }} />
-    {!availability.result ? <Loading /> : null}
-    {availability.result?.state === "disabled" || off ? <Footnote>{CLOUD_OFF}</Footnote> : null}
-    {availability.result?.state === "error" ? <Section footer={availability.result.error} footerTone="danger">
-      <Row label="Retry" onPress={availability.refresh} />
+    {cloud.availability === "unknown" ? <Loading /> : null}
+    {cloud.availability === "off" || off ? <Footnote>{CLOUD_OFF}</Footnote> : null}
+    {cloud.availability === "error" && !off ? <Section footer={cloud.error} footerTone="danger">
+      <Row label="Retry" onPress={cloud.refresh} />
     </Section> : null}
     {ready ? <>
       <Section title="GitHub repository">
@@ -161,7 +161,6 @@ function CloudForm() {
         <Row label={submitting ? "Starting…" : "Start in Cloud"} tone="primary" disabled={submitting || connecting || !repo.trim() || !prompt.trim() || !model}
           onPress={() => void submit()} />
       </Section>
-      <Row label="Cloud sessions" href="/cloud-sessions" disabled={submitting || connecting} />
     </> : null}
     <Sheet visible={picker} onClose={() => setPicker(false)}>
       <ScrollView style={{ maxHeight: height * 0.62 }} keyboardShouldPersistTaps="handled">

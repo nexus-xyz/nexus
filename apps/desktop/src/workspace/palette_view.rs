@@ -301,7 +301,7 @@ impl SearchPalette {
     fn hand_off_row(&self) -> Option<Row> {
         let text = self.hand_off_text()?;
         Some(Row {
-            group: "Assistant".into(),
+            group: "Nexus".into(),
             icon: Lucide::ArrowUpRight,
             title: format!("Delegate “{text}”").into(),
             sub: None,
@@ -314,7 +314,7 @@ impl SearchPalette {
     fn new_errand_row(&self) -> Option<Row> {
         let text = self.hand_off_text()?;
         Some(Row {
-            group: "Assistant".into(),
+            group: "Nexus".into(),
             icon: Lucide::Plus,
             title: format!("New errand “{text}”").into(),
             sub: None,
@@ -457,7 +457,7 @@ impl SearchPalette {
                 .into_iter()
                 .filter(|row| row.title.as_ref() != "Show when I'm online" || self.source.online_preference)
                 .collect();
-            // The Assistant's settings come first in the group when they match (A24·e: "Assistant › Approvals").
+            // The Assistant's settings come first in the group when they match (A24·e: "Nexus › Approvals").
             let (best, assistant) = if self.source.assistant {
                 assistant_setting_rows(&query)
             } else {

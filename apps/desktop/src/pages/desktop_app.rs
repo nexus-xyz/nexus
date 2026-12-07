@@ -979,7 +979,7 @@ impl Render for DesktopAppPage {
                             "chat-bar",
                             ui::setting_row(
                                 "Chat bar (⌥Space)",
-                                "The shortcut opens a small bar over any app to ask the Assistant. Off, it opens the Ask Nexus panel.",
+                                "The shortcut opens a small bar over any app to ask Nexus. Off, it opens the Ask Nexus panel.",
                                 self.choice_switch("app-chat-bar", Choice::ChatBar, palette, cx),
                                 palette,
                             ),

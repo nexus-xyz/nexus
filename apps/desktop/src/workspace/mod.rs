@@ -52,6 +52,7 @@ mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
 mod kept_chats;
+pub(crate) mod key_bindings;
 mod launch_motion;
 mod live_chat;
 #[cfg(test)]
@@ -72,8 +73,10 @@ mod permission_queue;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
+pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
+pub(crate) mod project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
@@ -155,7 +158,9 @@ mod machine_source;
 mod measure_send;
 mod menu_side;
 mod message_actions;
+mod message_editor;
 pub(crate) mod message_text;
+mod message_versions;
 mod mic;
 mod mic_actions;
 mod mic_view;
@@ -203,6 +208,7 @@ mod pay_bar;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
+mod project_delete;
 mod project_files;
 mod project_list;
 mod project_match;
@@ -246,6 +252,7 @@ mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod restart_prompt;
 mod revoked_notice;
+mod section_pick;
 mod session_drag;
 mod session_drag_edge;
 mod session_drag_machine;
@@ -303,6 +310,7 @@ mod team_following;
 mod team_presence;
 mod team_sessions;
 mod text_paste;
+mod title_bar;
 mod title_fade;
 mod tool_body;
 mod transcript;
@@ -365,7 +373,7 @@ actions!(workspace, [NewErrand]);
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
+    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
@@ -535,8 +543,8 @@ pub struct Workspace {
     /// The organization this window shows and what belongs to it alone (`org_scope.rs`).
     org_scope: org_scope::OrgWindow,
     terminal_identity: Option<crate::windows::retention::Identity>,
-    /// Unread notifications, for the Inbox row.
-    inbox: usize,
+    /// The session's title in the window head, drawn cached (`title_bar.rs`).
+    title_bar: Entity<title_bar::TitleBar>,
     /// Whether this app has an agent API to ask (`nexus_desktop_core::agent::configured`): the sidebar shows the
     /// Assistant, and its page opens, only then. Read at start and when the settings are saved here, as the Nexus app
     /// reads it at boot.
@@ -667,12 +675,8 @@ pub struct Workspace {
     /// The images and files attached in the composer (`attachments.rs`), how many attaches are still being read, and
     /// whether files from outside are being dragged over the window.
     draft: crate::attachments::Draft,
-    /// The key of the draft the composer holds (`drafts.rs`), and its text as last stored.
-    draft_at: Option<drafts::DraftOwner>,
-    draft_revision: u64,
-    draft_memory_identity: uuid::Uuid,
-    draft_attachments: Vec<(bool, u64)>,
-    draft_text: SharedString,
+    /// The owner of the draft the composer holds (`drafts.rs`), and its text and files as last stored.
+    draft_slot: drafts::DraftSlot,
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
@@ -1105,6 +1109,7 @@ impl Workspace {
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
         let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
             cx.subscribe(&code_transcript, |this, _, event: &code_view::CodeViewEvent, cx| {
@@ -1139,7 +1144,7 @@ impl Workspace {
             view: View::Chat,
             org_scope: org_scope::OrgWindow::new(org, projects_mode),
             terminal_identity: None,
-            inbox: 0,
+            title_bar,
             agent: agent_configured(),
             theme: settings_view::saved_theme(),
             overlay: None,
@@ -1215,11 +1220,7 @@ impl Workspace {
             slash: Default::default(),
             mic_note: None,
             draft: Default::default(),
-            draft_at: None,
-            draft_revision: 0,
-            draft_memory_identity: uuid::Uuid::new_v4(),
-            draft_attachments: Vec::new(),
-            draft_text: SharedString::default(),
+            draft_slot: Default::default(),
             replies: stacked_replies::Replies::new(window, cx),
             uploading: None,
             file_drag: false,
@@ -1707,7 +1708,7 @@ impl Workspace {
                 }
                 self.measure_ready(cx);
             }
-            Event::Inbox(count) => self.inbox = count,
+            Event::Inbox(count) => self.inbox_state.unread = count,
             Event::Notifications { request, page } => self.inbox_loaded(request, page),
             Event::NotificationMarked(item) => self.notification_marked(item),
             Event::NotificationsRead(items) => self.notifications_read(items),
@@ -2424,11 +2425,7 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        let servers = self.servers.clone();
-        self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar_machines::settle_retries(&mut sidebar.server_retries, &servers);
-            cx.notify();
-        });
+        self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);
@@ -2543,6 +2540,8 @@ impl Workspace {
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
                 this.projects = projects;
+                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
+                this.claim_section_starts();
                 // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);
@@ -2619,7 +2618,7 @@ impl Workspace {
             match machine {
                 Some(machine) => machines
                     .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), None))),
+                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))
@@ -2693,6 +2692,8 @@ impl Workspace {
             cx.notify();
         } else {
             self.notify_code_view(cx);
+            // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
+            self.notify_title(cx);
         }
     }
 
@@ -3186,7 +3187,7 @@ impl Workspace {
         self.chat_list.minimap = Default::default();
         self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
-        self.chat_edits.rewind_edit = false;
+        self.chat_edits.rewind_edit = Default::default();
         self.chat_edits.edit_sent = None;
         self.chat_open.loading = false;
         self.notice = None;
@@ -3805,7 +3806,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        // Ctrl+1 to Ctrl+9 (Cmd on macOS) in the new session's model menu: the favorite model at that place, as the
+        // Ctrl+1 to Ctrl+9 (Cmd on macOS) in the new session's model menu: the pinned model at that place, as the
         // menu's hints show. Elsewhere the keys jump to a session, as the Nexus app's (`session_keys.rs`).
         let only_shortcut = if cfg!(target_os = "macos") {
             keystroke.modifiers.platform && !keystroke.modifiers.control
@@ -3813,12 +3814,37 @@ impl Workspace {
             keystroke.modifiers.control && !keystroke.modifiers.platform
         } && !keystroke.modifiers.alt
             && !keystroke.modifiers.shift;
+        let new_session_panel = matches!(self.view, View::NewCode | View::Chat)
+            && self.overlay.launch_menu() == Some(new_code::LaunchMenu::Model);
+        let digit = key.parse::<usize>().ok().filter(|_| key.len() == 1);
         if only_shortcut
-            && matches!(self.view, View::NewCode | View::Chat)
-            && self.overlay.launch_menu() == Some(new_code::LaunchMenu::Model)
-            && let Some(place) = key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit))
+            && new_session_panel
+            && let Some(place) = digit.filter(|digit| (1..=9).contains(digit))
             && self.pick_favorite(place - 1, window, cx)
         {
+            cx.stop_propagation();
+            return;
+        }
+        // Mod+Enter pins or unpins the highlighted model. An open session's panel has no pin.
+        if only_shortcut && new_session_panel && key == "enter" && self.session_pick().is_none() {
+            if let Some(row) = self.launch_rows(cx).get(self.composer.state(cx).picker.cursor).cloned() {
+                self.toggle_pin(&row, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // While the panel's search is empty, 0 picks Auto and 1 to 9 the pinned models. Once something is typed, a
+        // digit is search text ("5.5").
+        if plain
+            && new_session_panel
+            && self.composer.state(cx).picker.query.trim().is_empty()
+            && let Some(digit) = digit
+        {
+            if digit == 0 {
+                self.pick_auto_key(window, cx);
+            } else {
+                self.pick_favorite(digit - 1, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -3867,7 +3893,7 @@ impl Workspace {
             let panel = self.launch_panel(cx);
             let rows = panel.rows;
             // The agents that can't run here follow the models: the fold, then each agent while it is open. A calm
-            // panel ends with "All models" instead.
+            // panel ends with "More models" instead.
             let missing = self.missing_panel_rows(cx);
             let count = rows.len() + missing.len() + usize::from(panel.calm);
             match key {
@@ -4180,18 +4206,11 @@ impl Workspace {
                     .when(show_navigation, |bar| {
                         // The session's head holds the Workbench's open button while it is closed. The Workbench's
                         // head holds the close button when it is open.
-                        let title = (!side_maximized).then(|| match &self.view {
-                            View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
-                            View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
-                            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
-                            View::Page(id) if self.assistant_titled(*id, cx) => {
-                                self.render_assistant_title(palette, cx).into_any_element()
-                            }
-                            _ => self.render_chat_title(palette, cx).into_any_element(),
-                        });
-                        // Maximized, there is no title: its empty column would split the bar with the Workbench's head.
-                        bar.when_some(title, |bar, title| {
-                            bar.child(h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(title))
+                        // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
+                        // it was drawn. Maximized, there is no title: its empty column would split the bar with the
+                        // Workbench's head.
+                        bar.when(!side_maximized, |bar| {
+                            bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(
                             (!self.workbench_hidden())
@@ -4201,6 +4220,25 @@ impl Workspace {
                         .children(side_head)
                     }),
             )
+    }
+
+    /// The session's title, as the title bar's view draws it (`title_bar.rs`): the Code session's top bar, the
+    /// Assistant's title, "Team sessions", or the chat's title.
+    fn render_session_title(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match &self.view {
+            View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
+            View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
+            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
+            View::Page(id) if self.assistant_titled(*id, cx) => {
+                self.render_assistant_title(palette, cx).into_any_element()
+            }
+            _ => self.render_chat_title(palette, cx).into_any_element(),
+        }
+    }
+
+    /// Draw the session's title again, for a change it shows that did not notify the Workspace (`title_bar.rs`).
+    pub(super) fn notify_title(&self, cx: &mut Context<Self>) {
+        self.title_bar.update(cx, |_, cx| cx.notify());
     }
 }
 
@@ -4281,8 +4319,9 @@ impl Render for Workspace {
             self.sync_draft(window, cx);
             self.sync_placeholder(window, cx);
         }
-        // Also follows registries and parked pages outside the Workspace, which change without notifying it.
-        self.sync_side(window, cx);
+        // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
+        // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
+        self.follow_side(due, window, cx);
         if due {
             // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
             self.sync_workbench_navigation(window, cx);
@@ -4391,6 +4430,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_4))
             .on_action(cx.listener(Self::on_side_tool_5))
             .on_action(cx.listener(Self::on_side_tool_6))
+            .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
@@ -4610,7 +4650,7 @@ fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -
 impl Workspace {
     /// Inbox in the collapsed bar: with unread items, a 6px dot at the slot's corner in the Needs-you look.
     fn render_inbox_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let unread = self.inbox;
+        let unread = self.inbox_state.unread;
         bar_button("title-inbox", Lucide::Inbox, palette)
             .relative()
             .tooltip(move |window, cx| {

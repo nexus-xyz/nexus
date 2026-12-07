@@ -40,7 +40,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
         else if (call.kind === "off") setRead({ kind: "off" });
         else setRead({ kind: "problem", text: privacyFailed(call) });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => controller.abort();
   }, [agent, reads]);
@@ -61,7 +61,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
       },
       () => {
         setWorking(false);
-        Alert.alert("That did not run", "Nexus could not reach the Assistant. Try again in a moment.");
+        Alert.alert("That did not run", "Could not reach Nexus. Try again in a moment.");
       },
     );
   };
@@ -78,7 +78,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
       },
       () => {
         setWorking(false);
-        Alert.alert("That did not run", "Nexus could not reach the Assistant. Try again in a moment.");
+        Alert.alert("That did not run", "Could not reach Nexus. Try again in a moment.");
       },
     );
   };
@@ -102,7 +102,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
         </Section>
       ) : (
         <Section footer={`${STOPS} Nothing is deleted.`}>
-          <Row label="Pause the Assistant" tone="primary" disabled={working} onPress={askPause} />
+          <Row label="Pause Nexus" tone="primary" disabled={working} onPress={askPause} />
         </Section>
       )}
       <Section footer="Ends every agent link and disconnects your own accounts. You can reconnect one at a time.">

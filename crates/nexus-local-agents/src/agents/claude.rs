@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use nexus_agents::{Agent, AgentT, Claude};
+use nexus_credentials::{ANTHROPIC_AUTH_ENV, OTEL_LOGS_HEADERS_ENV, plan_sign_in::ANTHROPIC_TOKEN_ENV};
 use nexus_providers::{Credential, ProviderError};
 use serde_json::Value;
 
@@ -134,7 +135,7 @@ impl LocalAgentT for Claude {
                 secret,
             } => {
                 let mut remove = Claude.entry().billing.plan_overrides.to_vec();
-                remove.extend(["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK"]);
+                remove.extend([ANTHROPIC_TOKEN_ENV, "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK"]);
                 Ok(CredentialEnv {
                     set: vec![
                         ("ANTHROPIC_API_KEY", Cow::Borrowed(secret.expose())),
@@ -156,7 +157,7 @@ impl LocalAgentT for Claude {
                 // long-lived token (`claude setup-token`) is not in `plan_overrides`, because a subscription run and a
                 // status check need it. Here it would compete with the gateway token, so it goes.
                 let mut remove = Claude.entry().billing.plan_overrides.to_vec();
-                remove.push("CLAUDE_CODE_OAUTH_TOKEN");
+                remove.push(ANTHROPIC_TOKEN_ENV);
                 // One header per line, as Claude Code reads them.
                 let mut headers = vec![format!("{SESSION_HEADER}: {session_id}")];
                 if let Some(team) = team.as_deref().filter(|t| !t.is_empty()) {
@@ -165,7 +166,7 @@ impl LocalAgentT for Claude {
                 Ok(CredentialEnv {
                     set: vec![
                         ("ANTHROPIC_BASE_URL", Cow::Owned(format!("{core_url}/v1/anthropic"))),
-                        ("ANTHROPIC_AUTH_TOKEN", Cow::Borrowed(token.expose())),
+                        (ANTHROPIC_AUTH_ENV, Cow::Borrowed(token.expose())),
                         ("ANTHROPIC_CUSTOM_HEADERS", Cow::Owned(headers.join("\n"))),
                         // Fast mode (`/fast`, Nexus Desktop's Speed) is priced and checked by Gateway, not by the
                         // claude.ai organization. Claude Code cannot ask that organization through Gateway, so without
@@ -193,7 +194,7 @@ impl LocalAgentT for Claude {
                         ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", Cow::Borrowed("http/json")),
                         ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", Cow::Owned(usage_url(usage))),
                         (
-                            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                            OTEL_LOGS_HEADERS_ENV,
                             Cow::Owned(format!("Authorization=Bearer {}", usage.token.expose())),
                         ),
                     ]);

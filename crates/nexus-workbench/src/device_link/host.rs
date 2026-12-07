@@ -1,0 +1,434 @@
+//! The link host of one computer: the Gateway host connection, the direct listener, the attached runs' socket, and the
+//! phones linked now. It holds the computer's lock while it runs.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use nexus_link::auth::{self, Binding};
+use nexus_link::channel::{self, Opened, Responder, Signer, Socket, Verifier};
+use nexus_link::local::Hub;
+use nexus_link::message::Message;
+use serde_json::Value;
+use tokio::sync::{Notify, mpsc, watch};
+
+use crate::Workbench;
+use crate::computer::Info;
+use crate::session_sync::control_loop::Performer;
+use crate::session_sync::{Backend, Identity, LinkAccess};
+
+/// How often the host reads who it is now: local reads and the cached directory, no Gateway call.
+const REFRESH: Duration = Duration::from_secs(5);
+/// A wall clock that moves this much more than the monotonic one between two looks: the computer slept.
+const SLEPT: Duration = Duration::from_secs(60);
+
+/// What answers the phone on this computer.
+pub(crate) trait Computer: Send + Sync + 'static {
+    fn workbench(&self) -> &Workbench;
+    /// The computer's id, name and generation.
+    fn info(&self) -> BoxFuture<'_, Option<Info>>;
+    /// Answers a computer request's body from `phone`: the reply JSON.
+    fn request<'a>(&'a self, phone: &'a str, body: Value) -> BoxFuture<'a, Value>;
+    /// What runs a command on this computer's own threads.
+    fn performer(&self) -> Arc<dyn Performer>;
+    /// The local thread this computer answers for synced `thread`, or None when it is another run's: the host then hands
+    /// the message to the attached run that owns it. A CLI run hosting the link answers only its own thread, though its
+    /// store (the CLI's shared session log) holds every run's.
+    fn owns(&self, identity: &Identity, thread: &str) -> Option<String>;
+    /// Whether this host hands the link over when a process that answers requests wants it: a CLI run does.
+    fn yields(&self) -> bool {
+        false
+    }
+    /// The capabilities `hello` names.
+    fn capabilities(&self) -> Vec<String>;
+    /// Reads the mailbox's waiting commands once and runs them: at start, on wake and on each host (re)connect.
+    fn drain(&self) -> BoxFuture<'_, ()>;
+    /// Once the host holds the lock, before it serves.
+    fn started(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Who the computer is now.
+#[derive(Clone)]
+pub(super) struct State {
+    pub backend: Arc<dyn Backend>,
+    pub access: LinkAccess,
+    pub device: String,
+    pub info: Info,
+    /// Remote control is on and the content policy allows it.
+    pub enabled: bool,
+}
+
+pub(crate) struct Host {
+    pub(super) computer: Arc<dyn Computer>,
+    pub(super) hub: Arc<Hub>,
+    pub(super) peers: Mutex<HashMap<u64, mpsc::Sender<Message>>>,
+    next: AtomicU64,
+    state: Mutex<Option<State>>,
+    pub(super) urls: watch::Receiver<Vec<String>>,
+    urls_sender: watch::Sender<Vec<String>>,
+    drain: Notify,
+    /// Whether the computer takes phones now: the direct listener runs only while it does.
+    enabled: watch::Sender<bool>,
+}
+
+/// How a host's run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Stopped, or a part of it failed.
+    Stopped,
+    /// A process that answers requests wanted the lock: this run handed it over.
+    Yielded,
+}
+
+impl Host {
+    pub(crate) fn new(computer: Arc<dyn Computer>) -> Arc<Host> {
+        let (urls_sender, urls) = watch::channel(Vec::new());
+        Arc::new(Host {
+            computer,
+            hub: Arc::new(Hub::default()),
+            peers: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(0),
+            state: Mutex::new(None),
+            urls,
+            urls_sender,
+            drain: Notify::new(),
+            enabled: watch::channel(false).0,
+        })
+    }
+
+    pub(super) fn state(&self) -> Option<State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(super) fn next_peer(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Who the computer is now, from local reads and the cached directory.
+    async fn read_state(&self) -> Option<State> {
+        let wb = self.computer.workbench();
+        let backend = wb.inner.host.session_sync()?;
+        if !wb.persistent() || !backend.supports_control() || !wb.sync_current(backend.as_ref()) {
+            return None;
+        }
+        let access = backend.link_access()?;
+        let device = tokio::time::timeout(Duration::from_secs(10), backend.link_device())
+            .await
+            .ok()?
+            .ok()?;
+        let info = self.computer.info().await?;
+        let (identity, trust) = (backend.identity(), backend.device_trust());
+        let switch = wb.store().control_enabled_in(identity, trust).unwrap_or(false);
+        let enabled = switch && wb.control_policy_allows(backend.as_ref()).await;
+        Some(State {
+            backend,
+            access,
+            device,
+            info,
+            enabled,
+        })
+    }
+
+    /// The identity the link offers a phone now. None while this computer takes no phone.
+    pub(super) fn responder(&self) -> Option<Responder> {
+        let state = self.state().filter(|state| state.enabled)?;
+        let backend = state.backend.clone();
+        let sign: Signer = Arc::new(move |message: &[u8]| backend.link_sign(message).unwrap_or([0; 64]));
+        Some(Responder {
+            binding: Binding {
+                gateway_origin: auth::origin(&state.access.gateway),
+                tenant_id: state.access.tenant_id,
+                person_id: state.access.person_id,
+                computer_id: state.info.computer_id,
+            },
+            device: state.device,
+            sign,
+        })
+    }
+
+    /// Runs the host until `stop`, or until a process that answers requests wants the lock of a host that yields. The
+    /// caller holds the computer's lock in `dir`.
+    pub(crate) async fn run(self: Arc<Self>, dir: PathBuf, stop: watch::Receiver<bool>) -> Ended {
+        self.state_once().await;
+        self.computer.started().await;
+        let refresh = async {
+            loop {
+                tokio::time::sleep(REFRESH).await;
+                self.state_once().await;
+            }
+        };
+        let gateway = nexus_link::gateway::run(
+            Arc::new(GatewayLeg(self.clone())),
+            stop.clone(),
+            nexus_link::gateway::Waits::default(),
+        );
+        let direct = self.clone().direct(stop.clone());
+        let hub = self.clone().serve_hub(dir, stop.clone());
+        let drains = async {
+            // Once at start, then on wake and on each host connection.
+            self.drain.notify_one();
+            loop {
+                self.drain.notified().await;
+                if !self.computer.workbench().legacy_mailbox() {
+                    self.computer.drain().await;
+                }
+            }
+        };
+        let wakes = async {
+            loop {
+                if slept_through(REFRESH * 6).await {
+                    self.drain.notify_one();
+                }
+            }
+        };
+        let wanted = async {
+            if !self.computer.yields() {
+                std::future::pending::<()>().await;
+            }
+            self.hub.wanted().await;
+        };
+        let ended = tokio::select! {
+            () = nexus_link::stopped(&stop) => Ended::Stopped,
+            () = refresh => Ended::Stopped,
+            () = gateway => Ended::Stopped,
+            () = direct => Ended::Stopped,
+            () = hub => Ended::Stopped,
+            () = drains => Ended::Stopped,
+            () = wakes => Ended::Stopped,
+            () = wanted => Ended::Yielded,
+        };
+        // Dropping the outboxes closes every link.
+        self.peers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        ended
+    }
+
+    async fn state_once(&self) {
+        let next = self.read_state().await;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = match (state.as_ref(), next.as_ref()) {
+            (Some(before), Some(after)) => {
+                before.backend.identity() != after.backend.identity() || (before.enabled && !after.enabled)
+            }
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let enabled = next.as_ref().is_some_and(|state| state.enabled);
+        *state = next;
+        drop(state);
+        self.enabled
+            .send_if_modified(|now| std::mem::replace(now, enabled) != enabled);
+        if changed {
+            // Another account, or Remote control turned off: no phone stays linked.
+            self.peers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+    }
+
+    /// Runs the direct listener while the computer takes phones (Remote control on and allowed), and stops it when it
+    /// does not: a computer with Remote control off opens no port.
+    async fn direct(self: Arc<Self>, stop: watch::Receiver<bool>) {
+        // Whether `enabled` came to `want`; false once the host is gone. No guard outlives it.
+        async fn until(enabled: &mut watch::Receiver<bool>, want: bool) -> bool {
+            enabled.wait_for(|on| *on == want).await.is_ok()
+        }
+        let mut enabled = self.enabled.subscribe();
+        loop {
+            tokio::select! {
+                on = until(&mut enabled, true) => if !on { return },
+                () = nexus_link::stopped(&stop) => return,
+            }
+            let (off, listening) = watch::channel(false);
+            let listener = self.clone().listen(listening);
+            tokio::pin!(listener);
+            tokio::select! {
+                () = &mut listener => {}
+                _ = until(&mut enabled, false) => {
+                    let _ = off.send(true);
+                    listener.await;
+                }
+                () = nexus_link::stopped(&stop) => {
+                    let _ = off.send(true);
+                    listener.await;
+                }
+            }
+            self.urls_sender
+                .send_if_modified(|urls| !std::mem::take(urls).is_empty());
+        }
+    }
+
+    async fn listen(self: Arc<Self>, stop: watch::Receiver<bool>) {
+        let wb = self.computer.workbench().clone();
+        let stored = wb
+            .store()
+            .link_setting(super::PORT_KEY)
+            .ok()
+            .flatten()
+            .and_then(|port| port.parse::<u16>().ok());
+        let port = match stored {
+            Some(port) => port,
+            None => {
+                let port = nexus_link::direct::random_port();
+                let _ = wb.store().set_link_setting(super::PORT_KEY, &port.to_string());
+                port
+            }
+        };
+        let chosen_wb = wb.clone();
+        let chosen: Arc<dyn Fn(u16) + Send + Sync> = Arc::new(move |port: u16| {
+            let _ = chosen_wb.store().set_link_setting(super::PORT_KEY, &port.to_string());
+        });
+        nexus_link::direct::run(
+            Arc::new(DirectLeg(self.clone())),
+            port,
+            chosen,
+            self.urls_sender.clone(),
+            stop,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    async fn serve_hub(self: Arc<Self>, dir: PathBuf, stop: watch::Receiver<bool>) {
+        let host = self.clone();
+        // An attached run's answer waits for room on the phone's link, and the run's next line waits for it: nothing is
+        // dropped. A link stuck that long is let go; the phone dials again and re-watches from what it has.
+        let reply: nexus_link::local::Reply = Arc::new(move |peer, message| {
+            let host = host.clone();
+            Box::pin(async move {
+                let outbox = host.peers.lock().unwrap_or_else(|p| p.into_inner()).get(&peer).cloned();
+                if let Some(outbox) = outbox
+                    && outbox.send_timeout(message, super::SEND_WAIT).await.is_err()
+                {
+                    host.peers.lock().unwrap_or_else(|p| p.into_inner()).remove(&peer);
+                }
+            })
+        });
+        if let Err(error) = self.hub.clone().serve(&dir, reply, stop).await {
+            eprintln!("nexus-workbench: device link: other runs cannot attach: {error}");
+        }
+        std::future::pending::<()>().await;
+    }
+
+    #[cfg(not(unix))]
+    async fn serve_hub(self: Arc<Self>, _dir: PathBuf, _stop: watch::Receiver<bool>) {
+        std::future::pending::<()>().await;
+    }
+
+    /// Runs the link's handshake on a socket that came from `source`, then serves the phone.
+    pub(super) async fn accept<S: Socket>(self: Arc<Self>, socket: S, source: String) {
+        let Some(responder) = self.responder() else {
+            return;
+        };
+        let verifier = PhoneCheck(self.clone(), source);
+        if let Ok(opened) = channel::accept(socket, &responder, &verifier).await {
+            self.serve_peer(opened).await;
+        }
+    }
+}
+
+/// Waits about `every`, and says whether the wall clock moved a minute more than the monotonic one: a sleep.
+async fn slept_through(every: Duration) -> bool {
+    let (wall, monotonic) = (std::time::SystemTime::now(), std::time::Instant::now());
+    tokio::time::sleep(every).await;
+    let walled = std::time::SystemTime::now().duration_since(wall).unwrap_or_default();
+    walled.saturating_sub(monotonic.elapsed()) >= SLEPT
+}
+
+/// Whether a phone may link: one of the person's verified holders that this computer lets control it. The source (an
+/// address, or a relay stream) limits how often an unknown device makes the directory be read.
+struct PhoneCheck(Arc<Host>, String);
+
+impl Verifier for PhoneCheck {
+    fn phone<'a>(&'a self, device: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(async move { self.0.phone_key(device, Some(&self.1)).await })
+    }
+}
+
+impl Host {
+    /// The phone's signing key when it may control this computer now. `source` is where a new link came from; a linked
+    /// phone's recheck has none.
+    pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
+        let state = self.state().filter(|state| state.enabled)?;
+        let key = state.backend.link_phone(device, source).await?;
+        let (identity, trust) = (state.backend.identity(), state.backend.device_trust());
+        let allowed = self
+            .computer
+            .workbench()
+            .store()
+            .control_allows_in(identity, trust, device)
+            .unwrap_or(false);
+        allowed.then_some(key)
+    }
+}
+
+/// The Gateway host connection's view of the host.
+struct GatewayLeg(Arc<Host>);
+
+impl nexus_link::gateway::Host for GatewayLeg {
+    fn target(&self) -> Option<nexus_link::gateway::Target> {
+        let state = self.0.state().filter(|state| state.enabled)?;
+        Some(nexus_link::gateway::Target {
+            gateway: state.access.gateway,
+            computer_id: state.info.computer_id,
+            device_id: state.device,
+            token: state.access.token,
+            client: state.access.client,
+        })
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.0
+            .state()
+            .map(|state| state.backend.control_now())
+            .unwrap_or_else(crate::now_ms)
+    }
+
+    fn sign(&self, message: &str) -> [u8; 64] {
+        self.0
+            .state()
+            .and_then(|state| state.backend.link_sign(message.as_bytes()))
+            .unwrap_or([0; 64])
+    }
+
+    fn connected(&self, up: bool) {
+        if up {
+            self.0.drain.notify_one();
+        }
+    }
+
+    fn stream(&self, socket: nexus_link::dial::Socket, device: Option<String>) {
+        // Gateway names the device each relay stream is for: its own source.
+        let source = format!("relay:{}", device.unwrap_or_default());
+        tokio::spawn(self.0.clone().accept(socket, source));
+    }
+}
+
+/// The direct listener's view of the host.
+struct DirectLeg(Arc<Host>);
+
+impl nexus_link::direct::Direct for DirectLeg {
+    fn responder(&self) -> Option<Responder> {
+        self.0.responder()
+    }
+
+    fn verifier(&self, from: std::net::SocketAddr) -> Arc<dyn Verifier> {
+        Arc::new(PhoneCheck(self.0.clone(), format!("direct:{}", from.ip())))
+    }
+
+    fn linked(&self, opened: Opened, _from: std::net::SocketAddr) {
+        tokio::spawn(self.0.clone().serve_peer(opened));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_short_wait_is_no_sleep() {
+        assert!(!slept_through(Duration::from_millis(5)).await);
+    }
+}

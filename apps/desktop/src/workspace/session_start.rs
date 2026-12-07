@@ -58,7 +58,7 @@ impl Workspace {
         let Some(request) = session.start_choices.first() else {
             return;
         };
-        if remember && !request.can_remember {
+        if remember && (!request.can_remember || (choice == "here" && request.cross_project)) {
             return;
         }
         let id = session.id.clone();
@@ -201,16 +201,18 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("new", true, cx))),
                         )
-                        .child(
-                            answer_button(
-                                "start-always-here",
-                                "Always do it here",
-                                false,
-                                !sending && choice.can_remember,
-                                palette,
+                        .when(!choice.cross_project, |element| {
+                            element.child(
+                                answer_button(
+                                    "start-always-here",
+                                    "Always do it here",
+                                    false,
+                                    !sending && choice.can_remember,
+                                    palette,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("here", true, cx))),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("here", true, cx))),
-                        )
+                        })
                         .child(
                             answer_button("start-settings", "Settings", false, !sending, palette).on_click(
                                 cx.listener(|this, _, window, cx| {

@@ -13,6 +13,7 @@ vi.mock("./code-reader", () => ({ ensurePhoneDevice: async () => phone.value }))
 vi.mock("./computer-journal", () => ({ computerJournal: vi.fn() }));
 vi.mock("./computer-session", () => ({ computerSession: vi.fn() }));
 vi.mock("./pending-approvals", () => ({ pendingApprovals: async () => [] }));
+vi.mock("./use-computer-links", () => ({ useComputerLink: () => ({ status: "idle" }), useComputerLinks: () => undefined, useLinksVersion: () => 0, computerLinks: () => undefined }));
 
 const { listRemovalAvailable, phoneApprover, removeComputer, removeFromList } = await import("./computers");
 

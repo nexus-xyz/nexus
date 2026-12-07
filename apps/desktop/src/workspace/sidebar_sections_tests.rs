@@ -207,7 +207,7 @@ fn move_to_section_files_a_session_and_its_project_takes_it_back(cx: &mut TestAp
         week
     });
     cx.run_until_parked();
-    // The page: the sections, the session's own project (checked: it is in no section), then New section.
+    // The page: the session's own project (checked: it is in no section), the sections, then New section.
     for item in [
         format!("session-section-{week}-one"),
         "session-section-project-one".into(),
@@ -241,6 +241,114 @@ fn move_to_section_files_a_session_and_its_project_takes_it_back(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(filed(&workspace, cx), None);
     assert!(top(cx, "code-one-title") > top(cx, "project-gateway"));
+}
+
+/// The bounds `selector` was drawn at.
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.debug_bounds(selector.to_string().leak())
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+/// Whether `inner` shows whole inside `outer`.
+fn shows_within(inner: gpui_kit::Bounds<gpui_kit::Pixels>, outer: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
+    inner.top() >= outer.top() - gpui_kit::px(0.5) && inner.bottom() <= outer.bottom() + gpui_kit::px(0.5)
+}
+
+/// Draws two frames: the menu's list measures its rows in the first, and shows the one it opened on from there.
+fn draw_settled(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+/// Adds `count` sections over the default one, and answers their ids in the sidebar's order. The window grows so the
+/// sidebar holds them all.
+fn many_sections(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, count: usize) -> Vec<String> {
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2400.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        for at in 0..count {
+            workspace
+                .groups
+                .groups
+                .add_section(&format!("Section {at}"), at as i64 + 1);
+        }
+        cx.notify();
+        workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .map(|section| section.id.clone())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn move_to_section_lists_the_project_first_and_scrolls_a_long_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    // Enough sections to scroll, few enough that the session's row, under its section's head, is on screen.
+    let ids = many_sections(&workspace, cx, 10);
+    // In a section past the seven the list shows.
+    let deep = ids[8].clone();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.groups.groups.file_in_section("one", Some(&deep));
+        cx.notify();
+    });
+    // Once the row has glided to its section (`sidebar_hold.rs`).
+    cx.run_until_parked();
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    draw_settled(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_session_menu("one", false, window, cx);
+        workspace.set_menu_page(super::super::session_menu::MenuPage::MoveToSection, cx);
+    });
+    draw_settled(cx);
+    let project = bounds(cx, "session-section-project-one");
+    let list = bounds(cx, "session-section-list-one");
+    let new = bounds(cx, "session-section-new-one");
+    // The project leads, then the sections, then New section.
+    assert!(project.bottom() <= list.top(), "the project is over the sections");
+    assert!(list.bottom() <= new.top(), "New section is under the sections");
+    // The list holds seven rows and scrolls the rest.
+    let most = gpui_kit::px(super::super::section_pick::list_max_height() + 0.5);
+    assert!(list.size.height <= most, "the list is capped: {:?}", list.size.height);
+    // The session's section, far down, shows: the list opened on it.
+    let checked = bounds(cx, &format!("session-section-{deep}-one"));
+    assert!(
+        shows_within(checked, list),
+        "the checked section is scrolled into view: {checked:?} in {list:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_section_chip_lists_the_project_first_and_scrolls_a_long_list(cx: &mut TestAppContext) {
+    use crate::workspace::new_code::LaunchMenu;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let ids = many_sections(&workspace, cx, 20);
+    let deep = ids[ids.len() - 2].clone();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&deep, window, cx)
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_launch_menu(LaunchMenu::Section, window, cx)
+    });
+    draw_settled(cx);
+    let project = bounds(cx, "launch-section-project");
+    let list = bounds(cx, "launch-section-list");
+    let new = bounds(cx, "launch-section-new");
+    assert!(project.bottom() <= list.top(), "the project is over the sections");
+    assert!(list.bottom() <= new.top(), "New section is under the sections");
+    let most = gpui_kit::px(super::super::section_pick::list_max_height() + 0.5);
+    assert!(list.size.height <= most, "the list is capped: {:?}", list.size.height);
+    let checked = bounds(cx, &format!("launch-section-{deep}"));
+    assert!(
+        shows_within(checked, list),
+        "the picked section is scrolled into view: {checked:?} in {list:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -423,6 +531,99 @@ fn a_section_head_has_a_plus_beside_its_more(cx: &mut TestAppContext) {
     assert_eq!(new.origin.y, more.origin.y);
 }
 
+/// A session made `created_at` ms since 1970, started by the person (`linked` None) or by an agent.
+fn made(id: &str, project: &str, created_at: i64, by_agent: bool) -> CodeSession {
+    let mut made = session(id, project);
+    made.created_at = created_at;
+    if by_agent {
+        let summary = serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": project, "title": id, "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0,
+            "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+            "createdAt": created_at, "updatedAt": created_at, "archived": false
+        }))
+        .unwrap();
+        made.linked = Some(std::sync::Arc::new(summary));
+    }
+    made
+}
+
+#[gpui_kit::test]
+fn a_session_listed_before_its_start_ends_shows_in_its_section_at_once(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("desktop", vec![session("three", "desktop")]),
+            project("gateway", vec![session("old", "gateway")]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, window, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.hold_section_start("draft-early", Some("desktop"));
+        week
+    });
+    // The store lists the new session before the runner says it is made. Beside it: an agent's session, one in
+    // another project, and an old one that shows only now (a server that answers again). Only the new one is taken.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let now = crate::code::now_ms();
+        workspace.projects = vec![
+            project(
+                "desktop",
+                vec![
+                    made("fresh", "desktop", now, false),
+                    made("agents", "desktop", now, true),
+                    made("ancient", "desktop", now - 3_600_000, false),
+                    session("three", "desktop"),
+                ],
+            ),
+            project(
+                "gateway",
+                vec![made("elsewhere", "gateway", now, false), session("old", "gateway")],
+            ),
+        ];
+        workspace.claim_section_starts();
+        let section_of = |id: &str| workspace.groups.groups.section_of(id).map(|section| section.id.clone());
+        assert_eq!(
+            section_of("fresh"),
+            Some(week.clone()),
+            "in its section from its first listing"
+        );
+        for other in ["agents", "ancient", "elsewhere"] {
+            assert_eq!(section_of(other), None, "{other} stays in its project");
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let head = format!("section-{week}").leak();
+    assert!(top(cx, "code-fresh-title") > top(cx, head));
+    assert!(
+        top(cx, "code-fresh-title") < top(cx, "project-desktop"),
+        "not in its project"
+    );
+    // The runner names another session: the one taken goes back to its project, and the one made goes in.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-early".into(),
+                id: "real".into(),
+            }],
+            window,
+            cx,
+        );
+        let groups = &workspace.groups.groups;
+        assert!(groups.section_of("fresh").is_none());
+        assert_eq!(groups.section_of("real").map(|section| section.id.clone()), Some(week));
+        assert!(workspace.groups.section_starts.is_empty());
+    });
+}
+
 #[gpui_kit::test]
 fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppContext) {
     use crate::code_run::CodeEvent;
@@ -454,7 +655,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         assert_eq!(workspace.code_form.project.as_deref(), Some("desktop"));
         assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
         // The person sends: the start holds the section until the session is made, wherever they go meanwhile.
-        workspace.hold_section_start("draft-section");
+        workspace.hold_section_start("draft-section", Some("desktop"));
         workspace.set_view(crate::workspace::View::Chat, cx);
         workspace.on_code_events(
             vec![CodeEvent::Created {
@@ -499,7 +700,7 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         workspace.new_session_in_section(&week, window, cx);
         workspace.set_view(crate::workspace::View::Chat, cx);
         assert_eq!(workspace.groups.section_pending, None);
-        workspace.hold_section_start("draft-left");
+        workspace.hold_section_start("draft-left", Some("desktop"));
         workspace.on_code_events(
             vec![CodeEvent::Created {
                 draft: "draft-left".into(),
@@ -514,6 +715,91 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
         workspace.start_new_session(window, cx);
         assert_eq!(workspace.groups.section_pending, None);
     });
+}
+
+#[gpui_kit::test]
+fn the_composers_section_chip_picks_where_a_new_session_goes(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    use crate::workspace::new_code::LaunchMenu;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // A section's +: the chip shows the section, picked.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("launch-section").is_some(),
+        "a project's session has the chip"
+    );
+    // Its menu lists the section and the project; the project keeps the session in it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_launch_menu(LaunchMenu::Section, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds(format!("launch-section-{week}").leak()).is_some());
+    assert!(cx.debug_bounds("launch-section-project").is_some());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.pick_new_session_section(None, cx);
+        assert_eq!(workspace.groups.section_pending, None);
+        assert_eq!(workspace.overlay.launch_menu(), None);
+    });
+    // New section makes one and picks it; the session sent goes in it once it is made.
+    let fresh = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_section_for_new_session(window, cx);
+        let fresh = workspace
+            .groups
+            .section_pending
+            .clone()
+            .expect("the new section is picked");
+        assert_ne!(fresh, week);
+        assert!(
+            workspace
+                .groups
+                .groups
+                .sections()
+                .iter()
+                .any(|section| section.id == fresh)
+        );
+        workspace.finish_section_rename(false, cx);
+        workspace.hold_section_start("draft-chip", Some("desktop"));
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-chip".into(),
+                id: "made".into(),
+            }],
+            window,
+            cx,
+        );
+        fresh
+    });
+    workspace.update_in(cx, |workspace, _, _| {
+        assert_eq!(
+            workspace
+                .groups
+                .groups
+                .section_of("made")
+                .map(|section| section.id.clone()),
+            Some(fresh)
+        );
+    });
+    // No project: no chip, and no section.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_form.plain = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-section").is_none(), "no repository, no chip");
 }
 
 /// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no

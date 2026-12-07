@@ -33,6 +33,11 @@ export interface ComputerList {
   serverTime: number;
 }
 
+/** `GET /v1/computers/connected`: the caller's computers with a live device-link host connection, and since when. */
+export interface ConnectedComputers {
+  computers: { computerId: string; since: string }[];
+}
+
 export interface ComputerRequestEnvelope {
   version: 1;
   scope: ComputerScope;

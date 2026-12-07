@@ -34,22 +34,22 @@ impl Workspace {
         draft: &attachments::Draft,
     ) -> Option<Submission> {
         Some(Submission {
-            owner: self.draft_at.clone()?,
+            owner: self.draft_slot.at.clone()?,
             draft: ParkedDraft {
                 text: text.into(),
                 images: draft.images.clone(),
                 files: draft.files.clone(),
                 problem: None,
             },
-            revision: self.draft_revision,
+            revision: self.draft_slot.revision,
             recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     pub(in crate::workspace) fn gateway_draft_submission(&self, cx: &App) -> Option<Submission> {
         Some(Submission {
-            owner: self.draft_at.clone()?,
+            owner: self.draft_slot.at.clone()?,
             draft: self.capture_draft(cx),
-            revision: self.draft_revision,
+            revision: self.draft_slot.revision,
             recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }

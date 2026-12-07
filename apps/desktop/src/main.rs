@@ -11,73 +11,45 @@ mod activity;
 mod agent;
 mod agents;
 mod app_socket;
-mod artifact_refs;
-mod assets;
-mod attachments;
 mod backend;
-mod canon_preview;
-mod catalog;
 mod chat_bar;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod crash;
-mod desktop_settings;
-mod dictation;
 mod editor_choice;
-mod feedback;
 mod file_icons;
 mod frost;
 mod gateway;
-#[cfg(test)]
-mod guest;
 mod inbox;
 mod keep_awake;
-mod key_bindings;
-mod launch;
-mod library;
 mod limit_stop;
-mod logging;
 mod machines;
-mod mcp;
 mod measure;
-mod model;
 mod motion;
 mod notify;
 mod onboarding;
 mod outside;
 mod pages;
-mod palette;
 mod panel;
 mod path_notices;
-mod paths;
 mod pay_notice;
 mod plan_book;
 mod pr_watch;
 mod prefs;
-mod project_commands;
-mod project_groups;
 mod pull_page;
 mod record;
-mod revoked;
 mod rich_text;
 mod selection;
 mod service;
-mod settings;
 mod settings_fields;
 mod setup;
-mod shortcut_label;
 mod side;
-mod single_instance;
-mod sounds;
 mod tray;
-mod updates;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod warm_cache;
 mod web;
 mod windows;
 mod workspace;
@@ -87,15 +59,19 @@ mod services;
 mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, internal_access, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
 #[allow(unused_imports)]
 pub(crate) use models::{project_create, project_import, project_store, projects_mode};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use services::guest;
 #[cfg(unix)]
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
+pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, chat_width, crew_route, external_link, i18n, machine_view, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -204,7 +180,7 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
 fn main() {
     // `npm run measure`'s first mark, the process start (`measure.rs`).
     measure::start();
-    // Log lines on stderr at `NEXUS_LOG`'s level (`logging.rs`), in every process this binary runs.
+    // Log lines on stderr at `NEXUS_LOG`'s level (`services/logging.rs`), in every process this binary runs.
     logging::install();
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on

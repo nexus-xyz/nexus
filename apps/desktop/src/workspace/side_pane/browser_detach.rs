@@ -67,7 +67,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Browser>> {
-        if self.browser_detach_key(&key.session, cx).as_ref() != Some(key) {
+        // Only returning pages restore (`take_return`): without them, skip the source reads.
+        if !detach::returning(cx) || self.browser_detach_key(&key.session, cx).as_ref() != Some(key) {
             return None;
         }
         let (_, retained) = detach::take_return(key, cx)?;
@@ -80,6 +81,10 @@ impl Workspace {
     }
     /// Deliberately opening the exact session adopts its waiting pages without changing the selected pane.
     pub(super) fn sync_returned_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without returning pages nothing can restore (`restore_returned_browser`): skip the key's source reads.
+        if !detach::returning(cx) {
+            return;
+        }
         let super::super::View::Code(view) = &self.view else {
             return;
         };

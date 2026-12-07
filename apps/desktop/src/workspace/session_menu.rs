@@ -56,7 +56,7 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
-    /// The sections, then the session's own project, then New section (board M1).
+    /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
 }
 
@@ -342,12 +342,19 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap(px(6.))
+            // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
+                let name = crate::agents::ui(session.agent).short_name();
                 meta.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(crate::agents::ui(session.agent).short_name()),
+                        .id(SharedString::from(format!("session-agent-{}", session.id)))
+                        .flex_none()
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .child(super::model_menu::maker_mark(
+                            super::new_code::agent_maker(session.agent),
+                            12.,
+                            palette,
+                        )),
                 )
             })
             .children(pull)
@@ -649,8 +656,17 @@ impl Workspace {
     }
 
     pub(super) fn set_menu_page(&mut self, page: MenuPage, cx: &mut Context<Self>) {
-        if let Some(menu) = self.overlay.session_menu_mut() {
-            menu.page = page;
+        let Some(menu) = self.overlay.session_menu_mut() else {
+            cx.notify();
+            return;
+        };
+        menu.page = page;
+        // Move to section opens on the session's section, however far down a long list it is.
+        if page == MenuPage::MoveToSection {
+            let id = menu.id.clone();
+            let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
+            let sections = self.groups.groups.sections();
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current.as_deref());
         }
         cx.notify();
     }
@@ -1228,47 +1244,66 @@ impl Workspace {
                         this.set_menu_page(MenuPage::Main, cx);
                     }),
                 ));
+                use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
                 let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
-                let check = |on: bool| on.then(|| glyph(Lucide::Check, palette.foreground).size(px(14.)));
-                for section in self.groups.groups.sections() {
-                    let (id, to) = (id.clone(), section.id.clone());
-                    body = body.child(
-                        item(&format!("section-{to}"), None, section.name.clone().into())
-                            .children(check(current.as_deref() == Some(to.as_str())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.move_to_section(&id, Some(to.clone()), cx);
-                            })),
-                    );
-                }
-                // Its own project, where it goes back to when it is in no section.
+                // Its own project first, where it goes back to when it is in no section, as its note says.
                 let project = self
                     .projects
                     .iter()
                     .find(|project| project.id == session.project_id)
                     .map(|project| project.name.clone())
                     .unwrap_or_default();
-                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
-                body = body
-                    .child(
-                        item("section-project", None, project.into())
-                            .children(check(current.is_none()))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.move_to_section(&id, None, cx);
-                                }
-                            })),
+                let move_to = |to: Option<String>| {
+                    let id = id.clone();
+                    cx.listener(move |this: &mut Workspace, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.move_to_section(&id, to.clone(), cx);
+                    })
+                };
+                body = body.child(
+                    project_row(
+                        format!("session-section-project-{id}"),
+                        project.into(),
+                        current.is_none(),
+                        palette,
                     )
-                    .child(sep())
-                    .child(item("section-new", None, tr("New section")).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.new_section(Some(id.clone()), window, cx);
-                        }
-                    })));
+                    .on_click(move_to(None)),
+                );
+                // Then the sections, in a list that scrolls once it is long, between the project and New section.
+                let sections: Vec<_> = self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .map(|section| {
+                        let to = section.id.clone();
+                        section_row(
+                            format!("session-section-{to}-{id}"),
+                            section.name.clone().into(),
+                            current.as_deref() == Some(to.as_str()),
+                            palette,
+                        )
+                        .on_click(move_to(Some(to)))
+                    })
+                    .collect();
+                if !sections.is_empty() {
+                    body = body.child(separator(palette)).child(section_list(
+                        format!("session-section-list-{id}"),
+                        sections,
+                        &self.groups.section_scroll,
+                    ));
+                }
+                body = body.child(separator(palette)).child(
+                    new_section_row(format!("session-section-new-{id}"), tr("New section"), palette).on_click(
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.new_section(Some(id.clone()), window, cx);
+                            }
+                        }),
+                    ),
+                );
             }
             MenuPage::KeepAwake => {
                 body = body.child(

@@ -335,7 +335,7 @@ fn listed_description(tool: &Tool, services: Option<&[(String, Option<bool>)]>) 
 }
 
 /// How long a session's agent link lives at most, should its server end without unlinking it.
-pub const SESSION_LINK_HOURS: u64 = 12;
+pub const SESSION_LINK_HOURS: u64 = nexus_credentials::agent_link::MAX_HOURS;
 
 /// Whether a call goes as the session's agent link rather than as the person: a connector change,
 /// `POST /v1/connectors/{name}/{operation}`. Its read twin (`…/read`) has one more segment, and the tool's path

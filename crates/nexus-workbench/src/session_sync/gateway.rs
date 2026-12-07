@@ -17,14 +17,16 @@ use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
 use super::{
     Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
-    THREAD_GONE,
+    THREAD_GONE, Wakes,
 };
 use crate::Result;
 
+mod cache;
 mod computer;
 mod control;
 #[cfg(test)]
 mod inbox_tests;
+mod link;
 mod org;
 mod team;
 mod team_policy;
@@ -69,6 +71,9 @@ pub struct GatewayBackend {
     hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
     /// The trusted devices the last verified directory named.
     holders: std::sync::Mutex<Holders>,
+    /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
+    /// Gateway).
+    cache: cache::Cache,
 }
 
 /// The trusted devices a verified directory named.
@@ -130,6 +135,11 @@ fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
 
 fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
+}
+
+/// Gateway keeps the thread's deletion (410 `thread_deleted`): the person deleted it on another device.
+fn deleted_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::Core(core) if core.status == 410 && core.code.as_deref() == Some("thread_deleted"))
 }
 
 /// `sessionContent` of `GET /v1/orgs/settings`. Absent or unknown is an error, never a default.
@@ -288,13 +298,67 @@ impl GatewayBackend {
             clock: control::Clock::default(),
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
+            cache: cache::Cache::default(),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
         if let Ok(answer) = backend.client.get("/v1/devices").await {
+            backend.cache.keep_devices(&answer);
             backend.note_trust(&answer);
         }
         Ok(backend)
+    }
+
+    /// `GET /v1/devices` from Gateway now. The answer is kept for the device link's reads.
+    async fn devices_now(&self) -> std::result::Result<Value, String> {
+        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        self.cache.keep_devices(&answer);
+        Ok(answer)
+    }
+
+    /// `GET /v1/devices`, from the cache while it stands ([`cache::MAX_AGE`]). Only the device link and its host's
+    /// bookkeeping read it: the mailbox, key preparation and presence read the directory now.
+    ///
+    /// While Gateway cannot be reached, the last answer read stands up to [`cache::STALE_MAX`]: the direct path keeps
+    /// working through a short outage, and then fails closed (LINK.md, section 3).
+    pub(super) async fn devices_cached(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.devices() {
+            return Ok(answer);
+        }
+        match self.devices_now().await {
+            Err(error) if error == UNREACHABLE => self.cache.devices_within(cache::STALE_MAX).ok_or(error),
+            read => read,
+        }
+    }
+
+    /// `GET /v1/orgs/settings`, from the cache while it stands ([`cache::SETTINGS_MAX_AGE`]).
+    pub(super) async fn org_settings(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.settings() {
+            return Ok(answer);
+        }
+        let answer = self
+            .client
+            .get("/v1/orgs/settings")
+            .await
+            .map_err(|error| refusal(&error))?;
+        self.cache.keep_settings(&answer);
+        Ok(answer)
+    }
+
+    /// The directory read again from Gateway, when a device the link's cache does not know tries to link from `source`.
+    /// None when that source, or any, made it read a moment ago (`cache::UNKNOWN_EVERY`, `cache::UNKNOWN_ANY`).
+    async fn directory_again(&self, source: &str) -> Option<std::result::Result<Trusted, String>> {
+        if !self.cache.may_refresh(source) {
+            return None;
+        }
+        Some(self.directory().await)
+    }
+
+    /// The directory from the cache while it stands: the device link and its host's bookkeeping only. Every mailbox
+    /// read, key preparation and presence verifies a directory read now ([`GatewayBackend::directory`]).
+    pub(super) async fn directory_cached(&self) -> std::result::Result<Trusted, String> {
+        let answer = self.devices_cached().await?;
+        self.verify_directory(&answer)
     }
 
     /// Keeps the trust this computer follows for a `GET /v1/devices` answer, for [`Backend::device_trust`]. Gateway's
@@ -310,15 +374,21 @@ impl GatewayBackend {
         trust
     }
 
+    /// The directory, read from Gateway now and verified: each read of the mailbox, each key preparation and each
+    /// presence. A revocation made on another device takes effect at the next one.
     async fn directory(&self) -> std::result::Result<Trusted, String> {
-        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        let answer = self.devices_now().await?;
+        self.verify_directory(&answer)
+    }
+
+    fn verify_directory(&self, answer: &Value) -> std::result::Result<Trusted, String> {
         let listed: Vec<Listed> = answer
             .get("devices")
             .cloned()
             .and_then(|devices| serde_json::from_value(devices).ok())
             .ok_or(INVALID_ANSWER)?;
         let mut memory = self.keys.memory(&self.owner)?;
-        let verified = match self.note_trust(&answer) {
+        let verified = match self.note_trust(answer) {
             // Gateway vouches for the person's devices: no approval chain, approver or handover.
             DeviceTrust::Gateway => trust::verify_gateway(&listed, &self.me, &mut memory),
             DeviceTrust::Approvals => {
@@ -340,7 +410,7 @@ impl GatewayBackend {
             hindrance(error, listed_here)
         });
         self.note_holders(verified.as_ref().ok());
-        self.note_names(&answer);
+        self.note_names(answer);
         Ok(verified?)
     }
 
@@ -405,6 +475,14 @@ impl GatewayBackend {
         match self.known_me() {
             Some(id) => Ok(id),
             None => Ok(self.directory().await?.me.id),
+        }
+    }
+
+    /// [`GatewayBackend::me`] for the device link's host, from the cached directory.
+    pub(super) async fn me_cached(&self) -> std::result::Result<String, String> {
+        match self.known_me() {
+            Some(id) => Ok(id),
+            None => Ok(self.directory_cached().await?.me.id),
         }
     }
 
@@ -737,8 +815,28 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.finish_control(&thread, &id, completed).await })
     }
 
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.watch_control(&wake).await })
+    fn control_watch(&self, wakes: Wakes) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.watch_control(&wakes).await })
+    }
+
+    fn link_access(&self) -> Option<super::LinkAccess> {
+        self.access()
+    }
+
+    fn link_sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        self.sign_link(message)
+    }
+
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { self.me_cached().await })
+    }
+
+    fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(self.phone_key(device, source))
+    }
+
+    fn link_peers(&self, linked: bool) {
+        self.cache.linked(linked);
     }
 
     fn identity(&self) -> &Identity {
@@ -751,11 +849,7 @@ impl Backend for GatewayBackend {
 
     fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
         Box::pin(async move {
-            let settings = self
-                .client
-                .get("/v1/orgs/settings")
-                .await
-                .map_err(|error| refusal(&error))?;
+            let settings = self.org_settings().await?;
             Ok(Policy {
                 content: content_policy(&settings)?,
             })
@@ -838,6 +932,18 @@ impl Backend for GatewayBackend {
                 .await
                 .map_err(|error| refusal(&error))?;
             Ok(())
+        })
+    }
+
+    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
+        Box::pin(async move {
+            match self.client.get(&path?).await {
+                Ok(_) => Ok(false),
+                Err(error) if deleted_there(&error) => Ok(true),
+                Err(error) if not_found(&error) => Ok(false),
+                Err(error) => Err(refusal(&error)),
+            }
         })
     }
 
@@ -956,6 +1062,9 @@ mod tests {
         );
         assert!(not_found(&core(404, "thread_not_found")));
         assert!(!not_found(&core(410, "thread_deleted")));
+        assert!(deleted_there(&core(410, "thread_deleted")));
+        assert!(!deleted_there(&core(404, "thread_not_found")));
+        assert!(!deleted_there(&core(410, "other")));
     }
 
     #[test]

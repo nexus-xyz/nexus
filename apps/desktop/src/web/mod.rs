@@ -37,6 +37,7 @@ mod host;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
+mod mac_keys;
 #[cfg(test)]
 mod mouse_tests;
 mod page_drag;

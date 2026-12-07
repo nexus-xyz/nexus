@@ -1,18 +1,18 @@
 import type { ChatSessionSummary } from "@nexus/kit";
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { spokenAgo } from "@/ago";
 import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { forgetTitle } from "@/code-reader";
 import { confirmLabel, UNCONFIRMED_TEXT, type TitleState } from "@/code-sessions";
-import type { CloudListRow } from "@/cloud-sessions";
+import { STALE, type CloudListRow } from "@/cloud-sessions";
 import { drawerEntries, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { NavIcon, NavRow, NavSection, SessionMark } from "@/nav-row";
+import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
@@ -38,6 +38,8 @@ const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 export function DrawerSessions({
   sessions,
   cloud = [],
+  cloudStale,
+  onRetryCloud,
   currentCloud,
   onOpenCloud,
   drawerOpen,
@@ -60,8 +62,11 @@ export function DrawerSessions({
   chatActions,
 }: {
   sessions: readonly UnifiedSession[];
-  /** The person's cloud sessions (`use-cloud-rows.ts`). */
+  /** The person's cloud sessions (`cloud-store.ts`). */
   cloud?: readonly CloudListRow[];
+  /** The last read of the cloud sessions failed: the rows shown are the ones read before. */
+  cloudStale?: boolean;
+  onRetryCloud?: () => void;
   currentCloud?: (row: CloudListRow) => boolean;
   onOpenCloud?: (row: CloudListRow) => void;
   drawerOpen: boolean;
@@ -272,11 +277,12 @@ export function DrawerSessions({
     );
   };
 
-  const cloudRow = (cloudSession: CloudListRow) => {
+  // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (no badge, P-154).
+  const cloudRow = (cloudSession: CloudListRow, child = false) => {
     const word = stateWord(cloudSession.state);
     const selected = currentCloud?.(cloudSession) ?? false;
     return (
-      <View key={cloudSession.key} style={[styles.rowWithActions, { backgroundColor: theme.sidebar }]}>
+      <View key={cloudSession.key} style={[styles.rowWithActions, child && styles.child, { backgroundColor: theme.sidebar }]}>
         <View style={styles.rowBody}>
           <NavRow
             leading={<NavIcon name="agents" />}
@@ -284,13 +290,14 @@ export function DrawerSessions({
             trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
             selected={selected}
             onPress={() => onOpenCloud?.(cloudSession)}
-            accessibilityLabel={[cloudSession.title, "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
+            accessibilityLabel={[cloudSession.title, child ? "Subsession" : "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
           />
         </View>
       </View>
     );
   };
-  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session) : cloudRow(item.cloud);
+  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session)
+    : <Fragment key={item.key}>{cloudRow(item.cloud)}{item.children.map((child) => cloudRow(child, true))}</Fragment>;
 
   const project = (group: EntryGroup) => {
     const key = group.key ?? group.name;
@@ -377,6 +384,12 @@ export function DrawerSessions({
         </View>
       ) : null}
       {groups.recent.map(entry)}
+      {cloudStale ? (
+        <>
+          <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE} accessibilityLiveRegion="polite">{STALE}</Text>
+          {onRetryCloud ? <NavRow leading={<NavIcon name="restore" />} label="Retry" accessibilityLabel="Retry cloud sessions" onPress={() => { haptic("tap"); onRetryCloud(); }} /> : null}
+        </>
+      ) : null}
       {!filtered.length && !cloud.length && !loading && !error ? <Text style={[styles.note, { color: theme.muted }]}>Your sessions show here.</Text> : null}
       {sessions.length || cloud.length ? <NavRow leading={null} label={<Text style={[styles.more, { color: theme.muted }]}>View all</Text>} accessibilityLabel="View all sessions" accessibilityHint="Filter and search every session" onPress={onSeeAll} /> : null}
       <Sheet visible={moving !== null || deleteTarget !== null} onClose={() => {
@@ -421,6 +434,7 @@ export function DrawerSessions({
 const styles = StyleSheet.create({
   rowWithActions: { flexDirection: "row", alignItems: "center" },
   rowBody: { flex: 1, minWidth: 0 },
+  child: { paddingLeft: SUBSESSION_INDENT },
   dragSource: { opacity: 0.35 },
   dropTarget: { ...StyleSheet.absoluteFill, borderWidth: 2, borderRadius: 12 },
   rowAction: { width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12 },

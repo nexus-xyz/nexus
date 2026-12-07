@@ -1,0 +1,159 @@
+/**
+ * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket, Gateway's relay leg, the
+ * phone's device key, the remembered direct address in the app's store, and the app's foreground. One manager per
+ * signed-in client.
+ */
+import type { CoreClient } from "@nexus/kit";
+import { b64u, fromB64u, sign, signBytes, verifyBytes } from "@nexus/kit/e2e";
+import { gatewayOrigin } from "@nexus/kit/link/protocol";
+import { RunnerTrustError, trustedRunner } from "@nexus/kit/remote-control";
+import { useEffect, useSyncExternalStore } from "react";
+import { AppState, Platform } from "react-native";
+import { useAuth } from "./auth";
+import { ComputerLinks, type LinkPeerInfo, type LinkStatus } from "./computer-links";
+import { computerAccount, verifiedPresence } from "./computers";
+import { openLinkSocket } from "./link-socket";
+import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
+import { load, save } from "./store";
+
+
+const managers = new WeakMap<CoreClient, { links: ComputerLinks; close: () => void }>();
+
+/**
+ * The device links of this signed-in client (`core`). A trust change on this phone (a registration, an approval, a
+ * removal: `forgetDevices`) closes every link and forgets what was verified, so each opens again only after this
+ * phone verifies its computer anew.
+ */
+export function computerLinks(core: CoreClient, gateway: string): ComputerLinks {
+  const held = managers.get(core);
+  if (held) return held.links;
+  const origin = gatewayOrigin(gateway);
+  // The account (who this phone is, its devices) is read once and kept as the devices list is: a reconnect reads nothing.
+  let account: { at: number; value: Promise<Awaited<ReturnType<typeof computerAccount>>> } | undefined;
+  // Computers this phone could not verify as a destination, and when: not read again on every attempt.
+  const notDestinations = new Map<string, number>();
+  const readAccount = (fresh: boolean) => {
+    if (fresh || !account || Date.now() - account.at >= DEVICES_TTL_MS) {
+      const value = computerAccount(core, gateway);
+      account = { at: Date.now(), value };
+      value.catch(() => { if (account?.value === value) account = undefined; });
+    }
+    return account.value;
+  };
+  const links = new ComputerLinks({
+    async peer(computerId): Promise<LinkPeerInfo | undefined> {
+      const refused = notDestinations.get(computerId);
+      if (refused !== undefined && Date.now() - refused < DEVICES_TTL_MS) return undefined;
+      let held = await readAccount(false);
+      let presence = await verifiedPresence(core, held, computerId);
+      if (!presence) {
+        // Not verified with what was kept: read the account (and its devices) again once.
+        held = await readAccount(true);
+        presence = await verifiedPresence(core, held, computerId);
+      }
+      if (!presence) {
+        notDestinations.set(computerId, Date.now());
+        return undefined;
+      }
+      const account = held;
+      const runner = await trustedRunner(account.devices, account.sender, presence.runnerDeviceId).catch((error: unknown) => {
+        if (error instanceof RunnerTrustError) return undefined;
+        throw error;
+      });
+      const signingKey = runner?.signingKey ? fromB64u(runner.signingKey) : undefined;
+      if (!runner || signingKey?.length !== 32) {
+        notDestinations.set(computerId, Date.now());
+        return undefined;
+      }
+      const { holder } = account.sender;
+      return {
+        scope: { gatewayOrigin: origin, tenantId: account.scope.tenantId, personId: account.scope.personId, computerId },
+        deviceId: account.sender.deviceId,
+        sign: (message) => signBytes(holder, message),
+        signText: (message) => sign(holder, message),
+        computer: { runnerDeviceId: runner.id, signingKey },
+      };
+    },
+    relay: (computerId, proof) => core.computerLinkConnect(computerId, proof, openLinkSocket),
+    dial: (url) => openLinkSocket(url),
+    remembered: {
+      get: (computerId) => load<string>(directKey(computerId)),
+      set: (computerId, url) => save(directKey(computerId), url),
+    },
+    gatewayNow: () => gatewayNow(core),
+    verify: verifyBytes,
+    // Android's release builds refuse cleartext `ws://`, and the app does not open that up: there, the relay only.
+    direct: Platform.OS !== "android",
+  });
+  links.setForeground(AppState.currentState === "active");
+  // Links live only in the foreground: the app closes every one on its way to the background.
+  const foreground = AppState.addEventListener("change", (state) => links.setForeground(state === "active"));
+  const untrust = onTrustChange(core, () => {
+    account = undefined;
+    notDestinations.clear();
+    links.reset();
+  });
+  managers.set(core, {
+    links,
+    close: () => {
+      foreground.remove();
+      untrust();
+      links.close();
+    },
+  });
+  return links;
+}
+
+/** Sign-out, or another organization: this client's links close for good, and nothing of them stays. */
+export function closeComputerLinks(core: CoreClient) {
+  managers.get(core)?.close();
+  managers.delete(core);
+}
+
+/** Closes the signed-in client's links when it signs out or switches organization. Mounted once, in the app's layout. */
+export function useComputerLinksOwner() {
+  const { core } = useAuth();
+  useEffect(() => {
+    if (!core) return;
+    return () => closeComputerLinks(core);
+  }, [core]);
+}
+
+/** Not a secret: the computer's private network address that last answered, kept so the next open tries it first. */
+function directKey(computerId: string) {
+  return `link-direct:${b64u(new TextEncoder().encode(computerId))}`;
+}
+
+/** The signed-in client's device links, or `undefined` before sign-in. */
+export function useComputerLinks(): ComputerLinks | undefined {
+  const { core, gateway } = useAuth();
+  return core && gateway ? computerLinks(core, gateway) : undefined;
+}
+
+/**
+ * Keeps a link to `computerId` open while the calling screen is mounted, and returns its status. No computer (or no
+ * sign-in): `idle`.
+ */
+export function useComputerLink(computerId: string | undefined): { links?: ComputerLinks; status: LinkStatus } {
+  const links = useComputerLinks();
+  useEffect(() => {
+    if (!links || !computerId) return;
+    return links.acquire(computerId);
+  }, [links, computerId]);
+  const status = useSyncExternalStore(
+    (listener) => (links && computerId ? links.subscribe(computerId, listener) : () => {}),
+    () => (links && computerId ? links.status(computerId) : "idle"),
+    () => "idle" as LinkStatus,
+  );
+  return { links, status };
+}
+
+/** Re-renders on any link's status change and on a new connected list: for lists of computers. */
+export function useLinksVersion(links: ComputerLinks | undefined): number {
+  return useSyncExternalStore(
+    (listener) => (links ? links.subscribeAll(() => { version++; listener(); }) : () => {}),
+    () => version,
+    () => version,
+  );
+}
+let version = 0;
