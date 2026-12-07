@@ -18,6 +18,7 @@ pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
         .overflow_y_scroll()
         .bg(palette.background);
     let column = v_flex()
+        .debug_selector(|| "usage-column".into())
         .w_full()
         .max_w(px(ui::PLACE_WIDTH - 2. * ui::PAGE_GUTTER))
         .pt(px(28.))

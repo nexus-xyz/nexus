@@ -298,13 +298,21 @@ fn budgets_target_opens_limits_without_an_outline_and_its_cards_fit_a_narrow_col
         cx.notify();
     });
     let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
-    for width in [720., 560.] {
+    // Settings owns the gutters; exercise the resulting content widths and a wide pane.
+    for width in [1400., 624., 464.] {
         visual.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(1400.)));
         for _ in 0..3 {
             visual.run_until_parked();
             visual.update(|window, cx| window.draw(cx).clear(cx));
         }
-        let edge = gpui_kit::px(width - crate::pages::ui::PAGE_GUTTER);
+        let column = visual.debug_bounds("usage-column").unwrap();
+        assert_eq!(
+            column.left(),
+            gpui_kit::px(0.),
+            "Usage must stay at Settings’ left gutter"
+        );
+        assert!(column.size.width <= gpui_kit::px(crate::pages::ui::PLACE_WIDTH - 2. * crate::pages::ui::PAGE_GUTTER));
+        let edge = column.right();
         for selector in [
             "usage-limits-org-card",
             "usage-limits-default-card",
