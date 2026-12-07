@@ -545,7 +545,7 @@ mod tests {
         let status = inspect(&path, &rules(), SERVERS).expect("inspect");
         assert!(status.all_allowed());
         assert!(status.present.is_empty());
-        assert_eq!(status.covered_by, ["mcp(*/*)"]);
+        assert_eq!(status.covered_by, ["mcp(*/*)", "mcp(nexus/list*)"]);
 
         let after = add(&path, &rules(), SERVERS).expect("add");
         assert!(after.all_allowed());
