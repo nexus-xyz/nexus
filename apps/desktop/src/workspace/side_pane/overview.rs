@@ -208,7 +208,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let slug = entry.slug();
         let label = self.entry_label(entry);
-        let refusal = self.entry_refusal(entry);
+        let refusal = self.entry_refusal(entry, cx);
         let dot = matches!(entry, Entry::Tab(Tab::Tool(tool)) if self.side_tab_dot(tool, cx));
         let agents = entry == Entry::Tab(Tab::Tool(Tool::Agents));
         // The side chat's state (`side_chat_status.rs`): its mark takes the unread dot's place.
