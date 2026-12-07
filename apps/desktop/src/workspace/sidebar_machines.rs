@@ -1,6 +1,5 @@
-//! Machines in the sidebar. A project's icon says where it runs (this computer, a server, the cloud). The servers' heads
-//! (status, Retry or Update, and a + for a new session there) follow the projects and the sessions put aside, in a
-//! section of their own under a hairline.
+//! Machines in the sidebar. A project's icon says where it runs (this computer, a server, the cloud). Servers have no
+//! section of their own: Settings › Servers and Add a project manage them.
 //!
 //! A cloud session has one place, whatever its machine does: its repository's project. Its row shows a cloud in place
 //! of the idle ring, and its machine's state as a small mark before its age: a quiet moon while asleep (a click only
@@ -10,8 +9,6 @@
 //! repository goes in a project named "Cloud". Agent runs never wait among the chats. A machine that needs the person
 //! says so once, in the cloud strip at the foot of the sidebar, with Retry.
 
-use std::collections::HashMap;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -19,13 +16,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::sidebar::Sidebar;
-use super::sidebar::{ROW, small_button, status_mark};
+use super::sidebar::{ROW, status_mark};
 use super::{SettingsSection, Workspace, glyph};
 use crate::cloud::words;
 use crate::code::Status;
 use crate::i18n::tr;
-use crate::machine_view::{Action, Tone, status_view};
-use crate::machines::{CloudView, ServerView};
+use crate::machine_view::{Action, Tone};
+use crate::machines::CloudView;
 use crate::pages::PageId;
 use crate::palette::Palette;
 
@@ -370,182 +367,6 @@ impl Workspace {
         )
     }
 
-    /// The servers, each with its status and "+", after the projects and the sessions put aside. A hairline and a
-    /// gap start them as a section of their own, so no row above reads as a server's. Their projects are in the one
-    /// list above.
-    pub(super) fn render_servers(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.servers.is_empty() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .id("sidebar-servers")
-                .mt(px(12.))
-                .pt(px(8.))
-                .border_t_1()
-                .border_color(palette.border)
-                .child(
-                    h_flex()
-                        .child(div().flex_1().child(machine_title(tr("Servers"), palette)))
-                        .child(
-                            small_button("servers-add", Lucide::Plus, palette)
-                                .mr(px(2.))
-                                .tooltip(|window, cx| Tooltip::new(tr("Add a server")).build(window, cx))
-                                .on_click(cx.listener(|this, _, window, cx| this.open_servers(window, cx))),
-                        ),
-                )
-                .children(
-                    self.servers
-                        .iter()
-                        .map(|server| self.render_server_head(sb, server, palette, cx).into_any_element()),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// A server's row: its icon, its name, its status and, when connected, its folder and "+" buttons. A server
-    /// that is not connected says why on a second line, with Retry or Update beside it.
-    fn render_server_head(
-        &self,
-        sb: &Sidebar,
-        server: &ServerView,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let view = status_view(&server.status);
-        let tip: SharedString = [
-            Some(server.ssh.clone()),
-            Some(view.label.to_string()),
-            view.detail.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-        .into();
-        let mark = match view.tone {
-            Tone::Ok => div()
-                .size(px(16.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().size(px(7.)).rounded_full().bg(palette.muted))
-                .into_any_element(),
-            Tone::Busy => status_mark(&format!("machine-{}", server.id), Status::Running, palette),
-            Tone::Warn => status_mark(&server.id, Status::NeedsYou, palette),
-            Tone::Off => status_mark(&server.id, Status::Idle, palette),
-        };
-        let connected = matches!(server.status, nexus_remote::machine::Status::Connected { .. });
-        let needs_update = matches!(server.status, nexus_remote::machine::Status::NeedsUpdate { .. });
-        let (retry_id, new_id) = (server.id.clone(), server.id.clone());
-        // While a pressed Retry's attempt runs, the line keeps the reason it was pressed for and its icon spins.
-        let retrying = sb.server_retries.get(&server.id);
-        let retry = view.action == Some(Action::Retry) || retrying.is_some();
-        let detail = match retrying {
-            Some(retrying) => retrying.detail.clone(),
-            None => view.detail.clone(),
-        };
-        let retry_detail = view.detail.clone();
-        // The second line: why it is not connected, and the one thing to do about it.
-        let fix = (retry || needs_update).then(|| {
-            h_flex()
-                .h(px(24.))
-                .pl(px(32.))
-                .pr(px(2.))
-                .gap(px(8.))
-                .text_xs()
-                .text_color(palette.faint)
-                .child(div().flex_1().min_w(px(0.)).truncate().children(detail))
-                .when(retry, |line| {
-                    let id = SharedString::from(format!("server-retry-{}", server.id));
-                    line.child(match retrying {
-                        Some(_) => retry_spinner(id, palette),
-                        None => small_button(id, Lucide::RotateCw, palette)
-                            .tooltip(|window, cx| Tooltip::new(tr("Retry")).build(window, cx))
-                            .on_click(sb.on(move |sb, _, _, cx| {
-                                if crate::machines::get().reconnect(&retry_id).is_ok() {
-                                    sb.server_retries
-                                        .insert(retry_id.clone(), ServerRetry::new(retry_detail.clone()));
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    })
-                })
-                .when(needs_update, |line| {
-                    line.child(
-                        side_button(
-                            SharedString::from(format!("server-update-{}", server.id)),
-                            tr("Update"),
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_servers(window, cx))),
-                    )
-                })
-        });
-        let head = h_flex()
-            .h(px(ROW))
-            .pr(px(2.))
-            .gap(px(4.))
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("server-{}", server.id)))
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(crate::tokens::radius::CONTROL))
-                    .text_size(px(super::sidebar::ROW_TEXT))
-                    .text_color(palette.secondary)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_servers(window, cx)))
-                    .child(glyph(Lucide::Server, palette.icon))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(server.name.clone()))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap(px(4.))
-                            .text_xs()
-                            .text_color(palette.faint)
-                            .child(mark)
-                            .when(view.tone != Tone::Ok, |status| status.child(view.label)),
-                    ),
-            )
-            .when(connected, |head| {
-                head.child({
-                    let tip: SharedString = tr("Add a folder on {server} as a project")
-                        .replace("{server}", &server.name)
-                        .into();
-                    let id = server.id.clone();
-                    small_button(
-                        SharedString::from(format!("server-folder-{}", server.id)),
-                        Lucide::FolderPlus,
-                        palette,
-                    )
-                    .focusable()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_server_folder(&id, window, cx)))
-                })
-            })
-            .when(connected, |head| {
-                head.child({
-                    let tip: SharedString = tr("New session on {server}").replace("{server}", &server.name).into();
-                    small_button(
-                        SharedString::from(format!("server-new-{}", server.id)),
-                        Lucide::Plus,
-                        palette,
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.new_session_on(&new_id, window, cx)))
-                })
-            });
-        v_flex().child(head).children(fix)
-    }
-
     /// `CloudRow`: a cloud session whose machine was not read yet, by its title, a cloud, and its machine's state as a
     /// small mark (`machine_state_mark`). It sits under its repository's project (`indent` 24) or in Recent (8). A
     /// machine made before sessions had their own opens Settings › Cloud.
@@ -608,35 +429,6 @@ impl Workspace {
                 row.children(machine_state_mark(machine, palette))
             })
     }
-
-    fn open_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(SettingsSection::Page(PageId::Servers), window, cx);
-    }
-
-    /// The + of a server: a new session in its latest project, else the field for a folder there (it has no project
-    /// yet).
-    fn new_session_on(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self
-            .projects
-            .iter()
-            .find(|project| project.machine.as_deref() == Some(machine))
-            .map(|project| project.id.clone());
-        match project {
-            Some(project) => self.open_new_code_in(project, window, cx),
-            None => self.toggle_server_folder(machine, window, cx),
-        }
-    }
-}
-
-/// A group's title in the sidebar's small, faint type.
-fn machine_title(title: SharedString, palette: Palette) -> impl IntoElement {
-    h_flex()
-        .h(px(28.))
-        .mt(px(4.))
-        .pl(px(8.))
-        .text_xs()
-        .text_color(palette.faint)
-        .child(title)
 }
 
 /// What a sleeping cloud session shows in place of its state: a small moon, "Asleep" on hover. Nothing to press.
@@ -750,82 +542,7 @@ fn machine_repo_key(machine: &CloudView) -> Option<String> {
     super::repo_groups::repo_key(std::slice::from_ref(repo))
 }
 
-/// A server whose Retry was pressed: the reason shown then, and whether its new attempt has begun.
-pub(super) struct ServerRetry {
-    detail: Option<String>,
-    started: bool,
-    pressed: std::time::Instant,
-}
-
-impl ServerRetry {
-    fn new(detail: Option<String>) -> Self {
-        Self {
-            detail,
-            started: false,
-            pressed: std::time::Instant::now(),
-        }
-    }
-}
-
-/// How long a pressed Retry waits for its attempt to begin before it stops spinning.
-const RETRY_START: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Ends the retries whose attempt is over: the server left "Connecting" after it began, the server is gone, or the
-/// attempt never began.
-pub(super) fn settle_retries(retries: &mut HashMap<String, ServerRetry>, servers: &[ServerView]) {
-    let now = std::time::Instant::now();
-    retries.retain(|id, retry| {
-        let Some(server) = servers.iter().find(|server| &server.id == id) else {
-            return false;
-        };
-        if matches!(server.status, nexus_remote::machine::Status::Connecting { .. }) {
-            retry.started = true;
-            return true;
-        }
-        !retry.started && now.duration_since(retry.pressed) < RETRY_START
-    });
-}
-
-/// The Retry icon while its attempt runs: it turns and takes no click.
-fn retry_spinner(id: SharedString, palette: Palette) -> AnyElement {
-    div()
-        .id(id.clone())
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .tooltip(|window, cx| Tooltip::new(tr("Retrying…")).build(window, cx))
-        .child(
-            glyph(Lucide::RotateCw, palette.icon).with_animation(
-                id,
-                Animation::new(std::time::Duration::from_millis(900))
-                    .repeat()
-                    .with_max_fps(crate::motion::LOOP_FPS),
-                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-            ),
-        )
-        .into_any_element()
-}
-
-/// A server's fix ("Update"): a small outlined button, so the one action on the line reads as pressable.
-fn side_button(id: SharedString, label: SharedString, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(8.))
-        .py(px(1.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(palette.border)
-        .text_xs()
-        .text_color(palette.foreground)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .child(label)
-}
-
-/// A small text action in a group's head ("Retry", "Update").
+/// A small text action in a group's head ("Retry").
 fn side_link(id: SharedString, label: SharedString, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -847,56 +564,7 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use nexus_remote::machine::Status;
-
-    use super::{RETRY_START, ServerRetry, repo_name, settle_retries};
-    use crate::machines::ServerView;
-
-    fn server(status: Status) -> ServerView {
-        ServerView {
-            id: "box".into(),
-            name: "box".into(),
-            ssh: "box.invalid".into(),
-            busy: 0,
-            status,
-        }
-    }
-
-    fn offline() -> Status {
-        Status::Unreachable {
-            error: "timed out".into(),
-            retry_in_secs: 30,
-        }
-    }
-
-    #[test]
-    fn a_retry_spins_until_its_attempt_ends() {
-        let mut retries = HashMap::from([("box".to_string(), ServerRetry::new(Some("why".into())))]);
-        // Pressed, not yet begun: it keeps spinning.
-        settle_retries(&mut retries, &[server(offline())]);
-        assert!(retries.contains_key("box"));
-        // The attempt runs.
-        settle_retries(&mut retries, &[server(Status::Connecting { attempt: 2 })]);
-        assert!(retries.contains_key("box"));
-        // It failed again: the icon stops and can be pressed.
-        settle_retries(&mut retries, &[server(offline())]);
-        assert!(retries.is_empty());
-    }
-
-    #[test]
-    fn a_retry_that_never_begins_or_whose_server_is_gone_ends() {
-        let mut stale = ServerRetry::new(None);
-        stale.pressed -= RETRY_START;
-        let mut retries = HashMap::from([("box".to_string(), stale)]);
-        settle_retries(&mut retries, &[server(offline())]);
-        assert!(retries.is_empty());
-
-        let mut retries = HashMap::from([("box".to_string(), ServerRetry::new(None))]);
-        settle_retries(&mut retries, &[]);
-        assert!(retries.is_empty());
-    }
+    use super::repo_name;
 
     #[test]
     fn a_cloud_project_is_named_for_its_repository() {

@@ -670,7 +670,7 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
                 once(
                     agent.notice,
                     format!(
-                        "({}). {} uses only your own settings here. To trust this project, right-click it in the Nexus sidebar \
+                        "({}). {} uses only your own settings here. To trust this project, right-click the project in the Nexus sidebar \
                          and choose Trust project.",
                         found.summary(),
                         agent.name
@@ -724,22 +724,6 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
         env: vec![(OPENCODE_PROJECT_CONFIG_OFF.into(), "1".into())],
         ..Launch::default()
     }
-}
-
-/// Whether a session of `agent` at `place` runs under a limited launch ([`limited`]): a project never answered or
-/// not trusted, a review worktree, or a worktree that turns on more than its project's folder. An agent with no
-/// limit of its own is held to Claude's, as the folder is the same. Every agent is listed, so a new one has to choose.
-pub(crate) fn launch_limited(agent: SessionAgent, place: Place) -> bool {
-    let limiter = match agent {
-        #[cfg(feature = "opencode")]
-        SessionAgent::Opencode => &OPENCODE,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => &CLAUDE,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => &CLAUDE,
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok => &CLAUDE,
-    };
-    limited(limiter, place, &[]).is_some()
 }
 
 impl Workbench {
@@ -1284,7 +1268,7 @@ mod tests {
         );
         assert!(text.contains("OpenCode uses only your own settings"), "{text}");
         assert!(
-            text.contains("right-click it in the Nexus sidebar and choose Trust project"),
+            text.contains("right-click the project in the Nexus sidebar and choose Trust project"),
             "{text}"
         );
         let said = [StoredEvent {

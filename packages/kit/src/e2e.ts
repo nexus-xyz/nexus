@@ -393,12 +393,22 @@ export async function sign(device: DeviceKey, message: string): Promise<Bytes> {
   return new Uint8Array(await subtle().sign("Ed25519", device.ed25519, utf8(message)));
 }
 
+/** The Ed25519 signature over raw bytes: the device link's `auth`, over its handshake hash (`link/protocol.ts`). */
+export async function signBytes(device: DeviceKey, message: Uint8Array): Promise<Bytes> {
+  return new Uint8Array(await subtle().sign("Ed25519", device.ed25519, copy(message)));
+}
+
 /** Whether `signature` is `signingKey`'s Ed25519 signature over `message`, as Gateway checks it. */
 export async function verify(signingKey: Uint8Array, message: string, signature: Uint8Array): Promise<boolean> {
+  return verifyBytes(signingKey, utf8(message), signature);
+}
+
+/** {@link verify} over raw bytes. */
+export async function verifyBytes(signingKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
   if (signingKey.length !== KEY_LEN || signature.length !== SIGNATURE_LEN) return false;
   try {
     const key = await subtle().importKey("raw", copy(signingKey), "Ed25519", false, ["verify"]);
-    return await subtle().verify("Ed25519", key, copy(signature), utf8(message));
+    return await subtle().verify("Ed25519", key, copy(signature), copy(message));
   } catch {
     return false;
   }

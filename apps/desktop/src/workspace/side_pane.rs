@@ -2,7 +2,7 @@
 //! (Changes, Files, then Browser and Terminal once opened, and Artifacts while a page is open), a "+" for the tools
 //! not open yet, and a left edge that resizes it. It works on every screen: in a Code session on the session's folder,
 //! on the New session screen on the picked project's, elsewhere on the home folder, where only Terminal and Browser
-//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool (Ctrl+Alt+1 to 6 off a Mac), Ctrl+` the
+//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool and Ctrl+7 the side chat (Ctrl+Alt+1 to 7 off a Mac), Ctrl+` the
 //! terminal, Ctrl+Shift+` a new terminal, Cmd/Ctrl+Shift+Enter gives it the whole window. The tools themselves are in
 //! `src/side/`.
 
@@ -62,7 +62,8 @@ actions!(
         SideTool3,
         SideTool4,
         SideTool5,
-        SideTool6
+        SideTool6,
+        SideTool7
     ]
 );
 
@@ -1349,77 +1350,45 @@ impl Workspace {
         !resolved
     }
 
+    /// Bring the Workbench up to date with the screen and with what it follows outside the Workspace.
     pub(super) fn sync_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::files_detach::revoke_stale(cx);
-        super::commands_detach::revoke_stale(cx);
+        self.follow_side(true, window, cx);
+    }
+
+    /// `sync_side`, and `render`'s. Two kinds of steps run here. Some follow state outside the Workspace that changes
+    /// without notifying it: the detached windows' registries, parked and returned pages, the crew's poll. They run on
+    /// every frame. The others follow only the screen: the view, its scope, the window's size and the side pane's own
+    /// fields. They run when the Workspace changed or the window draws every view again (`screen`, `render_sync.rs`),
+    /// and when a pending session opens here, since that changes the screen in this same frame.
+    pub(super) fn follow_side(&mut self, screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The detached Files and Commands windows' registries retire a revoked source on their own timer, and every read
+        // of them skips one that is no longer current, so a frame here has nothing to retire.
         self.restore_parked_browsers(window, cx);
         self.sync_returned_browser(window, cx);
         if self.waiting_for_restored_scope() {
             return;
         }
+        let mut screen = screen;
         if let Some(session) = self.side.agents.as_mut().and_then(|state| state.pending_session.take()) {
             self.open_code(&session, window, cx);
+            screen = true;
         }
         self.side.resize_focus.get_or_insert_with(|| cx.focus_handle());
         let scope = self.side_scope();
         let home = matches!(self.view, View::NewCode);
-        if home && !self.side.home.home {
-            self.side.session_tool = self.side.tool;
-        } else if !home && self.side.home.home {
-            self.side.tool = self.side.session_tool;
-        }
-        let shown = self.side.layout.docked_choice(self.side.open);
-        if let Some(open) = self.side.visibility.switch(&scope, home, shown) {
-            self.side.open = self.side.layout.switch_context(open);
-            self.side.maximized = false;
-        }
-        self.side.home.home = home;
-        if home {
-            let org = self
-                .org_scope
-                .account(cx)
-                .map(|account| account.org.as_str())
-                .unwrap_or_default();
-            let window_id = format!("{:?}", window.window_handle().window_id());
-            self.side.home_browser = nexus_desktop_core::home_bench::home_browser(&window_id, org);
-        }
-        let was_drawer = self.side.layout.drawer;
-        self.side.open = self
-            .side
-            .layout
-            .resize(f32::from(window.viewport_size().width), self.side.open);
-        if was_drawer != self.side.layout.drawer {
-            self.side.maximized = false;
+        if screen {
+            self.follow_side_screen(&scope, home, window, cx);
         }
         self.close_other_profiles(cx);
-        if self.side.scope.as_ref() != Some(&scope) {
-            for state in self.side.navigation.values_mut() {
-                state.reset_history();
-            }
-            self.side.side_chat_visible = false;
-            self.side.side_chat_error = None;
-            self.side.agents = None;
-            self.side.changes = None;
-            self.side.read_blocks = None;
-            self.side.clear_files(true, cx);
-            self.side._changes = None;
-            self.side.plus_menu = false;
-            self.side.dir = self
-                .scope_folder(&scope)
-                .map(|folder| folder.path)
-                .unwrap_or_else(|_| home_dir());
-            self.side.server = match self.scope_place(&scope) {
-                crate::side::Place::Server(server) => Some(server.machine),
-                crate::side::Place::Here(_) => None,
-            };
-            self.side.scope = Some(scope.clone());
-        }
         self.sync_returned_files(window, cx);
         self.sync_returned_commands(window, cx);
         self.sync_files_source(window, cx);
         // Read even while the tab hides: its label's badge and ring, and `Workspace::crew`, follow the crew.
         self.sync_agents_tool(cx);
-        self.sync_side_chat(window, cx);
+        // Side chats follow the screen, except a saved one still waiting for its machine or store.
+        if screen || !self.side.side_chat_waiting.is_empty() {
+            self.sync_side_chat(window, cx);
+        }
 
         self.ensure_shared_terminal(window, cx);
         // The folder's shells are a draft's Commands, or terminals of their own elsewhere.
@@ -1572,6 +1541,62 @@ impl Workspace {
             self.refresh_side(cx);
         }
         self.side.was_running = running;
+    }
+
+    /// The Workbench follows the screen: New session and a session keep their own tool and their own open or closed
+    /// choice, the pane fits the window, and another scope starts its tools over. Every input is the Workspace's own
+    /// or the window's size, so `render` runs it only when one of them can have changed (`follow_side`).
+    fn follow_side_screen(&mut self, scope: &Scope, home: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if home && !self.side.home.home {
+            self.side.session_tool = self.side.tool;
+        } else if !home && self.side.home.home {
+            self.side.tool = self.side.session_tool;
+        }
+        let shown = self.side.layout.docked_choice(self.side.open);
+        if let Some(open) = self.side.visibility.switch(scope, home, shown) {
+            self.side.open = self.side.layout.switch_context(open);
+            self.side.maximized = false;
+        }
+        self.side.home.home = home;
+        if home {
+            let org = self
+                .org_scope
+                .account(cx)
+                .map(|account| account.org.as_str())
+                .unwrap_or_default();
+            let window_id = format!("{:?}", window.window_handle().window_id());
+            self.side.home_browser = nexus_desktop_core::home_bench::home_browser(&window_id, org);
+        }
+        let was_drawer = self.side.layout.drawer;
+        self.side.open = self
+            .side
+            .layout
+            .resize(f32::from(window.viewport_size().width), self.side.open);
+        if was_drawer != self.side.layout.drawer {
+            self.side.maximized = false;
+        }
+        if self.side.scope.as_ref() != Some(scope) {
+            for state in self.side.navigation.values_mut() {
+                state.reset_history();
+            }
+            self.side.side_chat_visible = false;
+            self.side.side_chat_error = None;
+            self.side.agents = None;
+            self.side.changes = None;
+            self.side.read_blocks = None;
+            self.side.clear_files(true, cx);
+            self.side._changes = None;
+            self.side.plus_menu = false;
+            self.side.dir = self
+                .scope_folder(scope)
+                .map(|folder| folder.path)
+                .unwrap_or_else(|_| home_dir());
+            self.side.server = match self.scope_place(scope) {
+                crate::side::Place::Server(server) => Some(server.machine),
+                crate::side::Place::Here(_) => None,
+            };
+            self.side.scope = Some(scope.clone());
+        }
     }
 
     fn refresh_side(&mut self, cx: &mut Context<Self>) {
@@ -2237,6 +2262,13 @@ impl Workspace {
     }
     pub(super) fn on_side_tool_6(&mut self, _: &SideTool6, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_tool_key(Tool::Agents, window, cx);
+    }
+    /// Ctrl+7 (Ctrl+Alt+7 off a Mac): the side chat, as its tab opens it.
+    pub(super) fn on_side_tool_7(&mut self, _: &SideTool7, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_hidden() {
+            return;
+        }
+        self.open_entry(entries::Entry::Tab(Tab::SideChat), window, cx);
     }
 
     /// The pane's width in this window: as the person left it, between its least and the most the session spares.
@@ -3118,6 +3150,8 @@ mod command_key_tests;
 mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
+#[cfg(test)]
+mod screen_tests;
 
 #[cfg(test)]
 mod head_rule_tests;

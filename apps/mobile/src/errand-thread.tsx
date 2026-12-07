@@ -73,7 +73,7 @@ export function ErrandThread({ agent, id }: { agent: AgentClient; id: string }) 
         if (result.kind === "errand") setRead({ kind: "view", view: result.view });
         else setRead({ kind: "problem", text: result.kind === "gone" ? "That errand is gone. It was deleted, or it is not yours." : result.failure.detail || "Your errand could not be read. Try again in a moment." });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => {
       alive.current = false;
@@ -109,7 +109,7 @@ export function ErrandThread({ agent, id }: { agent: AgentClient; id: string }) 
         if (!alive.current) return;
         haptic("error");
         setDraftText(message);
-        setNote("Nexus could not reach the Assistant. Try again in a moment.");
+        setNote("Could not reach Nexus. Try again in a moment.");
         setSending(undefined);
       },
     );

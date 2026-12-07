@@ -618,7 +618,7 @@ fn a_voice_call_lands_its_card_and_its_write_in_the_thread(cx: &mut TestAppConte
     assert!(page.read_with(cx, |page, _| page.row()).needs_you);
 }
 
-/// A24·e: ⌘K matches the Assistant's settings ("Assistant › Approvals"), each opening its native view; without the
+/// A24·e: ⌘K matches the Assistant's settings ("Nexus › Approvals"), each opening its native view; without the
 /// Assistant there are none.
 #[gpui_kit::test]
 fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
@@ -628,13 +628,13 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_palette(window, cx);
         for (typed, title, view) in [
-            ("approvals", "Assistant › Approvals", PageId::AgentApprovals),
-            ("privacy", "Assistant › Privacy", PageId::AgentPrivacy),
-            ("passwords", "Assistant › Passwords and payments", PageId::AgentVault),
-            ("memory", "Assistant › Memory", PageId::AgentMemory),
-            ("discover", "Assistant › Discover", PageId::AgentDiscover),
-            ("errands", "Assistant › Errands", PageId::AgentErrands),
-            ("projects", "Assistant › Projects", PageId::AgentErrands),
+            ("approvals", "Nexus › Approvals", PageId::AgentApprovals),
+            ("privacy", "Nexus › Privacy", PageId::AgentPrivacy),
+            ("passwords", "Nexus › Passwords and payments", PageId::AgentVault),
+            ("memory", "Nexus › Memory", PageId::AgentMemory),
+            ("discover", "Nexus › Discover", PageId::AgentDiscover),
+            ("errands", "Nexus › Errands", PageId::AgentErrands),
+            ("projects", "Nexus › Projects", PageId::AgentErrands),
         ] {
             workspace.palette_typed(typed.into(), cx);
             let rows = workspace.palette_rows(cx);

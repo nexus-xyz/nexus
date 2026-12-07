@@ -5,7 +5,7 @@ describe("the drawer's places", () => {
   it("puts the Assistant at the top, with the Nexus mark, in a build with the agent API", () => {
     const fakeAgent = { ask: () => undefined };
     const assistant = assistantPlace(fakeAgent);
-    expect(assistant && [assistant.label, assistant.icon, assistant.href]).toEqual(["Assistant", "mark", "/agent"]);
+    expect(assistant && [assistant.label, assistant.icon, assistant.href]).toEqual(["Nexus", "mark", "/agent"]);
   });
 
   it("leaves the Assistant out without one, as its screen and desktop do", () => {

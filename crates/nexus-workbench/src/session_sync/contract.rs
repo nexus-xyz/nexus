@@ -185,10 +185,11 @@ pub trait Backend: Send + Sync {
     fn control_finish(&self, _thread: &str, _id: &str, _completed: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Phone control's wake-up: follow the person's live command states, and notify `wake` when a command
-    /// may wait in this computer's inbox, and once when the stream opens. Returns when the stream ends, and an error when
-    /// it cannot open. A backend without one never wakes the loop: its inbox poll goes on.
-    fn control_watch(&self, _wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
+    /// Phone control's wake-up: follow the person's live events, notify `wakes.commands` when a command may wait in
+    /// this computer's inbox, and `wakes.sessions` when a local session has an input for this computer. Both once when
+    /// the stream opens. Returns when the stream ends, and an error when it cannot open. A backend without one never
+    /// wakes the loops: their polls go on.
+    fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
     /// The device link (LINK.md): who this computer is to Gateway's link routes and to a phone. None, the default: no
@@ -226,6 +227,13 @@ pub struct LinkAccess {
     pub token: String,
     /// `x-nexus-client`.
     pub client: String,
+}
+
+/// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.
+#[derive(Clone, Default)]
+pub struct Wakes {
+    pub commands: Arc<tokio::sync::Notify>,
+    pub sessions: Arc<tokio::sync::Notify>,
 }
 
 /// [`Backend::control_watch`]'s answer from a backend that has no live stream.

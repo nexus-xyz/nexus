@@ -4,7 +4,7 @@ use super::*;
 use crate::palette::Palette;
 use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
+use crate::workspace::{answer_footer, code_view, glyph, message_actions, message_editor, message_versions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -26,6 +26,10 @@ pub(super) struct History {
     pub(super) copied: Option<i64>,
     /// Each hover footer's fade, keyed as `copied` is: the session's footer motion (`message_actions.rs`).
     footers: std::cell::RefCell<HashMap<i64, message_actions::Motion>>,
+    /// The row of the message being edited: the rows after it are what Send replaces, and dim (`edit.rs`).
+    edited_row: Option<usize>,
+    /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
+    pub(super) versions: message_versions::Versions,
 }
 
 /// The side transcript as a list that lays out only the rows near the screen (`code_view.rs`'s `transcript_list`): one
@@ -49,8 +53,11 @@ struct Row {
     place: Place,
     open: (bool, bool),
     text: bool,
-    /// The lines in the editor that rewrites this row's message, which grows as the person types (`edit.rs`).
-    editor: Option<usize>,
+    /// The lines in the editor that rewrites this row's message, which grows as the person types (`edit.rs`), and its
+    /// attachments, whose chips and attach problem change its height too.
+    editor: Option<(usize, usize)>,
+    /// Its place among an edited message's versions: hidden, dimmed, or a message with the switcher.
+    version: message_versions::Row,
 }
 
 impl HistoryList {
@@ -113,8 +120,17 @@ impl SideChat {
     pub(super) fn sync_history(&mut self, palette: Palette, cx: &App) {
         let editor = self.editing.as_ref().map(|editing| {
             let lines = editing.input.read(cx).value().lines().count();
-            (editing.seq, lines + usize::from(editing.error.is_some()))
+            let held = &editing.attachments;
+            let attachments = 2 * held.count() + usize::from(held.problem.is_some());
+            (editing.seq, (lines + usize::from(editing.error.is_some()), attachments))
         });
+        self.history.edited_row = editor.and_then(|(seq, _)| {
+            self.blocks
+                .iter()
+                .position(|block| matches!(block.inner(), Block::User { seq: at, .. } if *at == seq))
+        });
+        // A row whose version look changed differs from the one measured, so the list measures it again.
+        self.history.versions.relayout(&self.blocks);
         let keys: Vec<i64> = (0..self.blocks.len() as i64).collect();
         let places = code_folds::layout(&self.blocks, &keys, &self.history.folds, &self.history.all_folds)
             .into_iter()
@@ -126,6 +142,7 @@ impl SideChat {
                 editor: editor.and_then(|(seq, lines)| {
                     matches!(self.blocks[ix].inner(), Block::User { seq: at, .. } if *at == seq).then_some(lines)
                 }),
+                version: self.history.versions.row(ix),
             })
             .collect();
         let tail = {
@@ -152,9 +169,21 @@ impl SideChat {
             .palette
             .unwrap_or_else(|| Palette::for_choice(super::super::settings_view::saved_theme(), window.appearance()));
         let row = div().w_full().px(px(16.)).when(ix == 0, |row| row.pt(px(20.)));
-        if let Some(Row { place, .. }) = self.scroll.places.get(ix).filter(|_| ix < self.blocks.len()) {
+        if let Some(Row { place, version, .. }) = self.scroll.places.get(ix).filter(|_| ix < self.blocks.len()) {
+            // A row of an edited message's version not shown takes no room (`message_versions.rs`).
+            if version.hidden {
+                return div().w_full().into_any_element();
+            }
+            // What answered an earlier version shown read-only dims, unless it is a message that dims itself.
+            let dim = version.dim && !matches!(self.blocks[ix].inner(), Block::User { rewound: true, .. });
             let place = place.clone();
-            return row.child(self.history_item(ix, &place, p, cx)).into_any_element();
+            // While a message is edited, the rows Send would replace dim under the editor's line.
+            let replaced = self.history.edited_row.is_some_and(|edited| ix > edited);
+            return row
+                .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
+                .when(dim, |row| row.opacity(0.5))
+                .child(self.history_item(ix, &place, p, cx))
+                .into_any_element();
         }
         // A sent message shows at once, before a read brings its event (`echo.rs`).
         let mut tail = self.render_echo(p);
@@ -346,7 +375,16 @@ impl SideChat {
                 from,
                 rewound,
                 ..
-            } => self.history_user(*seq, *at, text, from.is_some(), *rewound, p, cx),
+            } => self.history_user(
+                *seq,
+                *at,
+                text,
+                from.is_some(),
+                *rewound,
+                self.history.versions.row(ix),
+                p,
+                cx,
+            ),
             Block::Thinking(text, ms) => {
                 let key = format!("thought-{ix}");
                 let open = self.history.open.contains(&key);
@@ -473,6 +511,7 @@ impl SideChat {
         text: &str,
         linked: bool,
         rewound: bool,
+        version: message_versions::Row,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -482,29 +521,20 @@ impl SideChat {
         let keep = copied || asking.is_some();
         let shown = keep || self.history.hovered_message == Some(seq);
         let frame = self.footer_frame(seq, shown, cx);
-        // Rewind and Edit, as on a session's message: disabled while the agent runs (`edit.rs`).
+        // Rewind and Edit, as on a session's message: Rewind waits for the agent, Edit does not (`action_now`).
         let running = self.summary.status.busy();
         let actionable = self.can_edit(linked, rewound) && editing.is_none();
-        let action = |id: &'static str, icon: Lucide, tip: &'static str| {
-            answer_footer::hover_button((id, seq as u64), icon, tip, p).when(running, |button| button.opacity(0.4))
+        let action = |id: &'static str, icon: Lucide, which: code_view::MessageAction| {
+            let (now, tip) = code_view::action_now(which, running);
+            answer_footer::hover_button((id, seq as u64), icon, tip, p).when(!now, |button| button.opacity(0.4))
         };
         let rewind = actionable.then(|| {
-            let tip = if running {
-                "Stop the agent before rewinding"
-            } else {
-                "Rewind to this message"
-            };
-            action("side-user-rewind", Lucide::Undo2, tip)
+            action("side-user-rewind", Lucide::Undo2, code_view::MessageAction::Rewind)
                 .debug_selector(move || format!("side-rewind-{seq}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
         });
         let edit = actionable.then(|| {
-            let tip = if running {
-                "Stop the agent before editing"
-            } else {
-                "Edit this message"
-            };
-            action("side-user-edit", Lucide::Pencil, tip)
+            action("side-user-edit", Lucide::Pencil, code_view::MessageAction::Edit)
                 .debug_selector(move || format!("side-edit-message-{seq}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, window, cx)))
         });
@@ -531,6 +561,18 @@ impl SideChat {
         });
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
+        let pick = |key: i64, to: Option<i64>| -> message_versions::Pick {
+            Box::new(cx.listener(move |this, _, _, cx| this.show_version(key, to, cx)))
+        };
+        let switcher = version
+            .switch
+            .filter(|_| editing.is_none())
+            .map(|switch| message_versions::switcher("side", seq, switch, p, |to| pick(switch.key, Some(to))));
+        let earlier_note = version
+            .switch
+            .filter(|_| version.earlier)
+            .map(|switch| message_versions::earlier_note("side-version-back", seq, switch, p, pick(switch.key, None)));
         v_flex()
             .id(("side-user-message", seq as u64))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -558,24 +600,46 @@ impl SideChat {
                     .w_full()
                     .flex()
                     .justify_end()
-                    // A rewound message stays, dimmed.
-                    .when(rewound, |row| row.opacity(0.5))
+                    // A rewound message stays, dimmed; an earlier version being read shows as it was sent.
+                    .when(rewound && !version.earlier, |row| row.opacity(0.5))
                     .child(match editing {
                         Some(editing) => self.render_editor(editing, p, cx),
                         None => code_view::user_prompt(text.to_string(), vec![], None, p, None).into_any_element(),
                     }),
             )
-            .child(
-                h_flex()
-                    .h(px(24.))
-                    .items_center()
-                    .children(time)
-                    .child(message_actions::render(seq, actions, count, at > 0, frame)),
-            )
+            // While the message is edited, its time and actions step aside: the editor's own row is the only one.
+            .when(editing.is_none(), |column| {
+                column.child(
+                    h_flex()
+                        .h(px(24.))
+                        .items_center()
+                        .children(switcher)
+                        .children(time)
+                        .child(message_actions::render(seq, actions, count, at > 0, frame)),
+                )
+            })
             .when_some(asking, |column, rewinding| {
                 column.child(self.render_rewind_confirm(rewinding, p, cx))
             })
+            .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
             .into_any_element()
+    }
+
+    /// Show version `seq` of the message whose first version is `key`, or its latest (None), and scroll to it. The
+    /// next draw lays the rows out again (`sync_history`).
+    fn show_version(&mut self, key: i64, seq: Option<i64>, cx: &mut Context<Self>) {
+        match seq {
+            Some(seq) => self.history.versions.show(key, seq),
+            None => self.history.versions.back(key),
+        }
+        self.history.versions.relayout(&self.blocks);
+        if let Some(row) = self.history.versions.shown_row(key) {
+            self.scroll.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]

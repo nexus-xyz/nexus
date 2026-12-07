@@ -349,8 +349,8 @@ pub struct Worktree {
     /// An older session or host has only `pull_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
-    /// Someone else's pull request, checked out to review: its worktree is under the reviews folder, and the app
-    /// neither pushes it nor opens a pull request from it. None for sessions saved before reviews existed.
+    /// The pull request this session reviews. Forks retain it because they copy the review's files.
+    /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
     pub review: Option<Review>,
 }
@@ -1429,6 +1429,7 @@ mod tests {
                 permission_mode: PermissionMode::Default,
                 workspace: "here".into(),
                 can_remember: false,
+                cross_project: false,
             }],
             ..LiveFields::default()
         };

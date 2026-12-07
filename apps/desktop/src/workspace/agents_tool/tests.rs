@@ -406,3 +406,20 @@ fn a_waiting_agent_says_what_it_asks() {
     node.needs = vec![need("Mystery", json!({}), Some("  "))];
     assert_eq!(need_line(&node), "Asks to use Mystery");
 }
+
+#[test]
+fn the_crew_is_read_slowly_only_while_its_tab_hides_and_nothing_works() {
+    use std::time::Duration;
+    assert_eq!(super::crew_poll(true, false), Duration::from_secs(3), "the tab shows");
+    assert_eq!(super::crew_poll(true, true), Duration::from_secs(3));
+    assert_eq!(
+        super::crew_poll(false, true),
+        Duration::from_secs(5),
+        "the badge follows a working crew"
+    );
+    assert_eq!(
+        super::crew_poll(false, false),
+        Duration::from_secs(60),
+        "hidden and idle"
+    );
+}

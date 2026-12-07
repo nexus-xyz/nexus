@@ -41,14 +41,14 @@ function ErrandsPage() {
         else if (list.kind === "off") setRead({ kind: "off" });
         else setRead({ kind: "problem", text: list.failure.detail || "Your errands could not be read. Try again in a moment." });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => controller.abort();
   }, [agent, reads]);
 
   if (!agent) return <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service." />;
   if (read.kind === "loading") return <Loading alone />;
-  if (read.kind === "off") return <Blank title="Errands are not on here" body="Your organization's Assistant does not keep errands yet." />;
+  if (read.kind === "off") return <Blank title="Errands are not on here" body="Nexus does not keep errands in your organization yet." />;
   if (read.kind === "problem") return <Blank title="Your errands did not open" body={read.text} tone="danger" />;
 
   const row = (errand: AgentErrand, line: string) => (

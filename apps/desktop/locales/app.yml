@@ -92,15 +92,15 @@ _version: 2
 "Reduce motion":
   es: "Reducir movimiento"
   pt-BR: "Reduzir movimento"
-"Assistant sounds":
-  es: "Sonidos del asistente"
-  pt-BR: "Sons do assistente"
+"Nexus sounds":
+  es: "Sonidos de Nexus"
+  pt-BR: "Sons do Nexus"
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
-"Assistant":
-  es: "Asistente"
-  pt-BR: "Assistente"
+"Nexus":
+  es: "Nexus"
+  pt-BR: "Nexus"
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
@@ -194,6 +194,18 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Delete":
+  es: "Eliminar"
+  pt-BR: "Excluir"
+"Delete project":
+  es: "Eliminar proyecto"
+  pt-BR: "Excluir projeto"
+"Delete this project?":
+  es: "¿Eliminar este proyecto?"
+  pt-BR: "Excluir este projeto?"
+"It leaves your list. Its sessions move to Archived, and its folder stays on disk.":
+  es: "Sale de tu lista. Sus sesiones pasan a Archived y su carpeta se queda en el disco."
+  pt-BR: "Ele sai da sua lista. As sessões vão para Archived, e a pasta fica no disco."
 "Hide on this computer":
   es: "Ocultar en esta computadora"
   pt-BR: "Ocultar neste computador"
@@ -416,12 +428,6 @@ _version: 2
 "Update":
   es: "Actualizar"
   pt-BR: "Atualizar"
-"Add a folder on {server} as a project":
-  es: "Agregar una carpeta de {server} como proyecto"
-  pt-BR: "Adicionar uma pasta de {server} como projeto"
-"New session on {server}":
-  es: "Nueva sesión en {server}"
-  pt-BR: "Nova sessão em {server}"
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"

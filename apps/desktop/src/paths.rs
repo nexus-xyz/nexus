@@ -600,7 +600,7 @@ pub fn save_reduce_motion(on: bool) -> Result<(), String> {
     })
 }
 
-/// Settings › Appearance's "Assistant sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
+/// Settings › Appearance's "Nexus sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
 /// replies (`sounds.rs`). On by default; off keeps `false`.
 pub fn assistant_sounds() -> bool {
     stored_setting("assistantSounds")

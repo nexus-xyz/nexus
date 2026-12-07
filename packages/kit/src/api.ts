@@ -1172,6 +1172,12 @@ export interface Session {
   machine: CloudMachine | null;
   fencingToken: number;
   runner: SessionRunner | null;
+  /** The session that started this one: a cloud session, or a local agent session. Absent on a root. */
+  parentSessionId?: string | null;
+  /** The first session of this one's tree. Absent on a root. */
+  rootSessionId?: string | null;
+  /** How deep in its tree: 0 for a root. */
+  depth?: number;
 }
 
 /** `GET /v1/sessions`: the caller's cloud agent sessions, newest first. */
@@ -1182,6 +1188,17 @@ export interface SessionList {
 /** `POST /v1/sessions/{id}/messages`: a follow-up message sent to a running or sleeping cloud agent session. */
 export interface SessionMessage {
   text: string;
+}
+
+/**
+ * `POST /v1/sessions/{id}/approvals`: the person's answer to the session's open prompt. It waits behind the session's
+ * earlier inputs, and a sleeping machine wakes for it. 409 `prompt_not_open` when the prompt is no longer open.
+ */
+export interface SessionAnswer {
+  requestId: string;
+  decision: "allow" | "deny";
+  /** Why the person denied. At most 8000 characters. */
+  message?: string | null;
 }
 
 /** One workbench event stored in Gateway's cloud machine history (`GET /v1/cloud/machines/{id}/history/{threadId}/events`). */

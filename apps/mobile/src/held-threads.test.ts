@@ -19,6 +19,7 @@ vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void | (() => voi
 vi.mock("./device-key", () => ({ createDeviceKey: vi.fn(), forgetDeviceKey: vi.fn(), loadDeviceKey: vi.fn() }));
 vi.mock("./gateway-device", () => ({ ensureGatewayDevice: vi.fn(), needsGatewayRegistration: () => false }));
 vi.mock("./command-feed", () => ({ commandFeed: vi.fn() }));
+vi.mock("./use-computer-links", () => ({ useComputerLink: () => ({ status: "idle" }), useComputerLinks: () => undefined, useLinksVersion: () => 0, computerLinks: () => undefined }));
 
 const { LOCKED_POLL_MS, useHeldThreads } = await import("./code-reader");
 

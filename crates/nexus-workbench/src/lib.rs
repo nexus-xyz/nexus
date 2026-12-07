@@ -3542,6 +3542,11 @@ impl Workbench {
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
         let repo = PathBuf::from(&project.path);
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
+        let review = source
+            .summary
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
         let worktree = tokio::task::spawn_blocking(move || {
             let base = base
@@ -3561,7 +3566,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
-                review: None,
+                review,
             })
         })
         .await
@@ -5578,11 +5583,13 @@ impl Workbench {
                 if !live.saved_provider {
                     faults::agent_failed(agent, faults::io_code(&error));
                 }
-                return fail(
-                    self,
-                    format!("Could not start {}.", launch.spawn.program.display()),
-                    Some(error.to_string()),
-                );
+                let program = launch.spawn.program.display();
+                let title = if launch.spawn.cwd.is_dir() {
+                    format!("Could not start {program}.")
+                } else {
+                    format!("Could not start {program} in {}.", launch.spawn.cwd.display())
+                };
+                return fail(self, title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
