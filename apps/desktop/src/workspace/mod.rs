@@ -585,8 +585,6 @@ pub struct Workspace {
     code_refresh: Option<Task<()>>,
     code_refresh_again: bool,
     projects: Vec<CodeProject>,
-    /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
-    gateway_tree: crate::code::cloud_children::GatewayTree,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
@@ -1168,7 +1166,6 @@ impl Workspace {
             code_refresh: None,
             code_refresh_again: false,
             projects: Vec::new(),
-            gateway_tree: Default::default(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
             code_error: None,
@@ -2097,7 +2094,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = None;
-        self.gateway_tree = Default::default();
+        self.code_state.gateway_tree = Default::default();
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
@@ -2261,7 +2258,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
-        self.gateway_tree.for_scope(scope.as_str());
+        self.code_state.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
@@ -2488,9 +2485,9 @@ impl Workspace {
         if &self.code_scope != scope {
             return;
         }
-        self.gateway_tree.answered(sessions);
+        self.code_state.gateway_tree.answered(sessions);
         let mut projects = std::mem::take(&mut self.projects);
-        self.gateway_tree.nest(&mut projects);
+        self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
         cx.notify();
     }
@@ -2524,7 +2521,7 @@ impl Workspace {
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
         let tree_read = tree_gateway
-            .filter(|_| self.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
@@ -2595,7 +2592,7 @@ impl Workspace {
                 this.code_overview_loaded = true;
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 let mut projects = projects;
-                this.gateway_tree.nest(&mut projects);
+                this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
