@@ -6,7 +6,8 @@
 //!   hash, then [`message::Message`]s both ways, with pings and the 45 s silence rule.
 //! - [`gateway::run`]: this computer's host connection to Gateway, with reconnect backoff. Each stream Gateway opens is
 //!   handed over as a WebSocket to accept.
-//! - [`direct::Listener`]: the same link on the private interfaces (`ws://<addr>:<port>/v1/link`).
+//! - [`direct::run`]: the same link on the private interfaces (`ws://<addr>:<port>/v1/link`), and over TLS on the same
+//!   port (`wss://`) with this computer's self-signed certificate ([`direct_tls`]).
 //! - [`local`]: one link host per computer: an exclusive lock, and a private socket the other runs attach to.
 //!
 //! [`noise`], [`auth`], [`frame`] and [`message`] are the wire, with no I/O.
@@ -15,6 +16,7 @@ pub mod auth;
 pub mod channel;
 pub mod dial;
 pub mod direct;
+pub mod direct_tls;
 pub mod frame;
 pub mod gateway;
 pub mod local;
