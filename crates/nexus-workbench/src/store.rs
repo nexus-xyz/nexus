@@ -154,7 +154,8 @@ create table if not exists threads (
   provider text,
   handoff_from text,
   handoff_at integer,
-  cross_project integer not null default 0
+  cross_project integer not null default 0,
+  idle_reaped integer not null default 0
 );
 create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
@@ -791,6 +792,7 @@ impl Store {
             ("threads", "handoff_at", "integer"),
             ("threads", "acted_at", "integer"),
             ("threads", "cross_project", "integer not null default 0"),
+            ("threads", "idle_reaped", "integer not null default 0"),
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
@@ -818,6 +820,8 @@ impl Store {
         session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
+        db.execute_batch("create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;")
+            .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
@@ -1657,10 +1661,14 @@ impl Store {
         tx.commit().map_err(sql)
     }
 
-    /// The session's halt (`ThreadRecord::halt`), None to clear it. Only that column: `updated_at` stays.
+    /// Sets or clears the halt without changing `updated_at`. Halting revokes an idle resume.
     pub fn set_halt(&self, id: &str, halt: Option<&str>) -> Result<()> {
         self.db
-            .execute("update threads set halt = ?2 where id = ?1", params![id, halt])
+            .execute(
+                "update threads set halt = ?2, idle_reaped = case when ?2 is null then idle_reaped else 0 end
+                 where id = ?1",
+                params![id, halt],
+            )
             .map_err(sql)?;
         Ok(())
     }
@@ -1671,7 +1679,7 @@ impl Store {
             .execute(
                 "with recursive crew(id) as (select id from threads where id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end
+             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end, idle_reaped = 0
              where id in (select id from crew)",
                 [id],
             )
@@ -2072,7 +2080,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2091,7 +2099,8 @@ mod tests {
                 && !old_schema.contains("provider")
                 && !old_schema.contains("handoff_from")
                 && !old_schema.contains("handoff_at")
-                && !old_schema.contains("cross_project"),
+                && !old_schema.contains("cross_project")
+                && !old_schema.contains("idle_reaped"),
             "the test strips the newer columns"
         );
         db.execute_batch(&old_schema).unwrap_or_else(|e| panic!("{e}"));

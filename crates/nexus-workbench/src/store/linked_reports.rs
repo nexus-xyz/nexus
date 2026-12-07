@@ -10,6 +10,41 @@ pub(crate) struct LinkedReport {
 }
 
 impl Reader {
+    pub(crate) fn was_idle_reaped(&self, id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached("select idle_reaped from threads where id = ?1")
+                .map_err(sql)?
+                .query_row([id], |row| row.get(0))
+                .optional()
+                .map(|marked| marked.unwrap_or(false))
+                .map_err(sql)
+        })
+    }
+
+    /// Idle-reaped sessions with a queued report or a child turn beyond its delivery cursor.
+    /// The result view checks whether the turn is owed.
+    pub(crate) fn idle_reaped_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
+        self.with(|db| {
+            let mut query = db
+                .prepare_cached(
+                    "select p.id from threads p
+                     where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
+                       and exists (
+                         select 1 from threads c where c.parent_thread_id = p.id and (
+                           exists (select 1 from linked_reports r where r.thread_id = c.id)
+                           or exists (
+                             select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
+                               and json_extract(e.body, '$.kind') = 'turnEnd'
+                           )
+                         )
+                       )",
+                )
+                .map_err(sql)?;
+            let rows = query.query_map([scope], |row| row.get(0)).map_err(sql)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(sql)
+        })
+    }
+
     /// A message from the current parent or a predecessor before it handed off.
     pub(crate) fn has_parent_message(&self, child: &str, parent: &str, after: i64, end: i64) -> Result<bool> {
         self.with(|db| {
@@ -113,6 +148,17 @@ impl Reader {
 }
 
 impl Store {
+    pub(crate) fn set_idle_reaped(&self, id: &str, reaped: bool) -> Result<()> {
+        self.db
+            .execute(
+                "update threads set idle_reaped = ?2
+                 where id = ?1 and idle_reaped != ?2 and (?2 = 0 or halt is null)",
+                params![id, reaped],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
     /// The next finished turn after the call. A repeated call keeps the same outstanding subscription.
     pub(crate) fn subscribe_to_child(&self, parent: &str, child: &str) -> Result<bool> {
         let rows = self

@@ -125,14 +125,26 @@ impl Workbench {
     /// written still leaves every process it can reach stopped, the session's own at least, and the error is returned
     /// after.
     pub(crate) fn stop_tree(&self, thread_id: &str, halt: Option<Halt>) -> crate::Result<Vec<ThreadRecord>> {
-        let (record, below, marked) = {
+        let (record, below, mut marked) = {
             let _admissions = self.trees();
             self.mark_tree(thread_id, halt)
         };
-        for record in below.iter().rev() {
-            self.stop_one(&record.summary.id, Some(record));
+        for (id, record) in below
+            .iter()
+            .rev()
+            .map(|record| (record.summary.id.as_str(), Some(record)))
+            .chain(std::iter::once((thread_id, record.as_ref())))
+        {
+            if halt.is_none() {
+                // Claim any running process before clearing its mark, so a concurrent idle shutdown
+                // cannot restore it. Stop again below in case a resume registered before the clear.
+                if let Some(live) = self.live(id) {
+                    self.stop_live(&live, StopReason::Stop, None);
+                }
+                marked = marked.and(self.store().set_idle_reaped(id, false));
+            }
+            self.stop_one(id, record);
         }
-        self.stop_one(thread_id, record.as_ref());
         marked.map(|()| below)
     }
 
