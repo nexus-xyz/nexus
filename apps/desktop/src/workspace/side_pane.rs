@@ -157,6 +157,18 @@ enum Scope {
     Home,
 }
 
+impl Scope {
+    /// The scope's name for its Artifacts tab (`artifact_slots.rs`).
+    fn artifact_key(&self) -> String {
+        match self {
+            Scope::Session(id) => id.clone(),
+            Scope::Project(id) => format!("project:{id}"),
+            Scope::Chat(id) => format!("chat:{id}"),
+            Scope::Home => "home".into(),
+        }
+    }
+}
+
 /// The Workbench's commands in the palette (`search.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
@@ -343,6 +355,8 @@ pub(super) struct SidePane {
     was_running: bool,
     /// Whether a page was open at the last look: a new one opens the Artifacts tab.
     had_page: bool,
+    /// The other scopes' artifacts, while `Workspace::page` holds the shown scope's (`artifact_slots.rs`).
+    pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -465,6 +479,7 @@ impl SidePane {
             connection: None,
             was_running: false,
             had_page: false,
+            artifacts: Default::default(),
             _changes: None,
             _save: None,
         }
@@ -582,6 +597,11 @@ impl SidePane {
     /// Another page replaced the open one: the Workbench opens on it again, even if it was closed.
     pub(super) fn page_replaced(&mut self) {
         self.had_page = false;
+    }
+
+    /// What shows now is what the scope showed before, not a new page: the Workbench stays as the person left it.
+    pub(super) fn page_returned(&mut self, has_page: bool) {
+        self.had_page = has_page;
     }
 
     /// The Workbench is open on `tool`.
@@ -1595,6 +1615,8 @@ impl Workspace {
                 crate::side::Place::Server(server) => Some(server.machine),
                 crate::side::Place::Here(_) => None,
             };
+            // Each scope keeps its own artifact, as it keeps its own commands and browser.
+            self.switch_artifacts(&scope.artifact_key(), window, cx);
             self.side.scope = Some(scope.clone());
         }
     }
