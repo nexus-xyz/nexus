@@ -193,12 +193,16 @@ fn endpoint(launch: &Launched) -> Option<Endpoint> {
         let table = arg.strip_prefix("mcp_servers.nexus_app={url=\"")?;
         table.split_once('"').map(|(url, _)| url.to_string())
     })?;
+    loopback_endpoint(&url, launch.env(TOKEN_VAR)?)
+}
+
+fn loopback_endpoint(url: &str, token: &str) -> Option<Endpoint> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;
     let (port, path) = rest.split_once('/')?;
     Some(Endpoint {
         port: port.parse().ok()?,
         path: format!("/{path}"),
-        token: launch.env(TOKEN_VAR)?.to_string(),
+        token: token.to_string(),
     })
 }
 
@@ -1715,6 +1719,56 @@ async fn a_crew_only_grant_cannot_call_tools_after_sign_in_changes() {
     *lead.s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
     assert_eq!(post(&lead.at, &call).await.status, 401);
     done(lead).await;
+}
+
+#[tokio::test]
+async fn a_sandboxed_child_cannot_report_after_sign_in_changes() {
+    let s = setup_with("report-only-old-sign-in", bounded(), true, |config| Config {
+        terminal: true,
+        subsession_agents: nexus_workbench::SubsessionAgents::all(),
+        ..config
+    });
+    s.host
+        .antigravity_sandbox
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut env = s.host.extra.lock().expect("fixture environment");
+        env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());
+        env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());
+    }
+    let parent = root(&s, new_root(&s.project, "Parent")).await;
+    let child = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Antigravity, "Inspect tools"))
+        .await
+        .expect("start a sandboxed child");
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+
+    let endpoint = std::fs::read_to_string(s.host.memory.join("app-endpoint")).expect("fixture endpoint");
+    let endpoint: Value = serde_json::from_str(&endpoint).expect("fixture endpoint JSON");
+    let url = endpoint["url"].as_str().expect("app URL");
+    let token = endpoint["headers"]
+        .as_array()
+        .expect("app headers")
+        .iter()
+        .find(|header| header["name"] == "Authorization")
+        .and_then(|header| header["value"].as_str()?.strip_prefix("Bearer "))
+        .expect("app token");
+    let at = loopback_endpoint(url, token).expect("local MCP endpoint");
+    let listed = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "report_to_parent");
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"report_to_parent","arguments":{"text":"The fixture is ready."}}
+    });
+    assert_eq!(rpc(&post(&at, &call).await)["result"]["isError"], false);
+    *s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&at, &call).await.status, 401);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
 }
 
 #[tokio::test]

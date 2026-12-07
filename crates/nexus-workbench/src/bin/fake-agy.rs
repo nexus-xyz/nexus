@@ -205,6 +205,11 @@ fn main() {
                         .map(|server| json!({"name": server["name"], "type": server["type"]}))
                         .collect();
                     append("mcp_servers", &json!(names_and_types).to_string());
+                    if std::env::var_os("FAKE_AGY_RECORD_APP_ENDPOINT").is_some()
+                        && let Some(app) = servers.iter().find(|server| server["name"] == "nexus_app")
+                    {
+                        append("app-endpoint", &app.to_string());
+                    }
                 }
                 let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
                 if method == "session/load" {
