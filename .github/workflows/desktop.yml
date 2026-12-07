@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
+# on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  group: desktop-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
