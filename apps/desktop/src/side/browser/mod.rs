@@ -203,7 +203,13 @@ impl Browser {
                     break;
                 };
                 let Some(tab) = tab.filter(|_| shown) else { continue };
-                if let Ok(info) = agent::evaluate(&this, cx, &tab, "window.__nxPreview?.info() ?? {}").await {
+                let take_info = "(function () {
+                    const preview = window.__nxPreview;
+                    const info = preview?.info() ?? {};
+                    if (info.picked) preview.cancelPick();
+                    return info;
+                })()";
+                if let Ok(info) = agent::evaluate(&this, cx, &tab, take_info).await {
                     let _ = this.update(cx, |browser, cx| browser.took_info(&tab, &info, cx));
                 }
             }
