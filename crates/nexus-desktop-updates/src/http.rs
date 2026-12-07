@@ -170,7 +170,7 @@ pub struct Feed {
     pub installed: String,
     /// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
     pub pubkey: String,
-    /// The download service's credential for the internal channel (`access::update_channel`).
+    /// The download service's credential, for a file in the internal folder only (`access::authorization`).
     pub authorization: Option<HeaderValue>,
     pub mode: Mode,
     /// Where a completed download is kept across launches.

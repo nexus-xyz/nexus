@@ -339,11 +339,12 @@ package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_6
 and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
-The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexus employees) and beta
-(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). Settings › App's Update channel picks Stable or
-Beta, and a beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release. Each feed is
-checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than it. Nexus
-employees follow the internal channel and get no choice. A version without the choice refuses a beta: install a beta by
+There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this
+repository). Settings › App's Update channel picks Stable or Beta, for everyone, Nexus employees included. A stable
+build starts on Stable. A beta build, and an internal build from before the beta replaced it, starts on Beta. Beta
+reads the beta and stable feeds and takes the newer release. Each feed is checked with its own channel's key. Back on
+Stable, a beta or internal build stays until a stable release is newer than it. No build reads the internal feed
+(`desktop/internal/`) any more. A version without the choice refuses a beta: install a beta by
 hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
 sends you to that page too, not to the stable download page.
 

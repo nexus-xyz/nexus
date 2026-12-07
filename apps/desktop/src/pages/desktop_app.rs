@@ -7,8 +7,7 @@
 //! the agent starts a server applies at once in both apps (`side::browser::auto_preview`). Updates show here as
 //! in the Nexus app's
 //! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update. Below
-//! them, the update channel: a menu of Stable and Beta (`updates::set_channel`). Nexus staff follow the internal
-//! channel and get no choice.
+//! them, the update channel: a menu of Stable and Beta (`updates::set_channel`), for everyone, Nexus staff included.
 //!
 //! It also holds what the other "This computer" pages share: a read or write off the UI thread, and the line that
 //! says why they are read-only.
