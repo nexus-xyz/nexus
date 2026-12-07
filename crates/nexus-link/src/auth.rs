@@ -42,14 +42,41 @@ impl Binding {
     }
 }
 
-/// The origin of a Gateway base URL: its scheme and authority, with no path and no trailing slash.
+/// The origin of a Gateway base URL, as a browser writes it (LINK.md, Review decisions): lowercase scheme and host, no
+/// userinfo, no path, and no port when it is the scheme's default (`https://GW.example:443/api` is
+/// `https://gw.example`; `http://127.0.0.1:8080` stays).
 pub fn origin(base: &str) -> String {
     let base = base.trim();
     let Some((scheme, rest)) = base.split_once("://") else {
-        return base.trim_end_matches('/').to_string();
+        return base.trim_end_matches('/').to_ascii_lowercase();
     };
+    let scheme = scheme.to_ascii_lowercase();
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    format!("{}://{}", scheme.to_ascii_lowercase(), authority.to_ascii_lowercase())
+    // Userinfo ends at the last `@` of the authority.
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let (host, port) = match host_port.strip_prefix('[') {
+        // An IPv6 literal: `[::1]` or `[::1]:8080`.
+        Some(inner) => match inner.split_once(']') {
+            Some((address, after)) => (format!("[{address}]"), after.strip_prefix(':').unwrap_or_default()),
+            None => (host_port.to_string(), ""),
+        },
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), port),
+            None => (host_port.to_string(), ""),
+        },
+    };
+    let host = host.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "https" | "wss" => Some("443"),
+        "http" | "ws" => Some("80"),
+        _ => None,
+    };
+    let port = port.trim_start_matches('0');
+    if port.is_empty() || Some(port) == default {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
 }
 
 /// The bytes `side` signs in its `auth`: `"nexus-link-auth-v1\n" + side + "\n"`, then the 32 raw bytes of `h`.
