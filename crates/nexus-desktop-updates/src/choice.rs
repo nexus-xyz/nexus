@@ -57,15 +57,27 @@ impl ChannelChoice {
         }
     }
 
-    /// The line under the choice in Settings › App, for a build of `installed`.
-    pub fn line(self, installed: &str) -> String {
+    /// The choice's name in Settings › App's menu.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Beta => "Betas and stable releases. You get whichever is newer.".into(),
-            Self::Stable if Channel::of(installed) == Some(Channel::Beta) => {
-                format!("You move to stable at the next stable release newer than {installed}.")
-            }
-            Self::Stable => "Stable releases only.".into(),
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
         }
+    }
+
+    /// The lines under Settings › App's Update channel, for a build of `installed`: when the choice takes effect, what
+    /// the beta trades, and, for a beta build on stable, when it moves to stable.
+    pub fn lines(self, installed: &str) -> Vec<String> {
+        let mut lines = vec![
+            "This computer switches channel at Nexus's next update check.".to_string(),
+            "Beta gets new features first and updates more often, with more risk of bugs.".to_string(),
+        ];
+        if self == Self::Stable && Channel::of(installed) == Some(Channel::Beta) {
+            lines.push(format!(
+                "You move to stable at the next stable release newer than {installed}."
+            ));
+        }
+        lines
     }
 
     /// The choice that Settings › App shows for `snapshot`. None where the choice does not apply: the updater is off,

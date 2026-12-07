@@ -76,18 +76,32 @@ fn a_beta_build_keeps_the_beta_once_chosen() {
 }
 
 #[test]
-fn the_line_says_when_a_beta_moves_to_stable() {
-    assert_eq!(
-        ChannelChoice::Stable.line(BETA),
-        "You move to stable at the next stable release newer than 0.12.0-beta.1."
-    );
-    assert_eq!(ChannelChoice::Stable.line(STABLE), "Stable releases only.");
-    for installed in [STABLE, BETA] {
-        assert_eq!(
-            ChannelChoice::Beta.line(installed),
-            "Betas and stable releases. You get whichever is newer."
-        );
+fn the_menu_names_each_choice() {
+    assert_eq!(ChannelChoice::Stable.label(), "Stable");
+    assert_eq!(ChannelChoice::Beta.label(), "Beta");
+}
+
+/// Under the menu: when the choice takes effect and what the beta trades, on every build. A beta build on stable also
+/// says when it moves to stable.
+#[test]
+fn the_lines_say_when_it_applies_what_beta_trades_and_when_a_beta_moves_to_stable() {
+    const APPLIES: &str = "This computer switches channel at Nexus's next update check.";
+    const TRADE: &str = "Beta gets new features first and updates more often, with more risk of bugs.";
+    for (choice, installed) in [
+        (ChannelChoice::Stable, STABLE),
+        (ChannelChoice::Beta, STABLE),
+        (ChannelChoice::Beta, BETA),
+    ] {
+        assert_eq!(choice.lines(installed), [APPLIES, TRADE], "{choice:?} on {installed}");
     }
+    assert_eq!(
+        ChannelChoice::Stable.lines(BETA),
+        [
+            APPLIES,
+            TRADE,
+            "You move to stable at the next stable release newer than 0.12.0-beta.1."
+        ]
+    );
 }
 
 /// Each feed is checked with its own channel's keys, whatever the person chose: no key checks another channel's feed.
