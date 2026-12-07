@@ -302,7 +302,6 @@ impl Host for ServeHost {
                 client_agent,
                 &program,
                 &data,
-                false,
                 LaunchOptions {
                     core_url: &gateway,
                     // The agent's own session key; the sign-in's only from an older Gateway.

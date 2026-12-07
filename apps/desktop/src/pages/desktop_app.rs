@@ -8,6 +8,7 @@
 //! in the Nexus app's
 //! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update. Below
 //! them, the update channel: a menu of Stable and Beta (`updates::set_channel`), for everyone, Nexus staff included.
+//! Credit Nexus as co-author is the person's global git config, not an App choice (`co_author.rs`).
 //!
 //! It also holds what the other "This computer" pages share: a read or write off the UI thread, and the line that
 //! says why they are read-only.
@@ -44,6 +45,7 @@ fn page(ctx: DeviceCtx, panel: bool, cx: &mut App) -> Entity<DesktopAppPage> {
         let mut page = DesktopAppPage {
             ctx,
             panel,
+            co_author: cx.new(super::co_author::CoAuthor::new),
             settings: Settings::default(),
             loaded: false,
             saving: None,
@@ -198,6 +200,8 @@ struct DesktopAppPage {
     loaded: bool,
     /// Drawn in the panel's Settings: the shared choices and the updates only.
     panel: bool,
+    /// "Credit Nexus as co-author": the person's git config, not one of the App choices.
+    co_author: Entity<super::co_author::CoAuthor>,
     /// The choice being saved: one at a time.
     saving: Option<Choice>,
     error: Option<SharedString>,
@@ -1048,6 +1052,11 @@ impl Render for DesktopAppPage {
                             ui::CardEdge::MIDDLE,
                             cx,
                         )
+                        .into_any_element(),
+                ),
+                Some(
+                    fields
+                        .field("commit-co-author", self.co_author.clone(), None, cx)
                         .into_any_element(),
                 ),
                 Some(self.keep_awake_row(palette, cx).into_any_element()),

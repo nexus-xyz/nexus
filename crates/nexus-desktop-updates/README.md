@@ -15,6 +15,8 @@ The choice alone decides which feeds a build reads. No account decides it, and n
 The `net` feature adds the network side. `access` checks whether a session belongs to a Nexus employee: an internal
 build keeps only an employee's sign-in.
 `http` reads a feed and downloads a file. The host's reqwest features supply TLS.
+Every request to a feed carries `User-Agent: nexus-desktop/<version> (<os>-<arch>; <channel>)`: the installed version,
+the platform as the feed names it, and the channel of the feed it goes to. Nothing else is in it.
 
 Run `cargo test --locked -p nexus-desktop-updates --features net` from the repository root.
 The tests use fake clocks and feeds, and a local fake HTTP feed.

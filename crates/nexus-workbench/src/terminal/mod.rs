@@ -247,8 +247,6 @@ impl Execution {
 struct Registry {
     scope: String,
     identity: Option<String>,
-    /// This sign-in's commands carry the commit trailer hook. Only a yes is kept: an unavailable Gateway answers no.
-    marks_commits: bool,
     routing_failures: HashMap<(String, String), String>,
     pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
@@ -435,21 +433,8 @@ impl Terminals {
         registry.routing_failures.clear();
         registry.pending_parents.clear();
         registry.watch_budget.clear();
-        registry.marks_commits = false;
         registry.scope = scope.into();
         registry.identity = identity;
-    }
-
-    fn marks_commits(&self) -> bool {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).marks_commits
-    }
-
-    /// Keeps a yes for the sign-in it was asked for, and not for one that replaced it meanwhile.
-    fn keep_marks_commits(&self, scope: &str, identity: &Option<String>) {
-        let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.scope == scope && registry.identity == *identity {
-            registry.marks_commits = true;
-        }
     }
 
     pub(crate) fn revoke_agent_input(&self, thread: &str) {

@@ -2492,13 +2492,14 @@ impl Host for GpuiHost {
             .map(nexus_workbench::session_choice::sign_in_identity)
     }
 
+    /// Every signed-in person, unless they turned it off (Settings › This computer › App).
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
-        let client = self.client();
+        let signed_in = self.client().is_some();
         Box::pin(async move {
-            match client {
-                Some(client) => commit_trailer::desktop_eligible(&client).await,
-                None => false,
-            }
+            signed_in
+                && tokio::task::spawn_blocking(commit_trailer::enabled)
+                    .await
+                    .unwrap_or(false)
         })
     }
 
@@ -2580,12 +2581,10 @@ impl Host for GpuiHost {
                      won't start on this sign-in."
                 ));
             }
-            // Follow the other desktop hosts: verify eligibility at each start, before preparing any agent.
-            let eligible = commit_trailer::desktop_eligible(&client).await;
             // Nexus's own agent is no coding agent: it runs the nexus CLI.
             if request.agent.coding().is_none() {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
-                let mut env = commit_environment(agent_env(), eligible);
+                let mut env = commit_environment(agent_env()).await;
                 if request.memory_sharing == nexus_agent_memory::Sharing::Off
                     || nexus_agent_memory::Store::local()
                         .and_then(|store| store.enabled())
@@ -2816,7 +2815,6 @@ impl Host for GpuiHost {
                 client_agent,
                 &program,
                 &data,
-                eligible,
                 LaunchOptions {
                     core_url: &gateway,
                     // The agent's own session key; the sign-in's only from an older Gateway.
@@ -3458,10 +3456,15 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
 
 // What follows is nexus-host's `gateway.rs`, as it is: the same agent lookup, model choice and prices.
 
-/// The shared hook stays scoped to eligible sessions and reaches Codex before its shell policy is prepared.
-fn commit_environment(mut env: HashMap<String, String>, eligible: bool) -> HashMap<String, String> {
-    if eligible {
-        commit_trailer::mark(&mut env, Surface::Desktop);
+/// The shared hook, unless the person turned it off. It reaches Codex before its shell policy is prepared. The switch
+/// is a `git config` run: read on a blocking thread, not on the async start.
+async fn commit_environment(mut env: HashMap<String, String>) -> HashMap<String, String> {
+    let probe = env.clone();
+    if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+        .await
+        .unwrap_or(false)
+    {
+        commit_trailer::add(&mut env, Surface::Desktop);
     }
     env
 }
@@ -3680,12 +3683,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_eligible_sessions_add_the_desktop_hook_before_codex_shell_configuration() {
+    #[tokio::test]
+    async fn the_desktop_hook_reaches_codex_before_its_shell_configuration_unless_turned_off() {
         let original = HashMap::from([("GIT_CONFIG_PARAMETERS".into(), "'user.name=Existing Person'".into())]);
-        assert_eq!(commit_environment(original.clone(), false), original);
+        // Turned off in the person's global git config: nothing is added. The folder goes when `home` drops.
+        let home = tempfile::tempdir().expect("home");
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[hook \"nexus-commit-trailer\"]\n\tenabled = false\n",
+        )
+        .expect("config");
+        let mut off = original.clone();
+        off.insert("HOME".into(), home.path().display().to_string());
+        assert_eq!(commit_environment(off.clone()).await, off);
         for route in [Route::Gateway, Route::Subscription] {
-            let env = commit_environment(original.clone(), true);
+            let env = commit_environment(original.clone()).await;
             let hook = env[commit_trailer::VARIABLE].clone();
             assert!(hook.starts_with("'user.name=Existing Person'"));
             assert!(hook.contains(Surface::Desktop.trailer()));

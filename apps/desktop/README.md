@@ -176,6 +176,18 @@ The organization's admin pages (members, teams, billing and the rest) open in th
 It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/services/attachments.rs`).
 It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
+## IDE beta
+
+Start Nexus with `NEXUS_DESKTOP_IDE_BETA=on` to enable the IDE button. Choose a local project to open the editor and shell.
+The IDE has file tabs, a terminal, Git hunks and blame, and resizable Files and Chat panes.
+Select code or terminal output and press Cmd+L on macOS or Ctrl+Shift+L elsewhere to add it to your next message.
+
+Tree-sitter highlights source files. Install a language server on your login shell's PATH for diagnostics, navigation,
+completion, or formatting where supported. Nexus can use `rust-analyzer`, `clangd`, `typescript-language-server`,
+`pylsp`, `jdtls`, `gopls`, and `csharp-ls`.
+
+Use **AI** in the editor to opt in to inline suggestions through a compatible ChatGPT plan in Codex.
+
 ## Run it
 
 Install the toolchain once:

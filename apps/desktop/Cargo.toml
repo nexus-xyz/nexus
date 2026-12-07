@@ -4,7 +4,7 @@
 name = "nexus-desktop-gpui"
 version = "0.12.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 description = "Nexus Desktop on GPUI, over nexus-client and the shared desktop core."
@@ -60,7 +60,12 @@ nexus-cloud = { path = "../../crates/nexus-cloud" }
 # GPUI through GPUI Kit (Longbridge's `gpui-kit`, the maintained component library): one dependency for GPUI itself
 # (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
 # Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
-gpui-kit = { version = "=0.9.0", features = ["syntect"] }
+gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+lsp-types = "=0.97.0"
+# GPUI Kit does not include highlight queries for these two grammars.
+tree-sitter-swift = "=0.7.4"
+tree-sitter-c-sharp = "=0.23.5"
+similar = "=2.7.0"
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
@@ -142,9 +147,11 @@ tray-icon = { version = "=0.25.1", default-features = false, features = ["libapp
 global-hotkey = "=0.8.0"
 auto-launch = "=0.6.0"
 
+# Temporary directories for updates and local editor tools.
+tempfile = "=3.27.0"
+
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
-tempfile = "=3.27.0"
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
@@ -160,8 +167,6 @@ nexus-host = { path = "../../crates/nexus-host" }
 
 # CEF's framework and the web host's `NSApplication` on macOS (`src/web/mac.rs`): the versions the cef crate uses.
 [target.'cfg(target_os = "macos")'.dependencies]
-# Private staging and backup folders for Restart to update, on the installed app's volume.
-tempfile = "=3.27.0"
 objc2 = "0.6.3"
 # `NSSpeechSynthesizer`: voice mode's voice, the system's (`src/voice/speaker.rs`).
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }

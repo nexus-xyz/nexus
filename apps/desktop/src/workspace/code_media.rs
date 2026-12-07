@@ -451,6 +451,7 @@ mod tests {
                 Some(images),
                 palette,
                 None,
+                None,
             ))
         }
     }

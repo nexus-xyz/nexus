@@ -58,7 +58,7 @@ static APP_HTTP: AppHttp = AppHttp {
         if spawn.args.iter().any(|arg| arg == SANDBOX_FLAG) {
             AppToolAccess::ReportOnly
         } else {
-            AppToolAccess::Full
+            AppToolAccess::SubsessionsOnly
         }
     },
     shell: "run_command",
@@ -178,11 +178,13 @@ impl LaunchSettings {
             settings.push(("nexus_app tools", self.permission.unwrap_or(mode_id).into()));
         }
         let status = self.tool_status(expected);
+        settings.push((
+            "Terminal tools",
+            ToolStatus::Available
+                .describe(tools.is_some_and(|tools| tools.terminal))
+                .into(),
+        ));
         if tools.is_some() || status != ToolStatus::Available {
-            settings.push((
-                "Terminal tools",
-                status.describe(tools.is_some_and(|tools| tools.terminal)).into(),
-            ));
             settings.push((
                 "Subsession tools",
                 status.describe(tools.is_some_and(|tools| tools.crew)).into(),
@@ -207,9 +209,10 @@ fn instructions(servers: &AppServers) -> String {
         .replace(PAGE_CARD_LINE, PAGE_LINK_LINE);
     if servers.tool_access == AppToolAccess::ReportOnly {
         text = text.replacen(&format!("{}\n\n", crate::driver::SESSIONS_GUIDANCE), "", 1);
-        text.push_str("\n\nThis Antigravity run uses its sandbox. It cannot start or manage subsessions or use the shared Terminal. Tell the person when a request needs those tools.");
-    } else if tools.is_some_and(|tools| tools.terminal) {
-        text.push_str("\n\nPrefer terminal_run to run_command for shell commands.");
+        text.push_str("\n\nThis Antigravity run uses its sandbox. It cannot start or manage subsessions. Tell the person when a request needs those tools.");
+    }
+    if !tools.is_some_and(|tools| tools.terminal) {
+        text = format!("{text}\n\nUse {} for shell commands.", APP_HTTP.shell);
     }
     text
 }

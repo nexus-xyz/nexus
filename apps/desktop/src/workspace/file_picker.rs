@@ -1,9 +1,6 @@
-//! Ctrl+P (Cmd+P on macOS), the file picker, and Ctrl+Shift+F, project search, over a Code session's folder, as the
-//! Nexus app's (`file-picker.tsx`). Both look like the search palette (`search.rs`) and open what
-//! is picked in the Workbench's Files tool, at its line. The picker lists the folder's files (nexus-workbench
-//! `files::list`, `wb_files` on a server) and ranks them as the "@" menu does (`project_files.rs`); search runs in the
-//! shared core (`project_files::search`, `wb_file_search` on a server). With no session on screen, Ctrl+Shift+F filters
-//! the sidebar instead (`sidebar_filter.rs`), as in the Nexus app.
+//! Open a file or search the current session or IDE project folder.
+//! The picker and search open results in Files at the requested line.
+//! Without a folder, project search filters sessions in the sidebar.
 
 use crate::workspace::glass::FloatingGround;
 use std::ops::Range;
@@ -21,7 +18,7 @@ use super::project_files::{
     PICKER_LIMIT, group_matches, in_folder, in_name, match_ranges, match_span, offered, pick_files, picker_query,
 };
 use super::slash::mention::FileIndex;
-use super::{View, Workspace};
+use super::{View, Workspace, side_pane::Scope};
 use crate::file_icons::FileIcon;
 use crate::motion;
 use crate::palette::Palette;
@@ -624,16 +621,16 @@ impl Render for FilePicker {
 /// The workspace's picker: the open one, and project search's last text and Match case.
 #[derive(Default)]
 pub(super) struct PickerState {
-    /// The session it is for, the picker, and what it asks.
-    open: Option<(String, Entity<FilePicker>, Subscription)>,
+    /// The folder's scope, the picker, and what it asks.
+    open: Option<(Scope, Entity<FilePicker>, Subscription)>,
     search: (String, bool),
 }
 
 impl Workspace {
-    /// The Code session on screen, if one is (not one being made).
-    fn picker_session(&self) -> Option<String> {
+    fn picker_scope(&self) -> Option<Scope> {
         match &self.view {
-            View::Code(view) if !view.is_draft() => Some(view.id.clone()),
+            View::Code(view) if !view.is_draft() => Some(Scope::Session(view.id.clone())),
+            _ if self.ide_active() => self.local_ide_project().map(|id| Scope::Project(id.to_owned())),
             _ => None,
         }
     }
@@ -657,8 +654,7 @@ impl Workspace {
             _ => None,
         };
         if let Some(mode) = mode {
-            // With no session on screen, Ctrl+Shift+F is the sidebar's filter; Ctrl+P is nothing.
-            if self.picker_session().is_none() {
+            if self.picker_scope().is_none() {
                 return false;
             }
             self.open_file_picker(mode, window, cx);
@@ -674,21 +670,23 @@ impl Workspace {
         picker.update(cx, |picker, cx| picker.key_down(&keystroke.key, cx))
     }
 
-    /// Open the file picker or project search over the session on screen, when its machine offers them.
+    /// Open the picker or search over the folder on screen, when its machine offers them.
     pub(super) fn open_file_picker(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.picker_session() else {
+        let Some(scope) = self.picker_scope() else {
             return;
         };
         if self
             .file_picker
             .open
             .as_ref()
-            .is_some_and(|(open, picker, _)| *open == id && picker.read(cx).mode() == mode)
+            .is_some_and(|(open, picker, _)| *open == scope && picker.read(cx).mode() == mode)
         {
             return;
         }
-        let machine = crate::machines::get().machine_of(&id);
-        if !offered(machine.as_deref()) {
+        let place = self.scope_place(&scope);
+        if let Place::Server(server) = &place
+            && !offered(Some(&server.machine))
+        {
             let keys = if cfg!(target_os = "macos") {
                 "⌘P and ⇧⌘F"
             } else {
@@ -703,13 +701,18 @@ impl Workspace {
             return;
         }
         self.close_palette(window, cx);
-        let place = self.session_place(&id);
         let last = self.file_picker.search.clone();
         let picker = cx.new(|cx| FilePicker::new(mode, place, last, window, cx));
-        let events = cx.subscribe_in(
-            &picker,
-            window,
-            |this, _, event: &PickerEvent, window, cx| match event {
+        let events = cx.subscribe_in(&picker, window, |this, picker, event: &PickerEvent, window, cx| {
+            if !this
+                .file_picker
+                .open
+                .as_ref()
+                .is_some_and(|(scope, open, _)| open == picker && this.picker_scope().as_ref() == Some(scope))
+            {
+                return;
+            }
+            match event {
                 PickerEvent::Close => this.close_file_picker(window, cx),
                 PickerEvent::Searched { text, case_sensitive } => {
                     this.file_picker.search = (text.clone(), *case_sensitive);
@@ -719,9 +722,9 @@ impl Workspace {
                     this.close_file_picker(window, cx);
                     this.open_in_files(path, line, window, cx);
                 }
-            },
-        );
-        self.file_picker.open = Some((id, picker, events));
+            }
+        });
+        self.file_picker.open = Some((scope, picker, events));
         cx.notify();
     }
 
@@ -738,13 +741,13 @@ impl Workspace {
 
     /// The overlay over the window, while open.
     pub(super) fn render_file_picker(&mut self) -> Option<AnyElement> {
-        // A picker for a session no longer on screen closes.
-        let session = self.picker_session();
+        // A picker closes when its folder leaves the screen.
+        let scope = self.picker_scope();
         if self
             .file_picker
             .open
             .as_ref()
-            .is_some_and(|(id, _, _)| session.as_ref() != Some(id))
+            .is_some_and(|(open, _, _)| scope.as_ref() != Some(open))
         {
             self.file_picker.open = None;
         }

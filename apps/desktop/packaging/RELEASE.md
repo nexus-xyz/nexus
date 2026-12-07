@@ -3,6 +3,8 @@
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
+To release without reading the design, follow [RELEASE-YOURSELF.md](RELEASE-YOURSELF.md), step by step.
+
 Every release is a "Run workflow" on `release.yml`, from `main`. A tag pushed by hand starts nothing: the environments
 take only the branch `main`, so a run on a tag or another branch could read no secret.
 
@@ -54,7 +56,8 @@ published.
    `desktop/stable/<version>/`, the GitHub release, and then moves `desktop/stable/latest.json`, which installed stable
    builds, the one-line installers and the AUR package read.
 4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
-   internal build sorts below the stable that just shipped.
+   internal build sorts below the stable that just shipped. The `plan` job refuses a beta or internal request whose
+   version does not sort above `desktop/stable/latest.json` (`above_stable.py`), and says to raise `version`.
 
 If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
@@ -155,6 +158,9 @@ no approval.
 | `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable and internal. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
 | `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable and internal. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
 | `BRAND_ASSETS_KEY` | secret | A read-only deploy key of the private `nexus-xyz/nexus-brand`, which holds Nexus's app icons. A publishing run copies its `desktop/` into `apps/desktop/assets/icons/` before it packages, and stops without it; a rehearsal packages the neutral stand-ins in `assets/held/`. |
+| `RELEASE_ENGINE_APP_ID` | secret | Optional, stable only. The GitHub App that may push to `nexus-xyz/homebrew-tap`. With its key, a stable release moves the tap's `nexus-desktop` cask (`homebrew/update-tap.sh`). |
+| `RELEASE_ENGINE_APP_PRIVATE_KEY` | secret | Optional, stable only. That App's private key. |
+| `AUR_SSH_PRIVATE_KEY` | secret | Optional, stable only. The SSH key of the AUR account that maintains `nexus-desktop-bin`. With it, a stable release moves that AUR package (`linux/README.md`). |
 | `DOWNLOADS_BUCKET` | variable | The bucket behind `downloads.nexus.inc`. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release.yml` on `main` in `release`. |
 | `GCP_SERVICE_ACCOUNT` | variable | The account that writes `desktop-oss/` in the bucket. |
@@ -163,7 +169,8 @@ no approval.
 | `RELEASE_SLACK_CHANNEL_ID` | variable | Optional. The Slack channel of the release notice. |
 
 A publishing run stops before it signs anything when one of its signing secrets is missing. It stops before the tag
-and the first upload when one of its publisher's variables is missing.
+and the first upload when one of its publisher's variables is missing. The three optional package secrets never stop it: without them,
+the release skips Homebrew or the AUR with a notice, after the feed has moved.
 
 Each beta or stable publishing run and move back posts one Slack notice, from the last step of its job: the version,
 the channel, who asked, who approved if anyone did, whether the feed moved, and the run. Without `RELEASE_SLACK_TOKEN`

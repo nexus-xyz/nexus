@@ -1194,6 +1194,11 @@ impl Workspace {
         if !view.is_draft() || view.id != draft {
             return false;
         }
+        if let Some(pending) = &view.pending
+            && pending.cloud.is_none()
+        {
+            self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
+        }
         view.id = id.to_string();
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
@@ -1918,7 +1923,14 @@ impl Workspace {
                             message_editor::replies_after(&view.blocks, seq),
                             palette,
                         )),
-                    None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
+                    None => user_prompt(
+                        text.to_string(),
+                        marks,
+                        images,
+                        palette,
+                        Some(self.artifact_opener(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ),
                 };
                 // An earlier version being read shows as it was sent: what answered it dims instead.
                 let faded = rewound && !version.earlier;
@@ -2945,6 +2957,7 @@ impl Workspace {
                     }),
                     palette,
                     Some(self.artifact_opener(cx)),
+                    Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
                     message.child(
@@ -4353,20 +4366,21 @@ pub(super) fn shown_text(text: &str) -> String {
 
 /// The opening prompt and the stored message share the same image and bubble layout. The files it carried
 /// (`attached_files.rs`) show as cards and the artifacts it referenced (`artifact_refs.rs`) as chips over the bubble,
-/// not as the lists the agent read; `on_artifact` opens an artifact.
+/// not as the lists the agent read; `on_artifact` opens an artifact, and `on_file` a file in the Workbench.
 pub(super) fn user_prompt(
     text: String,
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
     on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
     // The files list is the text's end, after the artifacts block: it comes off first.
     let files_at = super::attached_files::block_start(&text);
     let (rest, files) = super::attached_files::split(&text);
     let (body, refs) = crate::artifact_refs::split(&rest);
     let files = super::attached_files::without_artifact_sources(files, &refs);
-    let cards = (!files.is_empty()).then(|| super::file_card::sent_files("code-sent", &files, palette));
+    let cards = (!files.is_empty()).then(|| super::sent_files::sent_files("code-sent", &files, palette, on_file));
     let chips = (!refs.is_empty()).then(|| {
         let mut draft = crate::attachments::Draft::default();
         let _ = draft.add_artifacts(

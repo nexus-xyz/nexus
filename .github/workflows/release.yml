@@ -33,6 +33,9 @@
 #   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
+#   4. On stable, after the feed: the Homebrew tap's `nexus-desktop` cask, when the environment holds the tap App's
+#      secrets, and the AUR's `nexus-desktop-bin`, when it holds AUR_SSH_PRIVATE_KEY. Without them, each is skipped
+#      with a notice, and a failure there never fails the release.
 #
 # A rehearsal runs every step but those three, and keeps the files as a workflow artifact for three days. It runs in
 # `release`: with every secret set, the files are signed and notarized as a beta's would be, and it reads the beta
@@ -271,6 +274,20 @@ jobs:
               build=false publish=false environment='' publisher=''
               note="No green commit on main is newer than the last internal build ($last). Nothing to build today."
             fi
+          fi
+
+          # A beta or internal version must sort above the stable feed's version. Installed builds compare versions as
+          # semver, where `0.11.4-internal.15` sorts below `0.11.4`, so they would call the new build "up to date" and
+          # never offer it. A dry run checks too. The daily build checks only when it has a commit to build, so a day
+          # with nothing new stays quiet. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable version has its
+          # own check: the `publish` job refuses a version that is not newer than the stable feed. This job has no other
+          # read of the stable feed, so a feed it cannot read stops the request (no tolerance, no retry beyond curl's).
+          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]] && [[ "$EVENT" != schedule || "$build" == true ]]; then
+            feed="$RUNNER_TEMP/stable-latest.json"
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --max-time 20 \
+              --output "$feed" https://downloads.nexus.inc/desktop/stable/latest.json ||
+              stop "Could not read the stable feed (https://downloads.nexus.inc/desktop/stable/latest.json), so $version was not checked. Nothing was built."
+            refused="$(python3 -I apps/desktop/packaging/above_stable.py "$version" "$feed" 2>&1)" || stop "$refused Nothing was built."
           fi
 
           if [[ "$publish" == true && -z "$CLIENT_ID" ]]; then
@@ -1170,6 +1187,47 @@ jobs:
           gcloud storage cp --if-generation-match="$at" --cache-control="$FEED_CACHE" --content-type=application/json \
             "$OUT/latest.json" "$pointer"
           echo "The $CHANNEL feed is at $VERSION." >> "$GITHUB_STEP_SUMMARY"
+
+      # Homebrew and the AUR, stable only. A failure here never fails the release: the files and the feed are out.
+      - name: Package manager credentials
+        id: packages
+        if: needs.plan.outputs.publish == 'true' && env.CHANNEL == 'stable'
+        env:
+          HAS_APP: ${{ secrets.RELEASE_ENGINE_APP_ID != '' && secrets.RELEASE_ENGINE_APP_PRIVATE_KEY != '' }}
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_APP" == true ]]; then
+            echo "tap=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Homebrew tap not updated::The release environment has no RELEASE_ENGINE_APP_ID and RELEASE_ENGINE_APP_PRIVATE_KEY."
+          fi
+          if [[ "$HAS_AUR" == true ]]; then
+            echo "aur=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=AUR not updated::The release environment has no AUR_SSH_PRIVATE_KEY."
+          fi
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: tap
+        if: steps.packages.outputs.tap == 'true'
+        continue-on-error: true
+        with:
+          app-id: ${{ secrets.RELEASE_ENGINE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_ENGINE_APP_PRIVATE_KEY }}
+          owner: nexus-xyz
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Move the Homebrew cask to ${{ env.VERSION }}
+        if: steps.tap.outputs.token != ''
+        continue-on-error: true
+        env:
+          TAP_TOKEN: ${{ steps.tap.outputs.token }}
+        run: apps/desktop/packaging/homebrew/update-tap.sh "$VERSION"
+      - name: Move the AUR package nexus-desktop-bin to ${{ env.VERSION }}
+        if: steps.packages.outputs.aur == 'true'
+        continue-on-error: true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: apps/desktop/packaging/linux/aur/update-aur.sh "$VERSION"
 
       # The record the daily build reads in `plan`: a deployment on the commit that was built, made only after the
       # feed moved. Its task, `publish`, tells it from the deployments GitHub makes for this environment's jobs.

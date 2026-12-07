@@ -20,6 +20,8 @@ import { nameOf, useModels } from "@/models";
 import { font, text, useTheme } from "@/theme";
 import { NativeSessionHeader } from "@/native-session-header";
 import { useComputerSession, useOptionalComputerState } from "@/computers";
+import { linkStateText } from "@/computer-status";
+import { useComputerLinkState } from "@/use-computer-links";
 import { SettingsChip } from "@/remote-settings-ui";
 import { handoffPrompt } from "@/session-handoff";
 import { SessionSettingsSheet, type SessionSettingsPage } from "@/session-settings-sheet";
@@ -92,6 +94,9 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const unread = unreadCounts(view.events);
   const computerId = title?.origin?.kind === "computer" ? title.origin.computerId : "";
   const remote = useComputerSession(computerId, threadId);
+  // The computer's device link: asleep, or why it can't be reached, said where the composer's status goes.
+  const link = useComputerLinkState(computerId || undefined);
+  const linkNote = link && (link.kind === "asleep" || link.kind === "error") ? linkStateText(link, title?.origin?.kind === "computer" ? title.origin.name : "this computer") : undefined;
   const settingsState = useOptionalComputerState(remote.session);
   useEffect(() => { remote.session?.observeModel(view.thread?.model); }, [remote.session, view.thread?.model]);
   const described = useRef<object | undefined>(undefined);
@@ -212,7 +217,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
         keyboardShouldPersistTaps="handled"
       />
-      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} reader={ready.reader} events={timeline.events} running={running}
+      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={ready.reader} events={timeline.events} running={running}
         unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
       {settings}
     </ScreenKeyboardAvoidingView>
