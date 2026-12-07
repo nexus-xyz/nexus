@@ -61,6 +61,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const held = useRef<CloudHistoryEventPage | undefined>(undefined);
   // The session shown, and when Gateway last changed it: a read that started before a stream event keeps that event.
   const shown = useRef<Session | undefined>(undefined);
+  // Counts the stream's session events. A read that started before one of them answers an older session.
+  const streamed = useRef(0);
   // A history read is in flight: an announcement that comes during it asks for one more read after it.
   const reading = useRef(false);
   const asking = useRef<{ signal: AbortSignal; machineId: string | null; threadId: string | null } | undefined>(undefined);
@@ -75,11 +77,13 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const canStream = id.startsWith("cs_");
 
   /**
-   * Shows a session unless a newer one is already shown: the newer `updatedAt` wins, so a read that started before a
-   * stream event keeps that event. Follows the session again when a read or an event shows it open after it ended.
+   * Shows a session unless a newer one is already shown. A read passes the stream count it saw when it started: a
+   * stream event since then is newer, even with the same `updatedAt`, because a lifecycle moves without the row. Follows
+   * the session again when a read or an event shows it open after it ended.
    */
-  const showSession = useCallback((next: Session) => {
+  const showSession = useCallback((next: Session, readFrom?: number) => {
     const last = shown.current;
+    if (readFrom !== undefined && readFrom !== streamed.current) return false;
     if (last && Date.parse(next.updatedAt) < Date.parse(last.updatedAt)) return false;
     shown.current = next;
     setSession(next);
@@ -158,10 +162,11 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
         machineId = found.id;
         threadId = await threadOf(found, signal);
       } else {
+        const from = streamed.current;
         const found = await core.cloudSession(owner.current, signal);
         if (signal.aborted) return false;
-        showSession(found);
-        resting = cloudResting(found, found.machine);
+        const now = showSession(found, from) ? found : shown.current ?? found;
+        resting = cloudResting(now, now.machine);
         machineId = found.machine?.id ?? null;
         threadId = found.threadId;
       }
@@ -237,6 +242,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
         await core.streamSessionEvents(id, streamAfter(), {
           session: (next) => {
             if (stop.signal.aborted) return;
+            streamed.current += 1;
             const applied = showSession(next);
             setError("");
             setMissing(false);
@@ -261,7 +267,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       // opened leaves the poll running, and the poll reads as it did.
       const opened = openedAt;
       if (!active() || pollOnly) { if (active() && opened !== undefined) readNow(); return; }
-      if (over.current) return;
+      if (over.current) { readNow(); return; }
       if (opened !== undefined) {
         readNow();
         // A stream that worked starts its next backoff at 1 s again.

@@ -212,7 +212,7 @@ it("follows Gateway's stream: a history event reads the new events, and no poll 
   expect(core.cloudSession.mock.calls.length).toBe(sessionReads);
 });
 
-it("replaces the session when the stream says it moved, and reads no more when it ended", async () => {
+it("replaces the session when the stream says it moved, and only reads at rest once it ended", async () => {
   const { core, add, announce } = gateway("running", { stream: "open" });
   add(1, 1);
   await render(core);
@@ -222,9 +222,12 @@ it("replaces the session when the stream says it moved, and reads no more when i
   expect(shown.row?.lifecycle).toBe("needs-you");
   await announce("session", { id: "cs_1", repo: "acme/app", title: "Fix it", state: "stopped", lifecycle: "stopped", threadId: "t_1", updatedAt: "2026-12-01T00:03:00Z", machine: { id: "cm_1", state: "sleeping" } } as unknown as Session);
   expect(shown.session?.lifecycle).toBe("stopped");
-  // Nothing more comes: no read now, and none on a poll's delay.
+  // The screen reads a session at rest every 30 s, in case another app continues it; the stale read changes nothing.
+  const sessionReads = core.cloudSession.mock.calls.length;
   await wait(30_000);
-  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads);
+  expect(core.cloudSession.mock.calls.length - sessionReads).toBeLessThanOrEqual(2);
+  expect(core.cloudHistoryEvents.mock.calls.length - reads).toBeLessThanOrEqual(2);
+  expect(shown.session?.lifecycle).toBe("stopped");
 });
 
 it("polls when an older Gateway answers the stream with a 404, and never tries the stream again", async () => {
@@ -286,4 +289,31 @@ it("follows a session that stopped again once a read shows it open", async () =>
   set(moved("running", "2026-12-01T00:03:00Z"));
   await act(async () => shown.refresh());
   expect(streamAfters()).toEqual([0, 1]);
+});
+
+it("keeps a stream event over a read that started before it, when both have the same update time", async () => {
+  const { core, add, hold, announce, set, moved } = gateway("running", { stream: "open" });
+  add(1, 1);
+  await render(core);
+  const release = hold();
+  await act(async () => shown.refresh());
+  // A lifecycle moves without the session row, so the event keeps the row's update time.
+  await announce("session", moved("needs-you", "2026-12-01T00:00:00Z"));
+  set(moved("running", "2026-12-01T00:00:00Z"));
+  await release();
+  expect(shown.session?.lifecycle).toBe("needs-you");
+});
+
+it("reads a session that ended now and then, so it follows the session again when another app continues it", async () => {
+  const { core, add, announce, set, moved, streamAfters } = gateway("running", { stream: "open" });
+  add(1, 1);
+  await render(core);
+  const reads = core.cloudSession.mock.calls.length;
+  await announce("session", moved("stopped", "2026-12-01T00:02:00Z", "stopped"));
+  await wait(1_000);
+  expect(core.cloudSession.mock.calls.length).toBeGreaterThan(reads);
+  set(moved("running", "2026-12-01T00:03:00Z"));
+  await wait(60_000);
+  expect(shown.session?.lifecycle).toBe("running");
+  expect(streamAfters().length).toBe(2);
 });
