@@ -134,7 +134,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
-mod find_query;
+pub(crate) mod find_query;
 mod find_reveal;
 mod floating_dock;
 mod folder_motion;
@@ -362,6 +362,8 @@ use transcript::Entry;
 pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
+// The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
+actions!(workspace, [FindNext, FindPrevious]);
 // Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
 // browser, the page's history. Named actions, so a changed shortcut can bind them.
 actions!(workspace, [GoBack, GoForward]);
@@ -3713,8 +3715,9 @@ impl Workspace {
         let key = keystroke.key.as_str();
         self.note_composer_key(window, cx);
         self.prepare_slash_key(window, cx);
-        // Esc in a Code session's find field closes find, not the agent's turn (`code_find.rs`).
-        if plain && self.code_find_key(key, window, cx) {
+        // Esc in a Code session's find field closes find, not the agent's turn; Alt+C, W and R flip its toggles
+        // (`code_find.rs`).
+        if self.code_find_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -4418,6 +4421,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
             .on_action(cx.listener(Self::on_find_in_chat))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
