@@ -486,6 +486,127 @@ impl Workspace {
         items
     }
 
+    /// Where session `session` runs (`move_menu::runs_on`).
+    fn runs_on(&self, session: &CodeSession) -> move_menu::RunsOn {
+        move_menu::runs_on(
+            session.machine.as_deref(),
+            |machine| self.cloud_machines.iter().any(|candidate| candidate.id == machine),
+            |machine| self.servers.iter().any(|server| server.id == machine),
+        )
+    }
+
+    fn move_open(&self, id: &str) -> bool {
+        matches!(self.overlay.code_top(), Some(TopPanel::Move(open)) if open == id)
+    }
+
+    /// Open session `id`'s Move menu, or close it when it is open.
+    fn toggle_move_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.move_open(id) {
+            self.overlay.close_code_top();
+        } else {
+            self.open_overlay(Overlay::CodeTop(TopPanel::Move(id.to_string())));
+        }
+        cx.notify();
+    }
+
+    /// The where-it-runs chip ([`move_menu::machine_chip`]), with its Move menu under it while open.
+    fn render_machine_chip(
+        &self,
+        session: &CodeSession,
+        step: title_fit::Step,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.move_open(&session.id);
+        let (icon, name) = self
+            .code_place(session)
+            .machine
+            .map_or((Lucide::Laptop, None), |(icon, name)| (icon, Some(name)));
+        let tip: SharedString = tr("Runs on {machine}")
+            .replace("{machine}", name.as_deref().unwrap_or(code::THIS_COMPUTER))
+            .into();
+        let id = session.id.clone();
+        let chip = move_menu::machine_chip(icon, name, open, step, palette)
+            .when(!open, |chip| {
+                chip.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .menu_trigger(
+                open,
+                cx,
+                {
+                    let id = id.clone();
+                    move |this| this.move_open(&id)
+                },
+                {
+                    let id = id.clone();
+                    move |this, _, cx| this.toggle_move_menu(&id, cx)
+                },
+            );
+        let menu = open.then(|| {
+            let servers: Vec<move_menu::ServerPlace> = self
+                .servers
+                .iter()
+                .map(|server| move_menu::ServerPlace {
+                    id: &server.id,
+                    name: &server.name,
+                    hint: format!(
+                        "{} · {}",
+                        crate::machine_view::status_view(&server.status).label,
+                        server.ssh
+                    ),
+                })
+                .collect();
+            let rows = move_menu::move_rows(&self.runs_on(session), &servers);
+            let actions = move_menu::MoveActions {
+                pick: std::rc::Rc::new(move |this: &mut Workspace, target, window, cx| {
+                    this.new_session_on(&id, target, window, cx)
+                }),
+                close: |this, cx| {
+                    if matches!(this.overlay.code_top(), Some(TopPanel::Move(_))) {
+                        this.overlay.close_code_top();
+                        cx.notify();
+                    }
+                },
+            };
+            move_menu::move_menu(rows, actions, palette, cx)
+        });
+        div().relative().child(chip).children(menu).into_any_element()
+    }
+
+    /// "New session on …" in session `id`'s Move menu: the new session form, with `target` picked as its own "Runs on"
+    /// menu picks it (`run_on`, `pick_cloud`). It opens on the session's repository there when that machine has a copy,
+    /// and the cloud takes the project's GitHub repository.
+    fn new_session_on(&mut self, id: &str, target: move_menu::RunsOn, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_code_top();
+        let project = self
+            .session_by_id(id)
+            .and_then(|session| self.projects.iter().find(|project| project.id == session.project_id));
+        let project_id = project.map(|project| project.id.clone());
+        let repo = project.and_then(|project| super::repo_groups::repo_key(&project.remotes));
+        let server = target.server().map(String::from);
+        if target == move_menu::RunsOn::Cloud {
+            match project_id {
+                Some(project) => self.open_new_code_in(project, window, cx),
+                None => self.open_new_code(window, cx),
+            }
+            if !self.new_plain() {
+                self.run_picked(true, cx);
+            }
+            self.pick_cloud(window, cx);
+        } else if let Some(copy) = move_menu::copy_on(&self.projects, repo.as_deref(), server.as_deref()) {
+            self.open_new_code_in(copy, window, cx);
+        } else {
+            self.open_new_code(window, cx);
+            if target == move_menu::RunsOn::Here && self.new_plain() {
+                self.leave_cloud(cx);
+            } else {
+                self.run_picked(false, cx);
+                self.run_on(server.as_deref(), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn toggle_session_orchestration(&mut self, id: String, next: bool, restart: bool, cx: &mut Context<Self>) {
         let Some(runs) = self.runs(&id) else { return };
         let answer = runs.call(
