@@ -1604,7 +1604,7 @@ impl Workspace {
 
 /// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
 /// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
-/// None before the watch read one. `ground` is the row's fill, which the checks dot cuts out of.
+/// None before the watch read one. `ground` is the row's fill: the running checks dot is filled with it.
 fn pull_icon_of(thread_id: &str, ground: Hsla, reduce_motion: bool, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
     let pull = watch.status.as_ref()?;
@@ -1649,8 +1649,10 @@ pub(crate) fn checks_dot(pull: &nexus_pull_requests::pull_request::PullRequestSt
 }
 
 /// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
-/// state's hue ([`pull_color`]), and a [`ChecksDot`] on its bottom-right corner, ringed in `ground` so it reads as
-/// cut out of the icon. Approved keeps the pull request's own icon: a check would read as the row's state.
+/// state's hue ([`pull_color`]), and a [`ChecksDot`] that takes the place of the icon's head node (its bottom-right
+/// circle). The dot is centred on that node and a little larger, so it covers it whole and the stem runs into it: an
+/// offset dot left a sliver of the node beside it and read as two circles stacked. Approved keeps the pull request's
+/// own icon: a check would read as the row's state.
 pub(crate) fn pull_mark(
     id: SharedString,
     pull: &nexus_pull_requests::pull_request::PullRequestStatus,
@@ -1666,36 +1668,38 @@ pub(crate) fn pull_mark(
         badge => pull_icon(badge),
     };
     let dot = checks_dot(pull).map(|dot| {
-        // A 6px dot on a 14px icon, inside a 1.5px ring of the ground.
-        let inner = (size * 3. / 7.).round();
-        let ring = 1.5;
-        let outer = inner + ring * 2.;
-        let core = div().size(px(inner)).rounded_full();
-        let core = match dot {
-            ChecksDot::Failing => core.bg(pull_color(Badge::Closed, palette)),
-            ChecksDot::Running => core.bg(ground).border(px(1.5)).border_color(palette.icon),
-        };
-        let holder = div()
+        // Lucide draws the head node at (18, 18) of 24 with radius 3 and a 2-unit stroke: 4.7px across at 14px. The
+        // dot is 6px there (5px at 12px), so it hides the node's stroke on every side.
+        let across = (size * 3. / 7.).round();
+        let centre = size * 18. / 24.;
+        let core = div()
             .absolute()
-            .right(px(-ring - 1.))
-            .bottom(px(-ring - 1.))
-            .size(px(outer))
-            .p(px(ring))
-            .rounded_full()
-            .bg(ground)
-            .child(core);
-        if dot == ChecksDot::Running && !reduce_motion {
-            holder
-                .with_animation(
-                    SharedString::from(format!("{id}-checks")),
-                    Animation::new(std::time::Duration::from_millis(3200))
-                        .repeat()
-                        .with_max_fps(motion::LOOP_FPS),
-                    |holder, delta| holder.opacity(0.35 + 0.65 * (delta * std::f32::consts::PI).cos().abs()),
-                )
-                .into_any_element()
-        } else {
-            holder.into_any_element()
+            .left(px(centre - across / 2.))
+            .top(px(centre - across / 2.))
+            .size(px(across))
+            .rounded_full();
+        match dot {
+            ChecksDot::Failing => core.bg(pull_color(Badge::Closed, palette)).into_any_element(),
+            // A grey ring filled with the ground. While checks run its ring breathes; the fill stays opaque so the
+            // node it covers never shows through.
+            ChecksDot::Running => {
+                let core = core.bg(ground).border(px(1.5)).border_color(palette.icon);
+                if reduce_motion {
+                    core.into_any_element()
+                } else {
+                    let rest = palette.icon;
+                    core.with_animation(
+                        SharedString::from(format!("{id}-checks")),
+                        Animation::new(std::time::Duration::from_millis(3200))
+                            .repeat()
+                            .with_max_fps(motion::LOOP_FPS),
+                        move |core, delta| {
+                            core.border_color(rest.opacity(0.35 + 0.65 * (delta * std::f32::consts::PI).cos().abs()))
+                        },
+                    )
+                    .into_any_element()
+                }
+            }
         }
     });
     div()

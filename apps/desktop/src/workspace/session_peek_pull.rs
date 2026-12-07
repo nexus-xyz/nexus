@@ -107,7 +107,8 @@ pub(super) fn body(
                         .child(pull_mark(
                             "session-peek-pull-mark".into(),
                             pull,
-                            12.,
+                            // The card's other lines draw 14px icons; at 12px the mark's strokes thin out and fade.
+                            14.,
                             palette.menu,
                             reduce_motion,
                             palette,
