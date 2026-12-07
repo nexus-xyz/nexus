@@ -1046,7 +1046,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
-    start_turn: StartTurn,
+    idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
@@ -5185,7 +5185,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
-            start_turn: turn,
+            idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
@@ -6149,9 +6149,6 @@ impl Workbench {
                     self.change(thread_id, |_| {})?;
                 }
                 if first {
-                    if live.start_turn == StartTurn::IdleResult {
-                        self.store().clear_idle_reaped(thread_id)?;
-                    }
                     self.change(thread_id, |record| {
                         record.native_started = true;
                         // A fork now has a conversation of its own, and its agent has what was said before.
@@ -6560,7 +6557,7 @@ impl Workbench {
                 for seq in read {
                     steered |= live.state().steering.remove(&seq);
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
-                    self.read_logged(thread_id, seq);
+                    self.read_logged(thread_id, live, seq);
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
@@ -6711,11 +6708,9 @@ impl Workbench {
         let resend = resend.filter(|_| {
             resume_recovery::unresumed(true, crashed, initialized, spawned, explained) && !turns.is_empty()
         });
-        let failed_result = if live.start_turn == StartTurn::IdleResult && spawned && !initialized {
-            turns.first().and_then(|turn| turn.seq)
-        } else {
-            None
-        };
+        let failed_result = live
+            .idle_result_seq
+            .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
         let mut reseeded = None;
         let mut idle_reaped = false;
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
@@ -6859,7 +6854,11 @@ impl Workbench {
             if retry_result.is_none()
                 && let Some(seq) = failed_result
             {
-                self.cancel_result_resume(thread_id, seq);
+                if initialized {
+                    self.clear_result_resume(thread_id);
+                } else {
+                    self.cancel_result_resume(thread_id, seq);
+                }
             }
             self.run_ended(thread_id, live, retry_result, idle_reaped);
         }

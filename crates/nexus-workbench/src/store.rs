@@ -822,7 +822,7 @@ impl Store {
         db.execute_batch(LINK_INDEX).map_err(sql)?;
         db.execute_batch(
             "create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;
-             create index if not exists events_session_messages on events (thread_id, seq)
+             create index if not exists events_session_messages on events (thread_id, seq, at, body)
              where json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from.kind') = 'session';",
         )
         .map_err(sql)?;
@@ -2768,6 +2768,16 @@ mod tests {
             assert!(
                 plan.contains("SEARCH") && !plan.contains("SCAN"),
                 "{query} scans a table: {plan}"
+            );
+        }
+        for query in [
+            linked_reports::IDLE_REAPED_PARENTS_WITH_RESULTS,
+            linked_reports::HAS_PARENT_MESSAGE,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH m USING COVERING INDEX events_session_messages"),
+                "session messages fall back to the full event log: {plan}"
             );
         }
         Ok(())

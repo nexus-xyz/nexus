@@ -1398,8 +1398,8 @@ impl Workbench {
 
     /// The cursor of each child whose result `parent_id` read by `way`: raised to that result, and the result no longer
     /// on its way. The cursor is saved first, so a crash between the two loses nothing.
-    fn confirm(&self, parent_id: &str, way: &Way) {
-        let read = {
+    fn confirm(&self, parent_id: &str, way: &Way) -> bool {
+        let (read, confirmed_all) = {
             let mut links = self.links();
             let candidates: Vec<_> = links
                 .carried
@@ -1408,8 +1408,9 @@ impl Workbench {
                 .map(|(key, carried)| (key.clone(), carried.seq))
                 .collect();
             if candidates.is_empty() {
-                return;
+                return false;
             }
+            let expected = candidates.len();
             let mut read = Vec::new();
             {
                 let store = self.store();
@@ -1440,12 +1441,14 @@ impl Workbench {
             {
                 links.slots.remove(parent_id);
             }
-            read
+            let confirmed_all = read.len() == expected;
+            (read, confirmed_all)
         };
         for child in &read {
             self.emit_summary(child);
         }
         self.emit_summary(parent_id);
+        confirmed_all
     }
 
     /// Everything on its way to `parent_id` goes back to pending, and its wait ends: an interrupt, the end of its
@@ -1529,10 +1532,12 @@ impl Workbench {
     /// complete; with no turn and no background sub-agent left, nothing on its way can still be read; then it is a
     /// child that may be finished, and a parent that may take a message.
     pub(crate) fn turn_ended(&self, thread_id: &str, live: &Live, row: Option<i64>, status: TurnStatus) {
-        if status == TurnStatus::Completed
-            && let Some(row) = row
-        {
-            self.confirm(thread_id, &Way::Message(row));
+        if let Some(row) = row {
+            if status == TurnStatus::Completed {
+                self.read_logged(thread_id, live, row);
+            } else if status == TurnStatus::Error && live.idle_result_seq == Some(row) {
+                self.clear_result_resume(thread_id);
+            }
         }
         let settled = {
             let state = live.state();
@@ -1567,8 +1572,10 @@ impl Workbench {
     }
 
     /// The agent read the message logged as `seq`: the results it carried are confirmed.
-    pub(crate) fn read_logged(&self, thread_id: &str, seq: i64) {
-        self.confirm(thread_id, &Way::Message(seq));
+    pub(crate) fn read_logged(&self, thread_id: &str, live: &Live, seq: i64) {
+        if self.confirm(thread_id, &Way::Message(seq)) && live.idle_result_seq == Some(seq) {
+            self.clear_result_resume(thread_id);
+        }
     }
 
     /// Whether the session has an answered wait whose receipt a tool result could confirm.
@@ -1604,10 +1611,14 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
+    pub(crate) fn clear_result_resume(&self, id: &str) {
         if let Err(error) = self.store().clear_idle_reaped(id) {
             eprintln!("nexus-workbench: {id}: {error}");
         }
+    }
+
+    pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
+        self.clear_result_resume(id);
         if let Err(error) = self.append(id, WbEvent::QueueCancel { seq }) {
             eprintln!("nexus-workbench: {id}: {error}");
         }

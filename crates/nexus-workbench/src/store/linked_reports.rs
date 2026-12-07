@@ -9,6 +9,53 @@ pub(crate) struct LinkedReport {
     pub text: String,
 }
 
+pub(super) const IDLE_REAPED_PARENTS_WITH_RESULTS: &str = "select p.id from threads p
+where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
+  and exists (
+    select 1 from threads c where c.parent_thread_id = p.id and (
+      exists (select 1 from linked_reports r where r.thread_id = c.id)
+      or (
+        (c.delivered_seq = 0
+          or exists (select 1 from linked_subscriptions s where s.thread_id = c.id)
+          or exists (select 1 from rewound_linked_results w where w.thread_id = c.id and w.seq > c.delivered_seq)
+          or exists (
+            select 1 from events m
+            where m.thread_id = c.id and m.seq > c.delivered_seq
+              and json_extract(m.body, '$.kind') = 'user'
+              and json_extract(m.body, '$.from.kind') = 'session'
+          ))
+        and exists (
+          select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
+            and json_extract(e.body, '$.kind') = 'turnEnd'
+        )
+      )
+    )
+  )";
+
+pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) as (
+    values (?2, 9223372036854775807)
+    union
+    select json_extract(t.handoff_from, '$.threadId'), min(parents.until, coalesce(t.handoff_at, t.created_at))
+    from parents join threads t on t.id = parents.id where t.handoff_from is not null
+)
+select exists (
+    select 1 from events m
+    where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
+      and json_extract(m.body, '$.kind') = 'user'
+      and json_extract(m.body, '$.from.kind') = 'session'
+      and exists (
+          select 1 from parents where id = json_extract(m.body, '$.from.threadId') and m.at <= until
+      )
+      and not exists (
+          select 1 from events e where e.thread_id = m.thread_id and e.seq > m.seq
+            and case json_extract(e.body, '$.kind')
+              when 'queueCancel' then json_extract(e.body, '$.seq') = m.seq
+              when 'revert' then json_extract(e.body, '$.turn') < m.seq
+              when 'rewind' then json_extract(e.body, '$.before') <= m.seq
+            end
+      )
+)";
+
 impl Reader {
     pub(crate) fn was_idle_reaped(&self, id: &str) -> Result<bool> {
         self.with(|db| {
@@ -25,32 +72,7 @@ impl Reader {
     /// The result view checks the sender, rewinds and background holds.
     pub(crate) fn idle_reaped_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
         self.with(|db| {
-            let mut query = db
-                .prepare_cached(
-                    "select p.id from threads p
-                     where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
-                       and exists (
-                         select 1 from threads c where c.parent_thread_id = p.id and (
-                           exists (select 1 from linked_reports r where r.thread_id = c.id)
-                           or (
-                             (c.delivered_seq = 0
-                               or exists (select 1 from linked_subscriptions s where s.thread_id = c.id)
-                               or exists (select 1 from rewound_linked_results w where w.thread_id = c.id and w.seq > c.delivered_seq)
-                               or exists (
-                                 select 1 from events m indexed by events_session_messages
-                                 where m.thread_id = c.id and m.seq > c.delivered_seq
-                                   and json_extract(m.body, '$.kind') = 'user'
-                                   and json_extract(m.body, '$.from.kind') = 'session'
-                               ))
-                             and exists (
-                               select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
-                                 and json_extract(e.body, '$.kind') = 'turnEnd'
-                             )
-                           )
-                         )
-                       )",
-                )
-                .map_err(sql)?;
+            let mut query = db.prepare_cached(IDLE_REAPED_PARENTS_WITH_RESULTS).map_err(sql)?;
             let rows = query.query_map([scope], |row| row.get(0)).map_err(sql)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql)
         })
@@ -59,34 +81,10 @@ impl Reader {
     /// A message from the current parent or a predecessor before it handed off.
     pub(crate) fn has_parent_message(&self, child: &str, parent: &str, after: i64, end: i64) -> Result<bool> {
         self.with(|db| {
-            db.prepare_cached(
-                "with recursive parents(id, until) as (
-                    values (?2, 9223372036854775807)
-                    union
-                    select json_extract(t.handoff_from, '$.threadId'), min(parents.until, coalesce(t.handoff_at, t.created_at))
-                    from parents join threads t on t.id = parents.id where t.handoff_from is not null
-                )
-                select exists (
-                    select 1 from events m indexed by events_session_messages
-                    where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
-                      and json_extract(m.body, '$.kind') = 'user'
-                      and json_extract(m.body, '$.from.kind') = 'session'
-                      and exists (
-                          select 1 from parents where id = json_extract(m.body, '$.from.threadId') and m.at <= until
-                      )
-                      and not exists (
-                          select 1 from events e where e.thread_id = m.thread_id and e.seq > m.seq
-                            and case json_extract(e.body, '$.kind')
-                              when 'queueCancel' then json_extract(e.body, '$.seq') = m.seq
-                              when 'revert' then json_extract(e.body, '$.turn') < m.seq
-                              when 'rewind' then json_extract(e.body, '$.before') <= m.seq
-                            end
-                      )
-                )",
-            )
-            .map_err(sql)?
-            .query_row(params![child, parent, after, end], |row| row.get(0))
-            .map_err(sql)
+            db.prepare_cached(HAS_PARENT_MESSAGE)
+                .map_err(sql)?
+                .query_row(params![child, parent, after, end], |row| row.get(0))
+                .map_err(sql)
         })
     }
 

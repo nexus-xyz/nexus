@@ -73,11 +73,69 @@ async fn a_report_during_the_idle_shutdown_resumes_the_parent_without_a_sweep() 
     no_pending(&s, &lead.id, &c.id).await;
 
     s.workbench.reap_idle();
-    assert!(s.workbench.is_live(&lead.id), "the idle shutdown still has to finish");
     s.workbench.report_to_parent(&c.id, "Plan changed").expect("report");
     wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
     assert_resumed_with_result(&s, &lead.id, &c.id, "Plan changed");
     no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_unread_report_resumes_the_parent_after_reopen() {
+    let s = reaper_setup("unread-report-after-reopen");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let before = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    let prior_seq = before.last().expect("prior events").seq;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .insert("FAKE_CLAUDE_INIT_ONLY".into(), "1".into());
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    wait_for(&s.workbench, &lead.id, |events| {
+        events.iter().any(|row| {
+            row.seq > prior_seq
+                && matches!(&row.event, WbEvent::Connection { connection } if connection.native_id.is_some())
+        })
+    })
+    .await;
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench.shutdown().await;
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .remove("FAKE_CLAUDE_INIT_ONLY");
+
+    let reopened = reopen(&s, bounded());
+    assert!(has_result(&reopened, &lead.id, &c.id));
+    reopened.reap_idle();
+    let events = wait_for(&reopened, &lead.id, |e| turn_ends(e).len() == 4).await;
+    assert_eq!(
+        turn_ends(&events),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+            TurnStatus::Interrupted,
+            TurnStatus::Completed
+        ]
+    );
+    let messages = users(&events);
+    assert_eq!(messages.len(), 4);
+    assert!(messages[3].0.contains("The build is blocked"));
+    assert!(matches!(&messages[3].1, Some(Sender::Session { thread_id, .. }) if thread_id == &c.id));
+    until("reopened parent reads the report", || {
+        !has_result(&reopened, &lead.id, &c.id)
+    })
+    .await;
+    reopened.shutdown().await;
     cross::done(s).await;
 }
 
@@ -240,20 +298,19 @@ async fn a_failed_resume_leaves_the_report_for_the_person() {
         Some(1)
     );
 
-    for _ in 0..2 {
-        s.workbench.reap_idle();
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(
+    s.workbench.reap_idle();
+    s.workbench.reap_idle();
+    let retried = until("unexpected automatic retry", || {
         s.host
             .launches
             .lock()
             .expect("launches")
             .iter()
             .filter(|launch| launch.thread_id == lead.id)
-            .count(),
-        2
-    );
+            .count()
+            > 2
+    });
+    assert!(tokio::time::timeout(Duration::from_millis(250), retried).await.is_err());
     assert!(has_result(&s.workbench, &lead.id, &c.id));
     s.workbench
         .send(&lead.id, "What happened?")
