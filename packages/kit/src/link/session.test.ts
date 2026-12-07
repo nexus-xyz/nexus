@@ -151,6 +151,21 @@ describe("LinkSession with resume", () => {
     expect(next.sent).toEqual([{ type: "watch", threadId: "t1", after: 5 }]);
   });
 
+  it("ends a watch the computer ends, so neither a resume nor a fresh link sends it again", () => {
+    const session = new LinkSession();
+    const first = transport();
+    session.attach(first);
+    const error = vi.fn();
+    session.watch("t1", 0, { error });
+    session.watch("t2", 0, {});
+    first.deliver({ type: "error", threadId: "t1", code: "content_stays", message: "Stays on the computer.", n: 1 });
+    expect(error).toHaveBeenCalledWith("content_stays", "Stays on the computer.");
+    first.drop();
+    const next = transport({ resumed: false, session: "s2" });
+    session.attach(next);
+    expect(next.sent.filter((message) => message.type === "watch")).toEqual([{ type: "watch", threadId: "t2", after: 0, n: 1 }]);
+  });
+
   it("is no longer resumable past 1024 unacked messages, and keeps running", () => {
     const session: Session = new LinkSession();
     const link = transport();
