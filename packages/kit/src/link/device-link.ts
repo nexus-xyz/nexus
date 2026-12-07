@@ -101,7 +101,10 @@ export interface OpenLinkOptions {
   deadMs?: number;
 }
 
-/** What a watch hears: events (plaintext objects with `seq`), the session's summary, and its control state. */
+/**
+ * What a watch hears: events (plaintext objects with `seq`), the session's summary, and its control state. `error`:
+ * the computer ended the watch (`unknown_thread`, `content_stays`, …); it is no longer on this link.
+ */
 export interface WatchListener {
   events?: (events: Array<Record<string, unknown> & { seq: number }>) => void;
   thread?: (summary: LinkThreadSummary) => void;
@@ -406,9 +409,13 @@ export function openDeviceLink(options: OpenLinkOptions): Promise<DeviceLink> {
         const code = typeof message.code === "string" ? message.code : "error";
         const text = typeof message.message === "string" ? message.message : "";
         if (id && waiters.has(id)) return finish(id, { error: new LinkReplyError(code, text) });
+        // An error about a watch names its thread (section 10.8): the computer no longer serves it, so the watch ends
+        // here too, and its listeners decide what follows (watch again, or Gateway's stream).
         const threadId = typeof message.threadId === "string" ? message.threadId : undefined;
         const watch = threadId ? watches.get(threadId) : undefined;
-        if (watch) for (const listener of [...watch.listeners]) listener.error?.(code, text);
+        if (!watch || !threadId) return;
+        watches.delete(threadId);
+        for (const listener of [...watch.listeners]) listener.error?.(code, text);
         return;
       }
       default:

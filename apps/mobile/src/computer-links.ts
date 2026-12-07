@@ -244,7 +244,12 @@ export class ComputerLinks {
     const slot = this.slot(computerId);
     const entry: WatchEntry = { threadId, after, listener };
     slot.watches.add(entry);
-    if (slot.status === "live" && slot.link) this.attach(slot.link, entry);
+    if (slot.status === "live" && slot.link) {
+      this.attach(slot.link, entry);
+      // Watchers of this thread that a watch error left behind (one with no error handling of its own, such as the
+      // control state's) ride along on the new watch.
+      for (const other of slot.watches) if (other !== entry && other.threadId === threadId && !other.detach) this.attach(slot.link, other);
+    }
     return () => {
       slot.watches.delete(entry);
       entry.detach?.();
@@ -269,6 +274,11 @@ export class ComputerLinks {
       events: (events) => {
         for (const event of events) if (event.seq > entry.after) entry.after = event.seq;
         entry.listener.events?.(events);
+      },
+      error: (code, message) => {
+        // The computer ended the watch on this link.
+        entry.detach = undefined;
+        entry.listener.error?.(code, message);
       },
     });
   }

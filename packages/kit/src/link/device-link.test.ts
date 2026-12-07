@@ -228,6 +228,24 @@ describe("openDeviceLink", () => {
     link.close();
   });
 
+  it("ends a watch the computer ends, telling its listeners, and watches again on request", async () => {
+    const peer = computer({ onMessage: (message, self) => {
+      if (message.type === "watch") self.send({ type: "error", threadId: message.threadId, code: "unknown_thread", message: "Not here yet." });
+    } });
+    const link = await open(peer);
+    const error = vi.fn();
+    const control = vi.fn();
+    link.watch("t1", 3, { error });
+    link.watch("t1", 3, { control });
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("unknown_thread", "Not here yet."));
+    // The watch is gone: asking again sends it again.
+    link.watch("t1", 3, { error });
+    await vi.waitFor(() => expect(peer.received.filter((message) => message.type === "watch")).toHaveLength(2));
+    // An error with no thread and no request is no one's.
+    peer.send({ type: "error", code: "other", message: "x" });
+    link.close();
+  });
+
   it("pings after 15 s of silence, answers pings, and drops a link quiet for 45 s", async () => {
     let now = 0;
     const peer = computer({ onMessage: (message, self) => { if (message.type === "ping") self.send({ type: "pong", t: message.t }); } });
