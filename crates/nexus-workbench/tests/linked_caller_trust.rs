@@ -1,6 +1,6 @@
-//! A session under a limited launch (a project never answered or not trusted, a pull request review, a worktree
-//! whose settings differ from its project's) can't start subsessions, here or in the cloud, or add schedules. Once the
-//! person trusts the project, it can.
+//! A session in a project never answered or not trusted, or in a pull request review, can't start subsessions, here
+//! or in the cloud, or add schedules, and the refusal says which. Once the person trusts the project, it can. A
+//! trusted project's worktree whose settings differ from the project folder's may start them.
 
 mod support;
 
@@ -93,49 +93,51 @@ async fn a_session_in_a_project_never_answered_or_not_trusted_starts_and_schedul
     done(s).await;
 }
 
+/// The refusal for `start`, which must say `reason`.
+async fn refused_for(s: &Setup, lead: &ThreadSummary, case: &str, reason: &str) {
+    let (code, message) = refused(s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
+    assert!(message.contains(reason), "{case}: {message}");
+}
+
 #[tokio::test]
-async fn a_session_in_a_worktree_whose_settings_differ_starts_and_schedules_nothing() {
+async fn each_refusal_names_the_condition_that_failed() {
+    let s = setup_unanswered("caller-reasons", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    refused_for(&s, &lead, "never answered", "is not trusted in Nexus yet").await;
+    s.workbench
+        .set_claude_trust(&s.project, false)
+        .unwrap_or_else(|e| panic!("{e}"));
+    refused_for(&s, &lead, "not trusted", "chose not to trust").await;
+    done(s).await;
+}
+
+/// A trusted project's worktree that turns on settings its project's folder lacks (a hook, or a skill a newer branch
+/// added) still starts with the project's settings off, but it may start and schedule sessions.
+#[tokio::test]
+async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedules() {
     let s = setup("caller-changed", Limits::default());
     let mut new = new_root(&s.project, "Plan the release");
     new.worktree = Some(nexus_workbench::NewWorktree::default());
     let lead = root(&s, new).await;
     let folder = lead.worktree.as_ref().expect("a worktree").path.clone();
-    // As the project's folder: the lead may start one.
-    finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
 
     let settings = std::path::Path::new(&folder).join(".claude");
-    std::fs::create_dir_all(&settings).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(settings.join("skills/build")).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(
         settings.join("settings.json"),
         r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "./setup.sh"}]}]}}"#,
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let before = s
-        .workbench
-        .list_children(&lead.id)
-        .map(|children| children.sessions.len())
-        .unwrap_or_default();
-    for start in [
-        child(SessionAgent::Claude, "Build here"),
-        into(&trusted(&s).id, "Build in a trusted project"),
-    ] {
-        let (code, message) = refused(&s, &lead.id, start).await;
-        assert_eq!(code, OrchCode::ProjectUntrusted, "{message}");
-    }
-    let scheduled = s
+    std::fs::write(settings.join("skills/build/SKILL.md"), "Build the app.").unwrap_or_else(|e| panic!("{e}"));
+
+    finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
+    let view = s
         .workbench
         .schedule_for(&lead.id, schedule())
         .await
-        .err()
-        .map(|e| e.code);
-    assert_eq!(scheduled, Some(OrchCode::ProjectUntrusted));
-    assert_eq!(
-        s.workbench
-            .list_children(&lead.id)
-            .map(|children| children.sessions.len())
-            .unwrap_or_default(),
-        before
-    );
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!view.schedule.enabled);
     done(s).await;
 }
 
