@@ -7,8 +7,10 @@
  * addresses: the phone tries each for 2 s and moves to the first that answers. Every transport after the first asks to
  * resume the session (section 10), so a dropped connection loses nothing. A transport that drops is reopened with
  * backoff (1 s, doubling to 30 s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured).
- * On a network change, the live transport is pinged (3 s) while a resuming replacement is dialled; the first to answer
- * stays. Going to the background closes transports gracefully; the foreground resumes.
+ * On a network change, the live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that
+ * opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
+ * `replaced`. With no replacement, the live transport stays only if it answered. Going to the background closes
+ * transports gracefully; the foreground resumes.
  *
  * Each computer has a state for the screens: `direct`, `relay`, `connecting`, `asleep`, `offline`, or `error` with a
  * reason, from the computer's `bye`, its close codes, the relay's, and Gateway's refusals (section 10.4).
@@ -140,6 +142,8 @@ class Slot {
   asleep = false;
   /** A reason that ends trying until something new (a screen, the foreground, the network, Gateway's list). */
   stopped = false;
+  /** Resuming replacements in flight ({@link ComputerLinks.replace}): the transport they replace may end with `replaced`. */
+  replacing = 0;
   readonly watches = new Set<WatchEntry>();
   readonly listeners = new Set<() => void>();
   constructor(readonly computerId: string, session: LinkSession) {
@@ -558,19 +562,15 @@ export class ComputerLinks {
     } catch {
       return;
     }
-    if (!peer || generation !== slot.generation) return;
+    if (!peer || generation !== slot.generation || slot.session.current !== relayed) return;
     const dial = this.dialer(slot, peer);
-    const won = (await first(relayed.hello.direct.slice(0, 4).map((url) => dial.direct(url, DIRECT_TRY_MS)))).value;
-    if (!won) return;
-    if (generation !== slot.generation || slot.session.current !== relayed || !relayed.open) {
-      won.transport.close();
-      return;
-    }
-    // The direct transport resumed the session: attaching it lets the relay go.
-    this.adopt(slot, won);
+    await this.replace(slot, relayed, relayed.hello.direct.slice(0, 4).map((url) => dial.direct(url, DIRECT_TRY_MS)));
   }
 
-  /** After a network change: the live transport answers a ping within 3 s, or a resuming replacement takes over. */
+  /**
+   * After a network change: a resuming replacement is dialled while the live transport is pinged. A replacement that
+   * opens takes over ({@link replace}); with none, the live transport stays if it answered within 3 s and closes if not.
+   */
   private async check(slot: Slot) {
     const current = slot.session.current;
     if (!current) return;
@@ -584,33 +584,45 @@ export class ComputerLinks {
     if (!peer || generation !== slot.generation || slot.session.current !== current) return;
     const dial = this.dialer(slot, peer);
     const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
-    const replacement = first([...(url ? [dial.direct(url)] : []), dial.relay()]);
     const probe = current.probe(PROBE_MS);
-    const winner = await Promise.race([
-      probe.then((alive) => (alive ? "current" as const : undefined)),
-      replacement.then((result) => (result.value ? "replacement" as const : undefined)),
-    ]);
-    if (winner === "current" || (!winner && await probe)) {
-      // The live transport answered: whatever the replacement dial brings is closed.
-      void replacement.then((result) => result.value?.transport.close());
-      return;
+    if (await this.replace(slot, current, [...(url ? [dial.direct(url)] : []), dial.relay()])) return;
+    // Neither answered: the transport is gone; its end reopens it.
+    if (!(await probe) && slot.session.current === current) current.close();
+  }
+
+  /**
+   * Dials transports that resume the session `previous` carries, and moves the slot to the first that opens. Returns
+   * whether one took over.
+   *
+   * A replacement that opens holds the session: the computer moves a resumed session to its newest link and closes the
+   * one before with `replaced`, possibly before the replacement's `hello` reaches the phone. So it is adopted even when
+   * `previous` still answers; closing it would leave the phone on a link the computer has let go. `lost` lets that
+   * `replaced` pass while a replacement is in flight, and this reopens the link if none took over.
+   */
+  private async replace(slot: Slot, previous: LinkTransport, tries: Promise<Opened>[]): Promise<boolean> {
+    const generation = slot.generation;
+    slot.replacing++;
+    let won: Opened | undefined;
+    try {
+      won = (await first(tries)).value;
+    } finally {
+      slot.replacing--;
     }
-    const result = await replacement;
-    if (!result.value) {
-      // Neither answered: the transport is gone; its end reopens it.
-      if (slot.session.current === current) current.close();
-      return;
+    const current = slot.session.current;
+    if (won && generation === slot.generation && (current === previous || current === undefined)) {
+      this.adopt(slot, won);
+      return true;
     }
-    if (generation !== slot.generation || slot.session.current !== current) {
-      result.value.transport.close();
-      return;
-    }
-    this.adopt(slot, result.value);
+    won?.transport.close();
+    if (generation === slot.generation && slot.status === "live" && !current) this.lost(slot, new LinkError("closed"));
+    return false;
   }
 
   /** The session's transport ended. A resumable session waits for a new transport; one that was ended on purpose stays down. */
   private lost(slot: Slot, error: LinkError) {
     if (slot.status !== "live") return;
+    // This phone's own resuming replacement took the session over: `replace` adopts it, or reopens the link.
+    if (slot.replacing > 0 && endReason(error) === "replaced") return;
     slot.via = undefined;
     const wait = this.learn(slot, error);
     if (this.closed || !this.foreground || slot.users === 0) return this.setStatus(slot, "idle");

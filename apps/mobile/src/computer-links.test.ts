@@ -12,6 +12,8 @@ type FakeTransport = LinkTransport & {
 function harness(options: { direct?: string[]; succeed?: (url: string) => boolean | "never" | LinkError; resumed?: boolean } = {}) {
   const sockets: string[] = [];
   const transports: FakeTransport[] = [];
+  /** The transport each computer session is on. */
+  const holders = new Map<string, FakeTransport>();
   const remembered = new Map<string, string>();
   const peer = vi.fn(async () => ({
     scope: { gatewayOrigin: "https://gw.example", tenantId: "t", personId: "p", computerId: "c1" },
@@ -61,6 +63,12 @@ function harness(options: { direct?: string[]; succeed?: (url: string) => boolea
       deliver(message) { handler?.(message); },
     };
     transports.push(transport);
+    // Like the computer: a resumed session moves to its newest link, and the link it was on ends with `replaced`,
+    // before the new link's `hello` reaches the phone.
+    const session = transport.hello.session!;
+    const before = holders.get(session);
+    if (resumed && before && !before.closed) before.drop(new LinkError("closed", undefined, undefined, { bye: "replaced", code: 4001 }));
+    holders.set(session, transport);
     return Promise.resolve(transport as LinkTransport);
   });
   const deps: ComputerLinksDeps = {
@@ -166,15 +174,36 @@ describe("ComputerLinks", () => {
     expect(h.open.mock.calls.length).toBe(opens);
   });
 
-  it("pings the live transport after a network change while dialling a resuming replacement; a live answer keeps it", async () => {
+  it("after a network change, moves to the resuming replacement even when the live transport answers, with no reconnect", async () => {
     const h = harness();
     h.manager.acquire("c1");
     await vi.waitFor(() => expect(h.manager.live("c1")).toBe(true));
+    const states: string[] = [];
+    h.manager.subscribe("c1", () => states.push(h.manager.status("c1")));
     h.manager.networkChanged();
-    await vi.waitFor(() => expect(h.transports).toHaveLength(2));
-    await vi.waitFor(() => expect(h.transports[1]!.closed).toBe(true));
+    await vi.waitFor(() => expect(h.transports[0]!.closed).toBe(true));
+    await settle();
+    // The computer moved the session to the replacement and closed the old link with `replaced`: the phone stays on
+    // the replacement, and dials nothing more.
+    expect(h.transports).toHaveLength(2);
     expect(h.transports[1]!.resume).toEqual({ session: "s1", n: 0 });
+    expect(h.transports[1]!.closed).toBe(false);
+    expect(states).not.toContain("connecting");
+    expect(h.manager.live("c1")).toBe(true);
+    await expect(h.manager.request("c1", { kind: "x" })).resolves.toEqual({ via: "relay:c1" });
+  });
+
+  it("keeps the live transport after a network change when it answers and no replacement opens", async () => {
+    let dials = 0;
+    const h = harness({ succeed: () => ++dials === 1 || new LinkError("refused", undefined, undefined, { status: 503 }) });
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.live("c1")).toBe(true));
+    h.manager.networkChanged();
+    await vi.waitFor(() => expect(dials).toBe(2));
+    await settle();
+    expect(h.transports).toHaveLength(1);
     expect(h.transports[0]!.closed).toBe(false);
+    expect(h.manager.live("c1")).toBe(true);
   });
 
   it("moves to the replacement when the live transport does not answer", async () => {

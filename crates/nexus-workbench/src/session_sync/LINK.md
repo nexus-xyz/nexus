@@ -214,9 +214,12 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
 - Either side sends `ping` when it has sent nothing for 10 s; 30 s with nothing received means the link is dead.
 - Phone: one reconnect supervisor per computer. Backoff 1 s, ×2, max 30 s, jitter ×[0.5, 1.0]; reset only after a
   link has stayed up 60 s. HTTP 429/503 with `Retry-After` from Gateway: wait that long plus 0–5 s of jitter.
-- Phone, on app foreground and on a network change: ping the current link with a 3 s timeout and at the same time dial
-  a replacement (with `resume`); keep whichever completes first and close the other. Never reconnect blindly while the
-  current link answers.
+- Phone, on a network change: ping the current link with a 3 s timeout and at the same time dial a replacement (with
+  `resume`). A replacement that opens takes over even if the current link answered: the computer moves a resumed session
+  to its newest link and closes the one before with `replaced`, so closing the replacement would leave the phone on a
+  link the computer already let go. With no replacement, keep the current link if it answered and close it if not. The
+  phone ignores a `replaced` on the link being replaced while its own replacement is in flight. The same holds for the
+  move from the relay to a direct address.
 - Computer's Gateway host connection: same backoff and `Retry-After` rules.
 
 ### 10.4 Status and reasons
@@ -228,6 +231,11 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
   4003 remote_control_off, 4004 policy, 4005 computer_sleeping, 4006 shutting_down. Relay codes keep their meaning
   (1000 `replaced` = another link host took over the computer, 1008 access ended, 1012 Gateway restart, 1013 host did
   not open in time). The phone trusts `bye` over a close code (the relay could forge a close code, not a `bye`).
+- `computer_sleeping` and `shutting_down` end the link session, not only the link: the phone's next link starts a new
+  session (`resumed:false`), re-sends its watches from their last seq, and keeps a command with no `command.state` as
+  unconfirmed. This is on purpose. A shutdown or a hand-over to another host process takes the session with it. A
+  sleep mostly outlasts the 120 s a session is kept, and the computer cannot time the keep across a sleep (a monotonic
+  clock stops while macOS sleeps, so a kept session would look fresh after hours).
 - Computer link host state, shown on the desktop's Remote control panel, in `nexus devices serve`, and in the
   `nexus claude` / `nexus codex` footer: `off`, `connecting`, `ready` (relay up and/or direct listening; number of
   linked phones), or `error` with a reason: `signed_out`, `revoked`, `replaced`, `network`, `proxy`, `gateway_restart`,
@@ -344,6 +352,6 @@ its footer (and as `link` in its JSON summary).
 The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
 an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
 on power). On macOS the app sends the will-sleep notice to the link host through its socket
-(`apps/desktop/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
+(`apps/desktop/src/services/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
 `nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
 link's silence.
