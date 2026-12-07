@@ -134,6 +134,7 @@ pub(super) enum SidebarEvent {
     LandSession(Box<super::session_drag_machine::Landing>),
     /// A dragged project landed: its projects' new order.
     ReorderProjects(Vec<String>),
+    ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
@@ -337,6 +338,11 @@ impl Workspace {
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
+            SidebarEvent::ReorderSections(order) => {
+                self.groups.groups.set_section_order(order);
+                self.save_groups();
+                cx.notify();
+            }
             SidebarEvent::ReorderProjects(order) => {
                 self.groups.groups.set_project_order(order.clone());
                 self.save_groups();

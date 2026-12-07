@@ -331,7 +331,13 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
     let base = crate::driver::session_tool_instructions();
     let card_guidance = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
     let agy_guidance = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
-    assert_eq!(append, base.replace(card_guidance, agy_guidance));
+    assert_eq!(
+        append,
+        format!(
+            "{}\n\nUse run_command for shell commands.",
+            base.replace(card_guidance, agy_guidance)
+        )
+    );
     // agy forwards no tool answer to the app: it prints the page's link, which the app shows as a card.
     assert!(append.contains("`View it:`") && !append.contains("you need not print its link"));
     assert_ne!(append, crate::driver::session_tool_instructions());
