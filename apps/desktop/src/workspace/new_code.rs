@@ -1270,7 +1270,7 @@ impl Workspace {
     }
 
     /// The selected session or draft's payer and tightest plan limit.
-    fn composer_allowance(
+    pub(super) fn composer_allowance(
         &self,
     ) -> Option<(
         nexus_workbench::allowance::Source,
@@ -1369,44 +1369,6 @@ impl Workspace {
                 .relative()
                 .child(gauge)
                 .children(self.render_usage_meter(palette, cx))
-                .into_any_element(),
-        )
-    }
-
-    /// The usage warning over the composer, on Home and in a session's dock.
-    pub(super) fn render_usage_warning(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use nexus_workbench::allowance::{self, Reading};
-        let (source, Reading::Read(Some(remaining)), limited) = self.composer_allowance()? else {
-            return None;
-        };
-        if !allowance::warns(Some(&remaining), limited) {
-            return None;
-        }
-        Some(
-            h_flex()
-                .w_full()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.raised)
-                .text_size(px(12.))
-                .child(Icon::new(Lucide::CircleAlert).size(px(15.)))
-                .child(v_flex().flex_1().child(allowance::warning(source, &remaining)).child(
-                    div().text_color(palette.muted).child(allowance::reset_text(
-                        &remaining,
-                        crate::code::now_ms(),
-                        &chrono::Local,
-                    )),
-                ))
-                .child(
-                    super::code_dock::action_button("plan-view-usage", None, "View usage", false, palette).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_native(crate::pages::PageId::Subscriptions, window, cx)
-                        }),
-                    ),
-                )
                 .into_any_element(),
         )
     }

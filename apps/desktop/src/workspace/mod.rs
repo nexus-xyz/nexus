@@ -322,6 +322,7 @@ pub(crate) use write_it::write_button;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
+mod usage_warning;
 mod watched_row;
 mod web_sources;
 mod working_times;
@@ -612,6 +613,8 @@ pub struct Workspace {
     /// The agents on this computer, with their models, for the new-session form.
     code_agents: Vec<nexus_workbench::api::AgentInfo>,
     code_form: new_code::CodeForm,
+    /// The usage warnings over the composer that the person dismissed (`usage_warning.rs`).
+    usage_warnings: usage_warning::UsageWarnings,
     launch_motion: launch_motion::LaunchMotion,
     readiness: start_readiness::Readiness,
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
@@ -1178,6 +1181,7 @@ impl Workspace {
             clones: Default::default(),
             code_agents: Vec::new(),
             code_form: new_code::CodeForm::default(),
+            usage_warnings: Default::default(),
             launch_motion: Default::default(),
             readiness: Default::default(),
             claude_trust: Default::default(),
