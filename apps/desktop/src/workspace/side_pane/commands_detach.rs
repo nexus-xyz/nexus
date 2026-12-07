@@ -116,10 +116,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<SharedTerminals>> {
+        // Only a returning owner restores (`take_saved`): without one, skip the source reads.
+        if !detach::returning(cx) {
+            return None;
+        }
         let owner = detach::owner(key, cx)?;
         self.restore_commands_owner(owner, true, window, cx)
     }
     pub(super) fn sync_returned_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without a returning owner nothing can restore (`restore_returned_commands`): skip the key's source reads.
+        if !detach::returning(cx) {
+            return;
+        }
         let Some(session) = self.selected_commands_session().map(str::to_string) else {
             return;
         };

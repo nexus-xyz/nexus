@@ -136,6 +136,11 @@ impl ThreadControl {
         }
     }
 
+    /// The run's workbench thread.
+    pub fn local(&self) -> &str {
+        &self.local
+    }
+
     /// Whether Gateway took the run's last lease.
     pub fn ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
@@ -184,7 +189,10 @@ impl Workbench {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
-                self.control_thread_lease_once(control, performer).await;
+                // Without the mailbox the run takes its commands over the device link (`run_thread_link`).
+                if self.legacy_mailbox() {
+                    self.control_thread_lease_once(control, performer).await;
+                }
             }
         };
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -203,7 +211,9 @@ impl Workbench {
                     continue;
                 }
                 last = Instant::now();
-                self.control_thread_commands_once(control, performer).await;
+                if self.legacy_mailbox() {
+                    self.control_thread_commands_once(control, performer).await;
+                }
             }
         };
         tokio::join!(leases, commands, self.control_thread_watch(control, wake.clone()));
@@ -221,7 +231,7 @@ impl Workbench {
         loop {
             open(true).await;
             tokio::select! {
-                () = self.watch_control(wake.clone()) => {},
+                () = self.watch_control(super::Wakes { commands: wake.clone(), ..Default::default() }) => {},
                 () = open(false) => {},
             }
         }
@@ -312,7 +322,7 @@ impl Workbench {
     /// Whether the content policy allows Phone control. A policy read within [`POLICY_REUSE`] is used again. A failed read uses
     /// the last policy read for the same person within [`POLICY_GRACE`]. Every error looks the same here, so a lasting
     /// one turns Phone control off.
-    pub(super) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
+    pub(crate) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
         let recent = self
             .inner
             .control_policy
@@ -352,7 +362,7 @@ impl Workbench {
 
     /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, reads
     /// only that synced thread's commands and results: another run's command is never claimed, and cannot fill the read.
-    pub(super) async fn control_commands_once(
+    pub(crate) async fn control_commands_once(
         &self,
         backend: &dyn Backend,
         enabled: bool,
@@ -577,6 +587,145 @@ impl Workbench {
             .control_complete(identity, &command.thread_id, &command.id, completed)
         {
             log(format_args!("the command's result was not recorded: {error}"));
+        }
+    }
+
+    /// Runs a command that came over the device link from `phone`, a verified holder (LINK.md). The same checks as a
+    /// mailbox command: the allowlist (`Action::valid`), the "never run twice" reservation by id, the content policy, the
+    /// switch and the per-phone grant. Nothing is claimed in Gateway, and no result goes there. `state` gets
+    /// `claimed` once the command is reserved, then `completed` or `rejected` with a reason code.
+    pub(crate) async fn control_direct(
+        &self,
+        backend: &dyn Backend,
+        phone: &str,
+        command: nexus_link::message::Command,
+        performer: &dyn Performer,
+        state: &(dyn Fn(&str, Option<&str>) + Send + Sync),
+    ) {
+        let (id, thread) = (command.id.as_str(), command.thread_id.as_str());
+        let uuid =
+            |value: &str| uuid::Uuid::try_parse(value).is_ok_and(|parsed| parsed.hyphenated().to_string() == value);
+        let Ok(action) = serde_json::from_value::<Action>(command.action.clone()) else {
+            return state("rejected", Some("invalid_action"));
+        };
+        if !uuid(id) || !uuid(thread) || !action.valid() {
+            return state("rejected", Some("invalid_action"));
+        }
+        let identity = backend.identity();
+        let target = match self.store().control_by_sync(identity, thread) {
+            Ok(Some(target)) => target,
+            _ => return state("rejected", Some("unknown_thread")),
+        };
+        let command = Command {
+            id: id.to_string(),
+            thread_id: thread.to_string(),
+            sender_device_id: phone.to_string(),
+            expires_at: backend.control_now().saturating_add(60_000),
+            sent_at: None,
+            action,
+        };
+        let run = {
+            let lock = self.session_sync_lock(&target.local);
+            let _guard = lock.lock().await;
+            // Bound first: the store's guard is not held while the receipt is read again.
+            let reserved = self.store().control_reserve(identity, thread, id);
+            match reserved {
+                Ok(true) => {}
+                // Sent before: say how it ended, and run nothing.
+                Ok(false) => {
+                    let earlier = self.store().control_receipt(identity, id).ok().flatten().flatten();
+                    return match earlier {
+                        Some(true) => state("completed", None),
+                        Some(false) => state("rejected", Some("duplicate")),
+                        None => state("rejected", Some("uncertain")),
+                    };
+                }
+                Err(error) => {
+                    log(format_args!(
+                        "the command could not be reserved, so it is rejected: {error}"
+                    ));
+                    return state("rejected", Some("unavailable"));
+                }
+            }
+            state("claimed", None);
+            let now = backend.control_now();
+            let policy = self.control_policy_allows(backend).await;
+            if !self.control_current(backend, &target) {
+                Err(None)
+            } else if !policy {
+                Err(Some(Rejection::ControlOff))
+            } else {
+                match self.control_rejection(backend, &command, performer, now) {
+                    None => Ok(()),
+                    Some(rejection) => Err(Some(rejection)),
+                }
+            }
+        };
+        let completed = match run {
+            Ok(()) => {
+                self.note_control_use(identity, phone, Some(&target.local));
+                let done = performer.perform(&target.local, None, command.action).await.is_ok();
+                if !done {
+                    log("the command could not run, so it is rejected");
+                    self.control_notice(&target.local, Rejection::Failed, true);
+                }
+                done
+            }
+            Err(rejection) => {
+                if let Some(rejection) = rejection {
+                    log(format_args!("the command is rejected: {rejection:?}"));
+                    self.control_notice(&target.local, rejection, true);
+                }
+                false
+            }
+        };
+        // Its result went over the link: nothing waits to be delivered to Gateway.
+        let store = self.store();
+        if let Err(error) = store
+            .control_complete(identity, thread, id, completed)
+            .and_then(|()| store.control_acknowledge(identity, thread, id))
+        {
+            log(format_args!("the command's result was not recorded: {error}"));
+        }
+        drop(store);
+        if completed {
+            state("completed", None);
+        } else {
+            state("rejected", Some("refused"));
+        }
+    }
+
+    /// Whether a phone's commands for `local` would run now, and why not: the code a `control` message carries.
+    pub(crate) async fn control_state(
+        &self,
+        backend: &dyn Backend,
+        phone: &str,
+        local: &str,
+        performer: &dyn Performer,
+    ) -> (bool, Option<&'static str>) {
+        let (identity, trust) = (backend.identity(), backend.device_trust());
+        let current = self
+            .store()
+            .sync_target(local)
+            .ok()
+            .flatten()
+            .is_some_and(|target| target.identity == *identity && !target.deleted);
+        let on = self.store().control_enabled_in(identity, trust).unwrap_or(false);
+        let allowed = self.store().control_allows_in(identity, trust, phone).unwrap_or(false);
+        if !self.sync_current(backend) || !current {
+            (false, Some("unavailable"))
+        } else if !on {
+            (false, Some("control_off"))
+        } else if !allowed {
+            (false, Some("not_allowed"))
+        } else if !self.control_policy_allows(backend).await {
+            (false, Some("policy"))
+        } else if performer.ended() {
+            (false, Some("ended"))
+        } else if !performer.ready() {
+            (false, Some("not_ready"))
+        } else {
+            (true, None)
         }
     }
 

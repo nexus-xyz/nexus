@@ -1,7 +1,8 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
 
@@ -73,9 +74,10 @@ describe("cloudError", () => {
     expect(cloudError(session, "session")).toBe("This session isn't in this organization.");
     expect(cloudError(machine, "session")).toBe("This session isn't in this organization.");
     // Every sessions route answers the missing route while the sessions API is off.
-    expect(cloudError(route, "session")).toBe("This Gateway does not have Cloud sessions enabled.");
-    // The list's 404 is the feature check.
-    expect(cloudError(session)).toBe("This Gateway does not have Cloud sessions enabled.");
+    expect(cloudError(route, "session")).toBe(CLOUD_OFF);
+    // The list's 404 is the feature check, and a role that may not use them says the same.
+    expect(cloudError(session)).toBe(CLOUD_OFF);
+    expect(cloudError(new CoreError(403, "role required", "role_required"))).toBe(CLOUD_OFF);
     expect([session, machine, route].map(sessionMissing)).toEqual([true, true, false]);
     expect(sessionMissing(new CoreError(403, "no", "cloud_not_enabled"))).toBe(false);
   });
@@ -102,6 +104,12 @@ describe("the phone's cloud sessions, as one list", () => {
       { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null },
       { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page" },
     ]);
+  });
+
+  it("lists a desktop session's machine lease as its machine, not as a Gateway session", () => {
+    const lease = session("cs_desk", { agent: "desktop", repo: "", threadId: null, machine: machine("cm_desk", { sessionId: null }) });
+    const rows = cloudRows([lease], [machine("cm_desk", { sessionId: "t_desk" })]);
+    expect(rows.map(({ key, sessionId, threadId }) => [key, sessionId, threadId])).toEqual([["cloud:cm_desk", null, "t_desk"]]);
   });
 
   it("reads a sleeping machine as asleep and not live, and a failed one as failed", () => {
@@ -146,7 +154,7 @@ describe("a cloud session's mark, from its latest event", () => {
 });
 
 const cloud = (key: string, state: CloudListRow["state"], project: string | null, minutesAgo: number): CloudListRow => ({
-  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, state,
+  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, rootId: null, state,
 });
 const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
   source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
@@ -191,5 +199,40 @@ describe("the drawer with cloud sessions in it", () => {
     const now = new Date(Date.UTC(2026, 10, 30, 12, 0));
     const sections = entrySections(allEntries([code("done", 5)], {}, [cloud("cm_wait", "needsYou", null, 600), cloud("cm_run", "working", null, 1)]), now);
     expect(sections.map(({ title, data }) => [title, keys(data)])).toEqual([["Needs you", ["cm_wait"]], ["Running", ["cm_run"]], ["Done today", ["synced:done"]]]);
+  });
+});
+
+describe("cloud sessions as a tree", () => {
+  const sub = (id: string, root: string, minutesAgo: number, state: CloudListRow["state"] = "idle"): CloudListRow =>
+    ({ ...cloud(`cloud:${id}`, state, "api", minutesAgo), sessionId: id, rootId: root });
+  const root = (id: string, minutesAgo: number, state: CloudListRow["state"] = "idle"): CloudListRow =>
+    ({ ...cloud(`cloud:${id}`, state, "api", minutesAgo), sessionId: id });
+
+  it("reads a session's root from Gateway's tree fields, and a root as none", () => {
+    const [child, top] = cloudRows([
+      session("cs_child", { parentSessionId: "cs_mid", rootSessionId: "cs_top", depth: 2, updatedAt: at(1) }),
+      session("cs_top", { depth: 0, rootSessionId: null }),
+    ], []);
+    expect([child?.rootId, top?.rootId]).toEqual(["cs_top", null]);
+    // A Gateway before the tree fields: every row is a root.
+    expect(cloudRows([session("cs_old")], [])[0]?.rootId).toBeNull();
+  });
+
+  it("puts each subsession under its root, and keeps one whose root is not listed as its own", () => {
+    const trees = cloudTrees([sub("cs_b", "cs_a", 1), root("cs_a", 5), sub("cs_x", "local_1", 2), sub("cs_c", "cs_a", 3)]);
+    expect(trees.map(({ row, children }) => [row.sessionId, children.map((child) => child.sessionId)])).toEqual([
+      ["cs_a", ["cs_b", "cs_c"]],
+      ["cs_x", []],
+    ]);
+  });
+
+  it("shows the tree as one drawer entry under its project, as new as its newest session, and loud when a child needs you", () => {
+    const groups = drawerEntries([], {}, "folder", [sub("cs_b", "cs_a", 1, "needsYou"), root("cs_a", 30)]);
+    const [entry] = groups.projects[0]!.entries;
+    expect(groups.projects.map(({ name, entries }) => [name, keys(entries)])).toEqual([["api", ["cloud:cs_a"]]]);
+    expect(entry).toMatchObject({ kind: "cloud", state: "needsYou", updatedAt: at(1) });
+    expect(entry?.kind === "cloud" && entry.children.map((child) => child.sessionId)).toEqual(["cs_b"]);
+    const sections = entrySections(allEntries([], {}, [sub("cs_b", "cs_a", 1), root("cs_a", 30)]), new Date(Date.UTC(2026, 10, 30, 12, 0)));
+    expect(sections.flatMap(({ data }) => keys(data))).toEqual(["cloud:cs_a"]);
   });
 });

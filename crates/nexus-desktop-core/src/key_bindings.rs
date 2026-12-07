@@ -355,14 +355,15 @@ pub const JUMP: &str = "jump";
 /// go together.
 pub const FIXED: [&str; 2] = ["palette", JUMP];
 
-/// The workbench's number keys: ⌃1 to ⌃6 on a Mac, Ctrl+Alt+1 to 6 elsewhere.
-const TOOL_KEYS: [&str; 6] = [
+/// The workbench's number keys: ⌃1 to ⌃7 on a Mac, Ctrl+Alt+1 to 7 elsewhere. The seventh opens the side chat.
+const TOOL_KEYS: [&str; 7] = [
     "tool-changes",
     "tool-files",
     "open-browser",
     "open-terminal",
     "tool-artifacts",
     "tool-agents",
+    "tool-side-chat",
 ];
 
 /// Code's shortcuts with their defaults, in the cheat sheet's order.
@@ -491,6 +492,12 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             KeyBinding::at("6", "Digit6").ctrl(),
         ),
         (
+            "tool-side-chat",
+            "Side chat",
+            "Workbench",
+            KeyBinding::at("7", "Digit7").ctrl(),
+        ),
+        (
             "toggle-terminal",
             "Show or hide the terminal",
             "Workbench",
@@ -580,8 +587,8 @@ pub fn editable(id: &str) -> bool {
     !FIXED.contains(&id)
 }
 
-/// The defaults on a platform (`forPlatform`). Off a Mac, Control is Mod, so ⌃1 to ⌃6 would be the session jumps: they
-/// become Ctrl+Alt+1 to 6. Ctrl+Alt is AltGr there, so every default with Alt leaves a text box alone.
+/// The defaults on a platform (`forPlatform`). Off a Mac, Control is Mod, so ⌃1 to ⌃7 would be the session jumps: they
+/// become Ctrl+Alt+1 to 7. Ctrl+Alt is AltGr there, so every default with Alt leaves a text box alone.
 pub fn for_platform(list: &[Shortcut], mac: bool) -> Vec<Shortcut> {
     if mac {
         return list.to_vec();

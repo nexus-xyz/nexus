@@ -59,5 +59,5 @@ export const unreadPill = (unread: number): string | undefined => (unread > 99 ?
 /** The row as VoiceOver and TalkBack read it: "Assistant, thinking, needs you, 2 unread". */
 export function rowLabel({ unread, needsYou, thinking }: { unread: number; needsYou: boolean; thinking: boolean }): string {
   const pill = unreadPill(unread);
-  return ["Assistant", thinking ? "thinking" : undefined, needsYou ? "needs you" : undefined, pill ? `${pill} unread` : undefined].filter(Boolean).join(", ");
+  return ["Nexus", thinking ? "thinking" : undefined, needsYou ? "needs you" : undefined, pill ? `${pill} unread` : undefined].filter(Boolean).join(", ");
 }

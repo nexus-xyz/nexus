@@ -48,7 +48,7 @@ pub(super) enum SettingsSection {
     Page(PageId),
     /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
     Assistant,
-    /// One of the Assistant's views, inside Settings under "Assistant › <view>".
+    /// One of the Assistant's views, inside Settings under "Nexus › <view>".
     AssistantView(crate::pages::assistant_views::Part),
 }
 
@@ -63,7 +63,7 @@ impl SettingsSection {
             SettingsSection::LocalProviders => "Local providers",
             SettingsSection::GatewayLink(dest) => dest.title(),
             SettingsSection::Page(id) => id.label(),
-            SettingsSection::Assistant => "Assistant",
+            SettingsSection::Assistant => "Nexus",
             SettingsSection::AssistantView(part) => part.title(),
         }
     }
@@ -497,7 +497,7 @@ impl Workspace {
         )
     }
 
-    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`sounds.rs`). Kept on this computer.
+    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`services/sounds.rs`). Kept on this computer.
     fn render_assistant_sounds(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::assistant_sounds();
         let row = h_flex()
@@ -508,7 +508,7 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Assistant sounds")))
+                    .child(div().text_size(px(13.)).child(tr("Nexus sounds")))
                     .child(note(
                         tr(
                             "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under \

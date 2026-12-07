@@ -124,8 +124,8 @@ describe("words", () => {
 describe("destinationsFor", () => {
   it("offers the Assistant only for words it takes", () => {
     const words = { text: "Hi", urls: [], images: [] };
-    expect(destinationsFor(words, true)).toEqual([{ to: "chat", label: "New chat" }, { to: "assistant", label: "Assistant", why: undefined }]);
-    expect(destinationsFor(words, false)[1].why).toBe("This build has no Assistant.");
+    expect(destinationsFor(words, true)).toEqual([{ to: "chat", label: "New chat" }, { to: "assistant", label: "Nexus", why: undefined }]);
+    expect(destinationsFor(words, false)[1].why).toBe("This build can't send to Nexus.");
     expect(destinationsFor({ ...words, images: [{ file: "image-1.jpg", name: "a", bytes: 1 }] }, true)[1].why).toMatch(/doesn't take photos/);
     expect(destinationsFor({ ...words, text: "x".repeat(8_001) }, true)[1].why).toMatch(/at most 8,000 characters/);
   });

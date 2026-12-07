@@ -143,7 +143,7 @@ describe("how a decision ends", () => {
     expect(endedView(phase.decided)).toEqual({
       text: "Done: Open an issue.",
       url: "https://github.com/acme/api/issues/9",
-      always: "I won’t ask for this kind again. Change it in Account › Assistant › Approvals.",
+      always: "I won’t ask for this kind again. Change it in Account › Nexus › Approvals.",
       tone: "done",
     });
   });

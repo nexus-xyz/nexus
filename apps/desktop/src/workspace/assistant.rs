@@ -303,6 +303,10 @@ impl Workspace {
 
     /// The page changed: the row follows it, and the marks are kept when they changed.
     fn assistant_changed(&mut self, page: &Entity<AgentPage>, cx: &mut Context<Self>) {
+        // The thread's title, `+` and ⋯ read the page: the title bar draws again over it (`title_bar.rs`).
+        if matches!(self.view, View::Page(PageId::Agent)) {
+            self.notify_title(cx);
+        }
         let (row, marks) = {
             let page = page.read(cx);
             (page.row(), Marks::of(page, self.assistant.marks.seen.clone()))
@@ -403,6 +407,10 @@ impl Workspace {
         self.assistant.crumb = None;
         self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
             cx.observe(&page, |this, page, cx| {
+                // Whether the errand shows alone picks the title bar's look (`assistant_titled`, `title_bar.rs`).
+                if matches!(this.view, View::Page(PageId::AgentErrands)) {
+                    this.notify_title(cx);
+                }
                 let crumb = page.read(cx).crumb();
                 if this.assistant.crumb != crumb {
                     this.assistant.crumb = crumb;
@@ -424,6 +432,7 @@ impl Workspace {
                 .account(cx)
                 .map(|account| account.name.trim().to_string())
                 .filter(|name| !name.is_empty()),
+            self_id: self.org_scope.account(cx).and_then(|account| account.user_id.clone()),
             hand_off: Some(std::rc::Rc::new({
                 let this = this.clone();
                 move |line, window, cx| {
@@ -532,7 +541,7 @@ impl Workspace {
 }
 
 /// Settings › Assistant, inside the settings shell: the Assistant's page (`pages/assistant_views/overview.rs`), and each
-/// of its views under "Assistant › <view>". The views are the same entities the Assistant draws beside its chat
+/// of its views under "Nexus › <view>". The views are the same entities the Assistant draws beside its chat
 /// (`assistant_views::build_part`); a link in one that opens another of them stays in Settings. Without the Assistant
 /// here, the page says why (`settings_assistant.rs`).
 impl Workspace {
@@ -636,7 +645,7 @@ impl Workspace {
         focus.contains_focused(window, cx) && !focus.is_focused(window)
     }
 
-    /// An Assistant view inside Settings: "← Assistant › <view>", then the view in the rest of the pane.
+    /// An Assistant view inside Settings: "← Nexus › <view>", then the view in the rest of the pane.
     pub(super) fn render_assistant_part(
         &self,
         part: Part,

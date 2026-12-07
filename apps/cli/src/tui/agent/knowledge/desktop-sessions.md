@@ -32,7 +32,7 @@ Ask whether the person wants a result back through you, or owns the new session;
   A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand off.
 - If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the person why.
   For `project_not_open`, ask the person to open or unarchive the project.
-  For `project_untrusted`, ask the person to right-click the project in the Nexus sidebar and choose Trust project.
+  For `project_untrusted`, tell the person what the refusal message says.
   For `cross_project_off`, ask the person to turn on cross-project subsessions in Settings.
   Then wait. Do not start the work another way.
 - Start an independent session with `nexus sessions start "<prompt>" --project <owner/repo or the project's folder>`.

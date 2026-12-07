@@ -12,6 +12,7 @@
 //! start is confirmed with an error, and Gateway marks it failed.
 //!
 //! [`Workbench::local_children_once`] is one pass. The host runs it on Gateway's `session` event and on a slow poll.
+//! A Gateway that does not offer the queue route ([`Pass::NotOffered`]) is read again only every 5 minutes.
 
 use futures::future::BoxFuture;
 use nexus_client::computers;
@@ -181,6 +182,27 @@ impl LocalChildren for GatewayLocalChildren {
     }
 }
 
+/// What one pass found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// The queue was read, or could not be read this time.
+    Offered,
+    /// This Gateway does not offer the queue route (405, or 404 for no such route).
+    NotOffered,
+}
+
+impl Pass {
+    /// How long to wait before the next pass. With the `live` stream open, each `session` event starts a pass, so the
+    /// poll only catches a stream that went quiet without ending.
+    pub fn wait(self, live: bool) -> std::time::Duration {
+        match (self, live) {
+            (Pass::NotOffered, _) => std::time::Duration::from_secs(300),
+            (Pass::Offered, true) => crate::session_sync::LIVE_BACKSTOP,
+            (Pass::Offered, false) => std::time::Duration::from_secs(10),
+        }
+    }
+}
+
 /// Why a local child does not start here, in the words its parent reads.
 pub(crate) const NOT_MINE: &str = "This session is not one this computer runs.";
 pub(crate) const NO_PROJECT: &str = "This computer has no project for the session's repository.";
@@ -220,17 +242,26 @@ fn via_of(session: &LocalSession) -> Via {
 impl Workbench {
     /// One pass over this computer's local children (see the module). Each session is taken once per pass, and its
     /// inputs run in order. An input that fails to confirm stays queued in Gateway, so the next pass sends it again.
-    pub async fn local_children_once(&self) {
+    pub async fn local_children_once(&self) -> Pass {
         let Some(gateway) = self.inner.host.local_children() else {
-            return;
+            return Pass::Offered;
         };
         let computer = match self.computer_id() {
             Ok(computer) => computer,
-            Err(error) => return log(format_args!("this computer has no id: {error}")),
+            Err(error) => {
+                log(format_args!("this computer has no id: {error}"));
+                return Pass::Offered;
+            }
         };
         let queue = match gateway.queue(computer.clone()).await {
             Ok(queue) => queue,
-            Err(refusal) => return log(format_args!("the queue could not be read: {}", refusal.message)),
+            Err(refusal) if nexus_client::error::not_offered(refusal.status, refusal.code.as_deref()) => {
+                return Pass::NotOffered;
+            }
+            Err(refusal) => {
+                log(format_args!("the queue could not be read: {}", refusal.message));
+                return Pass::Offered;
+            }
         };
         let mut tokens = std::collections::HashMap::new();
         for queued in queue {
@@ -243,6 +274,7 @@ impl Workbench {
             }
         }
         self.report_local_turns(gateway.as_ref(), &computer, &mut tokens).await;
+        Pass::Offered
     }
 
     /// Reports each local child's newest finished turn that Gateway has not taken yet. A child the pass did not take is
@@ -436,7 +468,7 @@ impl Workbench {
     }
 }
 
-fn log(what: impl std::fmt::Display) {
+pub(crate) fn log(what: impl std::fmt::Display) {
     eprintln!("nexus-workbench: local children: {what}");
 }
 

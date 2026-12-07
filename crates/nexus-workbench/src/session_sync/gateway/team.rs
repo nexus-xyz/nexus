@@ -183,11 +183,7 @@ impl GatewayBackend {
         if self.team_policy().is_none() {
             return Ok(false);
         }
-        let settings = self
-            .client
-            .get("/v1/orgs/settings")
-            .await
-            .map_err(|error| refusal(&error))?;
+        let settings = self.org_settings().await?;
         Ok(settings.get("multiplayerSessions").and_then(Value::as_bool) == Some(true))
     }
 

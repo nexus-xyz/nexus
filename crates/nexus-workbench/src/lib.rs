@@ -55,6 +55,7 @@ pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
@@ -538,6 +539,10 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
+    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
+    /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
+    /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
+    pub legacy_mailbox: bool,
 }
 
 impl Default for Config {
@@ -569,6 +574,7 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
+            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
         }
     }
 }
@@ -3536,6 +3542,11 @@ impl Workbench {
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
         let repo = PathBuf::from(&project.path);
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
+        let review = source
+            .summary
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
         let worktree = tokio::task::spawn_blocking(move || {
             let base = base
@@ -3555,7 +3566,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
-                review: None,
+                review,
             })
         })
         .await
@@ -5572,11 +5583,13 @@ impl Workbench {
                 if !live.saved_provider {
                     faults::agent_failed(agent, faults::io_code(&error));
                 }
-                return fail(
-                    self,
-                    format!("Could not start {}.", launch.spawn.program.display()),
-                    Some(error.to_string()),
-                );
+                let program = launch.spawn.program.display();
+                let title = if launch.spawn.cwd.is_dir() {
+                    format!("Could not start {program}.")
+                } else {
+                    format!("Could not start {program} in {}.", launch.spawn.cwd.display())
+                };
+                return fail(self, title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads

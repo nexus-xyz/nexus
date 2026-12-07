@@ -653,6 +653,9 @@ fn picking_another_project_keeps_the_typed_prompt(cx: &mut TestAppContext) {
 /// store through the composer's own edit event, and opening a place shows its draft, with no other call.
 #[gpui_kit::test]
 fn each_session_keeps_its_own_draft_across_a_switch(cx: &mut TestAppContext) {
+    // Opening a session reads the installed agents. On the `nexus-code` runtime that read answers from its threads,
+    // and GPUI's test scheduler aborts the test on that. A fixed, empty catalog answers on this thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
     let data = tempfile::tempdir().unwrap();
     let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), LOCAL_SCOPE);
     let (workspace, cx) = fixture(cx, "http://127.0.0.1:9", Rc::new(runner));

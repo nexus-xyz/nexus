@@ -33,13 +33,13 @@ function ProjectsPage({ agent }: { agent: AgentClient }) {
         else if (call.kind === "off") setRead({ kind: "off" });
         else setRead({ kind: "problem", text: call.failure.detail || "Your projects could not be read. Try again in a moment." });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => controller.abort();
   }, [agent, reads]);
 
   if (read.kind === "loading") return <Loading alone />;
-  if (read.kind === "off") return <Blank title="Projects are not on here" body="Your organization's Assistant does not keep errands yet." />;
+  if (read.kind === "off") return <Blank title="Projects are not on here" body="Nexus does not keep errands in your organization yet." />;
   if (read.kind === "problem") return <Blank title="Your projects did not open" body={read.text} tone="danger" />;
   const { projects, gateway } = read.list;
   const note = gatewayNote(gateway);

@@ -606,7 +606,7 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
-        self.hold_section_start(&draft);
+        self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
@@ -893,13 +893,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The cloud machine of the open session, while the session itself is not read yet: a new one coming up, or one
-    /// whose machine sleeps.
+    /// The cloud machine of the open session: a new one coming up, or one whose machine sleeps or wakes. A wake
+    /// Gateway refused shows its words above the composer through it.
     pub(super) fn coming_machine(&self, view: &CodeView) -> Option<CloudView> {
         let session = match view.pending.as_ref().and_then(|pending| pending.cloud.as_ref()) {
             Some(start) => start.machine_session(),
-            None if view.blocks.is_empty() => view.id.clone(),
-            None => return None,
+            None => view.id.clone(),
         };
         self.cloud_machines
             .iter()
@@ -1536,6 +1535,7 @@ mod tests {
                 step: CloudStep::Start,
                 detail: None,
                 error: Some(error.into()),
+                code: None,
             }),
             read: false,
         };

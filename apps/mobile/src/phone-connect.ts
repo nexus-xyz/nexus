@@ -9,6 +9,7 @@ import { unlockHistory } from "@nexus/kit/recovery";
 import { createDeviceKey, loadDeviceKey } from "./device-key";
 import { DEVICE_NAME } from "./code-reader";
 import { connectionSignal } from "./reconnect";
+import { forgetDevices } from "./remote-cache";
 import { load, Storage } from "./store";
 import { phoneTrustMode } from "./trust-pin";
 
@@ -51,10 +52,11 @@ async function trustInviter(core: CoreClient, invitation: PhoneInvitation, devic
   const trust = await trustedDevices(devices, { ...sender, ...sender.holder }).catch(() => undefined);
   if (trust?.revoked.has(inviter.id)) throw new Error("This computer was disconnected. Set it up again on the computer.");
   return approvePending({
-    approveE2eDevice(id, body) {
+    async approveE2eDevice(id, body) {
       signal?.throwIfAborted();
       if (Date.now() >= invitation.expiresAt) throw new Error("The connection invitation expired. Show a new QR on the computer.");
-      return core.approveE2eDevice(id, body);
+      // A trust change: remote control reads the devices list again.
+      try { return await core.approveE2eDevice(id, body); } finally { forgetDevices(core); }
     },
   }, sender.deviceId, signer, inviter, { deviceId: inviter.id, ...fingerprint }, async (recipient) => {
     if (!trust) return [];
@@ -157,6 +159,7 @@ export async function connectPhone(
       { name: DEVICE_NAME, encryptionKey: b64u(holder.encryptionKey), signingKey: b64u(holder.signingKey) },
       connectionSignal(signal),
     );
+    forgetDevices(core);
     devices = [...devices, self];
   }
   if (!self) throw new Error("This phone's registration was not found. Try scanning again.");

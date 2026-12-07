@@ -197,7 +197,7 @@ impl PageId {
         match self {
             PageId::Overview => "Overview",
             PageId::Usage => "Usage",
-            PageId::Agent => "Assistant",
+            PageId::Agent => "Nexus",
             PageId::AgentErrands => "Errands",
             PageId::AgentDiscover => "Discover",
             // Nexus UI's name for the view; "What Nexus knows" before the design named it.

@@ -38,11 +38,12 @@ export function ConnectedComputer({ target, name, onOpen, onDone, waiting, celeb
   const [late, setLate] = useState(false);
   const { refresh } = computers;
 
-  // Read Computers often while the computer has not shown up; say why once it is late.
+  // Read Computers often while the computer has not shown up, for {@link CONNECT_WAIT_MS}; then say why and stop. A
+  // return to the screen or the foreground reads again.
   useEffect(() => {
     if (computer) return;
     const poll = setInterval(() => void refresh(), CONNECT_POLL_MS);
-    const timer = setTimeout(() => setLate(true), CONNECT_WAIT_MS);
+    const timer = setTimeout(() => { setLate(true); clearInterval(poll); }, CONNECT_WAIT_MS);
     return () => { clearInterval(poll); clearTimeout(timer); };
   }, [computer, refresh]);
   const celebrated = useRef(false);

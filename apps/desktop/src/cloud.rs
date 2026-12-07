@@ -52,9 +52,6 @@ pub const STUCK_ERROR: &str = "The machine did not start within 3 minutes.";
 /// Why a start stops after the person ended its session.
 const ENDED: &str = "The session was ended.";
 
-/// nexus-cloud's words for any 403 from Gateway (`gateway::error`): the error code does not reach this build.
-const ROLE_REFUSAL: &str = "Your role in this organization can't use cloud machines.";
-
 /// What the cloud machines need from this build: the Nexus app's settings.json (written only while this build owns
 /// the store) and keychain, the Gateway sign-in, and `machines.rs`, where their relays' events and their own go.
 pub struct GpuiEnv {
@@ -324,7 +321,7 @@ pub async fn start_session(
     let repo = start.repo_url();
     let machine = match cloud.create_for(&id, &title, repo).await {
         Ok(made) => made.machine.id,
-        Err(error) => return Err(refusal(error, || cloud.sync()).await),
+        Err(error) => return Err(words::refused(&error)),
     };
     clock.lap("create");
     machines.sync(&settings());
@@ -498,19 +495,6 @@ async fn send(
     let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
     let args = json!({ "threadId": id, "text": text, "images": images, "files": files });
     answer(machines, machine, call, args).await.map(drop)
-}
-
-/// What a refused create says. nexus-cloud words every 403 as the role's. Gateway lets any role that may use cloud
-/// machines list them, and refuses only the create with 403 `cloud_not_enabled` when the organization has them off.
-/// So a refused create whose list then works was the organization's (`list` asks Gateway's list again).
-async fn refusal<F: Future<Output = Result<(), String>>>(error: String, list: impl FnOnce() -> F) -> String {
-    if error != ROLE_REFUSAL {
-        return error;
-    }
-    match list().await {
-        Ok(()) => words::refusal("cloud_not_enabled").to_string(),
-        Err(_) => error,
-    }
 }
 
 /// What a call says when the machine's answer never came: the call may or may not have been done.

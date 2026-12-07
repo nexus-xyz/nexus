@@ -13,6 +13,7 @@ pub mod agent_capabilities;
 pub mod agent_chat;
 pub mod agent_routes;
 pub mod agent_share;
+pub mod agent_trust;
 pub mod agents;
 pub mod antigravity_usage;
 pub mod apps;

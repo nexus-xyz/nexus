@@ -110,6 +110,9 @@ export function NavRow({
   );
 }
 
+/** How far a subsession's row sits in from its root's: one icon column, so its icon lines up under the root's title. */
+export const SUBSESSION_INDENT = 36;
+
 /** The row's name in the label's style, for a label made of parts (a search's matched words). */
 export function NavLabel({ children }: { children: ReactNode }) {
   const theme = useTheme();

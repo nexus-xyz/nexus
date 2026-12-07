@@ -8,6 +8,11 @@ use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 
 /// A signed-in window on a chat, its composer focused.
 fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    window_on(cx, View::Chat)
+}
+
+/// A signed-in window on `view`, its composer focused.
+fn window_on(cx: &mut TestAppContext, view: View) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _gateway_events) = crate::gateway::Gateway::start();
     let (_send, events) = futures::channel::mpsc::unbounded();
@@ -27,7 +32,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.auth = Auth::SignedIn;
-        workspace.view = View::Chat;
+        workspace.view = view;
         workspace.composer.text.update(cx, |text, cx| text.focus(window, cx));
         cx.notify();
     });
@@ -49,6 +54,25 @@ fn frame_cost_while_typing(cx: &mut TestAppContext) {
     }
     println!(
         "frame_cost typing 200 characters: {}",
+        crate::measure::renders::reply_summary()
+    );
+}
+
+/// The same typing on New session, where the Workbench follows the home screen.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a check"]
+fn frame_cost_while_typing_on_new_session(cx: &mut TestAppContext) {
+    let (_workspace, cx) = window_on(cx, View::NewCode);
+    cx.simulate_input("h");
+    cx.run_until_parked();
+    crate::measure::renders::reply_started();
+    for _ in 0..200 {
+        cx.simulate_input("e");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    println!(
+        "frame_cost typing 200 characters on New session: {}",
         crate::measure::renders::reply_summary()
     );
 }

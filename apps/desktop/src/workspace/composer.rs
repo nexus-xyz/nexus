@@ -49,12 +49,12 @@ pub(super) fn halo_room(scroll: Stateful<Div>) -> Stateful<Div> {
 
 /// The composer's fill: the board's Composer surface, white or
 /// #323236, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
-fn composer_fill(palette: Palette) -> Hsla {
+pub(super) fn composer_fill(palette: Palette) -> Hsla {
     crate::frost::Look::now(&palette).surface
 }
 
 /// The composer's soft shadow, the board's: a 1px drop and a 6px one.
-fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
+pub(super) fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
     let (near, far) = if palette.dark { (0.15, 0.18) } else { (0.05, 0.06) };
     let drop = |alpha: f32, y: f32, blur: f32| BoxShadow {
         color: black().opacity(alpha),
@@ -68,7 +68,7 @@ fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
 
 /// The composer's ring: the board's hairline at rest; focused, or with files dragged over the window, a neutral ink a
 /// few steps stronger. No hue and no glow: the toolbar's pill and Stop's arc say what the session does.
-fn composer_ring(focused: bool, palette: Palette) -> Hsla {
+pub(super) fn composer_ring(focused: bool, palette: Palette) -> Hsla {
     let alpha = if focused { 0.2 } else { 0.06 };
     if palette.dark {
         white().opacity(alpha)
@@ -1076,10 +1076,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Files dropped on the window or picked: they attach to the composer on screen.
+    /// Files dropped on the window or picked: they attach to the composer on screen, or to the message being edited,
+    /// which is then the one place to type.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let files = paths.iter().map(|path| attachments::from_path(path)).collect();
-        self.attach(files, cx);
+        let edit: Option<super::message_editor::Slot<Self>> = match self.view {
+            View::Code(_) => Some(super::code_view::edit_attachments),
+            View::Chat => Some(super::chat_rewind::edit_attachments),
+            _ => None,
+        };
+        match edit {
+            Some(slot) if slot(self).is_some() => super::message_editor::attach(self, files, slot, cx),
+            _ => self.attach(files, cx),
+        }
     }
 
     /// Read and prepare `files` off the UI thread, then add what fits to the draft and say what did not, as the

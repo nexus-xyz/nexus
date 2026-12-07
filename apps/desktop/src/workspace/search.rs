@@ -311,7 +311,7 @@ pub(super) enum Target {
     HandOff(String),
     /// Start an errand with the typed text: Errands opens with its New errand box (A23·e).
     NewErrand(String),
-    /// One of the Assistant's own views, from an "Assistant › …" settings row (A24·e).
+    /// One of the Assistant's own views, from an "Nexus › …" settings row (A24·e).
     AssistantView(crate::pages::PageId),
     /// A row that only informs (the shortcuts sheet).
     Info,
@@ -476,7 +476,7 @@ impl Workspace {
                 })
                 .copied()
                 .collect(),
-            inbox: self.inbox,
+            inbox: self.inbox_state.unread,
             assistant: self.assistant_available(),
             online_preference: self.is_local() || self.online_preference_available(cx),
             visibility: self.settings_visibility(cx),
@@ -1081,7 +1081,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "Quit" => Some("Quit"),
         "NewChat" => Some("New session"),
         "ToggleSidebar" => Some("Toggle sidebar"),
-        "OpenAssistant" => Some("Open the Assistant"),
+        "OpenAssistant" => Some("Open Nexus"),
         "AskAboutNexus" => Some("Ask about Nexus"),
         "NewErrand" => Some("New errand"),
         "FindChat" => Some("Search"),
@@ -1097,6 +1097,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "SideTool4" => Some("Workbench: Terminal"),
         "SideTool5" => Some("Workbench: Artifacts"),
         "SideTool6" => Some("Workbench: Overview"),
+        "SideTool7" => Some("Workbench: Side chat"),
         // Code's session keys (`session_keys.rs`), with the Nexus app's labels. Mod+1 to Mod+9 fold into one row.
         "JumpSession1" => Some("Jump to the 1st to 9th session in the sidebar"),
         "AddProject" => Some("Add a project (a folder)"),
@@ -1227,7 +1228,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
     rows
 }
 
-/// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Assistant › Approvals").
+/// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Nexus › Approvals").
 /// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
@@ -1275,7 +1276,7 @@ pub(super) fn assistant_setting_rows(query: &str) -> (f32, Vec<Row>) {
     let mut found: Vec<(f32, Row)> = ASSISTANT_SETTINGS
         .iter()
         .filter_map(|(name, keywords, view)| {
-            let title = format!("Assistant › {name}");
+            let title = format!("Nexus › {name}");
             let best = score(name, query)
                 .into_iter()
                 .chain(score(&title, query))

@@ -262,10 +262,18 @@ pub async fn serve_as(
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
+    // On a cloud machine Nexus made (`cloud.json`, not a paired server), an agent outside a native session runs in the
+    // machine's own session.
     let runners = local.is_none().then(|| {
-        let machine_id = cloud::CloudFile::load(&paths.paired())
-            .or_else(|| cloud::CloudFile::load(&paths.cloud()))
+        let paired = cloud::CloudFile::load(&paths.paired());
+        let made = paired
+            .is_none()
+            .then(|| cloud::CloudFile::load(&paths.cloud()))
+            .flatten()
+            .map(|file| file.machine_id);
+        let machine_id = paired
             .map(|file| file.machine_id)
+            .or_else(|| made.clone())
             .unwrap_or_else(machine_name);
         let parent: session_runner::Parent = Arc::new(move |thread: &str| {
             lineage
@@ -274,11 +282,13 @@ pub async fn serve_as(
                 .flatten()
                 .and_then(|record| record.summary.parent_thread_id)
         });
-        let runners = Arc::new(
-            session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
-                .saved_in(paths.native_sessions())
-                .with_lineage(parent),
-        );
+        let mut runners = session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
+            .saved_in(paths.native_sessions())
+            .with_lineage(parent);
+        if let Some(machine) = made {
+            runners = runners.on_cloud_machine(machine);
+        }
+        let runners = Arc::new(runners);
         host.set_session_runners(runners.clone());
         runners
     });

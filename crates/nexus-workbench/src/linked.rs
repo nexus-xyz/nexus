@@ -278,6 +278,11 @@ pub struct StartChild {
     pub project: Option<String>,
 }
 
+pub(crate) enum ChildAdmission<'a> {
+    Preview,
+    Start { approved_project: Option<&'a str> },
+}
+
 /// The session a new one is linked to: its parent, who started it (`agent` or `crew`), and its group: the crew's
 /// request, or the parent's turn that started it.
 #[derive(Debug, Clone, PartialEq)]
@@ -495,8 +500,8 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
-    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// (`off`), blocked by [`Self::caller_trusted`] (`project_not_open` or `project_untrusted`), or in Plan only (`plan_mode`);
+    /// a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
     /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
     /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
@@ -516,6 +521,15 @@ impl Workbench {
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
+        self.start_child_with_project(parent_id, child, None).await
+    }
+
+    pub(crate) async fn start_child_with_project(
+        &self,
+        parent_id: &str,
+        child: StartChild,
+        approved_project: Option<&str>,
+    ) -> Result<ThreadSummary, OrchError> {
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -553,7 +567,8 @@ impl Workbench {
         }
         let prompt = child.prompt.clone();
         let group_id = self.turn_under_way(parent_id);
-        let (record, project) = self.admit_child(&parent, child, id, group_id, &limits, true)?;
+        let admission = ChildAdmission::Start { approved_project };
+        let (record, project) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
         let summary = record.summary.clone();
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
@@ -595,8 +610,8 @@ impl Workbench {
 
     /// `start_child`'s checks and its row, under the trees' lock: two starts at once count each other, and a Stop or a
     /// Delete above the parent, which writes its halts under that lock ([`halts`]), either finds the child below or
-    /// halted it first. `group_id` is the parent's turn under way ([`Workbench::turn_under_way`]); `persist` false (a
-    /// session choice's preview) saves no row and counts no start.
+    /// halted it first. `group_id` is the parent's turn under way ([`Workbench::turn_under_way`]).
+    /// A preview saves no row and counts no start.
     pub(crate) fn admit_child(
         &self,
         parent: &ThreadRecord,
@@ -604,7 +619,7 @@ impl Workbench {
         id: Option<String>,
         group_id: Option<String>,
         limits: &Limits,
-        persist: bool,
+        admission: ChildAdmission<'_>,
     ) -> Result<(ThreadRecord, Project), OrchError> {
         let mut trees = self.trees();
         let link = Link {
@@ -612,12 +627,11 @@ impl Workbench {
             spawned_by: SPAWNED_BY_AGENT.into(),
             group_id,
         };
-        self.admit_in(&mut trees, parent, child, id, limits, link, persist)
+        self.admit_in(&mut trees, parent, child, id, limits, link, admission)
     }
 
     /// [`Workbench::admit_child`] under a lock of the trees already held, for a child `link` names: its parent's
-    /// agent's, or one of the person's crew ([`crew`]), which may run either agent on the person's plan. With
-    /// `persist` false (a session choice's preview), the row is neither saved nor counted as a start.
+    /// agent's, or one of the person's crew ([`crew`]), which may run either agent on the person's plan.
     #[allow(clippy::too_many_arguments)]
     fn admit_in(
         &self,
@@ -627,7 +641,7 @@ impl Workbench {
         id: Option<String>,
         limits: &Limits,
         link: Link,
-        persist: bool,
+        admission: ChildAdmission<'_>,
     ) -> Result<(ThreadRecord, Project), OrchError> {
         let p = &parent.summary;
         if !p.orchestration {
@@ -735,7 +749,11 @@ impl Workbench {
         let root_project = chain
             .last()
             .map_or(p.project_id.as_str(), |root| root.summary.project_id.as_str());
-        let place = self.child_project(p, child.project.as_deref(), root_project)?;
+        let approved_project = match admission {
+            ChildAdmission::Preview => None,
+            ChildAdmission::Start { approved_project } => approved_project,
+        };
+        let place = self.child_project(p, child.project.as_deref(), approved_project, root_project)?;
         // Another project's default mode is a ceiling too: the agent picked the project, not the person.
         let ceiling = place.mode.map_or(parent_mode, |mode| parent_mode.lower(mode));
         let mode = child.permission_mode.unwrap_or(ceiling).lower(ceiling);
@@ -842,7 +860,7 @@ impl Workbench {
             delivered_seq: 0,
             halt: None,
         };
-        if persist {
+        if matches!(admission, ChildAdmission::Start { .. }) {
             self.store().insert_thread(&record)?;
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;

@@ -927,9 +927,9 @@ impl DevicesPage {
                 ("Can't control now", p.steel())
             };
             let now = now_ms();
-            let mut detail: Vec<String> = seen_text(self.last_seen.get(&device.id).copied(), now)
-                .into_iter()
-                .collect();
+            // A phone on the device link sends Gateway no presence: its last link here counts as seen.
+            let seen = self.last_seen.get(&device.id).copied().max(controller.last_linked);
+            let mut detail: Vec<String> = seen_text(seen, now).into_iter().collect();
             detail.push(format!("Added {}", ui::day(&device.created_at)));
             detail.extend(last_used(controller.last_used, now));
             if controller.connected_here {
@@ -1437,6 +1437,7 @@ mod tests {
             connected_here: id == "phone",
             allowed: true,
             last_used: None,
+            last_linked: None,
         };
         let controllers = [
             controller("phone"),
