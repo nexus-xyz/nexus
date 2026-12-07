@@ -40,7 +40,7 @@ ring = "=0.17.14"
 # first, with a plain X25519 share in the same hello, so a server without it still connects in one round trip.
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sha2 = "=0.11.1"
 signal-hook = "=0.4.6"
 time = { version = "=0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
