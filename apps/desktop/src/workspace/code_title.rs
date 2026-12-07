@@ -1,7 +1,7 @@
 //! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): its title (double-click to
 //! rename) with "Archived", "Snoozed" or "Settled" beside it, and the phone that controlled it lately
-//! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), its
-//! project and branch (the git panel's button, [`git_panel`]), where it runs, its pull requests ([`pull_chip`], or the
+//! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), where it runs (its Move menu,
+//! [`move_menu`]), its branch (the git panel's button, [`git_panel`]), its pull requests ([`pull_chip`], or the
 //! form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`]), "…" and the project commands' ▶
 //! ([`commands_menu`]). "…" is the row's menu with the open session's own actions added: Remove worktree,
 //! and End the agent process.
@@ -16,6 +16,8 @@ mod commands_menu;
 mod editors;
 #[path = "git_panel.rs"]
 pub(in crate::workspace) mod git_panel;
+#[path = "move_menu.rs"]
+pub(super) mod move_menu;
 #[path = "pr_form.rs"]
 mod pr_form;
 pub(super) use pr_form::PrForm;
@@ -50,6 +52,8 @@ pub(super) enum TopPanel {
     /// The pull request chip's card ([`pull_chip`]).
     Pulls(pull_chip::PullsCard),
     Cloud(cloud_panel::CloudPanel),
+    /// The where-it-runs chip's Move menu, for session `id` ([`move_menu`]).
+    Move(String),
 }
 
 /// Where a session works ([`Workspace::code_place`]).
@@ -287,10 +291,11 @@ impl Workspace {
         }
     }
 
-    /// The bar's right side: the crew chip while it runs, the cost, one branch button
-    /// (where it runs when that isn't this computer, then the branch in mono, then its pull request's number), the
-    /// form that opens a pull request, a cloud session's Cloud button and the project commands. The session menu
-    /// is the title's chevron. A tight bar sheds parts in the order `title_fit::Step` gives.
+    /// The bar's right side: the crew chip while it runs, the cost, where it runs (its Move menu), the branch button
+    /// (the branch in mono; the git panel), the pull requests, the form that opens a pull request, a cloud session's
+    /// Cloud button and the project commands. Each is its own menu. The project shows in the branch's tooltip and
+    /// offers no change: it is fixed after the first message. The session menu is the title's chevron. A tight bar
+    /// sheds parts in the order `title_fit::Step` gives.
     fn render_code_facts(&self, session: &CodeSession, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let step = self.code_state.title_fit.step;
         let CodePlace {
@@ -330,14 +335,6 @@ impl Workspace {
                 fact.bg(palette.selected).text_color(palette.foreground)
             })
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .children(machine.map(|(icon, name)| {
-                h_flex()
-                    .gap(px(6.))
-                    .child(glyph(icon, palette.icon))
-                    .when(step.machine_name(), |machine| {
-                        machine.child(div().max_w(px(title_fit::MACHINE_MAX)).truncate().child(name))
-                    })
-            }))
             .child(glyph(Lucide::GitBranch, palette.icon))
             .when(step.branch_name(), |git| {
                 git.child(
@@ -374,6 +371,7 @@ impl Workspace {
             .when(step.cost(), |facts| {
                 facts.child(self.render_meter(session, step.turn_cost(), palette, cx))
             })
+            .child(self.render_machine_chip(session, step, palette, cx))
             .child(
                 div()
                     .relative()

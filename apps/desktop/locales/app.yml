@@ -833,3 +833,9 @@ _version: 2
 "Send usage data":
   es: "Enviar datos de uso"
   pt-BR: "Enviar dados de uso"
+"Runs on {machine}":
+  es: "Se ejecuta en {machine}"
+  pt-BR: "Roda em {machine}"
+"Moving a session to another machine is not available yet. Start a new session there instead.":
+  es: "Todavía no se puede mover una sesión a otra máquina. Inicia una sesión nueva allí."
+  pt-BR: "Ainda não é possível mover uma sessão para outra máquina. Inicie uma nova sessão lá."
