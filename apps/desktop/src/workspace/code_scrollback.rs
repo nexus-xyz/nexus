@@ -13,12 +13,9 @@ use gpui_kit::*;
 
 use super::code_nav::prompt_stops;
 use super::code_view::CodeView;
+use super::glass::FloatingGround;
 use crate::code::Block;
 use crate::palette::Palette;
-
-/// How far a prompt's own row may scroll under the top before the prompt pins: its top padding. A prompt a key or the
-/// minimap put at the top does not pin over itself.
-const PIN_AFTER: Pixels = px(28.);
 
 /// The blocks that arrived while the reader was scrolled up. It goes with the view.
 #[derive(Debug, Default)]
@@ -62,11 +59,22 @@ pub(super) fn new_blocks(blocks: &[Block], starts: &[i64], seen: i64) -> usize {
         .count()
 }
 
-/// The prompt to pin, as a list item: the last stop at or above the list's top, once it scrolled up out of view.
-pub(super) fn pinned_stop(stops: &[usize], top: ListOffset) -> Option<usize> {
+/// The prompt to pin, as a list item: the last stop at or above the list's top, once no part of it shows. `height`: the
+/// prompt row's measured height, when it is the list's top item. A prompt row still partly in view, or not yet
+/// measured, does not pin: the pin would repeat the message the reader still sees.
+pub(super) fn pinned_stop(
+    stops: &[usize],
+    top: ListOffset,
+    height: impl FnOnce(usize) -> Option<Pixels>,
+) -> Option<usize> {
     let at = stops.partition_point(|&stop| stop <= top.item_ix).checked_sub(1)?;
     let stop = stops[at];
-    (stop < top.item_ix || top.offset_in_item > PIN_AFTER).then_some(stop)
+    if stop < top.item_ix {
+        return Some(stop);
+    }
+    height(stop)
+        .is_some_and(|height| top.offset_in_item >= height)
+        .then_some(stop)
 }
 
 /// A prompt on one line: its first line that is not a quote (stacked replies), its spaces collapsed. None for a block
@@ -88,30 +96,52 @@ pub(super) fn pinned_prompt(view: &CodeView) -> Option<(usize, String)> {
     if !view.loaded || view.find.open || view.nav.loading_top() {
         return None;
     }
-    let ix = pinned_stop(&prompt_stops(view), view.list.logical_scroll_top())?;
+    let ix = pinned_stop(&prompt_stops(view), view.list.logical_scroll_top(), |ix| {
+        view.list.bounds_for_item(ix).map(|bounds| bounds.size.height)
+    })?;
     Some((ix, prompt_line(view.blocks.get(ix)?)?))
 }
 
+/// The pin's corner.
+const PIN_RADIUS: f32 = 12.;
+/// The group the pin's tint reads its hover from.
+const PIN_GROUP: &str = "code-pinned-prompt";
+
 /// The pinned prompt: the person's bubble, on one line, at the right of the column, under the session's header.
+///
+/// The bubble's own fill is ink at a low alpha, so on its own the transcript under the pin read through it, sharp. The
+/// pin floats over the transcript, so it lies on the floating ground the reply box and the menus use
+/// (`glass::FloatingGround`): solid on an opaque window, a backdrop blur at the Transparency setting's Blur on Frost
+/// and Glass. The bubble's tint lies over that ground, so the pin still reads as the person's message.
 pub(super) fn render_pinned(line: String, palette: Palette) -> Stateful<Div> {
     div()
         .id("code-pinned-prompt")
         .debug_selector(|| "code-pinned-prompt".into())
+        .group(PIN_GROUP)
+        .relative()
         .max_w(relative(0.8))
         .min_w(px(0.))
         .px(px(14.))
         .py(px(6.))
-        .rounded(px(12.))
-        .bg(palette.bubble)
+        .rounded(px(PIN_RADIUS))
         .border_1()
         .border_color(palette.border)
         .shadow_md()
+        .floating_ground(PIN_RADIUS, palette.menu, true, &palette)
+        .child(
+            div()
+                .debug_selector(|| "code-pinned-tint".into())
+                .absolute()
+                .inset_0()
+                .rounded(px(PIN_RADIUS - 1.))
+                .bg(palette.bubble)
+                .group_hover(PIN_GROUP, |style| style.bg(palette.hover)),
+        )
         .text_size(px(13.))
         .line_height(px(20.))
         .text_color(palette.foreground)
         .truncate()
         .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(line)
 }
