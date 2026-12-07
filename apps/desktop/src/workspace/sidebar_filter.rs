@@ -113,6 +113,16 @@ pub(super) fn matches(query: &str, fields: &[&str]) -> bool {
         .all(|word| fields.iter().any(|field| field.contains(word.as_str())))
 }
 
+/// What the field's X (and Esc) does: with words typed it empties the field, with none it closes it.
+pub(super) fn dismiss_clears(query: &str) -> bool {
+    !query.is_empty()
+}
+
+/// Whether the sidebar-wide field shows above the lists (Projects search has its own input in that head).
+pub(super) fn shows_filter_field(sb: &Sidebar) -> bool {
+    sb.filter.open && sb.filter.scope == Scope::Sidebar
+}
+
 /// Message search runs from this many characters typed.
 pub(super) fn searches_messages(query: &str) -> bool {
     query.trim().chars().count() >= MIN_MESSAGE_QUERY
@@ -502,16 +512,21 @@ impl Workspace {
         }
     }
 
+    /// Esc and the field's X: empty the field, or close it when it is empty already.
+    pub(super) fn dismiss_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if dismiss_clears(&self.sidebar.state(cx).filter.query) {
+            self.clear_filter(window, cx);
+        } else {
+            self.close_filter(window, cx);
+        }
+    }
+
     /// Keys while the filter is open and focus is in the sidebar's field: Down/Up walk rows, Enter opens, Esc clears
     /// and then closes. Whether the key was the filter's.
     pub(super) fn filter_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" => {
-                if self.sidebar.state(cx).filter.query.is_empty() {
-                    self.close_filter(window, cx);
-                } else {
-                    self.clear_filter(window, cx);
-                }
+                self.dismiss_filter(window, cx);
                 true
             }
             "down" | "up" => {
@@ -631,26 +646,46 @@ impl Workspace {
         }
     }
 
-    /// The field: a filter glyph (not the Search row's magnifier: this narrows the list, Search goes everywhere) and
-    /// the input on a filled 28px bar, with no border.
-    pub(super) fn render_filter_field(&self, sb: &Sidebar, palette: Palette) -> Option<AnyElement> {
-        let input = sb
-            .filter
-            .input
-            .as_ref()
-            .filter(|_| sb.filter.open && sb.filter.scope == Scope::Sidebar)?;
+    /// The field: a filter glyph (not the Search row's magnifier: this narrows the list, Search goes everywhere), the
+    /// input and an X on a filled 28px bar, with no border. The X does what Esc does, so the mouse can always leave.
+    pub(super) fn render_filter_field(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = sb.filter.input.as_ref().filter(|_| shows_filter_field(sb))?;
+        let tip = if dismiss_clears(&sb.filter.query) {
+            tr("Clear search")
+        } else {
+            tr("Close")
+        };
+        let dismiss = super::sidebar::small_button("dismiss-session-filter", Lucide::X, palette)
+            .focusable()
+            .tab_index(0)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.dismiss_filter(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.dismiss_filter(window, cx);
+                }
+            }));
         Some(
             h_flex()
                 .h(px(28.))
                 .mx(px(8.))
                 .mb(px(4.))
-                .px(px(8.))
+                .pl(px(8.))
+                // The 22px X sits 3px from the bar's ends.
+                .pr(px(3.))
                 .gap(px(6.))
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_xs()
                 .child(glyph(Lucide::ListFilter, palette.muted).size(px(13.)))
                 .child(div().flex_1().min_w(px(0.)).child(Input::new(input).appearance(false)))
+                .child(dismiss)
                 .into_any_element(),
         )
     }
