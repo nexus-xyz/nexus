@@ -21,7 +21,7 @@ pub struct AgentSchedule {
     pub catch_up: Option<bool>,
 }
 
-const REVIEW_SCHEDULE: &str = "A review session can't schedule other sessions. Add a schedule from Nexus.";
+const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
 
 impl Workbench {
     /// The calling session, in the signed-in organization.

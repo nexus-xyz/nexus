@@ -128,7 +128,7 @@ impl Workbench {
         if !self.peer_owned(caller_id)? {
             return refuse(OrchCode::OrgMismatch, "The caller is unavailable in this account.");
         }
-        let confined_root = if self.confined_to_tree(&caller) {
+        let confined_root = if self.tree_limit(&caller).is_some() {
             Some(self.root_of(&caller)?)
         } else {
             None
@@ -353,8 +353,10 @@ impl Workbench {
             && self.peer_owned(&caller.summary.id)?
             && self.peer_owned(target_id)?
         {
-            if self.confined_to_tree(caller) && self.root_of(&target)? != self.root_of(caller)? {
-                return refuse(OrchCode::ProjectUntrusted, super::caller_trust::OWN_TREE_ONLY);
+            if let Some(limit) = self.tree_limit(caller)
+                && self.root_of(&target)? != self.root_of(caller)?
+            {
+                return refuse(OrchCode::ProjectUntrusted, limit);
             }
             return Ok(target);
         }

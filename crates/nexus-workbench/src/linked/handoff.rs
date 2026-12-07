@@ -128,9 +128,8 @@ impl Workbench {
                 "This session can't hand off its work: its orchestration is off.",
             );
         }
-        self.caller_trusted(&caller)?.require_free(
-            "A review session can't hand off its work. Start a local subsession on the same pull request.",
-        )?;
+        self.caller_trusted(&caller)?
+            .require_free("A review session can't hand off.")?;
         if c.cross_project {
             return refuse(OrchCode::CrossProject, super::cross_project::NO_HANDOFF);
         }

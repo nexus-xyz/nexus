@@ -386,7 +386,7 @@ impl Workbench {
             );
         }
         self.caller_trusted(parent)?
-            .require_free("A cloud machine can't create a review worktree. Start the subsession on this computer.")?;
+            .require_free("A review session can't start cloud subsessions.")?;
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
         let mode = self.mode_ceiling(&chain).unwrap_or(parent.summary.permission_mode);

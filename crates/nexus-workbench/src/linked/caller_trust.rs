@@ -10,10 +10,9 @@
 //! load, not who wrote the text the session reads, and each child gets the same launch check in its own worktree.
 
 use super::{OrchCode, OrchError, refuse};
-use crate::event::SessionAgent;
 use crate::project_lookup::find_project;
 use crate::store::ThreadRecord;
-use crate::{NewReview, Workbench, claude_trust};
+use crate::{NewReview, Workbench};
 
 const GONE: &str = "This session's project is no longer open in Nexus. \
                     This session can't start or schedule other sessions. \
@@ -31,18 +30,10 @@ const NOT_TRUSTED: &str = "You chose Don't trust for this project. \
 const TRUST_UNREADABLE: &str = "Nexus could not read this project's trust answer. \
                                This session can't start or schedule other sessions. Try again.";
 
-pub(super) const REVIEW_PROJECT: &str =
-    "A review session starts subsessions only in its own project, on the same pull request.";
+pub(super) const REVIEW_PROJECT: &str = "A review session can only start subsessions in its own project.";
 
-#[cfg(feature = "opencode")]
-const NO_REVIEW_AGENT: &str = "A review session starts only Claude or OpenCode subsessions. \
-                               Only they start without the pull request's project settings.";
-#[cfg(not(feature = "opencode"))]
-const NO_REVIEW_AGENT: &str = "A review session starts only Claude subsessions. \
-                               Only Claude starts without the pull request's project settings.";
-
-pub(super) const OWN_TREE_ONLY: &str = "This session reaches only sessions in its own tree: its parent and its subsessions. \
-                                        It is a review session, or its project is not trusted.";
+const REVIEW_OWN_TREE: &str = "A review session can only reach its parent and its own subsessions.";
+const UNTRUSTED_OWN_TREE: &str = "A session in an untrusted project can only reach its parent and its own subsessions.";
 
 /// What a caller may start: anything, or only a review of its own pull request.
 pub(crate) enum CallerTrust {
@@ -74,15 +65,6 @@ impl CallerTrust {
         Ok(())
     }
 
-    pub(super) fn check_agent(&self, agent: SessionAgent) -> Result<(), OrchError> {
-        match self {
-            Self::ReviewContained { .. } if claude_trust::settings_limit(agent).is_none() => {
-                refuse(OrchCode::ProjectUntrusted, NO_REVIEW_AGENT)
-            }
-            Self::Free | Self::ReviewContained { .. } => Ok(()),
-        }
-    }
-
     pub(crate) fn require_free(&self, review_message: &str) -> Result<(), OrchError> {
         match self {
             Self::Free => Ok(()),
@@ -109,10 +91,15 @@ impl Workbench {
         Ok(self.review_containment(caller, &project.id))
     }
 
-    /// Whether the caller may reach only the sessions of its own tree (message, list and subscribe to peers). A
-    /// review session, and a session whose project is not trusted or whose trust can't be read, may not reach others.
-    pub(crate) fn confined_to_tree(&self, caller: &ThreadRecord) -> bool {
-        !matches!(self.caller_trusted(caller), Ok(CallerTrust::Free))
+    /// Why the caller may reach only the sessions of its own tree (message, list and subscribe to peers), as the
+    /// refusal says it; None when it may reach any. A review session, and a session whose project is not trusted or
+    /// whose trust can't be read, may not reach others.
+    pub(crate) fn tree_limit(&self, caller: &ThreadRecord) -> Option<&'static str> {
+        match self.caller_trusted(caller) {
+            Ok(CallerTrust::Free) => None,
+            Ok(CallerTrust::ReviewContained { .. }) => Some(REVIEW_OWN_TREE),
+            Err(_) => Some(UNTRUSTED_OWN_TREE),
+        }
     }
 
     /// `ReviewContained` for a session whose worktree checks out a pull request, else `Free`.

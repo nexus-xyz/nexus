@@ -513,8 +513,8 @@ impl Workbench {
     /// It sends the child's prompt from the parent.
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
-    /// A parent that reviews a pull request ([`CallerTrust::ReviewContained`]) starts only local Claude or OpenCode
-    /// children in its own project, each in a review worktree of the same pull request at the commit the parent
+    /// A parent that reviews a pull request ([`CallerTrust::ReviewContained`]) starts only local children in its own
+    /// project, each in a review worktree of the same pull request at the commit the parent
     /// reviews (`project_untrusted` otherwise).
     ///
     /// Refused: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
@@ -766,7 +766,6 @@ impl Workbench {
             );
         }
         self.subsession_agent_allowed(child.agent)?;
-        trust.check_agent(child.agent)?;
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()

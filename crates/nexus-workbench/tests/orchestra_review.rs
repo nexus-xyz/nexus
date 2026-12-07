@@ -92,7 +92,7 @@ async fn a_remembered_answer_does_not_skip_the_card_of_a_review_start() {
     let choice = pending(&s, &lead.id).await;
     assert_eq!(choice.review, Some(17));
     assert!(
-        choice.place().contains("review of pull request #17"),
+        choice.place().contains("Review subsession of pull request #17"),
         "{}",
         choice.place()
     );

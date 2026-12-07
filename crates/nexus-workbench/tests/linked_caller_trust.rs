@@ -186,7 +186,7 @@ async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedule
 
 use support::review::*;
 
-const REVIEW_PROJECT: &str = "A review session starts subsessions only in its own project, on the same pull request.";
+const REVIEW_PROJECT: &str = "A review session can only start subsessions in its own project.";
 
 /// What a review session may not start or schedule, and why.
 async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
@@ -199,9 +199,6 @@ async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
         assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
         assert_eq!(message, REVIEW_PROJECT, "{case}");
     }
-    let (code, message) = refused(s, &lead.id, child(SessionAgent::Codex, "Review with Codex")).await;
-    assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
-    assert!(message.contains("starts only Claude"), "{case}: {message}");
     review_refusal(
         s.workbench
             .start_child_on(
@@ -210,11 +207,11 @@ async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
                 ChildTransport::Gateway,
             )
             .await,
-        "A cloud machine can't create a review worktree",
+        "A review session can't start cloud subsessions",
     );
     review_refusal(
         s.workbench.schedule_for(&lead.id, schedule()).await,
-        "A review session can't schedule",
+        "A review session can't add schedules",
     );
     review_refusal(
         s.workbench

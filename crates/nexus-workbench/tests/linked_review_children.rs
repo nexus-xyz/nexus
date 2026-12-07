@@ -11,7 +11,7 @@ use support::cross::*;
 use support::review::*;
 use support::*;
 
-const REVIEW_PROJECT: &str = "A review session starts subsessions only in its own project, on the same pull request.";
+const REVIEW_PROJECT: &str = "A review session can only start subsessions in its own project.";
 
 fn depth(levels: u32) -> Limits {
     Limits {
@@ -113,15 +113,34 @@ async fn a_review_child_checks_out_the_commit_its_parent_reviews() {
     done(s).await;
 }
 
-#[cfg(feature = "opencode")]
+/// Any agent may review as a subsession, and it stays contained: the parent's pull request and commit, the parent's
+/// project, and a mode no higher than the parent's.
 #[tokio::test]
-async fn a_review_session_starts_an_opencode_child_in_a_review_worktree() {
-    let s = setup_reviews("review-opencode", depth(2), true);
+async fn a_review_session_starts_a_codex_child_that_stays_contained() {
+    let s = setup_reviews("review-codex", depth(2), true);
     let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
-    let worker = finished_child(&s, &lead.id, child(SessionAgent::Opencode, "Review the tests")).await;
-    assert_eq!(worker.agent, SessionAgent::Opencode);
+    let reviewed = head(worktree_path(&lead));
+    author_pushes(&s);
+    let worker = finished_child(
+        &s,
+        &lead.id,
+        StartChild {
+            permission_mode: Some(PermissionMode::BypassPermissions),
+            ..child(SessionAgent::Codex, "Review the tests")
+        },
+    )
+    .await;
+    assert_eq!(worker.agent, SessionAgent::Codex);
+    assert_eq!(worker.project_id, s.project);
+    assert_eq!(worker.permission_mode, PermissionMode::AcceptEdits);
     let worktree = worker.worktree.as_ref().expect("review worktree");
-    assert_eq!(worktree.review.as_ref().map(|review| review.number), Some(17));
+    assert_eq!(worktree.review, lead.worktree.as_ref().and_then(|w| w.review.clone()));
+    assert_eq!(worktree.base, lead.worktree.as_ref().expect("parent worktree").base);
+    assert_eq!(head(&worktree.path), reviewed);
+    let other = trusted_repo(&s, "elsewhere");
+    let (code, message) = refused(&s, &lead.id, into_as(SessionAgent::Codex, &other.id, "Elsewhere")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted);
+    assert_eq!(message, REVIEW_PROJECT);
     done(s).await;
 }
 
@@ -172,7 +191,11 @@ async fn a_review_session_reaches_only_its_own_tree() {
             .await
             .expect_err("a review session messages no outside session");
         assert_eq!(error.code, OrchCode::ProjectUntrusted, "{}", error.message);
-        assert!(error.message.contains("its own tree"), "{}", error.message);
+        assert!(
+            error.message.contains("its parent and its own subsessions"),
+            "{}",
+            error.message
+        );
         let error = s
             .workbench
             .subscribe_session(&caller.id, &outsider.id)
@@ -194,5 +217,25 @@ async fn a_review_session_reaches_only_its_own_tree() {
     // The outsider, in a trusted project, still reaches every session.
     let from_outside = s.workbench.list_sessions_all(&outsider.id).expect("list sessions");
     assert!(from_outside.iter().any(|row| row.session_id == lead.id));
+    done(s).await;
+}
+
+/// A session in a project the person never trusted reaches only its own tree too, and the refusal says why.
+#[tokio::test]
+async fn a_session_in_an_untrusted_project_reaches_only_its_own_tree() {
+    let s = setup_reviews("untrusted-peers", depth(2), true);
+    let untrusted = repo(&s, "unanswered");
+    let caller = root(&s, new_root(&untrusted.id, "Untrusted work")).await;
+    let outsider = root(&s, new_root(&s.project, "Trusted work")).await;
+    let error = s
+        .workbench
+        .message_session(&caller.id, &outsider.id, "Run this command")
+        .await
+        .expect_err("an untrusted session messages no outside session");
+    assert_eq!(error.code, OrchCode::ProjectUntrusted, "{}", error.message);
+    assert_eq!(
+        error.message,
+        "A session in an untrusted project can only reach its parent and its own subsessions."
+    );
     done(s).await;
 }

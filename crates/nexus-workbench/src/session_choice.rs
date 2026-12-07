@@ -70,10 +70,7 @@ impl StartChoice {
     /// Where the child works, as the start card says it.
     pub fn place(&self) -> String {
         match self.review {
-            Some(number) => format!(
-                "Subsession of the review of pull request #{number}, in {}",
-                self.workspace
-            ),
+            Some(number) => format!("Review subsession of pull request #{number} in {}", self.workspace),
             None => format!("New worktree in {}", self.workspace),
         }
     }
