@@ -1,5 +1,5 @@
 //! How wide the conversation and the composer are (Settings › Appearance). The setting is the Nexus app's
-//! `chatWidth` in its `settings.json`, read and written through `nexus-desktop-core` (`desktop_settings.rs`), so both
+//! `chatWidth` in its `settings.json`, read and written through `nexus-desktop-core` (`services/desktop_settings.rs`), so both
 //! apps keep one choice. The formula is `nexus_desktop_core::chat_width::widths`; this file holds the choice and reads
 //! the file again every few seconds, so a change made in the Nexus app applies here. The default is Standard.
 

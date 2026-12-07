@@ -394,6 +394,7 @@ impl SideChat {
             .when(self.file_drag, |shell| {
                 shell.child(crate::workspace::composer::drop_overlay(
                     crate::i18n::tr("Drop files to attach them"),
+                    crate::workspace::composer::drop_hint(crate::attachments::Target::Code),
                     p,
                 ))
             });

@@ -20,6 +20,7 @@ mod readers;
 
 pub use control::Performed;
 
+use nexus_workbench::device_link::LinkState;
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -32,7 +33,7 @@ use nexus_client::local_agents::agents::local;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::cli_log::{CliRun, CliThread};
 use nexus_workbench::event::{SessionAgent, TurnStatus, Via, WbEvent};
-use nexus_workbench::session_sync::{Backend, GatewayBackend, KeyStore};
+use nexus_workbench::session_sync::{Backend, GatewayBackend, KeyStore, control_records};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
 use serde_json::Value;
@@ -194,11 +195,15 @@ pub enum Outcome {
 pub struct Log {
     finish: watch::Sender<Option<Arc<Finish>>>,
     thread: std::thread::JoinHandle<Outcome>,
+    /// The device link host's state as the run ended (LINK.md, Reliability), for its footer.
+    link: Arc<std::sync::Mutex<Option<LinkState>>>,
 }
 
 impl Log {
     pub fn start(start: Start) -> Log {
         let (finish, finished) = watch::channel(None);
+        let link = Arc::new(std::sync::Mutex::new(None));
+        let seen = link.clone();
         let thread = std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -208,17 +213,21 @@ impl Log {
                 Ok(runtime) => runtime,
                 Err(_) => return Outcome::Off("the session log could not start".into()),
             };
-            runtime.block_on(run(start, finished))
+            runtime.block_on(run(start, finished, seen))
         });
-        Log { finish, thread }
+        Log { finish, thread, link }
     }
 
-    /// Reads the rest, ends an open turn, and waits a little for Gateway.
-    pub fn finish(self, finish: Finish) -> Outcome {
+    /// Reads the rest, ends an open turn, and waits a little for Gateway. Also says where the device link host stood
+    /// as the run ended.
+    pub fn finish(self, finish: Finish) -> (Outcome, Option<LinkState>) {
         let _ = self.finish.send(Some(Arc::new(finish)));
-        self.thread
+        let outcome = self
+            .thread
             .join()
-            .unwrap_or_else(|_| Outcome::Off("the session log stopped".into()))
+            .unwrap_or_else(|_| Outcome::Off("the session log stopped".into()));
+        let link = self.link.lock().unwrap_or_else(|p| p.into_inner()).take();
+        (outcome, link)
     }
 }
 
@@ -356,7 +365,11 @@ impl Tail {
     }
 }
 
-async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -> Outcome {
+async fn run(
+    start: Start,
+    mut finished: watch::Receiver<Option<Arc<Finish>>>,
+    link_seen: Arc<std::sync::Mutex<Option<LinkState>>>,
+) -> Outcome {
     let Some(agent) = workbench_agent(start.agent) else {
         return Outcome::Off(format!("not available for {} yet", start.agent.entry().identity.name));
     };
@@ -388,7 +401,13 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
         stopped.clone(),
     )
     .await;
-    let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, stopped));
+    // The device link of the CLI's computer: `nexus devices serve`'s, or this run's when none hosts it.
+    let link_dir = control_records::serve_dir(&start.dir).join(nexus_workbench::device_link::LINK_DIR);
+    let link = control::Link {
+        dir: link_dir.clone(),
+        computer: control_records::serve_store(&start.dir),
+    };
+    let controlling = tokio::spawn(control::run(workbench.clone(), thread_id, performer, link, stopped));
     let mut tail: Option<Tail> = None;
     let mut refused = None;
     let finish = loop {
@@ -463,6 +482,8 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
             let _ = workbench.cli_append(&tail.thread.id, &out, tail.thread.read_to);
         }
     }
+    // Read before this run's own link host, if it hosts one, stops.
+    *link_seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(nexus_workbench::device_link::read_state(&link_dir));
     let _ = stop.send(true);
     let _ = syncing.await;
     let _ = controlling.await;

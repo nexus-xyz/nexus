@@ -2,7 +2,7 @@
 use super::{Files, FilesState};
 use crate::{
     palette::Palette,
-    side::{Place, file_lifetime::Guard, file_view::FileViewState},
+    side::{Place, file_lifetime::Guard, file_view::FileViewEvent},
 };
 use futures::channel::oneshot;
 use gpui_kit::{AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowAppearance, div};
@@ -89,32 +89,30 @@ fn plain_snapshot_recreates_filter_and_open_file_and_retires_strong_old_entities
         query: "file".into(),
         all: true,
         expanded: HashSet::from(["src".into()]),
-        scroll_top: 0,
-        open: Some(FileViewState {
-            path: "file.rs".into(),
-            line: Some(2),
-            source: true,
-            zoom: true,
-            pdf_page: None,
-        }),
+        ..Default::default()
     };
     let view = host.update_in(cx, |_, window, cx| {
-        cx.new(|cx| Files::restore(place(dir.path()), state.clone(), Arc::new(|| true), window, cx))
+        cx.new(|cx| Files::restore(place(dir.path()), state, Arc::new(|| true), window, cx))
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.open_at("file.rs".into(), Some(2), window, cx)
     });
     cx.run_until_parked();
-    let (old_filter, old_child) = view.read_with(cx, |view, _| {
+    let (old_filter, old_child, expected) = view.read_with(cx, |view, cx| {
         (
             view.filter.clone().expect("filter"),
-            view.open.as_ref().expect("preview").0.clone(),
+            view.fixture_preview().expect("tab"),
+            view.snapshot(cx),
         )
     });
     let saved = view.update(cx, |view, cx| view.retain(cx));
-    assert_eq!(saved, state);
+    assert_eq!(saved, expected);
     view.update_in(cx, |view, window, cx| {
         view.open_at("new.rs".into(), None, window, cx);
         view.refresh(cx);
         assert!(view.is_retired());
-        assert!(view.open.is_none());
+        assert!(view.fixture_preview().is_none());
+        assert!(!view.tabs.has_documents());
         assert!(view.filter.is_none());
     });
     old_child.read_with(cx, |view, _| assert!(view.is_retired()));
@@ -124,9 +122,155 @@ fn plain_snapshot_recreates_filter_and_open_file_and_retires_strong_old_entities
     cx.run_until_parked();
     fresh.read_with(cx, |view, cx| {
         assert!(view.is_current());
-        assert_eq!(view.snapshot(cx), state);
+        assert_eq!(view.snapshot(cx), expected);
         assert_ne!(view.filter.as_ref().unwrap().entity_id(), old_filter.entity_id());
         assert_eq!(view.filter.as_ref().unwrap().read(cx).value().as_ref(), "file");
-        assert_ne!(view.open.as_ref().unwrap().0.entity_id(), old_child.entity_id());
+        assert_ne!(view.fixture_preview().unwrap().entity_id(), old_child.entity_id());
     });
+}
+
+#[gpui_kit::test]
+fn file_tabs_keep_drafts_across_browsing_and_confirm_before_closing(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("first.rs"), "fn first() {}\n").unwrap();
+    std::fs::write(dir.path().join("second.rs"), "fn second() {}\n").unwrap();
+    let (files, cx) = cx.add_window_view(|window, cx| Files::new(place(dir.path()), window, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.open_at("first.rs".into(), None, window, cx)
+    });
+    cx.run_until_parked();
+    let first = files.read_with(cx, |files, _| files.fixture_preview().expect("first tab"));
+    first.update_in(cx, |file, window, cx| {
+        file.fixture_set_text("// unsaved\nfn first() {}\n", window, cx)
+    });
+    for ide in [true, false] {
+        files.update(cx, |files, cx| files.set_ide(ide, cx));
+        files.read_with(cx, |files, _| assert_eq!(files.fixture_preview(), Some(first.clone())));
+        first.read_with(cx, |file, cx| {
+            assert!(file.dirty());
+            assert_eq!(file.fixture_buffer(cx).unwrap().as_ref(), "// unsaved\nfn first() {}\n");
+        });
+    }
+    first.update(cx, |_, cx| cx.emit(FileViewEvent::Browse));
+    files.read_with(cx, |files, _| {
+        assert!(files.fixture_preview().is_none());
+        assert!(files.tabs.has_documents());
+    });
+
+    files.update_in(cx, |files, window, cx| {
+        files.open_at("second.rs".into(), None, window, cx)
+    });
+    cx.run_until_parked();
+    let second = files.read_with(cx, |files, _| files.fixture_preview().expect("second tab"));
+    files.update_in(cx, |files, window, cx| {
+        files.open_at("./first.rs".into(), Some(2), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        files.read_with(cx, |files, _| files.fixture_preview()),
+        Some(first.clone())
+    );
+    first.read_with(cx, |file, cx| {
+        assert!(file.dirty());
+        assert_eq!(file.snapshot().line, Some(2));
+        assert_eq!(file.fixture_buffer(cx).unwrap().as_ref(), "// unsaved\nfn first() {}\n");
+    });
+
+    files.update_in(cx, |files, window, cx| {
+        files.select_tab(second.entity_id(), cx);
+        files.close_tab(first.entity_id(), window, cx);
+        assert_eq!(files.fixture_preview(), Some(first.clone()));
+        assert!(!first.read(cx).is_retired());
+        files.close_tab(first.entity_id(), window, cx);
+        assert_eq!(files.fixture_preview(), Some(second));
+        assert!(first.read(cx).is_retired());
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("first.rs")).unwrap(),
+        "fn first() {}\n"
+    );
+}
+
+#[gpui_kit::test]
+fn following_files_uses_a_preview_until_the_person_edits(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("first.rs"), "fn first() {}\n").unwrap();
+    std::fs::write(dir.path().join("second.rs"), "fn second() {}\n").unwrap();
+    let (files, cx) = cx.add_window_view(|window, cx| Files::new(place(dir.path()), window, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.follow_at("first.rs".into(), Some(1), window, cx)
+    });
+    cx.run_until_parked();
+    let first = files.read_with(cx, |files, _| {
+        assert!(!files.tabs.has_documents());
+        files.fixture_preview().expect("followed file")
+    });
+    first.update_in(cx, |file, window, cx| {
+        file.fixture_set_text("// first draft\n", window, cx)
+    });
+    files.update_in(cx, |files, window, cx| {
+        assert!(files.tabs.has_documents());
+        files.follow_at("second.rs".into(), Some(1), window, cx);
+        assert_eq!(files.fixture_preview(), Some(first.clone()));
+        files.open_at("second.rs".into(), None, window, cx);
+    });
+    cx.run_until_parked();
+    let second = files.read_with(cx, |files, _| files.fixture_preview().expect("second tab"));
+    second.update_in(cx, |file, window, cx| {
+        file.fixture_set_text("// second draft\n", window, cx)
+    });
+
+    let saved = files.update(cx, |files, cx| files.retain(cx));
+    first.read_with(cx, |file, _| assert!(file.is_retired()));
+    second.read_with(cx, |file, _| assert!(file.is_retired()));
+    std::fs::write(dir.path().join("first.rs"), "// external edit\n").unwrap();
+    std::fs::remove_file(dir.path().join("second.rs")).unwrap();
+
+    let (restored, cx) =
+        cx.add_window_view(|window, cx| Files::restore(place(dir.path()), saved, Arc::new(|| true), window, cx));
+    cx.run_until_parked();
+    restored.update_in(cx, |files, window, cx| {
+        let active = files.fixture_preview().expect("restored selection");
+        assert_eq!(active.read(cx).path(), "second.rs");
+        assert!(active.read(cx).dirty());
+        assert_eq!(
+            active.read(cx).fixture_buffer(cx).unwrap().as_ref(),
+            "// second draft\n"
+        );
+        files.open_at("first.rs".into(), None, window, cx);
+        let other = files.fixture_preview().expect("restored background tab");
+        assert_ne!(other, first);
+        assert!(other.read(cx).dirty());
+        assert_eq!(other.read(cx).fixture_buffer(cx).unwrap().as_ref(), "// first draft\n");
+    });
+}
+
+#[gpui_kit::test]
+fn definitions_open_in_files_tabs_at_the_utf16_position(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let header = "/* 🦀 */ int value = 7;\n";
+    std::fs::write(dir.path().join("main.c"), "#include \"helper.h\"\n").unwrap();
+    std::fs::write(dir.path().join("helper.h"), header).unwrap();
+    let (files, cx) = cx.add_window_view(|window, cx| Files::new(place(dir.path()), window, cx));
+    files.update_in(cx, |files, window, cx| files.open_at("main.c".into(), None, window, cx));
+    cx.run_until_parked();
+    let origin = files.read_with(cx, |files, _| files.fixture_preview().unwrap());
+    let prefix = &header[..header.find("value").unwrap()];
+    let server_position = lsp_types::Position::new(0, prefix.encode_utf16().count() as u32);
+    let editor_position = lsp_types::Position::new(0, prefix.chars().count() as u32);
+    origin.update(cx, |_, cx| {
+        cx.emit(FileViewEvent::Definition("helper.h".into(), server_position))
+    });
+    cx.run_until_parked();
+
+    let target = files.read_with(cx, |files, _| files.fixture_preview().unwrap());
+    target.read_with(cx, |file, cx| {
+        assert_eq!(file.path(), "helper.h");
+        assert_eq!(file.fixture_caret(cx), Some(editor_position));
+    });
+    files.update(cx, |files, cx| files.select_tab(origin.entity_id(), cx));
+    assert_eq!(files.read_with(cx, |files, _| files.fixture_preview()), Some(origin));
 }

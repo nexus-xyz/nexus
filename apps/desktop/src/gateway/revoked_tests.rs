@@ -1,4 +1,4 @@
-//! A withdrawn build against a fake Gateway on loopback (`revoked.rs`): every client of the Gateway reports the
+//! A withdrawn build against a fake Gateway on loopback (`services/revoked.rs`): every client of the Gateway reports the
 //! refusal, the first one starts one update check, an ordinary error starts none, and the calls Gateway exempts still
 //! go out.
 

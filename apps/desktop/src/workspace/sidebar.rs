@@ -134,6 +134,7 @@ pub(super) enum SidebarEvent {
     LandSession(Box<super::session_drag_machine::Landing>),
     /// A dragged project landed: its projects' new order.
     ReorderProjects(Vec<String>),
+    ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
@@ -337,6 +338,11 @@ impl Workspace {
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
+            SidebarEvent::ReorderSections(order) => {
+                self.groups.groups.set_section_order(order);
+                self.save_groups();
+                cx.notify();
+            }
             SidebarEvent::ReorderProjects(order) => {
                 self.groups.groups.set_project_order(order.clone());
                 self.save_groups();
@@ -372,6 +378,7 @@ impl Workspace {
         // (`render_sidebar_card`), inset from the window's left and bottom, with a gap to the main pane.
         let frame = div()
             .id("sidebar-frame")
+            .debug_selector(|| "session-sidebar".into())
             .relative()
             .h_full()
             .flex_none()
@@ -1910,6 +1917,13 @@ impl Workspace {
                     },
                 )),
             )
+            // The web's account page, where Google, Apple and the email code connect: two clicks from the sidebar.
+            .when(self.account_gateway().is_some(), |menu| {
+                menu.child(
+                    menu_row("menu-sign-in-methods", Lucide::KeyRound, tr("Sign-in methods"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx))),
+                )
+            })
             .child(
                 menu_row("menu-docs", Lucide::BookOpen, tr("Docs"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.open_docs(String::new(), cx))),

@@ -17,6 +17,7 @@ const CEF_SANDBOX: &str = "NEXUS_CEF_SANDBOX";
 const DESKTOP_APP_ID: &str = "NEXUS_DESKTOP_APP_ID";
 const DESKTOP_GUEST: &str = "NEXUS_DESKTOP_GUEST";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
+const DESKTOP_IDE_BETA: &str = "NEXUS_DESKTOP_IDE_BETA";
 const DESKTOP_KEYCHAIN_SERVICE: &str = "NEXUS_DESKTOP_KEYCHAIN_SERVICE";
 const DESKTOP_RECORD: &str = "NEXUS_DESKTOP_RECORD";
 const FROST_PREVIEW: &str = "NEXUS_FROST_PREVIEW";
@@ -70,6 +71,7 @@ pub(crate) const NAMES: &[&str] = &[
     DESKTOP_APP_ID,
     DESKTOP_GUEST,
     DESKTOP_GUEST_TURNSTILE_TOKEN,
+    DESKTOP_IDE_BETA,
     DESKTOP_KEYCHAIN_SERVICE,
     DESKTOP_RECORD,
     FROST_PREVIEW,
@@ -116,6 +118,11 @@ pub(crate) const NAMES: &[&str] = &[
 
 fn is(name: &str, expected: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value == expected)
+}
+
+/// IDE mode is off until the person opts in at launch.
+pub(crate) fn ide_beta_enabled() -> bool {
+    is(DESKTOP_IDE_BETA, "on")
 }
 
 /// A path setting: unset or empty means none.
@@ -400,6 +407,10 @@ pub(crate) fn gateway_url() -> Option<String> {
 /// `NEXUS_UPDATER_STABLE_PUBKEY`, compiled in by the release workflow, not read at run time: the stable feed's update
 /// keys, for a build of another channel that also reads the stable feed (`updates.rs`).
 pub(crate) const UPDATER_STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
+
+/// `NEXUS_UPDATER_BETA_PUBKEY`, compiled in by the release workflow, not read at run time: the beta feed's update keys,
+/// for a build of another channel whose person chose the beta in Settings › App (`updates.rs`).
+pub(crate) const UPDATER_BETA_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_BETA_PUBKEY");
 
 /// `NEXUS_WEB_URL`: an address to open in the Artifacts tab at launch, for trying it on any page; unset or empty means
 /// none.

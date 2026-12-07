@@ -94,6 +94,17 @@ pub trait Backend: Send + Sync {
     fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_ARCHIVES.to_string()) })
     }
+    /// Keep a synced thread from the person's teammates. Gateway takes it before the first event once this person's
+    /// keys for the thread are stored, and then makes the thread private. A backend that cannot refuses, so a thread
+    /// that must stay private is never uploaded.
+    fn set_private(&self, _thread: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("session sync: this backend cannot keep a thread private".to_string()) })
+    }
+    /// Whether the person deleted this synced thread elsewhere: true only when Gateway keeps its deletion (410
+    /// `thread_deleted`). A thread Gateway never had (404) is not deleted: its first upload may not have landed yet.
+    fn deleted(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals
@@ -192,6 +203,41 @@ pub trait Backend: Send + Sync {
     fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
+    /// The device link (LINK.md): who this computer is to Gateway's link routes and to a phone. None, the default: no
+    /// link. No network.
+    fn link_access(&self) -> Option<LinkAccess> {
+        None
+    }
+    /// This device's Ed25519 signature for the link: `auth` bytes over a handshake hash, or a Gateway proof text.
+    fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
+        None
+    }
+    /// This device's id, from the cached directory.
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async { Err("device link: this backend has no link".to_string()) })
+    }
+    /// A phone's Ed25519 signing key when it is one of the person's verified holders, from the cached directory. A device
+    /// the cache does not know refreshes the directory once, at most every so often per `source` (the address or relay
+    /// stream it came from), so one peer cannot spend the refreshes another needs. None for a known phone's recheck.
+    fn link_phone<'a>(&'a self, _device: &'a str, _source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(async { None })
+    }
+    /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
+    /// elsewhere is dropped within a minute.
+    fn link_peers(&self, _linked: bool) {}
+}
+
+/// Who this computer is on the device link, for [`Backend::link_access`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkAccess {
+    /// Gateway's base URL, as the person's client uses it.
+    pub gateway: String,
+    pub tenant_id: String,
+    pub person_id: String,
+    /// The person's token, for the host connection's `Authorization`.
+    pub token: String,
+    /// `x-nexus-client`.
+    pub client: String,
 }
 
 /// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.

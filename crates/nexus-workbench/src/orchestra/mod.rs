@@ -94,6 +94,7 @@ fn codex_asks() -> String {
 pub enum AppToolAccess {
     #[default]
     Full,
+    SubsessionsOnly,
     ReportOnly,
 }
 
@@ -101,6 +102,10 @@ impl AppToolAccess {
     fn restrict(self, tools: Toolsets) -> Toolsets {
         match self {
             Self::Full => tools,
+            Self::SubsessionsOnly => Toolsets {
+                terminal: false,
+                ..tools
+            },
             Self::ReportOnly => Toolsets {
                 report: tools.report,
                 ..Toolsets::default()
@@ -402,7 +407,7 @@ impl Workbench {
             let supported = (profile.supports)(probe.supported, probe.version.as_deref());
             live.protocol().app_http_capability(probe);
             if !supported {
-                notice(crate::acp::app_http_unavailable(harness(summary.agent).label()));
+                notice(crate::acp::app_http_unavailable(harness(summary.agent).label(), access));
                 return;
             }
         }

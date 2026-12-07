@@ -28,6 +28,10 @@ type Approval = Extract<SessionEvent, { kind: "approval" }>;
 interface Props {
   core: CoreClient;
   threadId: string;
+  /** The computer the session runs on, once known: commands go over its device link while one is live. */
+  computerId?: string;
+  /** Why the computer's device link is down (asleep, or a reason), said instead of the control state while it is. */
+  linkNote?: string;
   reader: Extract<ReaderState, { kind: "ready" }>["reader"];
   events: readonly SessionEvent[];
   running: boolean;
@@ -51,7 +55,7 @@ interface Props {
  * draft is also saved encrypted per session, so it survives navigation and an app restart.
  */
 export function CodeControls(props: Props) {
-  const control = useCodeControl(props.core, props.threadId, props.reader);
+  const control = useCodeControl(props.core, props.threadId, props.reader, props.computerId);
   const { gateway } = useAuth();
   const stores = useCodeStores(props.core, gateway, props.threadId, props.reader);
   const { attachWaits } = control;
@@ -62,7 +66,7 @@ export function CodeControls(props: Props) {
 
 type Control = ReturnType<typeof useCodeControl>;
 
-export function CodeControlForm({ events, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore }: Pick<Props, "events" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt"> & { control: Control; draftStore?: CodeDraftStore }) {
+export function CodeControlForm({ events, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote }: Pick<Props, "events" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote"> & { control: Control; draftStore?: CodeDraftStore }) {
   const theme = useTheme();
   const delivered = control.delivery.kind === "completed" && control.delivery.action.kind === "send" ? control.delivery.action.text : undefined;
   const [draft, setDraft] = useCodeDraft(draftStore, unsentText(control.delivery), delivered);
@@ -124,7 +128,7 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
   const ownReceipt = showsOwnReceipt(control.delivery);
   // Locked by an unconfirmed approver: no key opens until it is confirmed, so say that instead of the key's state.
   const confirm = !unlocked && unconfirmed !== undefined;
-  const status = confirm ? null : !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
+  const status = confirm ? null : !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? linkNote ?? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
   const stopStatus = ready && control.stop.kind !== "completed" ? deliveryText(control.stop) : null;
   const stopping = running && !draft.trim() && !asleep;
   const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
