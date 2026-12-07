@@ -184,6 +184,9 @@ mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod artifact_media;
+mod artifact_slots;
+#[cfg(test)]
+mod artifact_slots_tests;
 mod artifact_switcher;
 mod notice_host;
 mod open_chat;
@@ -1938,11 +1941,13 @@ impl Workspace {
             Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
-                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
-                self.open_page(frame, window, cx);
+                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
+                // scope the person left meanwhile waits there (`artifact_slots.rs`).
+                self.page_framed(frame, window, cx);
                 self.library_opening = None;
             }
             Event::Framed(Err(error)) => {
+                self.artifact_failed();
                 self.page_opening = None;
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
@@ -1958,8 +1963,9 @@ impl Workspace {
                 self.library_loaded(lists);
                 self.share_pending_card(window, cx);
             }
-            Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
+            Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
+                self.artifact_failed();
                 self.library_opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
