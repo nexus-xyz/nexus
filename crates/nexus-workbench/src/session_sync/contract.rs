@@ -205,8 +205,9 @@ pub trait Backend: Send + Sync {
         Box::pin(async { Err("device link: this backend has no link".to_string()) })
     }
     /// A phone's Ed25519 signing key when it is one of the person's verified holders, from the cached directory. A device
-    /// the cache does not know refreshes the directory once.
-    fn link_phone<'a>(&'a self, _device: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
+    /// the cache does not know refreshes the directory once, at most every so often per `source` (the address or relay
+    /// stream it came from), so one peer cannot spend the refreshes another needs. None for a known phone's recheck.
+    fn link_phone<'a>(&'a self, _device: &'a str, _source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
         Box::pin(async { None })
     }
     /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked

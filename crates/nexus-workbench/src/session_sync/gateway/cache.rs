@@ -9,6 +9,7 @@
 //! The settings carry the content policy, so they stand only [`SETTINGS_MAX_AGE`]: an organization that keeps content
 //! on the computer is followed within a minute by uploads and by the link's watches.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -21,15 +22,28 @@ pub(crate) const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 pub(crate) const LINKED_MAX_AGE: Duration = Duration::from_secs(60);
 /// How long the organization's settings stand.
 pub(crate) const SETTINGS_MAX_AGE: Duration = Duration::from_secs(60);
-/// The shortest time between two reads an unknown device asks for.
+/// The shortest time between two reads unknown devices from one source (an address, a relay stream) ask for.
 pub(crate) const UNKNOWN_EVERY: Duration = Duration::from_secs(30);
+/// The shortest time between two such reads from any sources.
+pub(crate) const UNKNOWN_ANY: Duration = Duration::from_secs(5);
+/// The most sources remembered at once.
+const SOURCES: usize = 1024;
+/// How long the directory's last answer stands while Gateway cannot be reached: then the link fails closed.
+pub(crate) const STALE_MAX: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub(crate) struct Cache {
     devices: Mutex<Option<(Instant, Value)>>,
     settings: Mutex<Option<(Instant, Value)>>,
     linked: AtomicBool,
-    unknown: Mutex<Option<Instant>>,
+    unknown: Mutex<Unknown>,
+}
+
+/// When unknown devices last made the directory be read: by source, and from any.
+#[derive(Default)]
+struct Unknown {
+    any: Option<Instant>,
+    sources: HashMap<String, Instant>,
 }
 
 fn fresh(slot: &Mutex<Option<(Instant, Value)>>, max_age: Duration) -> Option<Value> {
@@ -54,6 +68,11 @@ impl Cache {
         fresh(&self.devices, max_age)
     }
 
+    /// The last directory answer when it is younger than `max_age`, however long it was meant to stand.
+    pub(crate) fn devices_within(&self, max_age: Duration) -> Option<Value> {
+        fresh(&self.devices, max_age)
+    }
+
     pub(crate) fn keep_devices(&self, answer: &Value) {
         keep(&self.devices, answer);
     }
@@ -70,14 +89,26 @@ impl Cache {
         self.linked.store(linked, Ordering::SeqCst);
     }
 
-    /// Whether an unknown device may make the directory be read again now: at most once in [`UNKNOWN_EVERY`], so a
-    /// stranger cannot make this computer read it on every try.
-    pub(crate) fn may_refresh(&self) -> bool {
-        let mut last = self.unknown.lock().unwrap_or_else(|p| p.into_inner());
-        if last.is_some_and(|at| at.elapsed() < UNKNOWN_EVERY) {
+    /// Whether an unknown device dialing from `source` may make the directory be read again now: at most once in
+    /// [`UNKNOWN_EVERY`] per source and once in [`UNKNOWN_ANY`] overall, so a stranger cannot make this computer read it
+    /// on every try, nor spend the reads a newly approved phone needs.
+    pub(crate) fn may_refresh(&self, source: &str) -> bool {
+        let mut unknown = self.unknown.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        if unknown.any.is_some_and(|at| now.duration_since(at) < UNKNOWN_ANY)
+            || unknown
+                .sources
+                .get(source)
+                .is_some_and(|at| now.duration_since(*at) < UNKNOWN_EVERY)
+        {
             return false;
         }
-        *last = Some(Instant::now());
+        unknown.sources.retain(|_, at| now.duration_since(*at) < UNKNOWN_EVERY);
+        if unknown.sources.len() >= SOURCES {
+            return false;
+        }
+        unknown.any = Some(now);
+        unknown.sources.insert(source.to_string(), now);
         true
     }
 }
@@ -97,10 +128,23 @@ mod tests {
             SETTINGS_MAX_AGE <= Duration::from_secs(60),
             "the content policy is followed within a minute"
         );
-        assert!(cache.may_refresh());
+        assert!(cache.may_refresh("direct:192.168.1.7"));
         assert!(
-            !cache.may_refresh(),
+            !cache.may_refresh("direct:192.168.1.7"),
             "an unknown device reads the directory at most every 30 s"
         );
+        assert!(cache.devices_within(STALE_MAX).is_some());
+    }
+
+    #[test]
+    fn one_source_cannot_spend_anothers_refreshes() {
+        let cache = Cache::default();
+        assert!(cache.may_refresh("direct:10.0.0.9"));
+        assert!(!cache.may_refresh("direct:10.0.0.9"));
+        // Another source waits only the short overall gap, not the first source's 30 s.
+        assert!(!cache.may_refresh("relay:dev_new"), "at most one read in 5 s overall");
+        cache.unknown.lock().expect("unknown").any = Some(Instant::now() - UNKNOWN_ANY);
+        assert!(cache.may_refresh("relay:dev_new"));
+        assert!(!cache.may_refresh("direct:10.0.0.9"), "the first source still waits");
     }
 }

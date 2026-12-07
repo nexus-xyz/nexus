@@ -313,10 +313,16 @@ impl GatewayBackend {
 
     /// `GET /v1/devices`, from the cache while it stands ([`cache::MAX_AGE`]). Only the device link and its host's
     /// bookkeeping read it: the mailbox, key preparation and presence read the directory now.
+    ///
+    /// While Gateway cannot be reached, the last answer read stands up to [`cache::STALE_MAX`]: the direct path keeps
+    /// working through a short outage, and then fails closed (LINK.md, section 3).
     pub(super) async fn devices_cached(&self) -> std::result::Result<Value, String> {
-        match self.cache.devices() {
-            Some(answer) => Ok(answer),
-            None => self.devices_now().await,
+        if let Some(answer) = self.cache.devices() {
+            return Ok(answer);
+        }
+        match self.devices_now().await {
+            Err(error) if error == UNREACHABLE => self.cache.devices_within(cache::STALE_MAX).ok_or(error),
+            read => read,
         }
     }
 
@@ -334,10 +340,10 @@ impl GatewayBackend {
         Ok(answer)
     }
 
-    /// The directory read again from Gateway, when a device the link's cache does not know tries to link. None when it
-    /// was read for that reason a moment ago (`cache::UNKNOWN_EVERY`).
-    async fn directory_again(&self) -> Option<std::result::Result<Trusted, String>> {
-        if !self.cache.may_refresh() {
+    /// The directory read again from Gateway, when a device the link's cache does not know tries to link from `source`.
+    /// None when that source, or any, made it read a moment ago (`cache::UNKNOWN_EVERY`, `cache::UNKNOWN_ANY`).
+    async fn directory_again(&self, source: &str) -> Option<std::result::Result<Trusted, String>> {
+        if !self.cache.may_refresh(source) {
             return None;
         }
         Some(self.directory().await)
@@ -820,8 +826,8 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.me_cached().await })
     }
 
-    fn link_phone<'a>(&'a self, device: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
-        Box::pin(self.phone_key(device))
+    fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(self.phone_key(device, source))
     }
 
     fn link_peers(&self, linked: bool) {
