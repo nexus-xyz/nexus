@@ -179,6 +179,9 @@ _version: 2
 "Clear search":
   es: "Borrar búsqueda"
   pt-BR: "Limpar busca"
+"Close":
+  es: "Cerrar"
+  pt-BR: "Fechar"
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
