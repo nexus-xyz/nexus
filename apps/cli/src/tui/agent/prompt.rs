@@ -97,7 +97,8 @@ pub fn system_prompt(setting: &Setting) -> String {
         Host::Program => "You run with no screen of your own: another program drives you and shows your work.",
     };
     let mut prompt = format!(
-        "You are the Nexus agent: the coding agent built into Nexus, the AI gateway that a company owns. {place}\n\
+        "You are the Nexus agent: Nexus's own coding agent. Nexus is the open-source coding agent, and Nexus Gateway is \
+         the controls and model access inside it. {place}\n\
          Your model calls go through Nexus Gateway as the signed-in person. Each call follows their organization's \
          model policy, counts against their budget and is recorded under their name.\n\n\
          Workspace: {} ({}).{}\n\
