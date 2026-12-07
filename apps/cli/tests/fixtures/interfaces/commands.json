@@ -4090,6 +4090,27 @@
           "examples": []
         },
         {
+          "name": "devices share",
+          "usage": "nexus devices share [<device-id> [--code C | --refuse]] [--json]",
+          "description": "The devices waiting for your session keys on this computer. Compare each one's code with the code it shows for itself, then allow or refuse it. This computer gives a device none of your session keys until you allow it",
+          "flags": [
+            {
+              "name": "--code",
+              "value": "<C>",
+              "description": "Allow the device: the code it shows for itself"
+            },
+            {
+              "name": "--refuse",
+              "description": "Refuse the device: it gets none of your session keys from this computer"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
           "name": "devices trust",
           "usage": "nexus devices trust [gateway] [--json]",
           "description": "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",

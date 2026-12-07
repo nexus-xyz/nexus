@@ -1263,6 +1263,11 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "Confirm the approver without a prompt: the code its own screen shows",
     ),
     ("devices revoke --yes", "Revoke without asking"),
+    ("devices share --code", "Allow the device: the code it shows for itself"),
+    (
+        "devices share --refuse",
+        "Refuse the device: it gets none of your session keys from this computer",
+    ),
     (
         "devices serve --install",
         "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
