@@ -366,10 +366,10 @@ fn main() {
                         );
                         waiting = Some((id, text));
                     }
-                } else if app_tools.is_some() && text == "list terminal" {
+                } else if app_tools.is_some() && text == "list projects" {
                     let call = json!({
-                        "toolCallId":"app-terminal", "kind":"other", "name":"mcp_nexus_app_terminal_list",
-                        "title":"Run mcp_nexus_app_terminal_list", "rawInput":{}
+                        "toolCallId":"app-projects", "kind":"other", "name":"mcp_nexus_app_list_projects",
+                        "title":"Run mcp_nexus_app_list_projects", "rawInput":{}
                     });
                     say(
                         json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
@@ -438,20 +438,20 @@ fn main() {
                     say(end(&prompt, &text, "end_turn"));
                     continue;
                 }
-                if text == "list terminal"
+                if text == "list projects"
                     && let Some(app) = &app_tools
                 {
                     if !matches!(selected, Some("allow" | "allow-once")) {
                         say(end(&prompt, &text, "cancelled"));
                         continue;
                     }
-                    let result = app.request("tools/call", json!({"name":"terminal_list","arguments":{}}));
+                    let result = app.request("tools/call", json!({"name":"list_projects","arguments":{}}));
                     assert_eq!(result["isError"], false);
                     append("app-call", &result.to_string());
                     say(update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-terminal",
-                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"terminal_list","server_name":"nexus_app",
-                        "output":{"OkayOutput":"Terminal history read"}}}),
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-projects",
+                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"list_projects","server_name":"nexus_app",
+                        "output":{"OkayOutput":"Projects listed"}}}),
                     ));
                     say(end(&prompt, &text, "end_turn"));
                     continue;
@@ -459,13 +459,9 @@ fn main() {
                 let allowed = matches!(selected, Some("allow" | "allow-once"));
                 if allowed
                     && !grok
-                    && std::env::var_os("FAKE_AGY_TRY_TERMINAL").is_some()
+                    && std::env::var_os("FAKE_AGY_TRY_CREW").is_some()
                     && let Some(app) = &app_tools
                 {
-                    let result = app.request("tools/call", json!({
-                        "name":"terminal_run", "arguments":{"command":"printf review-fixture", "request_id":"live-mode"}
-                    }));
-                    append("terminal-attempt", &result.to_string());
                     let crew = app.request("tools/call", json!({
                         "name":"start_session","arguments":{"prompt":"Test that a stale launch cannot start a subsession"}
                     }));

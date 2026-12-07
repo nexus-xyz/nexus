@@ -82,19 +82,9 @@ impl Workbench {
         let mode = self.record(thread)?.summary.permission_mode;
         let status = self.antigravity_tool_status(live, mode);
         let reason = match code.as_str() {
-            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::Sandboxed) => {
-                format!(
-                    "{} launched with its sandbox. Nexus withholds Terminal tools.",
-                    harness.label()
-                )
+            "agent_own_shell" if injected || status.is_some() => {
+                format!("{} ran this command in its own shell.", harness.label())
             }
-            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::RestartRequired) => {
-                format!(
-                    "{} runs this command in its own shell. Terminal tools need a restart.",
-                    harness.label()
-                )
-            }
-            "agent_own_shell" if injected => format!("{} ran this command in its own shell.", harness.label()),
             "agent_own_shell" => format!(
                 "{} has no shared terminal yet, so it runs commands in its own shell.",
                 harness.label()
