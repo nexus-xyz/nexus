@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use nexus_cloud::Error;
-use nexus_cloud::desktop::sessions::CloudSession;
+use nexus_cloud::desktop::sessions::{CloudSession, State};
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::*;
@@ -41,14 +41,14 @@ fn api(status: u16, code: &str) -> Error {
     }
 }
 
-fn session(state: &str, thread: Option<&str>, error: Option<&str>) -> CloudSession {
+fn session(state: State, thread: Option<&str>, error: Option<&str>) -> CloudSession {
     CloudSession {
         id: "cs_1".into(),
         repo: Some("acme/api".into()),
-        state: state.into(),
+        state,
         thread_id: thread.map(String::from),
         error: error.map(String::from),
-        machine: None,
+        ..CloudSession::default()
     }
 }
 
@@ -122,9 +122,9 @@ async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);
     let run = start.project.clone().unwrap_or_default();
     let answers = script(vec![
-        Ok(session("starting", None, None)),
+        Ok(session(State::Starting, None, None)),
         Err(Error::Network("blip".into())),
-        Ok(session("running", Some("th_1"), None)),
+        Ok(session(State::Running, Some("th_1"), None)),
     ]);
     let read = || {
         let next = answers.borrow_mut().pop_front();
@@ -137,7 +137,7 @@ async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
 async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
     let start = start(Via::Nexus);
     let run = start.project.clone().unwrap_or_default();
-    let answers = script(vec![Ok(session("failed", None, Some("setup failed")))]);
+    let answers = script(vec![Ok(session(State::Failed, None, Some("setup failed")))]);
     let read = || {
         let next = answers.borrow_mut().pop_front();
         async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
@@ -156,7 +156,7 @@ async fn a_start_the_person_ended_stops_waiting() {
     let start = start(Via::Nexus);
     let run = start.project.clone().unwrap_or_default();
     start.waiting.end();
-    let read = || async { Ok(session("starting", None, None)) };
+    let read = || async { Ok(session(State::Starting, None, None)) };
     assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(ENDED.to_string()));
 }
 
@@ -164,7 +164,7 @@ async fn a_start_the_person_ended_stops_waiting() {
 async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     let start = start(Via::Nexus);
     let run = start.project.clone().unwrap_or_default();
-    let read = || async { Ok(session("starting", None, None)) };
+    let read = || async { Ok(session(State::Starting, None, None)) };
     assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
     assert_eq!(
         Patience::START.most,
