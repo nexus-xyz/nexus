@@ -401,6 +401,10 @@ pub(crate) fn gateway_url() -> Option<String> {
 /// keys, for a build of another channel that also reads the stable feed (`updates.rs`).
 pub(crate) const UPDATER_STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
 
+/// `NEXUS_UPDATER_BETA_PUBKEY`, compiled in by the release workflow, not read at run time: the beta feed's update keys,
+/// for a build of another channel whose person chose the beta in Settings › App (`updates.rs`).
+pub(crate) const UPDATER_BETA_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_BETA_PUBKEY");
+
 /// `NEXUS_WEB_URL`: an address to open in the Artifacts tab at launch, for trying it on any page; unset or empty means
 /// none.
 pub(crate) fn web_url() -> Option<String> {
