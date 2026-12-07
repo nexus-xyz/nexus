@@ -373,6 +373,9 @@ pub(super) struct SidePane {
     pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
     /// The session's artifacts, which the Artifacts tab lists while none is open (`artifact_list.rs`).
     pub(super) artifact_list: Option<super::artifact_list::ListSlot>,
+    /// The scope (`Scope::artifact_key`) whose Artifacts tab the person opened with nothing in it: the tab stays, on its
+    /// empty state, until they leave it (`artifact_list.rs`).
+    pub(super) artifacts_empty: Option<String>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -505,6 +508,7 @@ impl SidePane {
             had_page: false,
             artifacts: Default::default(),
             artifact_list: None,
+            artifacts_empty: None,
             _changes: None,
             _save: None,
         }
@@ -928,6 +932,11 @@ impl Workspace {
                 .side
                 .terminal()
                 .is_some_and(|set| set.read(cx).contains_focus(window, cx))
+    }
+
+    /// The scope on show, by its Artifacts tab's name (`Scope::artifact_key`).
+    pub(super) fn artifact_scope_key(&self) -> String {
+        self.side_scope().artifact_key()
     }
 
     fn side_scope(&self) -> Scope {
@@ -1531,7 +1540,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page && !self.side.lists_artifacts(),
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_empty_artifacts(),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -2048,6 +2057,9 @@ impl Workspace {
     pub(super) fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if tool == Tool::Artifacts && self.is_local() {
             return;
+        }
+        if tool == Tool::Artifacts {
+            self.mark_empty_artifacts();
         }
         self.show_tool(tool, true, window, cx);
     }
@@ -2651,11 +2663,13 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                // With no artifact open, the session's list, when it made any (`artifact_list.rs`).
+                // With no artifact open, the session's list, when it made any, or its empty state while the person has
+                // it chosen (`artifact_list.rs`).
                 Tool::Artifacts => {
-                    self.account_gateway().is_some()
+                    (self.account_gateway().is_some()
                         && (self.page.is_some() || self.side.lists_artifacts())
-                        && !self.library_reading()
+                        && !self.library_reading())
+                        || (self.side.tool == Tool::Artifacts && self.shows_empty_artifacts())
                 }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
@@ -2849,7 +2863,8 @@ impl Workspace {
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
                 Tool::Artifacts => self
                     .render_page(palette, 44., pane_width, cx)
-                    .or_else(|| self.side.artifact_list.as_ref().and_then(|slot| slot.element())),
+                    .or_else(|| self.side.artifact_list.as_ref().and_then(|slot| slot.element()))
+                    .or_else(|| self.render_empty_artifacts(palette, cx)),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())

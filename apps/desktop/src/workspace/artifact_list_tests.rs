@@ -9,6 +9,7 @@ use crate::gateway::ChatText;
 use crate::workspace::artifact_switcher::SessionArtifact;
 use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
+use crate::workspace::side_pane::Tool;
 use crate::workspace::{View, Workspace};
 
 fn page_block(id: &str, title: &str, seq: i64) -> Block {
@@ -156,6 +157,54 @@ fn the_list_grows_as_the_session_writes(cx: &mut TestAppContext) {
         workspace.sync_side(window, cx);
     });
     assert_eq!(listed(&workspace, cx), ["pag_c", "pag_a"]);
+}
+
+/// The Artifacts tab on show, and whether it is on its empty state.
+fn artifacts_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
+    workspace.read_with(cx, |workspace, _| {
+        (
+            workspace.side.showing(Tool::Artifacts),
+            workspace.shows_empty_artifacts(),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_session_that_made_nothing_still_offers_its_artifacts_on_their_empty_state(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    show_session(&workspace, "b", vec![Block::Text("Hello".into())], cx);
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.offers_empty_artifacts()),
+        "the overview, + and the tab's key offer Artifacts"
+    );
+    assert_eq!(
+        artifacts_tab(&workspace, cx),
+        (false, false),
+        "it does not open on its own"
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(Tool::Artifacts, window, cx)
+    });
+    assert_eq!(
+        artifacts_tab(&workspace, cx),
+        (true, true),
+        "picked: its empty state, not another tool"
+    );
+
+    // The first artifact the session makes replaces the empty state with the list.
+    workspace.update_in(cx, |workspace, window, cx| {
+        if let View::Code(view) = &mut workspace.view {
+            view.blocks.push(page_block("pag_a", "Plan", 2));
+        }
+        workspace.sync_side(window, cx);
+    });
+    assert_eq!(artifacts_tab(&workspace, cx), (true, false));
+    assert_eq!(listed(&workspace, cx), ["pag_a"]);
+
+    // Another session that made nothing: the tab was not opened there, so it gives way.
+    show_session(&workspace, "c", vec![Block::Text("Hi".into())], cx);
+    assert_eq!(artifacts_tab(&workspace, cx), (false, false));
 }
 
 #[gpui_kit::test]

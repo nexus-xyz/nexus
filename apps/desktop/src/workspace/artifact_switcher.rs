@@ -188,6 +188,62 @@ impl Workspace {
         }
     }
 
+    /// Whether the Artifacts tab can open here with nothing made yet: in a started session or a chat, signed in. The
+    /// Workbench's overview, its "+" and the tab's key then offer it, on its empty state (`artifact_list.rs`).
+    pub(super) fn offers_empty_artifacts(&self) -> bool {
+        let scope = match &self.view {
+            View::Code(view) => !view.is_draft(),
+            View::Chat => true,
+            _ => false,
+        };
+        scope && !self.is_local() && !self.library_reading() && self.account_gateway().is_some()
+    }
+
+    /// Note that the person opened the Artifacts tab here: with nothing to show, it stays on its empty state.
+    pub(super) fn mark_empty_artifacts(&mut self) {
+        self.side.artifacts_empty = self.offers_empty_artifacts().then(|| self.artifact_scope_key());
+    }
+
+    /// Whether the Artifacts tab shows its empty state: nothing open, nothing made, and the person opened it here.
+    pub(super) fn shows_empty_artifacts(&self) -> bool {
+        self.page.is_none()
+            && !self.side.lists_artifacts()
+            && self
+                .side
+                .artifacts_empty
+                .as_ref()
+                .is_some_and(|key| *key == self.artifact_scope_key())
+            && self.offers_empty_artifacts()
+    }
+
+    /// The empty state: what the tab will list, and the way to every artifact.
+    pub(super) fn render_empty_artifacts(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.shows_empty_artifacts() {
+            return None;
+        }
+        let title = if matches!(self.view, View::Chat) {
+            "This chat has made no artifacts yet"
+        } else {
+            "This session has made no artifacts yet"
+        };
+        Some(
+            crate::side::empty_state(
+                Some(gpui_kit::assets::IconName::FileText),
+                Some(title),
+                "Pages the agent writes, and the images and videos it saves, are listed here.",
+                palette,
+            )
+            .debug_selector(|| "artifacts-empty".into())
+            .child(
+                div().mt(px(6.)).child(
+                    crate::side::chip("artifacts-empty-library", "Open all artifacts", false, palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))),
+                ),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Whether `artifact` is what the Artifacts tab shows.
     pub(super) fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
         match artifact {

@@ -11,6 +11,10 @@
 //!
 //! An open artifact's header leads with ‹, back to this list (`page_header.rs`). The list is read again only when the
 //! scope or its transcript changes, not as it draws: listing walks the session's blocks.
+//!
+//! A session or chat that made nothing yet has no Artifacts tab, but the Workbench's overview, its "+" and the tab's
+//! key still offer it. Opened, the tab stays on an empty state that says what it will list, with a way to every
+//! artifact, until the first one replaces it with the list or the person leaves the tab.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
