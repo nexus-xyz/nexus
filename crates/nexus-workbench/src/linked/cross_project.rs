@@ -24,8 +24,8 @@ pub(super) const OFF: &str = "The person turned off \"Enable cross-project subse
 /// Why a project nobody trusted is refused.
 fn untrusted(project: &Project) -> String {
     format!(
-        "The project {name} is not trusted in Nexus, so a subsession can't start there. The person can right-click \
-         the project {name} in the Nexus sidebar and choose Trust project.",
+        "A subsession needs trust to start in {name}. \
+         To trust it, right-click the project in the Nexus sidebar and choose Trust project.",
         name = project.name
     )
 }
