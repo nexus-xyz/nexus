@@ -24,7 +24,7 @@ impl Render for Preview {
             v_flex()
                 .w_full()
                 .p(px(12.))
-                .children(body(&self.watch, &self.summary, true, self.palette)),
+                .children(body(&self.watch, &self.summary, self.palette)),
             true,
             self.palette,
             window,

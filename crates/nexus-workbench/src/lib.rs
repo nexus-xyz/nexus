@@ -705,6 +705,19 @@ enum StopReason {
     Restart,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartTurn {
+    Person,
+    Linked,
+    IdleResult,
+}
+
+impl StartTurn {
+    fn message(person: bool) -> Self {
+        if person { Self::Person } else { Self::Linked }
+    }
+}
+
 /// What the log says after a restart.
 pub const RESTARTED: &str = "Agent restarted. Your next message resumes the conversation in a new process, which reads MCP servers, skills and settings again.";
 
@@ -1034,6 +1047,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
@@ -4446,13 +4460,15 @@ impl Workbench {
             })
             .await;
         }
-        let started = self.start(record, say, user.seq, person, admitted_execution).await;
+        let started = self
+            .start(record, say, user.seq, StartTurn::message(person), admitted_execution)
+            .await;
         if started.is_ok()
             && let Some(batch) = batch
         {
             batch.keep();
         }
-        started
+        started.map(|_| ())
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
@@ -4955,26 +4971,32 @@ impl Workbench {
         Ok(())
     }
 
-    /// Starts the session's agent with `first`, the message numbered `seq` (the person's when `person`), or gives it
-    /// to the agent already running.
+    /// Starts the session's agent with `first`, the message numbered `seq`, or gives it
+    /// to the agent already running. An idle result starts only a reaped run. False if no agent took the launch.
     async fn start(
         &self,
         record: ThreadRecord,
         first: Say,
         seq: i64,
-        person: bool,
+        turn: StartTurn,
         admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let person = turn == StartTurn::Person;
+        let idle_result = turn == StartTurn::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
-        if let Some(existing) = self.live(&thread_id)
-            && self
+        if let Some(existing) = self.live(&thread_id) {
+            if idle_result {
+                return Ok(false);
+            }
+            if self
                 .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
                 .map_err(|error| self.not_taken(&thread_id, seq, error))?
-        {
-            return Ok(());
+            {
+                return Ok(true);
+            }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
@@ -5000,6 +5022,9 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
+        if idle_result && self.worktree_of(&record).is_some_and(|tree| tree.removed) {
+            return Ok(false);
+        }
         let folder = cwd.to_string_lossy().into_owned();
         let events = if record.native_started {
             self.reader().events_after(&thread_id, 0)?
@@ -5161,6 +5186,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
@@ -5228,12 +5254,13 @@ impl Workbench {
                 refused: None,
                 account_dir: None,
                 browser: Default::default(),
-                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, person),
+                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn),
                 transcript: None,
                 paused: false,
                 wake: None,
             }),
         });
+        let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
         // Registered before the launch, so a message sent while the agent starts waits in the channel. Checked and
         // registered under one lock: two quick sends must not start two agents for one session. A running agent takes
         // the message; one that is stopping or ending is waited for, then this starts the next.
@@ -5247,9 +5274,16 @@ impl Workbench {
                 if existing.is_none() {
                     // A halted linked session does not start, whoever sent the message (linked F3). Its message ends
                     // as a stopped turn.
-                    if let Some(halt) = self.halted_link(&thread_id)? {
+                    if idle_result {
+                        if !self.can_resume_results(&self.record(&thread_id)?)? {
+                            return Ok(false);
+                        }
+                    } else if let Some(halt) = self.halted_link(&thread_id)? {
                         drop(lives);
                         return Err(self.refuse_halted(&thread_id, halt));
+                    }
+                    if !idle_result {
+                        self.store().clear_idle_reaped(&thread_id)?;
                     }
                     lives.insert(thread_id.clone(), live.clone());
                 }
@@ -5258,11 +5292,14 @@ impl Workbench {
             let Some(existing) = existing else {
                 break;
             };
+            if idle_result {
+                return Ok(false);
+            }
             if self
                 .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
                 .map_err(|error| self.not_taken(&thread_id, seq, error))?
             {
-                return Ok(());
+                return Ok(true);
             }
             self.settle(&thread_id).await?;
         }
@@ -5278,7 +5315,7 @@ impl Workbench {
             cwd,
             model: record.summary.model.clone(),
             via: record.summary.via,
-            required_payer: self.store().computer_required_payer(&thread_id, &record.scope)?,
+            required_payer,
             provider: record.summary.provider.clone(),
             account_dir: None,
             args,
@@ -5288,7 +5325,7 @@ impl Workbench {
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
-        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<()> {
+        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
             let (turns, changes, steered) = {
                 let mut state = live.state();
                 state.done = true;
@@ -5329,10 +5366,9 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
-            this.unregister(&thread_id, &live);
-            this.run_ended(&thread_id);
+            this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
-            written
+            written.map(|()| false)
         };
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
@@ -5347,10 +5383,15 @@ impl Workbench {
                 self.append(&thread_id, WbEvent::Notice { text })?;
             }
             // A stop that lands from here on cancels the launch (below), so this first turn is always recorded.
-            self.begin_turn(&thread_id, &live, false, Some((first, seq)), person)
+            self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person)
         })();
-        if let Err(error) = opened {
-            return fail(self, UNSAVED.into(), Some(error));
+        match opened {
+            Ok(true) => {}
+            Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+            Err(error) if idle_result && linked::is_halt_refusal(&error) => {
+                return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            }
+            Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
@@ -5490,6 +5531,9 @@ impl Workbench {
             Err(error) => {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
+                if idle_result {
+                    return fail(self, UNSAVED.into(), Some(error));
+                }
                 return Err(error);
             }
         };
@@ -5794,7 +5838,7 @@ impl Workbench {
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
-        Ok(())
+        Ok(!stopped)
     }
 
     /// An agent spawned that nothing will read: killed and waited for, and the Nexus session its launch opened ended.
@@ -5841,11 +5885,11 @@ impl Workbench {
         live: &Arc<Live>,
         nexus_session: Option<String>,
         exited: &watch::Sender<bool>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         live.state().nexus_session = nexus_session;
         self.finish(thread_id, live, (0, None), Instant::now()).await;
         let _ = exited.send(true);
-        Ok(())
+        Ok(false)
     }
 
     fn handle(&self, thread_id: &str, live: &Live, out: Out) -> Result<()> {
@@ -6513,7 +6557,7 @@ impl Workbench {
                 for seq in read {
                     steered |= live.state().steering.remove(&seq);
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
-                    self.read_logged(thread_id, seq);
+                    self.read_logged(thread_id, live, seq);
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
@@ -6664,7 +6708,11 @@ impl Workbench {
         let resend = resend.filter(|_| {
             resume_recovery::unresumed(true, crashed, initialized, spawned, explained) && !turns.is_empty()
         });
+        let failed_result = live
+            .idle_result_seq
+            .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
         let mut reseeded = None;
+        let mut idle_reaped = false;
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
         let mid_turn = spawned && (!turns.is_empty() || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
@@ -6690,6 +6738,15 @@ impl Workbench {
         let result: Result<()> = (|| {
             if self.live(thread_id).is_none_or(|current| !Arc::ptr_eq(&current, live)) {
                 return Err("The session's original process has retired.".into());
+            }
+            if stop == Some(StopReason::Idle) {
+                let state = live.state();
+                if state.stop == Some(StopReason::Idle) {
+                    match self.store().mark_idle_reaped(thread_id) {
+                        Ok(marked) => idle_reaped = marked,
+                        Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
+                    }
+                }
             }
             for row in ended {
                 self.append_from(thread_id, live, row)?;
@@ -6788,8 +6845,22 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         self.keep_transcript(thread_id, live);
-        if self.unregister(thread_id, live) {
-            self.run_ended(thread_id);
+        let retry_result = reseeded
+            .as_ref()
+            .and(resend.as_ref())
+            .filter(|resend| resend.is_idle_result())
+            .map(|resend| resend.seq());
+        if self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, live)) {
+            if retry_result.is_none()
+                && let Some(seq) = failed_result
+            {
+                if initialized {
+                    self.clear_result_resume(thread_id);
+                } else {
+                    self.cancel_result_resume(thread_id, seq);
+                }
+            }
+            self.run_ended(thread_id, live, retry_result, idle_reaped);
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -7342,6 +7413,9 @@ impl Workbench {
                     .front()
                     .filter(|turn| turn.id == turn_id && source.applies_to(Some(turn)))?;
             }
+            if reason == StopReason::Idle && (state.reaped || !state.idle()) {
+                return None;
+            }
             // No call from this run is taken from here on, even if shutdown is already under way.
             state.grant = None;
             if state.spawned
@@ -7353,6 +7427,10 @@ impl Workbench {
                 turn.stopping = true;
             }
             if state.stop.is_some() {
+                // An explicit stop also revokes an idle shutdown already under way.
+                if reason == StopReason::Stop && state.stop == Some(StopReason::Idle) {
+                    state.stop = Some(StopReason::Stop);
+                }
                 None
             } else {
                 state.stop = Some(if reason == StopReason::Restart && !state.spawned {
@@ -7752,7 +7830,7 @@ impl Workbench {
     /// in the background keeps it, unless nothing at all was heard from it for [`BACKGROUND_IDLE_FACTOR`] times as long
     /// (a task whose end was never reported must not hold a process forever). So do linked sessions at work, or results
     /// it has not read. A wake-up the agent set keeps it until its grace past its time ([`wake::Timing`]): at most an
-    /// hour and that grace. It also offers every running session its children's results again ([`linked::results`]).
+    /// hour and that grace. It also offers pending child results again ([`linked::results`]).
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();
