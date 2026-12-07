@@ -3118,9 +3118,22 @@ impl Workspace {
         };
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
+        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        let lists_gateway = plain
+            || self
+                .launch_picker_catalog()
+                .iter()
+                .any(|catalog| self.opencode_on_gateway(catalog.agent));
+        let blocked = if !calm && lists_gateway {
+            let query = self.composer.state(cx).picker.query.clone();
+            self.render_blocked_models(&query, palette, cx)
+        } else {
+            Vec::new()
+        };
         let mut list = v_flex().p(px(6.)).gap(px(1.));
-        // A search that finds only agents that can't run here lists them with no "No model matches." over them.
-        if rows.is_empty() && !(searching && !missing.is_empty()) {
+        // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
+        // matches." over them.
+        if rows.is_empty() && !(searching && !(missing.is_empty() && blocked.is_empty())) {
             list = list.child(
                 div()
                     .py(px(28.))
@@ -3268,6 +3281,9 @@ impl Workspace {
             list = list
                 .child(div().h(px(6.)).flex_none())
                 .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
+        }
+        if !blocked.is_empty() {
+            list = list.children(blocked);
         }
         let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
         let enter = match at_missing {

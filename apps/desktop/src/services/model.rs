@@ -74,7 +74,8 @@ pub struct ModelChoice {
     pub hint: Option<String>,
     /// Supported and allowed: pickable.
     pub usable: bool,
-    /// Supported, but the organization's policy turns it off: only counted, in the menu's foot.
+    /// Supported, but the organization's policy turns it off: listed under the panel's models with the organization's
+    /// lock (`workspace/blocked_models.rs`), never picked.
     pub off: bool,
     /// The catalog's listed output price per million tokens: the menu marks what the free start pays for.
     pub output_usd: Option<f64>,
