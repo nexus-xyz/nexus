@@ -394,6 +394,107 @@ fn an_unread_model_list_is_not_a_policy(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Where it runs: no chip until read, the place in force once read, a ruled-out place saves nothing, a pick is saved and
+/// shown, and a refusal or a failure keeps the chip and says why in the open picker.
+#[gpui_kit::test]
+fn the_runs_on_chip_shows_and_saves_where_the_assistant_runs(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_runs_on::Place;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let answer = |call: fn(&Call) -> bool, status: u16, body: Value, cx: &mut VisualTestContext| {
+        let chunks = vec![
+            head(status, "application/json"),
+            Chunk::Data(body.to_string().into_bytes()),
+            Chunk::End,
+        ];
+        send(&sender(&backend, call), chunks, cx);
+    };
+    let saves = || {
+        backend
+            .agent_calls
+            .lock()
+            .expect("agent calls")
+            .iter()
+            .filter(|(call, _)| matches!(call, Call::SaveRunsOn { .. }))
+            .count()
+    };
+    assert_eq!(
+        page.read_with(cx, |page, _| page.runs_on_label()),
+        None,
+        "unread: no chip"
+    );
+    answer(
+        |call| matches!(call, Call::RunsOn),
+        200,
+        json!({ "runsOn": "cloud", "allowed": ["cloud", "this-computer"] }),
+        cx,
+    );
+    assert_eq!(page.read_with(cx, |page, _| page.runs_on_label()), Some("Nexus Cloud"));
+
+    // The limit rules out your own machine: nothing is sent.
+    page.update_in(cx, |page, window, cx| page.pick_place(Place::OwnMachine, window, cx));
+    cx.run_until_parked();
+    assert_eq!(saves(), 0);
+
+    // A pick is saved and shown.
+    page.update_in(cx, |page, window, cx| page.pick_place(Place::ThisComputer, window, cx));
+    cx.run_until_parked();
+    answer(
+        |call| matches!(call, Call::SaveRunsOn { body } if body == r#"{"runsOn":"this-computer"}"#),
+        200,
+        json!({ "runsOn": "this-computer", "allowed": ["cloud", "this-computer"], "saved": true }),
+        cx,
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.runs_on_label()),
+        Some("This computer")
+    );
+
+    // Refused (the limit changed since the read), then failed: the chip keeps its place and the picker says why.
+    for (status, line) in [
+        (422, "Your organization does not allow that place."),
+        (502, "Nexus could not save where it runs. Try again."),
+    ] {
+        page.update_in(cx, |page, window, cx| page.pick_place(Place::Cloud, window, cx));
+        cx.run_until_parked();
+        answer(
+            |call| matches!(call, Call::SaveRunsOn { .. }),
+            status,
+            json!({ "error": "runs_on_not_allowed" }),
+            cx,
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.runs_on_label()),
+            Some("This computer")
+        );
+        assert_eq!(page.read_with(cx, |page, _| page.runs_on_failure()), Some(line));
+    }
+    // Esc closes the picker and its line.
+    assert!(page.update_in(cx, |page, window, cx| page.press("escape", window, cx)));
+    assert_eq!(page.read_with(cx, |page, _| page.runs_on_failure()), None);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// An older Gateway or agent API has no route (404): no chip, and the composer is as it was.
+#[gpui_kit::test]
+fn with_no_runs_on_route_there_is_no_chip(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let chunks = vec![
+        head(404, "application/json"),
+        Chunk::Data(br#"{"error":"not_found"}"#.to_vec()),
+        Chunk::End,
+    ];
+    send(&sender(&backend, |call| matches!(call, Call::RunsOn)), chunks, cx);
+    assert_eq!(page.read_with(cx, |page, _| page.runs_on_label()), None);
+    assert!(!page.update_in(cx, |page, window, cx| page.press("escape", window, cx)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 /// A24·c: `/` opens only at the start, a skill is a chip, and a skill that needs words does not send without them.
 #[gpui_kit::test]
 fn a_skill_is_a_chip_and_needs_its_words(cx: &mut TestAppContext) {
