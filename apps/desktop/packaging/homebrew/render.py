@@ -27,7 +27,7 @@ cask "nexus-desktop" do
 
   url "https://downloads.nexus.inc/desktop/stable/#{{version}}/nexus-desktop-#{{version}}-macos-arm64.dmg"
   name "Nexus"
-  desc "Open-source AI IDE that runs coding agents side by side"
+  desc "Open-source multi-model coding agent"
   homepage "https://nexus.inc/"
 
   livecheck do
