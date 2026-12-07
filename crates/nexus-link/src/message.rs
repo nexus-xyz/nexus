@@ -39,19 +39,40 @@ pub enum Message {
     Control(Control),
     #[serde(rename = "error")]
     Error(ErrorMessage),
+    /// The highest numbered message processed (LINK.md, Reliability).
+    #[serde(rename = "ack")]
+    Ack { n: u64 },
+    /// Sent right before an intentional close, with why ([`Bye`]).
+    #[serde(rename = "bye")]
+    Bye { reason: String },
     #[serde(other)]
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The feature that resumes a link session after a drop (LINK.md, Reliability).
+pub const RESUME: &str = "resume";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Auth {
     pub device: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
     pub sig: String,
+    /// The features this side offers: [`RESUME`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// The phone's session to resume, and the highest number it processed from the computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resume {
+    pub session: String,
+    pub n: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
     pub name: String,
@@ -59,6 +80,63 @@ pub struct Hello {
     pub capabilities: Vec<String>,
     pub direct: Vec<String>,
     pub server_time: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<bool>,
+    /// With `resumed: true`: the highest number the computer processed from the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+}
+
+/// Why a side closes the link on purpose: the `reason` of a `bye`, and the WebSocket close code that stands for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bye {
+    /// Not a `bye` reason: a protocol error (a gap in the numbering, a message that does not open).
+    Protocol,
+    Replaced,
+    Revoked,
+    RemoteControlOff,
+    Policy,
+    ComputerSleeping,
+    ShuttingDown,
+    SignedOut,
+}
+
+impl Bye {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Bye::Protocol => "protocol",
+            Bye::Replaced => "replaced",
+            Bye::Revoked => "revoked",
+            Bye::RemoteControlOff => "remote_control_off",
+            Bye::Policy => "policy",
+            Bye::ComputerSleeping => "computer_sleeping",
+            Bye::ShuttingDown => "shutting_down",
+            Bye::SignedOut => "signed_out",
+        }
+    }
+
+    /// The close code: 4000 protocol, 4001 replaced, 4002 revoked, 4003 remote_control_off, 4004 policy,
+    /// 4005 computer_sleeping, 4006 shutting_down. Signed out closes as revoked: the link's access ended.
+    pub fn code(self) -> u16 {
+        match self {
+            Bye::Protocol => 4000,
+            Bye::Replaced => 4001,
+            Bye::Revoked | Bye::SignedOut => 4002,
+            Bye::RemoteControlOff => 4003,
+            Bye::Policy => 4004,
+            Bye::ComputerSleeping => 4005,
+            Bye::ShuttingDown => 4006,
+        }
+    }
+
+    /// Whether a `bye` goes before the close. A protocol error has none.
+    pub fn says_bye(self) -> bool {
+        self != Bye::Protocol
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,6 +212,21 @@ impl Message {
         serde_json::from_slice(json)
     }
 
+    /// Whether this message carries a number `n` on a resumable link: all but `auth`, `hello`, `ping`, `pong`, `ack` and
+    /// `bye`.
+    pub fn numbered(&self) -> bool {
+        !matches!(
+            self,
+            Message::Auth(_)
+                | Message::Hello(_)
+                | Message::Ping { .. }
+                | Message::Pong { .. }
+                | Message::Ack { .. }
+                | Message::Bye { .. }
+                | Message::Unknown
+        )
+    }
+
     pub fn error(id: Option<String>, code: &str, message: Option<&str>) -> Message {
         Message::Error(ErrorMessage {
             id,
@@ -188,6 +281,7 @@ mod tests {
             capabilities: vec!["start".into()],
             direct: vec![],
             server_time: "2026-12-04T10:00:00.000Z".into(),
+            ..Hello::default()
         }))
         .expect("json");
         assert_eq!(hello["serverTime"], "2026-12-04T10:00:00.000Z");

@@ -69,7 +69,7 @@ const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nex
 - Spend: budgets, a limit for each person, and a record of every call. [spend]\n\
 - Pages: a file published as a private page, a design canvas or a slide deck, then shared. [pages, design]\n\
 - Chat sessions with any model the organization allows. [chat]\n\
-- Coding agents, billing routes and shared memory. [coding-agents, plan-agents, shared-memory]\n\
+- Coding agents, billing routes, shared memory and commits. [coding-agents, plan-agents, shared-memory, commits]\n\
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
 skills, desktop, desktop-sessions, assistant, slack-and-inbox, errands]\n\
@@ -97,7 +97,8 @@ pub fn system_prompt(setting: &Setting) -> String {
         Host::Program => "You run with no screen of your own: another program drives you and shows your work.",
     };
     let mut prompt = format!(
-        "You are the Nexus agent: the coding agent built into Nexus, the AI gateway that a company owns. {place}\n\
+        "You are the Nexus agent: Nexus's own coding agent. Nexus is the open-source coding agent, and Nexus Gateway is \
+         the controls and model access inside it. {place}\n\
          Your model calls go through Nexus Gateway as the signed-in person. Each call follows their organization's \
          model policy, counts against their budget and is recorded under their name.\n\n\
          Workspace: {} ({}).{}\n\

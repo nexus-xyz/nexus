@@ -750,15 +750,18 @@ impl Workspace {
         let dest = section.dest();
         let visibility = self.settings_visibility(cx);
         let shell = &self.settings.shell;
-        // Usage is a place with its own frame and tabs: it fills the pane, full width.
+        let narrow = window.viewport_size().width / px(1.) < NARROW_WIDTH;
+        // Usage keeps its own frame and tabs, with the same left gutter as the other settings pages.
         if !self.is_local()
             && matches!(section, SettingsSection::Page(id) if id.is_place())
             && let Some((_, Some(view))) = shell.views.iter().find(|(each, _)| *each == section)
         {
-            return div().size_full().child(view.clone()).into_any_element();
+            return div()
+                .size_full()
+                .px(settings_gutter(narrow))
+                .child(view.clone())
+                .into_any_element();
         }
-        let width = window.viewport_size().width / px(1.);
-        let narrow = width < NARROW_WIDTH;
         if shell.jump.take().is_some() {
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
         }

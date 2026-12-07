@@ -95,6 +95,9 @@ pub(crate) struct Coordinator {
     /// still lacks, the most recently updated first. Each pass takes as many as it has room for.
     holders_seen: Option<(Identity, u64)>,
     backfill: std::collections::VecDeque<String>,
+    /// The synced side chats this process made private in Gateway. One uploaded before side chats turned private
+    /// first turns private once here (`sync_archives_once`).
+    made_private: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -617,6 +620,12 @@ impl Workbench {
         if policy != batch.policy {
             return Err(FailureKind::PolicyChanged);
         }
+        // A side chat is only its opener's: Gateway stores it private before any of its content. Under `NeverLeaves`
+        // no key was stored, so Gateway knows the thread only after its first append; it turns private right after.
+        let side_chat = local(self.record(&target.local))?.summary.side_chat;
+        if side_chat && batch.policy != ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         let through = match remote(backend.append(batch.clone())).await {
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
@@ -632,6 +641,9 @@ impl Workbench {
             }
             other => other?,
         };
+        if side_chat && batch.policy == ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         if !self.sync_current(backend) {
             return Err(FailureKind::IdentityChanged);
         }

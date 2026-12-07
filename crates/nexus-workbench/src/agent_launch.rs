@@ -748,12 +748,12 @@ pub(crate) fn account_of(request: &crate::LaunchRequest) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
 }
 
-/// Builds the launch after accounts and tools have supplied their arguments and environment.
+/// Builds the launch after accounts and tools have supplied their arguments and environment. The agent's commits name
+/// Nexus as a co-author unless the person turned that off ([`nexus_client::commit_trailer::mark`]).
 pub async fn launch(
     agent: nexus_agents::Agent,
     program: &Path,
     dir: &Path,
-    eligible: bool,
     mut options: agents::LaunchOptions<'_>,
 ) -> (Vec<String>, HashMap<String, String>) {
     let catalog = if options.model_catalog.is_none() && options.route == agents::Route::Gateway {
@@ -763,8 +763,13 @@ pub async fn launch(
     } else {
         None
     };
-    if eligible {
-        nexus_client::commit_trailer::mark(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
+    // The person's switch is a `git config` run: read on a blocking thread, not on the launch's.
+    let probe = options.env.clone();
+    if tokio::task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
+        .await
+        .unwrap_or(false)
+    {
+        nexus_client::commit_trailer::add(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
     }
     if agent == nexus_agents::Agent::Codex {
         crate::mcp_servers::codex_memory::configure(&mut options.args, &options.env);
@@ -991,7 +996,7 @@ pub(crate) mod tests {
                 ),
             ]),
         };
-        let (args, env) = launch(Agent::Codex, &program, &dir, true, options()).await;
+        let (args, env) = launch(Agent::Codex, &program, &dir, options()).await;
         assert!(args.iter().any(|arg| arg.contains("model_catalog_json")));
         assert!(env["GIT_CONFIG_PARAMETERS"].contains("Co-authored-by"));
         assert!(
@@ -1005,7 +1010,7 @@ pub(crate) mod tests {
         let explicit = dir.join("explicit.json");
         let mut options = options();
         options.model_catalog = Some(&explicit);
-        let (args, _) = launch(Agent::Codex, &program, &dir, false, options).await;
+        let (args, _) = launch(Agent::Codex, &program, &dir, options).await;
         assert!(args.iter().any(|arg| arg.contains("explicit.json")));
         assert!(!dir.join("probed").exists());
         std::fs::remove_dir_all(dir).expect("remove temporary directory");

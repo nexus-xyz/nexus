@@ -1430,6 +1430,7 @@ mod tests {
                 workspace: "here".into(),
                 can_remember: false,
                 cross_project: false,
+                review: None,
             }],
             ..LiveFields::default()
         };
