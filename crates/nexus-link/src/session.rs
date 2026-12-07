@@ -10,6 +10,10 @@
 //!
 //! [`Core`] is the numbering, with no I/O. [`Sessions`] runs each session in a task between the app (its [`App`]) and
 //! whichever link carries it now.
+//!
+//! Nothing the app sends is dropped: [`Outbox::send`] waits while the session's queue is full, the session takes from
+//! the queue only while a link carries it, and each message waits for room on that link. A session waiting for a resume
+//! holds its senders until the phone is back or the session ends, so its buffer holds only what a link took.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -218,29 +222,23 @@ fn session_id() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-enum Command {
-    Send(Message),
-    Close(Bye),
-}
-
 /// The app's way to send to the phone, whichever link carries the session now.
 #[derive(Clone)]
-pub struct Outbox(mpsc::Sender<Command>);
+pub struct Outbox {
+    messages: mpsc::Sender<Message>,
+    /// Apart from the messages, so a close is never stuck behind a full queue.
+    closes: mpsc::UnboundedSender<Bye>,
+}
 
 impl Outbox {
-    /// Sends `message`, waiting while the session's queue is full. False once the session ended.
+    /// Sends `message`, waiting while the session's queue is full or no link carries it. False once the session ended.
     pub async fn send(&self, message: Message) -> bool {
-        self.0.send(Command::Send(message)).await.is_ok()
-    }
-
-    /// Sends `message` if the queue has room. False when it has none, or the session ended.
-    pub fn try_send(&self, message: Message) -> bool {
-        self.0.try_send(Command::Send(message)).is_ok()
+        self.messages.send(message).await.is_ok()
     }
 
     /// Ends the session on purpose: an ack if one is owed, `bye{reason}`, then the close code.
     pub fn close(&self, reason: Bye) {
-        let _ = self.0.try_send(Command::Close(reason));
+        let _ = self.closes.send(reason);
     }
 }
 
@@ -349,7 +347,8 @@ impl Sessions {
             detached: Mutex::new(None),
         });
         self.slots().insert(id.clone(), slot.clone());
-        let (commands, command_rx) = mpsc::channel(256);
+        let (messages, message_rx) = mpsc::channel(256);
+        let (closes, close_rx) = mpsc::unbounded_channel();
         let (inbound, inbox) = mpsc::channel(256);
         let driver = Driver {
             sessions: self.clone(),
@@ -359,12 +358,12 @@ impl Sessions {
             inbound,
             first_unacked: None,
         };
-        tokio::spawn(driver.run(link, hello, attaches, command_rx));
+        tokio::spawn(driver.run(link, hello, attaches, message_rx, close_rx));
         App {
             session: id,
             device,
             inbox,
-            outbox: Outbox(commands),
+            outbox: Outbox { messages, closes },
         }
     }
 
@@ -440,20 +439,23 @@ impl Driver {
         first: Link,
         hello: Hello,
         mut attaches: mpsc::UnboundedReceiver<Attach>,
-        mut commands: mpsc::Receiver<Command>,
+        mut messages: mpsc::Receiver<Message>,
+        mut closes: mpsc::UnboundedReceiver<Bye>,
     ) {
         let doc = self.hello(hello, false);
         self.link = Some(first);
         self.put(doc).await;
-        let End::Done = self.serve(&mut attaches, &mut commands).await;
+        let End::Done = self.serve(&mut attaches, &mut messages, &mut closes).await;
         self.sessions.forget(&self.id);
     }
 
     async fn serve(
         &mut self,
         attaches: &mut mpsc::UnboundedReceiver<Attach>,
-        commands: &mut mpsc::Receiver<Command>,
+        messages: &mut mpsc::Receiver<Message>,
+        closes: &mut mpsc::UnboundedReceiver<Bye>,
     ) -> End {
+        let mut app_gone = false;
         loop {
             // A session whose link dropped waits for a resume, but only while it can resume.
             let detached = *self.slot.detached.lock().unwrap_or_else(|p| p.into_inner());
@@ -466,16 +468,21 @@ impl Driver {
             let expiry = detached.map_or_else(|| Instant::now() + KEEP, |at| at + KEEP);
             let ack_at = self.first_unacked.map(|at| at + ACK_AFTER);
             tokio::select! {
-                command = commands.recv() => match command {
+                close = closes.recv(), if !app_gone => match close {
+                    Some(reason) => {
+                        self.close_link(reason).await;
+                        return End::Done;
+                    }
+                    // The app is gone: what it queued still goes out, then the session ends (below).
+                    None => app_gone = true,
+                },
+                // Only while a link carries the session: a sender waits through a drop instead of filling the buffer.
+                message = messages.recv(), if self.link.is_some() => match message {
                     None => {
                         self.close_link(Bye::ShuttingDown).await;
                         return End::Done;
                     }
-                    Some(Command::Close(reason)) => {
-                        self.close_link(reason).await;
-                        return End::Done;
-                    }
-                    Some(Command::Send(message)) => {
+                    Some(message) => {
                         let doc = self.core().number(&message);
                         self.put(doc).await;
                     }

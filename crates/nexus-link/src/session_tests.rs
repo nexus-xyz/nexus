@@ -281,3 +281,43 @@ async fn a_phone_keeps_at_most_four_sessions() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(sessions.len(), PER_PHONE);
 }
+
+/// Through a drop the app's sends wait instead of filling the buffer: after the resume every message arrives, numbered
+/// in order, and the session stays resumable.
+#[tokio::test]
+async fn sends_wait_through_a_drop_and_arrive_after_the_resume() {
+    let sessions = Arc::new(Sessions::default());
+    let (link, phone, mut computer) = fake_link();
+    let app = sessions
+        .attach(accepted(link, None, true), Hello::default())
+        .expect("a session");
+    doc(&mut computer).await;
+    drop(phone);
+    drop(computer);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    const MANY: usize = BUFFER_MESSAGES + 200;
+    let outbox = app.outbox.clone();
+    let sending = tokio::spawn(async move {
+        for _ in 0..MANY {
+            assert!(outbox.send(unwatch("t")).await, "the session waits for its phone");
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!sending.is_finished(), "more than the queue holds: the sender waits");
+    let (link, _phone, mut computer) = fake_link();
+    let asked = Resume {
+        session: app.session.clone(),
+        n: 0,
+    };
+    assert!(
+        sessions
+            .attach(accepted(link, Some(asked), true), Hello::default())
+            .is_none(),
+        "the session was kept, still resumable"
+    );
+    assert_eq!(doc(&mut computer).await["resumed"], json!(true));
+    for n in 1..=MANY as u64 {
+        assert_eq!(doc(&mut computer).await["n"], n);
+    }
+    sending.await.expect("every send went through");
+}
