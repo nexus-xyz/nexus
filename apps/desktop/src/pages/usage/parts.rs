@@ -9,8 +9,8 @@ pub(super) fn live() -> Hsla {
     rgb(0x30D158).into()
 }
 
-/// The page's frame: it scrolls, and holds the centred column. The head goes in the column, so the range and Export
-/// sit beside the title.
+/// The page's frame: it scrolls inside Settings' gutters and holds a left-aligned column.
+/// The head goes in the column, so the range and Export sit beside the title.
 pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
     let outer = div()
         .id("usage-page")
@@ -19,9 +19,7 @@ pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
         .bg(palette.background);
     let column = v_flex()
         .w_full()
-        .max_w(px(ui::PLACE_WIDTH))
-        .mx_auto()
-        .px(px(ui::PAGE_GUTTER))
+        .max_w(px(ui::PLACE_WIDTH - 2. * ui::PAGE_GUTTER))
         .pt(px(28.))
         .pb(px(40.));
     (outer, column)
