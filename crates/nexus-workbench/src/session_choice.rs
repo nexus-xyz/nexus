@@ -355,20 +355,25 @@ impl Workbench {
 
     fn previous_start_choice(
         &self,
-        parent: &str,
+        caller: &crate::store::ThreadRecord,
+        child: &StartChild,
         identity: Option<&str>,
         key: &str,
-        scope: &str,
     ) -> std::result::Result<Option<Value>, OrchError> {
+        let parent = &caller.summary.id;
         if let Some(identity) = identity
-            && self.store().chose_here(scope, identity, parent, key)?
+            && self.store().chose_here(&caller.scope, identity, parent, key)?
         {
+            self.caller_trusted(caller)?
+                .check_target(self, child.project.as_deref())?;
             return Ok(Some(here()));
         }
         // A keyed child already exists: a lost reply never causes another choice or another child.
         let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
             return Ok(None);
         };
+        self.caller_trusted(caller)?
+            .check_target(self, child.project.as_deref())?;
         let runs_as = self.runs_as(&existing.summary);
         Ok(Some(
             json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
@@ -399,7 +404,7 @@ impl Workbench {
         if !self.in_scope(&record.scope) {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
             return Ok(answer);
         }
         let model = self
@@ -417,7 +422,7 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+        if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key)? {
             return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
@@ -425,7 +430,7 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (mut preview, project) = self.admit_child(
+        let (mut preview, checkout) = self.admit_child(
             &record,
             child.clone(),
             None,
@@ -433,6 +438,7 @@ impl Workbench {
             &self.config().orchestration,
             ChildAdmission::Preview,
         )?;
+        let project = checkout.project;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
         }

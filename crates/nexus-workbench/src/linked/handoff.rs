@@ -42,7 +42,7 @@ impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
-    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`);
+    /// off (`off`); a trust or review restriction (`project_untrusted`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`);
     /// already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
@@ -128,6 +128,9 @@ impl Workbench {
                 "This session can't hand off its work: its orchestration is off.",
             );
         }
+        self.caller_trusted(&caller)?.require_free(
+            "A review session can't hand off its work. Start a local subsession on the same pull request.",
+        )?;
         if c.cross_project {
             return refuse(OrchCode::CrossProject, super::cross_project::NO_HANDOFF);
         }
