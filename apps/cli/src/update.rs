@@ -35,6 +35,9 @@ use crate::notice::update_cache_path;
 use crate::style::{Style, iso, kv, now_ms, pad_end, pairs};
 use crate::{Context, VERSION};
 
+mod swap;
+use swap::{SwapError, swap_back, swap_in};
+
 /// The marker the gateway and `--rollback` read a binary's version from (the JavaScript bundle's first-line form).
 #[used]
 pub static VERSION_MARKER: &str = concat!("/* @nexus/cli ", env!("NEXUS_CLI_VERSION"), " */");
@@ -410,7 +413,14 @@ pub fn update_command(ctx: &Context, core_url: &str, args: &Args, json: bool, st
                 "Try again; if it persists, tell your Gateway's administrator.",
             ));
         }
-        swap_in(&temp, &lib, &previous).map_err(fail)
+        swap_in(&temp, &lib, &previous).map_err(|SwapError { error, stranded }| match stranded {
+            None => fail(error),
+            Some(old) => missing(
+                &lib,
+                &old,
+                format!("Could not install the new CLI in {}: {error}.", folder.display()),
+            ),
+        })
     })();
     if let Err(error) = installed_result {
         let _ = std::fs::remove_file(&temp);
@@ -503,51 +513,6 @@ fn download(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Put the checked new binary (`temp`) in place of `lib`, keeping the current one as `previous` for `--rollback`.
-/// Unix keeps a copy aside first, so `lib` is never missing: the last step is one atomic rename.
-#[cfg(not(windows))]
-fn swap_in(temp: &Path, lib: &Path, previous: &Path) -> std::io::Result<()> {
-    let keep = PathBuf::from(format!("{}.{}.tmp", previous.display(), random_hex()));
-    std::fs::copy(lib, &keep)?;
-    std::fs::rename(&keep, previous)?;
-    std::fs::rename(temp, lib)
-}
-
-/// Windows cannot replace or delete a running `.exe`, but it can rename one: the running binary becomes `previous`
-/// (in `lib\`, on the same disk), then the new one takes its name. If that fails, the old one gets its name back.
-#[cfg(windows)]
-fn swap_in(temp: &Path, lib: &Path, previous: &Path) -> std::io::Result<()> {
-    std::fs::rename(lib, previous)?;
-    std::fs::rename(temp, lib).inspect_err(|_| {
-        let _ = std::fs::rename(previous, lib);
-    })
-}
-
-/// `--rollback`'s swap of `lib` and `previous`. Unix copies `lib` aside, so `lib` is never missing.
-#[cfg(not(windows))]
-fn swap_back(lib: &Path, previous: &Path) -> std::io::Result<()> {
-    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
-    let swapped = std::fs::copy(lib, &aside)
-        .and_then(|_| std::fs::rename(previous, lib))
-        .and_then(|_| std::fs::rename(&aside, previous));
-    if swapped.is_err() {
-        let _ = std::fs::remove_file(&aside);
-    }
-    swapped
-}
-
-/// Windows renames the running binary aside instead of copying it, as [`swap_in`] does.
-#[cfg(windows)]
-fn swap_back(lib: &Path, previous: &Path) -> std::io::Result<()> {
-    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
-    std::fs::rename(lib, &aside)?;
-    if let Err(error) = std::fs::rename(previous, lib) {
-        let _ = std::fs::rename(&aside, lib);
-        return Err(error);
-    }
-    std::fs::rename(&aside, previous)
-}
-
 fn random_hex() -> String {
     hex::encode(rand::random::<[u8; 4]>())
 }
@@ -625,18 +590,26 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         .and_then(|b| binary_version(&b))
         .unwrap_or_else(|| "the previous version".to_string());
     let folder = lib.parent().map(Path::to_path_buf).unwrap_or_default();
-    if let Err(error) = swap_back(lib, previous) {
-        return Err(CliError::hint(
-            format!("Could not roll back in {}: {error}.", folder.display()),
-            "Check that you can write to that folder.",
-        )
-        .into());
-    }
+    let leftover = match swap_back(lib, previous) {
+        Ok(leftover) => leftover,
+        Err(SwapError { error, stranded }) => {
+            let message = format!("Could not roll back in {}: {error}.", folder.display());
+            return Err(match stranded {
+                None => CliError::hint(message, "Check that you can write to that folder."),
+                Some(old) => missing(lib, &old, message),
+            }
+            .into());
+        }
+    };
     if json {
-        ctx.io.out(&pretty(&json!({
+        let mut answer = json!({
             "rolledBack": true, "from": current, "to": before,
             "path": lib.display().to_string(), "previous": previous.display().to_string(),
-        })));
+        });
+        if let Some(left) = &leftover {
+            answer["leftover"] = json!(left.display().to_string());
+        }
+        ctx.io.out(&pretty(&answer));
         return Ok(0);
     }
     ctx.io.out(&format!(
@@ -644,6 +617,17 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         style.ok,
         style.bold(&before)
     ));
+    if let Some(left) = &leftover {
+        // The rollback happened; only the binary it replaced could not become `previous`.
+        ctx.io.out(&format!(
+            "  {} nexus {current} could not be kept as {}; it is at {}. {} installs the latest.",
+            style.warn,
+            previous.display(),
+            left.display(),
+            style.cyan("nexus update")
+        ));
+        return Ok(0);
+    }
     ctx.io.out(&format!(
         "  {} {} again undoes it; {} installs the latest.",
         style.arrow,
@@ -651,6 +635,18 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         style.cyan("nexus update")
     ));
     Ok(0)
+}
+
+/// The error for a swap that moved the old binary and could not move it back: `lib` is missing.
+fn missing(lib: &Path, old: &Path, message: String) -> CliError {
+    CliError::hint(
+        format!(
+            "{message} {} is missing; the CLI that was installed is at {}.",
+            lib.display(),
+            old.display()
+        ),
+        format!("Rename {} to {} to restore it.", old.display(), lib.display()),
+    )
 }
 
 fn refresh_cache(path: &Path, core_url: &str, latest: &str) {
@@ -726,25 +722,6 @@ mod tests {
             "only bin\\nexus.exe"
         );
         assert_eq!(windows_layout(&dir.join("bin").join("other.exe")), None);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn swaps_in_the_new_binary_and_back() {
-        let dir = std::env::temp_dir().join(format!("nexus-swap-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let (lib, previous, temp) = (dir.join("nexus"), dir.join("nexus.previous"), dir.join(".new"));
-        std::fs::write(&lib, b"old").expect("lib");
-        std::fs::write(&temp, b"new").expect("temp");
-        swap_in(&temp, &lib, &previous).expect("swap");
-        assert_eq!(std::fs::read(&lib).expect("lib"), b"new");
-        assert_eq!(std::fs::read(&previous).expect("previous"), b"old");
-        assert!(!temp.exists());
-        swap_back(&lib, &previous).expect("rollback");
-        assert_eq!(std::fs::read(&lib).expect("lib"), b"old");
-        assert_eq!(std::fs::read(&previous).expect("previous"), b"new");
-        let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
-        assert_eq!(left.len(), 2, "nothing left aside");
         std::fs::remove_dir_all(&dir).ok();
     }
 
