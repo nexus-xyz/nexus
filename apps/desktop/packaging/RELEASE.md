@@ -3,6 +3,8 @@
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
+To release without reading the design, follow [RELEASE-YOURSELF.md](RELEASE-YOURSELF.md), step by step.
+
 Every release is a "Run workflow" on `release.yml`, from `main`. A tag pushed by hand starts nothing: the environments
 take only the branch `main`, so a run on a tag or another branch could read no secret.
 
@@ -12,12 +14,17 @@ take only the branch `main`, so a run on a tag or another branch could read no s
 | stable | `v<x.y.z>` | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
 | rehearsal | none | none: it publishes nothing | what `release` holds, or a throwaway key |
 
-A stable or internal install never moves to the beta by itself. It does not read the beta feed, and it refuses a beta
-version. To try the beta, install a beta by hand from this repository's releases. The beta's GitHub release says so too.
+To join the beta, a person picks Beta in Settings › App and gets the newer of beta and stable. To leave, they pick
+Stable there, and the app keeps its beta until a stable release is newer.
+
+A stable install never moves to the beta by itself, and Nexus staff on the internal channel get no choice. A version
+without the choice refuses a beta version. On such a version, install a beta by hand from this repository's releases.
+The beta's GitHub release says so too.
 
 Internal and beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each
-feed's files are checked with that feed's keys: a build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY` and
-the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older version.
+feed's files are checked with that feed's keys. A build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY`, the
+stable keys in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an
+older version.
 
 ## Cut a beta
 
@@ -149,6 +156,9 @@ no approval.
 | `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable and internal. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
 | `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable and internal. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
 | `BRAND_ASSETS_KEY` | secret | A read-only deploy key of the private `nexus-xyz/nexus-brand`, which holds Nexus's app icons. A publishing run copies its `desktop/` into `apps/desktop/assets/icons/` before it packages, and stops without it; a rehearsal packages the neutral stand-ins in `assets/held/`. |
+| `RELEASE_ENGINE_APP_ID` | secret | Optional, stable only. The GitHub App that may push to `nexus-xyz/homebrew-tap`. With its key, a stable release moves the tap's `nexus-desktop` cask (`homebrew/update-tap.sh`). |
+| `RELEASE_ENGINE_APP_PRIVATE_KEY` | secret | Optional, stable only. That App's private key. |
+| `AUR_SSH_PRIVATE_KEY` | secret | Optional, stable only. The SSH key of the AUR account that maintains `nexus-desktop-bin`. With it, a stable release moves that AUR package (`linux/README.md`). |
 | `DOWNLOADS_BUCKET` | variable | The bucket behind `downloads.nexus.inc`. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release.yml` on `main` in `release`. |
 | `GCP_SERVICE_ACCOUNT` | variable | The account that writes `desktop-oss/` in the bucket. |
@@ -157,7 +167,8 @@ no approval.
 | `RELEASE_SLACK_CHANNEL_ID` | variable | Optional. The Slack channel of the release notice. |
 
 A publishing run stops before it signs anything when one of its signing secrets is missing. It stops before the tag
-and the first upload when one of its publisher's variables is missing.
+and the first upload when one of its publisher's variables is missing. The three optional package secrets never stop it: without them,
+the release skips Homebrew or the AUR with a notice, after the feed has moved.
 
 Each beta or stable publishing run and move back posts one Slack notice, from the last step of its job: the version,
 the channel, who asked, who approved if anyone did, whether the feed moved, and the run. Without `RELEASE_SLACK_TOKEN`

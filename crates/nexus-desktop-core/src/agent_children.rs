@@ -181,11 +181,8 @@ pub fn payer_line(payer: &str) -> &'static str {
     }
 }
 
-/// A session's id: `cs_` and 40 lowercase hex digits. Nothing else gets an action.
-pub fn valid_id(id: &str) -> bool {
-    id.strip_prefix("cs_")
-        .is_some_and(|rest| rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-}
+/// A session's id ([`nexus_client::sessions::valid_id`]). Nothing else gets an action.
+pub use nexus_client::sessions::valid_id;
 
 fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key)

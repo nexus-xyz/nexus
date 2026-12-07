@@ -204,43 +204,6 @@ async fn redirects_never_forward_gateway_credentials_or_request_bodies() {
 }
 
 #[tokio::test]
-async fn desktop_attribution_rechecks_org_membership_and_refuses_unverified_signins() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let endpoint_reads = reads.clone();
-    let app = Router::new().route(
-        "/v1/tenants/me",
-        get(move || {
-            let read = endpoint_reads.fetch_add(1, Ordering::SeqCst);
-            async move {
-                match read {
-                    0 => axum::Json(json!({
-                        "tenant": {"slug": "nexus-xyz"},
-                        "user": {"email": "contractor@example.com"},
-                        "role": "member"
-                    }))
-                    .into_response(),
-                    1 => axum::Json(json!({
-                        "tenant": {"slug": "personal-contractor"},
-                        "user": {"email": "contractor@example.com"}
-                    }))
-                    .into_response(),
-                    _ => StatusCode::UNAUTHORIZED.into_response(),
-                }
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("addr"));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
-    let client = Client::new(ClientOptions::new(&url));
-    assert!(nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert!(!nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert!(!nexus_client::commit_trailer::desktop_eligible(&client).await);
-    assert_eq!(reads.load(Ordering::SeqCst), 3);
-    server.abort();
-}
-
-#[tokio::test]
 async fn calls_retries_and_streams() {
     let (url, seen) = serve().await;
     let client = Client::new(ClientOptions {

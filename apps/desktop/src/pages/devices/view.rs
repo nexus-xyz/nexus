@@ -244,12 +244,22 @@ impl DevicesPage {
                     .reason
                     .clone()
                     .filter(|reason| presence.as_ref().is_none_or(|line| !line.contains(reason.as_str())));
+                // Where the device link host stands, while the switch is on.
+                let link = link_note(settings);
                 let note = |text: String| {
                     div()
                         .pl(px(ROW_TEXT_INSET))
                         .pr(px(16.))
                         .pb(px(12.))
                         .child(ui::setting_detail(text, p).text_color(p.waiting()))
+                };
+                let link_row = |(text, trouble): (String, bool)| {
+                    let line = ui::setting_detail(text, p);
+                    div().pl(px(ROW_TEXT_INSET)).pr(px(16.)).pb(px(12.)).child(if trouble {
+                        line.text_color(p.waiting())
+                    } else {
+                        line
+                    })
                 };
                 v_flex()
                     .child(row(
@@ -260,6 +270,7 @@ impl DevicesPage {
                             })
                             .into_any_element(),
                     ))
+                    .when_some(link, |column, link| column.child(link_row(link)))
                     .when_some(presence, |column, presence| column.child(note(presence)))
                     .when_some(pairing, |column, pairing| column.child(note(pairing)))
                     .when_some(reason, |column, reason| column.child(note(reason)))
@@ -1327,6 +1338,18 @@ impl Render for DevicesPage {
         }
         column.child(recovery)
     }
+}
+
+/// The device link host's line under the Remote control switch, and whether it is trouble: none while the switch is
+/// off, or for a store with no link host.
+fn link_note(settings: &nexus_workbench::session_sync::control::Settings) -> Option<(String, bool)> {
+    use nexus_workbench::device_link::LinkState;
+    if !settings.enabled {
+        return None;
+    }
+    let link = settings.link.as_ref()?;
+    let trouble = matches!(link, LinkState::Off | LinkState::Error { .. });
+    Some((format!("Link: {}", link.describe()), trouble))
 }
 
 /// The devices that can control this computer, in the runner's order, each with the row Gateway lists for it. One

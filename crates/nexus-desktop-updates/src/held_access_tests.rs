@@ -54,11 +54,23 @@ async fn ask(
     manual: bool,
     now: Instant,
 ) -> Result<(Channel, Option<HeaderValue>), Failure> {
+    ask_chosen(held, endpoint, installed, None, manual, now).await
+}
+
+/// [`ask`] for a person who picked `chosen` in Settings › App.
+async fn ask_chosen(
+    held: &Held,
+    endpoint: &str,
+    installed: &str,
+    chosen: Option<ChannelChoice>,
+    manual: bool,
+    now: Instant,
+) -> Result<(Channel, Option<HeaderValue>), Failure> {
     let check = Check {
         endpoint,
         wait: Duration::from_millis(300),
     };
-    channel_with(held, &check, GATEWAY, Some(TOKEN), installed, manual, now).await
+    channel_with(held, &check, GATEWAY, Some(TOKEN), installed, chosen, manual, now).await
 }
 
 fn channel_of(result: &Result<(Channel, Option<HeaderValue>), Failure>) -> Result<Channel, &'static str> {
@@ -178,17 +190,55 @@ async fn another_sign_in_is_never_answered_from_the_held_one() {
         wait: Duration::from_millis(300),
     };
     let now = Instant::now();
-    let first = channel_with(&held, &check, GATEWAY, Some(TOKEN), INTERNAL, false, now).await;
+    let first = channel_with(&held, &check, GATEWAY, Some(TOKEN), INTERNAL, None, false, now).await;
     assert_eq!(channel_of(&first), Ok(Channel::Internal));
-    let signed_out = channel_with(&held, &check, GATEWAY, None, INTERNAL, false, now).await;
+    let signed_out = channel_with(&held, &check, GATEWAY, None, INTERNAL, None, false, now).await;
     assert_eq!(channel_of(&signed_out), Err("employee_sign_in_required"));
-    let public = channel_with(&held, &check, GATEWAY, None, PUBLIC, false, now).await;
+    let public = channel_with(&held, &check, GATEWAY, None, PUBLIC, None, false, now).await;
     assert_eq!(channel_of(&public), Ok(Channel::Stable));
-    let other = channel_with(&held, &check, GATEWAY, Some("nxc_other"), INTERNAL, false, now).await;
+    let other = channel_with(&held, &check, GATEWAY, Some("nxc_other"), INTERNAL, None, false, now).await;
     assert_eq!(channel_of(&other), Ok(Channel::Internal));
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,
         "the signed-out checks need no call; the other token does"
+    );
+}
+
+/// The choice in Settings › App moves a public build between stable and the beta, but never staff: Gateway's answer
+/// wins, as before the choice. A beta build never asks Gateway.
+#[tokio::test]
+async fn staff_stay_internal_and_everyone_else_follows_their_choice() {
+    const BETA: &str = "0.12.0-beta.1";
+    let (allowed, _) = fake(Answer::Status(200, r#"{"allowed":true}"#)).await;
+    let (refused, refusals) = fake(Answer::Status(403, "{}")).await;
+    let now = Instant::now();
+    for chosen in [None, Some(ChannelChoice::Stable), Some(ChannelChoice::Beta)] {
+        for installed in [PUBLIC, INTERNAL] {
+            let staff = ask_chosen(&Held::default(), &allowed, installed, chosen, false, now).await;
+            assert_eq!(channel_of(&staff), Ok(Channel::Internal), "{installed} {chosen:?}");
+        }
+        let public = ask_chosen(&Held::default(), &refused, PUBLIC, chosen, false, now).await;
+        let expected = match chosen {
+            Some(ChannelChoice::Beta) => Channel::Beta,
+            _ => Channel::Stable,
+        };
+        assert_eq!(channel_of(&public), Ok(expected), "{chosen:?}");
+        let internal = ask_chosen(&Held::default(), &refused, INTERNAL, chosen, false, now).await;
+        assert_eq!(channel_of(&internal), Err("employee_access_required"), "{chosen:?}");
+    }
+    let asked = refusals.load(Ordering::SeqCst);
+    for (chosen, expected) in [
+        (None, Channel::Beta),
+        (Some(ChannelChoice::Beta), Channel::Beta),
+        (Some(ChannelChoice::Stable), Channel::Stable),
+    ] {
+        let beta = ask_chosen(&Held::default(), &refused, BETA, chosen, false, now).await;
+        assert_eq!(channel_of(&beta), Ok(expected), "{chosen:?}");
+    }
+    assert_eq!(
+        refusals.load(Ordering::SeqCst),
+        asked,
+        "a beta build never asks Gateway"
     );
 }

@@ -306,7 +306,7 @@ impl Workspace {
                         ProviderKind::CliSubscription => ("CLI subscription", Lucide::Terminal),
                         ProviderKind::ApiKey => ("API key", Lucide::Key),
                         ProviderKind::OpenAiCompatible => ("OpenAI-compatible server", Lucide::Server),
-                        ProviderKind::NexusCloud => ("Nexus Cloud", Lucide::Cloud),
+                        ProviderKind::NexusCloud => ("Cloud", Lucide::Cloud),
                     };
                     connection_row(kind.as_str(), title, kind.summary(), icon, palette)
                         .on_click(cx.listener(move |this, _, window, cx| this.choose_connection(kind, window, cx)))

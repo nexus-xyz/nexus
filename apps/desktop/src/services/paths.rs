@@ -162,6 +162,18 @@ pub fn save_automatic_updates(enabled: bool) -> Result<(), String> {
     })
 }
 
+/// The update channel the person chose in Settings › App (`updates.rs`), None when they never chose one.
+pub fn update_channel() -> Option<nexus_desktop_updates::ChannelChoice> {
+    stored_setting("updateChannel")
+        .and_then(|value| value.as_str().and_then(nexus_desktop_updates::ChannelChoice::parse))
+}
+
+pub fn save_update_channel(choice: nexus_desktop_updates::ChannelChoice) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("updateChannel".into(), Value::String(choice.name().into()));
+    })
+}
+
 /// Where this build records that the person has read the dictation privacy note (`workspace/mic.rs`), beside its
 /// settings. The note shows once per device, as Nexus UI does with `nexus.dictation.notice`.
 fn dictation_notice_file() -> Option<PathBuf> {
@@ -834,6 +846,24 @@ mod tests {
         })
         .unwrap();
         assert!(read().get("signedOutGateway").is_none());
+    }
+
+    /// The update channel is kept by name beside the other settings. Text this version does not know is no choice.
+    #[test]
+    fn the_update_channel_is_kept_by_name() {
+        use nexus_desktop_updates::ChannelChoice;
+        let _settings = super::IsolatedAppSettings::new();
+        assert_eq!(super::update_channel(), None);
+        for choice in [ChannelChoice::Beta, ChannelChoice::Stable] {
+            super::save_update_channel(choice).expect("saved");
+            assert_eq!(super::update_channel(), Some(choice));
+        }
+        let file = super::app_settings_file().expect("settings file");
+        update_settings_at(&file, |settings| {
+            settings.insert("updateChannel".into(), json!("nightly"));
+        })
+        .unwrap();
+        assert_eq!(super::update_channel(), None);
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.

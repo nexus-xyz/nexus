@@ -193,7 +193,7 @@ impl AgentPage {
     pub(super) fn composer_wants(&self, key: &str, empty: bool) -> bool {
         match key {
             "up" | "down" | "enter" | "tab" => self.menu_open(),
-            "escape" => self.boxed.menu.is_some() || self.boxed.model_open,
+            "escape" => self.boxed.menu.is_some() || self.boxed.model_open || self.runs_on.open,
             "backspace" => empty && self.boxed.has_chips() && self.boxed.menu.is_none(),
             _ => false,
         }
@@ -214,6 +214,9 @@ impl AgentPage {
             "escape" => {
                 if self.boxed.model_open {
                     self.boxed.model_open = false;
+                } else if self.runs_on.open {
+                    self.runs_on.open = false;
+                    self.runs_on.failure = None;
                 } else if let Some(menu) = self.boxed.menu.take() {
                     self.boxed.dismissed = Some(menu.trigger.start);
                 }
@@ -352,6 +355,8 @@ impl AgentPage {
             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Model").build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.boxed.model_open = !this.boxed.model_open;
+                // One menu at a time: the Runs on picker closes (`runs_on.rs`).
+                this.runs_on.open &= !this.boxed.model_open;
                 cx.notify();
             }))
             .child(words::chip_label(&view.model, &view.models))
@@ -441,7 +446,7 @@ impl AgentPage {
 }
 
 /// A raised menu box above its parent, 8 px clear of it.
-fn popover(id: &'static str, content: impl IntoElement, palette: Palette) -> Stateful<Div> {
+pub(super) fn popover(id: &'static str, content: impl IntoElement, palette: Palette) -> Stateful<Div> {
     div().id(id).absolute().bottom(relative(1.)).pb(px(8.)).occlude().child(
         div()
             .p(px(6.))

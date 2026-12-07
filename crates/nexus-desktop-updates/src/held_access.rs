@@ -1,9 +1,10 @@
 //! Nexus GPUI's update channel: the employee check of `access.rs`, held for a while, with a public build
 //! that never fails because of it.
 //!
-//! - **A public build falls back to stable on any failure.** The stable feed needs no credential, so a Gateway or sign-in provider
-//!   outage, a timeout or a malformed answer only means "no internal updates". Before, anything but 401 and 403 failed
-//!   the whole check with "Cannot verify update access".
+//! - **A public build falls back to its person's channel on any failure**: stable, or the beta when they chose it
+//!   ([`ChannelChoice`]). Neither feed needs a credential, so a Gateway or sign-in provider outage, a timeout or a
+//!   malformed answer only means "no internal updates". Before, anything but 401 and 403 failed the whole check with
+//!   "Cannot verify update access".
 //! - **An internal build still reports the failure.** Moving it to stable would hide why its internal updates stopped.
 //! - **The answer is held.** Allowed or refused, it holds for [`HOLD`]; an outage for [`HOLD_OUTAGE`]. A check on
 //!   launch, focus, wake or reconnect within that time does not call Gateway. A manual check asks again unless access
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::HeaderValue;
 
 use crate::access::{self, Check};
-use crate::{Channel, Failure};
+use crate::{Channel, ChannelChoice, Failure};
 
 /// How long an allowed or refused answer holds.
 pub const HOLD: Duration = Duration::from_secs(60 * 60);
@@ -54,26 +55,31 @@ fn hold(answer: &Result<HeaderValue, Failure>) -> Duration {
 }
 
 /// The channel to check for the session on `gateway` with `token`, and the download credential for an internal one.
+/// `chosen` is the person's choice in Settings › App: verified staff follow the internal channel whatever it is.
 pub async fn channel(
     held: &Held,
     gateway: &str,
     token: Option<&str>,
     installed: &str,
+    chosen: Option<ChannelChoice>,
     manual: bool,
 ) -> Result<(Channel, Option<HeaderValue>), Failure> {
-    channel_with(held, &access::LIVE, gateway, token, installed, manual, Instant::now()).await
+    let now = Instant::now();
+    channel_with(held, &access::LIVE, gateway, token, installed, chosen, manual, now).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn channel_with(
     held: &Held,
     check: &Check<'_>,
     gateway: &str,
     token: Option<&str>,
     installed: &str,
+    chosen: Option<ChannelChoice>,
     manual: bool,
     now: Instant,
 ) -> Result<(Channel, Option<HeaderValue>), Failure> {
-    if let Some(channel) = Channel::fixed(installed) {
+    if let Some(channel) = Channel::fixed(installed, chosen) {
         return Ok((channel, None));
     }
     let key = key(gateway, token);
@@ -93,7 +99,7 @@ pub(crate) async fn channel_with(
     match answer {
         Ok(header) => Ok((Channel::Internal, Some(header))),
         Err(failure) if Channel::of(installed) == Some(Channel::Internal) => Err(failure),
-        Err(_) => Ok((Channel::Stable, None)),
+        Err(_) => Ok((ChannelChoice::of(chosen, installed).channel(), None)),
     }
 }
 

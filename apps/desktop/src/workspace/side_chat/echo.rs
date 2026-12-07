@@ -101,7 +101,7 @@ impl SideChat {
                     .w_full()
                     .items_end()
                     .pt(px(10.))
-                    .child(code_view::user_prompt(echo.text.clone(), vec![], None, p, None))
+                    .child(code_view::user_prompt(echo.text.clone(), vec![], None, p, None, None))
                     .into_any_element()
             })
             .collect()
