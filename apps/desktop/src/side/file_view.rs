@@ -1073,7 +1073,7 @@ fn too_large(remote: bool) -> String {
         if remote {
             "Open it on its machine."
         } else {
-            "Use Open in app to view the full file."
+            "Use Open in default app to view the full file."
         }
     )
 }
@@ -1085,7 +1085,7 @@ fn unsupported(remote: bool, previews: bool) -> String {
         if remote {
             "Open it on its machine."
         } else {
-            "Use Open in app to view it."
+            "Use Open in default app to view it."
         },
         if previews {
             ""
@@ -1144,11 +1144,11 @@ impl FileView {
 
     fn image_view(&self, image: &Option<(Arc<Image>, Option<(u32, u32)>)>, palette: Palette) -> AnyElement {
         let Some((image, pixels)) = image else {
-            return message("This image could not be displayed. Try Open in app.", palette).into_any_element();
+            return message("This image could not be displayed. Try Open in default app.", palette).into_any_element();
         };
         let room = (self.width - 2. * INSET).max(0.);
         let drawn = img(ImageSource::Image(image.clone())).with_fallback(move || {
-            message("This image could not be displayed. Try Open in app.", palette).into_any_element()
+            message("This image could not be displayed. Try Open in default app.", palette).into_any_element()
         });
         let drawn = match pixels {
             Some((width, height)) if self.zoom => drawn.w(px(*width as f32)).h(px(*height as f32)),
@@ -1422,7 +1422,7 @@ impl Render for FileView {
             State::Ready { preview, .. } => preview.path.clone(),
             _ => self.path.clone(),
         };
-        // Open in app: on this computer, for any file but the project's code (the Nexus app opens that in an editor).
+        // Open in default app: on this computer, for any file but the project's code (the Nexus app opens that in an editor).
         let openable = !remote
             && match &self.state {
                 State::Ready { preview, .. } => !is_code(preview),
@@ -1512,7 +1512,7 @@ impl Render for FileView {
                 header.child(
                     icon_button("file-open-app", Lucide::ArrowUpRight, palette)
                         .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Open in app").build(window, cx)
+                            gpui_kit::component::tooltip::Tooltip::new("Open in default app").build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_app(cx))),
                 )
@@ -1750,7 +1750,7 @@ fn code_view(editor: &Entity<EditorState>, readonly: bool, palette: Palette) -> 
         .into_any_element()
 }
 
-/// Text of the project that is not Markdown or HTML: the Nexus app offers an editor for it, not Open in app.
+/// Text of the project that is not Markdown or HTML: the Nexus app offers an editor for it, not Open in default app.
 fn is_code(preview: &Preview) -> bool {
     preview.text.is_some()
         && preview.media_type != "text/markdown"
@@ -1758,7 +1758,7 @@ fn is_code(preview: &Preview) -> bool {
         && !preview.outside_project
 }
 
-/// Only a local code file can be edited; documents keep Open in app.
+/// Only a local code file can be edited; documents keep Open in default app.
 fn can_edit(remote: bool, preview: Option<&Preview>) -> bool {
     !remote && preview.is_some_and(is_code)
 }
@@ -1833,7 +1833,7 @@ mod tests {
     fn the_messages_are_the_nexus_desktop() {
         assert_eq!(
             too_large(false),
-            "This file exceeds the 16 MB preview limit. Use Open in app to view the full file."
+            "This file exceeds the 16 MB preview limit. Use Open in default app to view the full file."
         );
         assert_eq!(
             too_large(true),
@@ -1841,7 +1841,7 @@ mod tests {
         );
         assert_eq!(
             unsupported(false, true),
-            "A preview is unavailable for this format. Use Open in app to view it."
+            "A preview is unavailable for this format. Use Open in default app to view it."
         );
         assert_eq!(
             unsupported(true, false),

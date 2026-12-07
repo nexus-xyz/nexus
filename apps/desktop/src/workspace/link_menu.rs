@@ -128,7 +128,7 @@ impl Workspace {
         }));
         cx.notify();
     }
-    /// A file chip's menu (`file_chips.rs`): Open in Files, Open in app, Reveal in file manager, Copy path. The app and
+    /// A file chip's menu (`file_chips.rs`): Open in Files, Open in default app, Reveal in file manager, Copy path. The app and
     /// the file manager are this computer's, so a server's session has only Files and the path.
     pub(super) fn open_file_menu(
         &mut self,
@@ -157,7 +157,7 @@ impl Workspace {
                 });
             }));
             menu = menu.item(
-                PopupMenuItem::new("Open in app")
+                PopupMenuItem::new("Open in default app")
                     .disabled(!openable)
                     .on_click(move |_, _, cx| {
                         if let Some(folder) = &app_folder {
