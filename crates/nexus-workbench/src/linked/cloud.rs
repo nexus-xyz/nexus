@@ -377,8 +377,7 @@ impl Workbench {
         Ok(row)
     }
 
-    /// The parent's own checks before any start: its orchestration is on, it runs under no limited launch and it is
-    /// not in Plan only.
+    /// Checks the parent's orchestration setting, caller trust and permission mode before a cloud start.
     fn cloud_parent_checks(&self, parent: &ThreadRecord) -> Result<(), OrchError> {
         if !parent.summary.orchestration {
             return refuse(

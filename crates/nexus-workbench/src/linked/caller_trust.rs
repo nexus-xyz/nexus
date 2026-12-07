@@ -11,27 +11,23 @@ use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
 use crate::store::ThreadRecord;
 
-/// The project is gone.
-const GONE: &str = "This session's project is no longer open in Nexus, so it can't start or schedule other \
-                    sessions. The person can open the project again, or start a session from Nexus.";
+const GONE: &str = "This session's project is no longer open in Nexus. \
+                    This session can't start or schedule other sessions. \
+                    Open the project again or start a session from Nexus.";
 
-/// The project was never trusted, or the answer does not read.
-const NOT_ANSWERED: &str = "This session's project is not trusted in Nexus yet, so it can't start or schedule \
-                            other sessions. To trust it, the person right-clicks the project in the Nexus sidebar \
-                            and chooses Trust project.";
+const NOT_ANSWERED: &str = "This project needs a trust decision. \
+                            This session can't start or schedule other sessions. \
+                            To trust the project, right-click it in the Nexus sidebar and choose Trust project.";
 
-/// The person chose Don't trust.
-const NOT_TRUSTED: &str = "The person chose not to trust this session's project in Nexus, so it can't start or \
-                           schedule other sessions. The person can start a session from Nexus, or trust the \
-                           project: right-click it in the Nexus sidebar and choose Trust project.";
+const NOT_TRUSTED: &str = "The person chose Don't trust for this project. \
+                           This session can't start or schedule other sessions. \
+                           Start a session from Nexus or choose Trust project in the project's sidebar menu.";
 
-/// A review worktree.
-const REVIEW: &str = "This session reviews someone else's pull request, so it can't start or schedule other \
-                      sessions. The person can start a session from Nexus.";
+const REVIEW: &str = "This session reviews someone else's pull request. \
+                      This session can't start or schedule other sessions. Start a session from Nexus.";
 
 impl Workbench {
-    /// Refuses (`project_untrusted`) a caller whose project is gone or not trusted, or whose worktree is a pull
-    /// request review. Each refusal says which of these it is. A trust answer that does not read counts as none.
+    /// Checks whether the caller may start or schedule sessions. An unreadable trust answer counts as unanswered.
     pub(crate) fn caller_trusted(&self, caller: &ThreadRecord) -> Result<(), OrchError> {
         let Some(project) = self.store().project(&caller.summary.project_id)? else {
             return refuse(OrchCode::ProjectUntrusted, GONE);

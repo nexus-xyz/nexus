@@ -495,7 +495,7 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
+    /// (`off`), blocked by [`Self::caller_trusted`] (`project_untrusted`), or in Plan only (`plan_mode`); a bad
     /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
     /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,

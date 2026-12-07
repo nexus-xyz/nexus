@@ -104,11 +104,11 @@ async fn refused_for(s: &Setup, lead: &ThreadSummary, case: &str, reason: &str) 
 async fn each_refusal_names_the_condition_that_failed() {
     let s = setup_unanswered("caller-reasons", Limits::default());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    refused_for(&s, &lead, "never answered", "is not trusted in Nexus yet").await;
+    refused_for(&s, &lead, "never answered", "needs a trust decision").await;
     s.workbench
         .set_claude_trust(&s.project, false)
         .unwrap_or_else(|e| panic!("{e}"));
-    refused_for(&s, &lead, "not trusted", "chose not to trust").await;
+    refused_for(&s, &lead, "not trusted", "chose Don't trust").await;
     done(s).await;
 }
 
@@ -174,5 +174,6 @@ async fn a_review_session_starts_and_schedules_nothing_in_a_trusted_project() {
     let lead = root(&s, new).await;
     assert!(lead.worktree.as_ref().and_then(|w| w.review.as_ref()).is_some());
     refused_everywhere(&s, &lead, "review").await;
+    refused_for(&s, &lead, "review", "reviews someone else's pull request").await;
     done(s).await;
 }

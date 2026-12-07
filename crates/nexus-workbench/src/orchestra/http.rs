@@ -68,7 +68,7 @@ pub(crate) const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessio
     project. Call list_projects to see which projects start_session can use. \
     If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
     For project_not_open, ask the person to open or unarchive the project. \
-    For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project. \
+    For project_untrusted, tell the person what the refusal message says. \
     For cross_project_off, ask the person to turn on cross-project subsessions in Settings. \
     Then wait, and do not work around it. When you need the result of a session you started with `nexus sessions start`, \
     put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`. When the wording is unclear, use start_session, and say which \
@@ -657,7 +657,7 @@ mod tests {
             "Call list_projects to see which projects start_session can use.",
             "If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
             "For project_not_open, ask the person to open or unarchive the project.",
-            "For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For project_untrusted, tell the person what the refusal message says.",
             "For cross_project_off, ask the person to turn on cross-project subsessions in Settings.",
             "Then wait, and do not work around it.",
             "put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`.",
