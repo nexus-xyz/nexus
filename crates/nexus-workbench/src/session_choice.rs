@@ -248,14 +248,26 @@ impl Workbench {
     pub fn session_start_preference(&self, project: &str) -> Result<Preference> {
         self.project(project)?;
         let config = self.config();
-        let Some(identity) = self.inner.host.session_choice_identity() else {
-            return Ok(config.subsessions_first_start);
-        };
-        let saved = self.store().start_preference(&config.scope, &identity, project)?;
-        Ok(saved
-            .as_deref()
-            .and_then(Preference::parse)
+        Ok(self
+            .saved_session_start_preference(
+                &config.scope,
+                self.inner.host.session_choice_identity().as_deref(),
+                project,
+            )?
             .unwrap_or(config.subsessions_first_start))
+    }
+
+    fn saved_session_start_preference(
+        &self,
+        scope: &str,
+        identity: Option<&str>,
+        project: &str,
+    ) -> Result<Option<Preference>> {
+        let Some(identity) = identity else {
+            return Ok(None);
+        };
+        let saved = self.store().start_preference(scope, identity, project)?;
+        Ok(saved.as_deref().and_then(Preference::parse))
     }
 
     /// Counts or clears project choices saved by this sign-in in the current organization.
@@ -416,12 +428,16 @@ impl Workbench {
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        // The choice is about the parent's work: its project's preference. A child in another project always asks:
-        // the agent picked that project, not the person.
+        // The person's saved choice applies to the project they chose it for.
+        let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
         let preference = if project.id == record.summary.project_id {
-            self.session_start_preference(&record.summary.project_id)?
+            saved.unwrap_or_else(|| self.config().subsessions_first_start)
         } else {
-            Preference::Ask
+            // Here continues in the parent's session, in its own project.
+            match saved {
+                Some(Preference::New) => Preference::New,
+                Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
+            }
         };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
@@ -432,7 +448,7 @@ impl Workbench {
                     parent: parent.into(),
                     scope: record.scope.clone(),
                     identity: identity.clone(),
-                    project: record.summary.project_id.clone(),
+                    project: project.id,
                     grant: grant.into(),
                     choice: StartChoice {
                         id: id.clone(),
