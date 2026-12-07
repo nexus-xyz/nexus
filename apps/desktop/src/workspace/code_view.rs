@@ -1374,16 +1374,18 @@ impl Workspace {
             .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the fill the
+            // transcript's foot fades into (`transcript::bottom_fade`), across the pane's width.
             .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .max_w(px(self.composer_width()))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                div().flex_shrink_0().w_full().bg(crate::frost::cover(&palette)).child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.composer_width()))
+                        .mx_auto()
+                        .px(px(24.))
+                        .pb(px(28.))
+                        .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
