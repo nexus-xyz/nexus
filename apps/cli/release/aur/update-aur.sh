@@ -50,8 +50,14 @@ if [ -z "${AUR_URL:-}" ]; then
 -o UserKnownHostsFile=$work/known_hosts -o HostKeyAlgorithms=ssh-ed25519"
 fi
 remote="${AUR_URL:-ssh://aur@aur.archlinux.org/$pkg.git}"
-# A package the AUR does not have yet clones as an empty repository.
-git clone --quiet "$remote" "$work/aur" 2> /dev/null
+# A package the AUR does not have yet clones as an empty repository. Only git's warning about that is hidden:
+# any other message (a refused key, a host key mismatch, an AUR outage) stays in the log.
+if ! git clone --quiet "$remote" "$work/aur" 2> "$work/clone.log"; then
+  cat "$work/clone.log" >&2
+  echo "Could not clone $remote." >&2
+  exit 1
+fi
+grep -v 'cloned an empty repository' "$work/clone.log" >&2 || true
 cd "$work/aur"
 # The AUR keeps a package on master. Check it out by name: a test remote's HEAD can name another branch.
 if git rev-parse --quiet --verify refs/remotes/origin/master > /dev/null; then
@@ -85,6 +91,10 @@ fi
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git commit --quiet -m "$pkg $version-$rel"
-# The AUR takes only the master branch.
-git push --quiet origin HEAD:master
+# The AUR takes only the master branch. Three tries, as the tap's update-tap.sh: an SSH error is often transient.
+for attempt in 1 2 3; do
+  git push --quiet origin HEAD:master && break
+  [ "$attempt" = 3 ] && { echo "Could not push $pkg to $remote after three tries." >&2; exit 1; }
+  sleep $((attempt * 10))
+done
 echo "Pushed $pkg $version-$rel to $remote."
