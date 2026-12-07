@@ -356,6 +356,8 @@ use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
 /// The permission modes with their names, for the schedules form in Settings.
 pub(crate) use code_dock::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;

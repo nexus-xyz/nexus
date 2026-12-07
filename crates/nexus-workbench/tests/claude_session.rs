@@ -2536,12 +2536,17 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The transcript's mode markers, in order.
+/// The transcript's mode markers, in order, as a surface without its own mode names shows them. Each names the
+/// session's agent and the mode it saved.
 fn mode_marks(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } if text.starts_with("Mode: ") => Some(text.clone()),
+            WbEvent::ModeChanged { agent, mode, text } => {
+                assert_eq!(*agent, SessionAgent::Claude);
+                assert_eq!(text, &nexus_workbench::connection_view::mode_notice(*mode));
+                Some(text.clone())
+            }
             _ => None,
         })
         .collect()

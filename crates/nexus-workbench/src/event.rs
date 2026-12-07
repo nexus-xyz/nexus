@@ -998,6 +998,13 @@ pub enum WbEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<LeftConversation>,
     },
+    /// The session's saved permission mode changed. The change applies to this session alone. A surface with its own
+    /// names for the modes labels `mode` for `agent`; any other shows `text` ("Mode: Ask first").
+    ModeChanged {
+        agent: SessionAgent,
+        mode: PermissionMode,
+        text: String,
+    },
     TurnStart {
         turn_id: String,
     },
