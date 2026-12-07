@@ -1459,7 +1459,10 @@ async fn a_start_in_another_project_uses_its_saved_choice() {
         call["params"]["arguments"]["project"] = json!(other.id);
         call
     };
-    assert_eq!(result_data(&post(&lead.at, &start_call("same-project")).await)["choice"], "here");
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project")).await)["choice"],
+        "here"
+    );
 
     let mut stream = open_call(&lead.at, &cross_start("cross-first")).await;
     let choice = pending_choice(&lead).await;
