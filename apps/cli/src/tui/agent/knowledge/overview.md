@@ -1,6 +1,8 @@
 # Nexus in one page
 
-Nexus is an AI gateway that a company owns. The product is Nexus Gateway.
+Nexus is the open-source coding agent. People run several coding agents in it side by side.
+The agents use models from several providers.
+Nexus Gateway is the controls and model access inside Nexus. An organization sets its model policies and budgets there.
 Read this page first when someone asks what Nexus is or what it can do.
 
 ## What Gateway does
