@@ -1,4 +1,4 @@
-//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Hand off and the thread's send
+//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Delegate and the thread's send
 //! states, on the production Workspace with a fixture backend that answers the agent API from the test.
 use super::super::navigation::test_backend::BackendProbe;
 use super::super::search::Target;
@@ -37,7 +37,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     // An agent API, as `NEXUS_AGENTS_API_URL` or the setting gives one.
     workspace.agent = true;
     workspace
@@ -104,12 +104,9 @@ fn row(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> RowState {
     workspace.update(cx, |workspace, _| workspace.assistant.row)
 }
 
-/// Leave the Assistant for the Inbox, as the window draws it: the page learns the person left.
+/// Leave the Assistant for the Inbox. The window does not draw: the change of view tells the page the person left.
 fn leave(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_inbox(window, cx);
-        workspace.sync_assistant(cx);
-    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_inbox(window, cx));
     cx.run_until_parked();
 }
 
@@ -163,14 +160,14 @@ fn the_row_breathes_counts_unread_replies_and_says_needs_you(cx: &mut TestAppCon
     workspace.update(cx, |workspace, cx| {
         let mut other = account(true);
         other.org = "org-b".into();
-        workspace.org_scope.account = Some(other);
+        workspace.org_scope.put_account(Some(other), cx);
         workspace.assistant_account(cx);
         assert!(workspace.assistant.kept.is_none());
         assert_eq!(workspace.assistant.row, RowState::default());
     });
 }
 
-/// A21·e: over typed text the palette's first row is Hand off, with ⌘J; choosing it, or Cmd+J in the field, opens
+/// A21·e: over typed text the palette's first row is Delegate, with ⌘J; choosing it, or Cmd+J in the field, opens
 /// the Assistant and sends the text.
 #[gpui_kit::test]
 fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
@@ -182,7 +179,7 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         workspace.palette_typed("dinner".into(), cx);
         let rows = workspace.palette_rows(cx);
         assert!(matches!(&rows[0].target, Target::HandOff(text) if text == "dinner"));
-        assert_eq!(rows[0].title.as_ref(), "Hand off “dinner”");
+        assert_eq!(rows[0].title.as_ref(), "Delegate “dinner”");
         assert_eq!(rows[0].keys.as_ref().map(|keys| keys.as_ref()), Some(ASSISTANT_HINT));
         // A scope keeps to its own rows.
         workspace.palette_typed(">dinner".into(), cx);
@@ -194,10 +191,13 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         );
         workspace.palette_typed("dinner".into(), cx);
         assert!(workspace.palette_key("enter", false, window, cx));
+    });
+    // The palette's answer reaches the window as an event once the key is done.
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, _| {
         assert!(!workspace.overlay.palette().is_some());
         assert!(matches!(workspace.view, View::Page(PageId::Agent)));
     });
-    cx.run_until_parked();
     assert_eq!(last_ask(&backend).0, r#"{"message":"dinner","stream":true}"#);
     assert_eq!(asks(&backend), 1);
 
@@ -215,12 +215,13 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         r#"{"message":"book nopa","stream":true,"conversation":"c1"}"#
     );
 
-    // Without the Assistant there is no Hand off.
+    // Without the Assistant there is no Delegate.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
+        // The palette reads the window as it opens.
         workspace.open_palette(window, cx);
         workspace.palette_typed("dinner".into(), cx);
-        assert!(workspace.hand_off_text().is_none());
+        assert!(workspace.hand_off_text(cx).is_none());
         assert!(!matches!(workspace.palette_rows(cx).first(), Some(row) if matches!(row.target, Target::HandOff(_))));
     });
 }
@@ -617,7 +618,7 @@ fn a_voice_call_lands_its_card_and_its_write_in_the_thread(cx: &mut TestAppConte
     assert!(page.read_with(cx, |page, _| page.row()).needs_you);
 }
 
-/// A24·e: ⌘K matches the Assistant's settings ("Assistant › Approvals"), each opening its native view; without the
+/// A24·e: ⌘K matches the Assistant's settings ("Nexus › Approvals"), each opening its native view; without the
 /// Assistant there are none.
 #[gpui_kit::test]
 fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
@@ -627,14 +628,13 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_palette(window, cx);
         for (typed, title, view) in [
-            ("approvals", "Assistant › Approvals", PageId::AgentApprovals),
-            ("proactivity", "Assistant › Proactivity", PageId::AgentApprovals),
-            ("privacy", "Assistant › Privacy", PageId::AgentPrivacy),
-            ("passwords", "Assistant › Passwords and payments", PageId::AgentVault),
-            ("memory", "Assistant › Memory", PageId::AgentMemory),
-            ("discover", "Assistant › Discover", PageId::AgentDiscover),
-            ("errands", "Assistant › Errands", PageId::AgentErrands),
-            ("projects", "Assistant › Projects", PageId::AgentErrands),
+            ("approvals", "Nexus › Approvals", PageId::AgentApprovals),
+            ("privacy", "Nexus › Privacy", PageId::AgentPrivacy),
+            ("passwords", "Nexus › Passwords and payments", PageId::AgentVault),
+            ("memory", "Nexus › Memory", PageId::AgentMemory),
+            ("discover", "Nexus › Discover", PageId::AgentDiscover),
+            ("errands", "Nexus › Errands", PageId::AgentErrands),
+            ("projects", "Nexus › Projects", PageId::AgentErrands),
         ] {
             workspace.palette_typed(typed.into(), cx);
             let rows = workspace.palette_rows(cx);
@@ -645,6 +645,7 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
             assert_eq!(row.target, Target::AssistantView(view));
         }
         workspace.agent = false;
+        workspace.open_palette(window, cx);
         workspace.palette_typed("approvals".into(), cx);
         assert!(
             !workspace
@@ -681,12 +682,12 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
 
         // The switch leaves for Personal: the view is remembered, and the old account's late answer lands nothing.
-        workspace.before_switch();
+        workspace.before_switch(cx);
         workspace.new_chat(window, cx);
         assert!(!workspace.land_after_switch(window, cx), "still the old account");
         let mut personal = account(true);
         personal.org = "me".into();
-        workspace.org_scope.account = Some(personal);
+        workspace.org_scope.put_account(Some(personal), cx);
         assert!(workspace.land_after_switch(window, cx));
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");
@@ -698,7 +699,7 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(workspace.accounts.back_target().is_none());
 
         // A switch from the inbox opens nothing.
-        workspace.before_switch();
+        workspace.before_switch(cx);
         assert!(!workspace.land_after_switch(window, cx));
     });
 }
@@ -709,7 +710,7 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
-    workspace.update(cx, |workspace, _| {
+    workspace.update(cx, |workspace, cx| {
         let now = crate::code::now_ms();
         let peek = |needs_you: bool, ago: i64| super::super::account_states::Peek {
             needs_you,
@@ -721,16 +722,24 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
         workspace.accounts.set_peek("other", peek(true, 3_600_000));
         workspace.accounts.set_peek("old", peek(true, 25 * 3_600_000));
         let (shown, live) = workspace
-            .account_peek(&other_org("other", "Other", false))
+            .account_peek(&other_org("other", "Other", false), cx)
             .expect("kept");
         assert!(shown.needs_you && !live);
-        assert!(workspace.account_peek(&other_org("old", "Old", false)).is_none());
-        assert!(workspace.account_peek(&other_org("never", "Never", false)).is_none());
+        assert!(workspace.account_peek(&other_org("old", "Old", false), cx).is_none());
+        assert!(
+            workspace
+                .account_peek(&other_org("never", "Never", false), cx)
+                .is_none()
+        );
         let (_, live) = workspace
-            .account_peek(&other_org("org-a", "Acme", false))
+            .account_peek(&other_org("org-a", "Acme", false), cx)
             .expect("live");
         assert!(live);
         workspace.agent = false;
-        assert!(workspace.account_peek(&other_org("other", "Other", false)).is_none());
+        assert!(
+            workspace
+                .account_peek(&other_org("other", "Other", false), cx)
+                .is_none()
+        );
     });
 }

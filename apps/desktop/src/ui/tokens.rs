@@ -1,5 +1,5 @@
 //! The shared sizes of the 2026-11 revamp (the shell spec's global scale), one name per value, so every screen draws
-//! the same corners, heads and menus. Colors live in `palette.rs`.
+//! the same corners, heads and menus. Colors live in `ui/palette.rs`.
 //!
 //! Areas move onto these as they are redrawn; a value not named here is not on the scale.
 
@@ -51,6 +51,9 @@ pub const COMPOSER_PADDING: f32 = 10.;
 
 /// The height of the heads that use it: the sidebar's and the main pane's top bar. Icons center on 22.
 pub const HEAD: f32 = 44.;
+
+/// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.
+pub const HAIRLINE: f32 = 1.;
 
 /// The sidebar pane's width.
 pub const SIDEBAR: f32 = 256.;

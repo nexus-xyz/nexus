@@ -349,8 +349,8 @@ pub struct Worktree {
     /// An older session or host has only `pull_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<String>,
-    /// Someone else's pull request, checked out to review: its worktree is under the reviews folder, and the app
-    /// neither pushes it nor opens a pull request from it. None for sessions saved before reviews existed.
+    /// The pull request this session reviews. Forks retain it because they copy the review's files.
+    /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
     pub review: Option<Review>,
 }
@@ -488,6 +488,9 @@ pub struct ThreadSummary {
     /// What the running agent accepts; None with no live process. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Box<AgentCapabilities>>,
+    /// The mode the running agent started in. Absent when stopped or from older hosts. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_mode: Option<PermissionMode>,
     /// The session whose agent (or whose person, for a crew) started this one; absent for a session the person
     /// started (desktop-linked-sessions.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -564,6 +567,9 @@ pub struct ThreadSummary {
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_depth_limit: bool,
+    /// The live OpenCode process's read-only opt-in for its built-in Nexus server. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
     /// The person's plan refused its last turn at a usage limit (`Workbench::continue_at_resets`). Absent: it did not,
     /// or the person has since sent a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +592,7 @@ pub struct SpendTrip {
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveFields {
+    pub started_mode: Option<PermissionMode>,
     pub waits_on: Vec<String>,
     pub pending_results: u32,
     pub start_choices: Vec<crate::session_choice::StartChoice>,
@@ -597,6 +604,7 @@ pub struct LiveFields {
     pub background_total: u32,
     pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+    pub opencode_mcp_reads: Option<bool>,
 }
 
 /// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
@@ -616,6 +624,7 @@ impl ThreadSummary {
     /// Its never-stored fields, as the workbench filled them.
     pub fn take_live(&self) -> LiveFields {
         LiveFields {
+            started_mode: self.started_mode,
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
             start_choices: self.start_choices.clone(),
@@ -627,12 +636,14 @@ impl ThreadSummary {
             background_total: self.background_total,
             wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
+            opencode_mcp_reads: self.opencode_mcp_reads,
         }
     }
 
     /// Puts `live` back on a summary read from the store. An unanswered start choice asks the person, as
     /// `fill_live_fields` says.
     pub fn with_live(&mut self, live: &LiveFields) {
+        self.started_mode = live.started_mode;
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
         self.start_choices = live.start_choices.clone();
@@ -644,6 +655,7 @@ impl ThreadSummary {
         self.background_total = live.background_total;
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
+        self.opencode_mcp_reads = live.opencode_mcp_reads;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
         }
@@ -1374,6 +1386,8 @@ mod tests {
     #[test]
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
+        pushed.started_mode = Some(PermissionMode::AcceptEdits);
+        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1394,6 +1408,8 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
+        assert!(read.capabilities.is_none());
+        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());
@@ -1413,6 +1429,8 @@ mod tests {
                 permission_mode: PermissionMode::Default,
                 workspace: "here".into(),
                 can_remember: false,
+                cross_project: false,
+                review: None,
             }],
             ..LiveFields::default()
         };

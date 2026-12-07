@@ -100,9 +100,9 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let opening = self.library_opening.as_deref() == Some(row.key.as_str());
+        let opening = self.library_opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
         let page = matches!(row.open, Open::SharedPage(_) | Open::Page(_));
-        let owner = owner(row, self.org_scope.account.as_ref());
+        let owner = owner(row, self.org_scope.account(cx));
         let hue = route_hue(layout::hue_slot(&owner.key));
         let shares = row.shares.len();
         let open = row.clone();
@@ -254,11 +254,18 @@ fn route_hue(slot: u8) -> Hsla {
 fn cover(row: &Row, width: f32, hue: Hsla, palette: Palette) -> Div {
     let height = width * 10. / 16.;
     let at = |part: f32| px(width * part);
-    let picture = v_flex().size_full().px(at(0.05)).py(at(0.045)).bg(linear_gradient(
-        155.,
-        linear_color_stop(hue.opacity(0.32), 0.),
-        linear_color_stop(hue.opacity(0.), 0.72),
-    ));
+    // The cover clips to a rectangle, not to its rounded corners: the picture rounds its own, to the cover's 10 less
+    // its 1 px border.
+    let picture = v_flex()
+        .size_full()
+        .px(at(0.05))
+        .py(at(0.045))
+        .rounded(px(9.))
+        .bg(linear_gradient(
+            155.,
+            linear_color_stop(hue.opacity(0.32), 0.),
+            linear_color_stop(hue.opacity(0.), 0.72),
+        ));
     let picture = if row.artifact_kind() == Kind::Chat {
         picture
             .gap(at(0.04))

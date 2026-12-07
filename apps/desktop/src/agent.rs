@@ -24,7 +24,7 @@ use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 pub use nexus_desktop_core::agent::{Message, Problem};
 use nexus_desktop_core::agent_cards::{self as cards, Intro};
 use nexus_desktop_core::agent_composer as composer;
-use nexus_desktop_core::agent_proactivity::PROACTIVITY_PATH;
+use nexus_desktop_core::agent_runs_on as runs_on;
 use serde_json::Value;
 
 /// A call the pane makes.
@@ -40,6 +40,15 @@ pub enum Call {
     },
     /// `GET /agent/conversations?limit=&before=`: one page of the person's conversations, from [`Call::conversations`].
     Conversations {
+        path: String,
+    },
+    /// `POST /agent/conversations/{id}/read`, up to the row shown when there is a body, from [`Call::mark_read`].
+    MarkRead {
+        path: String,
+        body: Option<String>,
+    },
+    /// `POST /agent/conversations/{id}/archive`, from [`Call::archive`].
+    Archive {
         path: String,
     },
     /// `GET /agent/intro`: the first open.
@@ -107,8 +116,22 @@ pub enum Call {
     Learning {
         body: String,
     },
+    /// `GET /agent/compaction`: whether long conversations are summarised.
+    Compaction,
+    /// `PUT /agent/compaction` with `{"enabled"}`.
+    SaveCompaction {
+        body: String,
+    },
+    /// `POST /agent/memory/import` with `{"from","notes"}`, from [`Call::import_memory`].
+    ImportMemory {
+        body: String,
+    },
     /// `PUT /agent/approvals/settings` with `{"spendLimitUsd"}`.
     SaveLine {
+        body: String,
+    },
+    /// `PUT /agent/approvals/settings` with `{"trust":{"<userId>":"<level>"}}`: one person's trust.
+    SaveTrust {
         body: String,
     },
     /// Privacy and trust: the pause, what Nexus can see, and Revoke all access, each built and checked by
@@ -118,8 +141,6 @@ pub enum Call {
     Vault(nexus_desktop_core::agent_vault::Request),
     /// `GET /agent/brief/today`: today's morning brief.
     Brief,
-    /// `GET /agent/proactivity`: the dial and quiet hours.
-    Proactivity,
     /// `GET /agent/projects/view?…`: one project's page, its path from [`Call::project_view`].
     ProjectView {
         path: String,
@@ -130,10 +151,6 @@ pub enum Call {
     },
     /// `POST /agent/memory/notes` with `{"text","project"}`: a note in "What Nexus knows here".
     AddProjectNote {
-        body: String,
-    },
-    /// `PUT /agent/proactivity` with a change, from [`Call::save_proactivity`].
-    SaveProactivity {
         body: String,
     },
     /// `GET /agent/watches` (the list), or `GET /agent/watches/{id}` (one, with its history).
@@ -161,6 +178,12 @@ pub enum Call {
     },
     /// `GET /agent/context`: what `@` may pick.
     Context,
+    /// `GET /agent/runs-on`: where the Assistant runs and what the organization's limit leaves.
+    RunsOn,
+    /// `PUT /agent/runs-on` with a place, from [`Call::save_runs_on`].
+    SaveRunsOn {
+        body: String,
+    },
 }
 
 /// The native views' calls. Each checks its id and body with the core's rules and
@@ -169,6 +192,20 @@ impl Call {
     /// One page of the conversations list, after `before`; None for a cursor the list would refuse.
     pub fn conversations(before: Option<&str>) -> Option<Call> {
         nexus_desktop_core::agent_conversations::list_path(before).map(|path| Call::Conversations { path })
+    }
+
+    /// The person read conversation `id`, up to `up_to` (the row's last activity shown) or up to now.
+    pub fn mark_read(id: &str, up_to: Option<chrono::DateTime<chrono::Utc>>) -> Option<Call> {
+        use nexus_desktop_core::agent_conversations::{read_body, read_path};
+        read_path(id).map(|path| Call::MarkRead {
+            path,
+            body: read_body(up_to),
+        })
+    }
+
+    /// Archive conversation `id`.
+    pub fn archive(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::archive_path(id).map(|path| Call::Archive { path })
     }
 
     pub fn errand(id: &str) -> Option<Call> {
@@ -258,9 +295,28 @@ impl Call {
         rules::note_body(Some(&body)).then_some(Call::EditNote { path, body })
     }
 
+    /// Import the rows the person kept; None when none is kept or more than the API takes.
+    pub fn import_memory(
+        origin: nexus_desktop_core::agent_memory_import::Origin,
+        rows: &[nexus_desktop_core::agent_memory_import::Row],
+    ) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_body(origin, rows).map(|body| Call::ImportMemory { body })
+    }
+
+    /// Undo one import: forget every note it added.
+    pub fn forget_import(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_path(id).map(|path| Call::Delete { path })
+    }
+
     pub fn learning(paused: bool) -> Call {
         Call::Learning {
             body: serde_json::json!({ "paused": paused }).to_string(),
+        }
+    }
+
+    pub fn save_compaction(enabled: bool) -> Call {
+        Call::SaveCompaction {
+            body: nexus_desktop_core::agent_compaction::body(enabled),
         }
     }
 
@@ -268,6 +324,11 @@ impl Call {
     pub fn save_line(usd: Option<&str>) -> Option<Call> {
         let body = nexus_desktop_core::agent_approvals::line_body(usd);
         rules::line_body(Some(&body)).then_some(Call::SaveLine { body })
+    }
+
+    /// Set one person's trust; None for an empty id.
+    pub fn save_trust(user_id: &str, level: nexus_desktop_core::agent_trust::TrustLevel) -> Option<Call> {
+        nexus_desktop_core::agent_trust::trust_body(user_id, level).map(|body| Call::SaveTrust { body })
     }
 
     /// The watches' list.
@@ -297,18 +358,19 @@ impl Call {
     pub fn delete_watch(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
     }
-
-    /// Change the dial, the kinds turned off or the quiet hours.
-    pub fn save_proactivity(change: &nexus_desktop_core::agent_proactivity::Change) -> Option<Call> {
-        let body = change.body();
-        nexus_desktop_core::agent_proactivity::change_body(Some(&body)).then_some(Call::SaveProactivity { body })
-    }
 }
 
 impl Call {
     /// Save the person's model (`auto`, `fast`, `best` or a model id); None for an id the API would refuse.
     pub fn save_model(model: &str) -> Option<Call> {
         composer::model_body(model).map(|body| Call::SaveModel { body })
+    }
+
+    /// Save where the Assistant runs.
+    pub fn save_runs_on(place: runs_on::Place) -> Call {
+        Call::SaveRunsOn {
+            body: runs_on::runs_on_body(place),
+        }
     }
 }
 
@@ -318,6 +380,16 @@ impl Call {
         use nexus_client::Method;
         match self {
             Call::Memory => (Method::GET, rules::MEMORY_PATH.into(), None),
+            Call::Compaction => (
+                Method::GET,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                None,
+            ),
+            Call::SaveCompaction { body } => (
+                Method::PUT,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                Some(body.clone()),
+            ),
             Call::Approvals => (Method::GET, rules::APPROVALS_SETTINGS_PATH.into(), None),
             Call::Errands => (Method::GET, rules::ERRANDS_PATH.into(), None),
             Call::Errand { path } => (Method::GET, path.clone(), None),
@@ -341,15 +413,16 @@ impl Call {
             Call::ProjectView { path } => (Method::GET, path.clone(), None),
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
-            Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
+            Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
+            Call::SaveLine { body } | Call::SaveTrust { body } => {
+                (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone()))
+            }
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
                 (method, path.into(), body)
             }
             Call::Vault(request) => request.request(),
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
-            Call::Proactivity => (Method::GET, PROACTIVITY_PATH.into(), None),
-            Call::SaveProactivity { body } => (Method::PUT, PROACTIVITY_PATH.into(), Some(body.clone())),
             Call::Watches { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,
@@ -361,8 +434,12 @@ impl Call {
             Call::Model => (Method::GET, composer::MODEL_PATH.into(), None),
             Call::SaveModel { body } => (Method::PUT, composer::MODEL_PATH.into(), Some(body.clone())),
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
+            Call::RunsOn => (Method::GET, runs_on::RUNS_ON_PATH.into(), None),
+            Call::SaveRunsOn { body } => (Method::PUT, runs_on::RUNS_ON_PATH.into(), Some(body.clone())),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
             Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),
+            Call::Archive { path } => (Method::POST, path.clone(), None),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),
@@ -397,6 +474,8 @@ pub enum Entry {
     Agent(Vec<Message>),
     /// A voice call that ended: its card, in the thread after the turns it asked.
     Voice(Box<crate::voice::VoiceSummary>),
+    /// The agent API folded the turns before this point into a summary: the thread shows a marker, not the summary.
+    Compaction,
 }
 
 /// The answer as it is written.
@@ -539,6 +618,11 @@ impl Pane {
         }
         self.intro_reading = Some(Reading::default());
         Some(Call::Intro)
+    }
+
+    /// The first open's read is still on its way: the empty state waits for it.
+    pub fn intro_pending(&self) -> bool {
+        self.intro_reading.as_ref().is_some_and(|reading| !reading.finished)
     }
 
     /// The first open to draw: while the chat is empty.
@@ -837,8 +921,17 @@ impl Pane {
                             _ => Entry::Agent(vec![turn.answer()]),
                         })
                         .collect();
+                    // Each compaction marker sits where the API put it, with its own time.
+                    let found = body
+                        .as_ref()
+                        .map(|body| nexus_desktop_core::agent_compaction::markers(body, &turns))
+                        .unwrap_or_default();
+                    let read = nexus_desktop_core::agent_compaction::interleave(read, &found, |_| Entry::Compaction);
                     // Anything asked while it loaded stays after it.
                     let times: Vec<_> = turns.iter().map(|turn| turn_time(turn.at.as_deref())).collect();
+                    let times = nexus_desktop_core::agent_compaction::interleave(times, &found, |marker| {
+                        turn_time(marker.at.as_deref())
+                    });
                     self.times.splice(0..0, times);
                     self.entries.splice(0..0, read);
                 }
@@ -916,7 +1009,7 @@ mod tests {
         let (pane, call) = Pane::new(None);
         assert!(pane.empty());
         assert_eq!(call, None);
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         let (pane, call) = Pane::new(Some("c1"));
         assert!(pane.loading && !pane.empty());
         assert_eq!(
@@ -958,7 +1051,7 @@ mod tests {
         assert_eq!(pane.conversation.as_deref(), Some("c1"));
         assert!(matches!(&pane.entries[..], [Entry::User(text), Entry::Agent(messages)]
             if text == "hi" && matches!(&messages[0], Message::Answer { text, .. } if text == "Done.")));
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         // The follow-up asks in the same conversation.
         let Some(Call::Ask { body }) = pane.ask("and?", started) else {
             panic!("asks")
@@ -1220,6 +1313,7 @@ mod tests {
         let (mut pane, _) = Pane::new(None);
         assert_eq!(pane.intro_call(), Some(Call::Intro));
         assert_eq!(pane.intro_call(), None, "read once");
+        assert!(pane.intro_pending(), "the empty state waits for the read");
         assert_eq!(
             Call::Intro.request(),
             (nexus_client::Method::GET, "/agent/intro".to_string(), None)
@@ -1232,6 +1326,7 @@ mod tests {
         assert_eq!(pane.intro_chunk(Chunk::Data(INTRO.as_bytes().to_vec())), None);
         assert_eq!(pane.intro_chunk(Chunk::End), Some(Call::IntroSeen));
         assert_eq!(pane.intro_chunk(Chunk::End), None, "seen once");
+        assert!(!pane.intro_pending(), "the read is over");
         let intro = pane.first_open().expect("the first open");
         assert_eq!(intro.starters, ["Summarise my inbox", "Track my packages"]);
         assert!(intro.accounts && intro.discover);
@@ -1333,6 +1428,43 @@ mod tests {
             pane.problem.unwrap().title,
             rules::problem(502, Some("agents_api_unreachable"), None).title
         );
+    }
+
+    /// A compaction marker reads back between the turns it sits between, with its own time, and the rows of
+    /// `entries` and `times` stay in step. The marker is in `displayTurns` only, so `turns` stays context-only.
+    #[test]
+    fn a_read_back_puts_the_compaction_marker_where_the_api_put_it() {
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(
+            br#"{"turns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}],
+                "displayTurns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},
+                {"role":"assistant","text":"S","at":"2026-11-16T16:02:00Z","compaction":{"keep":6}},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}]}"#
+                .to_vec(),
+        ));
+        pane.read_chunk(Chunk::End);
+        assert!(matches!(
+            &pane.entries[..],
+            [Entry::User(_), Entry::Agent(_), Entry::Compaction, Entry::User(_)]
+        ));
+        assert_eq!(pane.times.len(), 4);
+        let minute = |ix: usize| pane.times[ix].map(|at| at.timestamp() / 60 % 60);
+        assert_eq!(minute(2).map(|m| m - minute(1).unwrap()), Some(1));
+
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"a"}]}"#.to_vec()));
+        pane.read_chunk(Chunk::End);
+        assert_eq!(pane.entries.len(), 1, "an older API sends no markers");
+    }
+
+    #[test]
+    fn the_compaction_setting_is_read_and_saved_at_its_path() {
+        let (method, path, body) = Call::Compaction.request();
+        assert!(matches!(method, nexus_client::Method::GET) && path == "/agent/compaction" && body.is_none());
+        let (method, path, body) = Call::save_compaction(false).request();
+        assert!(matches!(method, nexus_client::Method::PUT) && path == "/agent/compaction");
+        assert_eq!(body.as_deref(), Some(r#"{"enabled":false}"#));
     }
 
     /// Each entry keeps when it was said, for the thread's time lines: now for a live one, the API's `at`

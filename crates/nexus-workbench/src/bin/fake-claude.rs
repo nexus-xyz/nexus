@@ -808,6 +808,36 @@ fn main() {
                         "status": "completed", "summary": "Command \"make\" completed", "output_file": ""}),
                     );
                 }
+                if text == "review in background" {
+                    let parent = format!("toolu_review_{count}");
+                    let call = format!("toolu_review_terminal_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("review-{count}"), "content": [{"type": "tool_use",
+                        "id": parent, "name": "Agent", "input": {"description": "Review PR",
+                        "prompt": "Review the pull request", "run_in_background": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "system", "subtype": "task_started", "task_id": "review-agent",
+                        "tool_use_id": parent, "task_type": "local_agent", "is_backgrounded": true,
+                        "description": "Review PR"}),
+                    );
+                    let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                    let called = server.call(
+                        "terminal_run",
+                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                    );
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"id": format!("review-terminal-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "mcp__nexus_app__terminal_run", "input": called.args}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": [{"type": "text", "text": called.text}], "is_error": called.is_error}]}}),
+                    );
+                }
                 if text.contains("team") {
                     let started = |task: &str,
                                    run: &str,

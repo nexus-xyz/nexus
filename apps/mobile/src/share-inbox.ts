@@ -165,14 +165,14 @@ export type Destination = "chat" | "assistant";
 /** Where an import may go: a new chat always; the Assistant only for words it takes, in a build that has it. */
 export function destinationsFor(shared: Pick<SharedImport, "text" | "urls" | "images">, assistant: boolean): { to: Destination; label: string; why?: string }[] {
   const assistantWhy = !assistant
-    ? "This build has no Assistant."
+    ? "This build can't send to Nexus."
     : shared.images.length
-      ? "The Assistant doesn't take photos. Use a new chat."
+      ? "Nexus doesn't take photos. Use a new chat."
       : draftOf(shared).length > AGENT_MAX_CHARS
-        ? `The Assistant takes at most ${AGENT_MAX_CHARS.toLocaleString("en-US")} characters. Use a new chat.`
+        ? `Nexus takes at most ${AGENT_MAX_CHARS.toLocaleString("en-US")} characters. Use a new chat.`
         : undefined;
   return [
     { to: "chat", label: "New chat" },
-    { to: "assistant", label: "Assistant", why: assistantWhy },
+    { to: "assistant", label: "Nexus", why: assistantWhy },
   ];
 }

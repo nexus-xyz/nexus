@@ -1,6 +1,7 @@
 import type { CoreClient, DeviceThreadKey, E2eDevice } from "@nexus/kit";
 import type { PhoneInvitation, ComputerScope, PhonePairingEnvelope, PhonePairingRequest } from "@nexus/kit/computer-types";
 import { handoverOf, trustedDevices } from "@nexus/kit/device-trust";
+import type { DeviceReader } from "@nexus/kit/remote-control";
 import { b64u, fromB64u, lockContentKey, type DeviceKey } from "@nexus/kit/e2e";
 import { approvePending, deviceFingerprint, deviceStatus, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
 import { phoneInvitationMessage, sealPhonePairing, verifyPhoneInvitation, verifyPhonePairingDecision } from "@nexus/kit/phone-link";
@@ -8,7 +9,12 @@ import { unlockHistory } from "@nexus/kit/recovery";
 import { createDeviceKey, loadDeviceKey } from "./device-key";
 import { DEVICE_NAME } from "./code-reader";
 import { connectionSignal } from "./reconnect";
+import { forgetDevices } from "./remote-cache";
 import { load, Storage } from "./store";
+import { phoneTrustMode } from "./trust-pin";
+
+/** The devices list as Gateway sends it, with the `trust` it offers (`phoneTrustMode` reads it). */
+type DeviceList = Awaited<ReturnType<CoreClient["e2eDevices"]>>;
 
 /** Validates the current account and scanned identity before registering or approving anything. Keeps the phone key. */
 export class PhoneConnectionScopeError extends Error {
@@ -38,7 +44,7 @@ async function pairingReceipt(invitation: PhoneInvitation, self: E2eDevice, hold
 }
 
 async function trustInviter(core: CoreClient, invitation: PhoneInvitation, devices: E2eDevice[], inviter: E2eDevice,
-  sender: { deviceId: string; holder: DeviceKey }, signal?: AbortSignal) {
+  sender: DeviceReader, signal?: AbortSignal) {
   const phone = thisDevice(devices, sender.holder);
   if (phone?.id !== sender.deviceId || phone.state !== "trusted") throw new Error("Approve this phone on a trusted device first.");
   const signer = webCryptoSigner(sender.holder);
@@ -46,10 +52,11 @@ async function trustInviter(core: CoreClient, invitation: PhoneInvitation, devic
   const trust = await trustedDevices(devices, { ...sender, ...sender.holder }).catch(() => undefined);
   if (trust?.revoked.has(inviter.id)) throw new Error("This computer was disconnected. Set it up again on the computer.");
   return approvePending({
-    approveE2eDevice(id, body) {
+    async approveE2eDevice(id, body) {
       signal?.throwIfAborted();
       if (Date.now() >= invitation.expiresAt) throw new Error("The connection invitation expired. Show a new QR on the computer.");
-      return core.approveE2eDevice(id, body);
+      // A trust change: remote control reads the devices list again.
+      try { return await core.approveE2eDevice(id, body); } finally { forgetDevices(core); }
     },
   }, sender.deviceId, signer, inviter, { deviceId: inviter.id, ...fingerprint }, async (recipient) => {
     if (!trust) return [];
@@ -76,7 +83,7 @@ async function trustInviter(core: CoreClient, invitation: PhoneInvitation, devic
 }
 
 async function continueDelivery(core: CoreClient, invitation: PhoneInvitation, receipt: PhonePairingReceipt,
-  reply: PhonePairingRequest, signal?: AbortSignal, knownDevices?: E2eDevice[]) {
+  reply: PhonePairingRequest, signal?: AbortSignal, knownDevices?: DeviceList) {
   if (invitation.version === 1) return receipt;
   if (reply.decision) {
     const state = await verifyPhonePairingDecision(invitation, receipt.envelope, reply.decision);
@@ -84,11 +91,12 @@ async function continueDelivery(core: CoreClient, invitation: PhoneInvitation, r
     return receipt;
   }
   if (Date.now() >= invitation.expiresAt) return receipt;
-  const devices = knownDevices ?? (await core.e2eDevices(connectionSignal(signal))).devices;
+  const directory = knownDevices ?? await core.e2eDevices(connectionSignal(signal));
+  const { devices } = directory;
   const self = thisDevice(devices, receipt.holder);
   if (self?.state === "trusted" && self.id === receipt.deviceId
       && devices.some((device) => device.id === invitation.inviterDeviceId && device.state === "pending")) {
-    const sender = { deviceId: receipt.deviceId, holder: receipt.holder };
+    const sender = { deviceId: receipt.deviceId, holder: receipt.holder, trust: phoneTrustMode(directory) };
     const inviter = await verifyPhoneInvitation({ invitation, scope: receipt.envelope.scope, devices, reader: sender });
     await trustInviter(core, invitation, devices, inviter, sender, signal);
   }
@@ -113,7 +121,10 @@ export async function connectPhone(
   if (!me.user?.id) throw new Error("Sign in with your personal account to connect this phone.");
   const scope: ComputerScope = { gateway: gateway.replace(/\/+$/, ""), tenantId: me.tenant.id, personId: me.user.id };
   if (scope.personId !== invitation.scope.personId) throw new Error("Use the same Nexus account as the computer, then scan again.");
-  let devices = (await core.e2eDevices(connectionSignal(signal))).devices;
+  const list = await core.e2eDevices(connectionSignal(signal));
+  // With `gateway`, Gateway vouches for the person's devices: a trusted computer needs no approval chain here.
+  const trust = phoneTrustMode(list);
+  let devices = list.devices;
   if (scope.tenantId !== invitation.scope.tenantId) {
     await verifyPhoneInvitation({ invitation, scope: { ...scope, tenantId: invitation.scope.tenantId }, devices });
     throw new PhoneConnectionScopeError(invitation.scope.tenantId);
@@ -132,13 +143,13 @@ export async function connectPhone(
     const receipt = await pairingReceipt(invitation, self, holder, savedEnvelope);
     signal?.throwIfAborted();
     const reply = await core.phonePairingReceipt(savedEnvelope, connectionSignal(signal));
-    return continueDelivery(core, invitation, receipt, reply, signal, devices);
+    return continueDelivery(core, invitation, receipt, reply, signal, list);
   }
-  let inviter = await verifyPhoneInvitation({ invitation, scope, devices, ...(self && holder ? { reader: { deviceId: self.id, holder } } : {}) });
+  let inviter = await verifyPhoneInvitation({ invitation, scope, devices, ...(self && holder ? { reader: { deviceId: self.id, holder, trust } } : {}) });
   if (inviter.state === "pending" && self?.state !== "trusted") {
     throw new Error("This computer needs a trusted device to approve it first. Use a phone that’s already trusted.");
   }
-  if (self && deviceStatus(self) === "expired") {
+  if (self && deviceStatus(self, Date.now(), trust) === "expired") {
     throw new Error("This phone’s old pairing code expired. Choose Pair with a code to make a new one.");
   }
   signal?.throwIfAborted();
@@ -148,10 +159,11 @@ export async function connectPhone(
       { name: DEVICE_NAME, encryptionKey: b64u(holder.encryptionKey), signingKey: b64u(holder.signingKey) },
       connectionSignal(signal),
     );
+    forgetDevices(core);
     devices = [...devices, self];
   }
   if (!self) throw new Error("This phone's registration was not found. Try scanning again.");
-  const sender = { deviceId: self.id, holder };
+  const sender = { deviceId: self.id, holder, trust };
   if (invitation.version === 1 && inviter.state === "pending" && self.state === "trusted") {
     inviter = await trustInviter(core, invitation, devices, inviter, sender, signal);
     devices = devices.map((device) => device.id === inviter.id ? inviter : device);
@@ -169,5 +181,5 @@ export async function connectPhone(
   const reply = existing
     ? await core.phonePairingReceipt(envelope, connectionSignal(signal))
     : await core.submitPhonePairingRequest(envelope.inviterDeviceId, envelope, connectionSignal(signal));
-  return continueDelivery(core, invitation, receipt, reply, signal, devices);
+  return continueDelivery(core, invitation, receipt, reply, signal, { ...list, devices });
 }

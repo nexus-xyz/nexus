@@ -69,7 +69,7 @@ export interface DiscoverNews {
 /** Newest first. Keep each id: the dot reads them. */
 export const DISCOVER_NEWS: readonly DiscoverNews[] = [
   { id: "2026-11-brief", title: "Your morning brief", line: "Today's thread starts with what changed overnight.", action: { kind: "view", view: "chat" } },
-  { id: "2026-11-hand-off", title: "Hand off from ⌘K", line: "Type anything in ⌘K, then press ⌘J. Nexus takes it from there.", action: { kind: "view", view: "chat" } },
+  { id: "2026-11-hand-off", title: "Delegate from ⌘K", line: "Type anything in ⌘K, then press ⌘J. Nexus takes it from there.", action: { kind: "view", view: "chat" } },
   { id: "2026-11-every-surface", title: "One conversation, every surface", line: "Start in Slack, go on here. The list beside the chat has them all.", action: { kind: "view", view: "chat" } },
   { id: "2026-11-memory", title: "Correct what it knows", line: "Add a note, edit one, or pause learning. It forgets at once.", action: { kind: "view", view: "memory" } },
 ];

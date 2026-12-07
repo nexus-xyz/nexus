@@ -65,7 +65,7 @@ impl ConnectorsPage {
         let gateway = self.ctx.gateway.clone();
         super::read(
             cx,
-            gateway.query("/v1/tenants/me".into()),
+            gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, cx| match answer {
                 Ok(me) => {
                     let rights = parse_rights(&me);

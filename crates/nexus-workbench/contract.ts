@@ -31,6 +31,8 @@ export interface StoredProjectDefaults {
   model?: string | null;
   mode?: PermissionMode;
   workspace?: "folder" | "worktree";
+  /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
+  runsOn?: "local" | "cloud";
 }
 /** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
 export interface ClaudeSettingsFound {
@@ -43,6 +45,8 @@ export interface ClaudeSettingsFound {
   /** OpenCode plugins and custom tools. Absent from an older runner. */
   plugins?: number;
 }
+/** Whether a project's agents share notes with the person's other projects. */
+export type MemorySharing = "shared" | "repository" | "off";
 /** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;
@@ -83,6 +87,18 @@ export interface LimitStop {
   /** When the limit resets, epoch ms. Null: the agent did not say, or another Claude account has room (Continue now moves there). */
   resetsAt: number | null;
   scheduled: boolean;
+}
+
+/** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
+export interface ProjectLink {
+  gatewayProjectId: string;
+  /** The repository both name, as `host/owner/name` in lower case. */
+  repoKey: string;
+  localProjectId: string;
+  /** Made by the person: an automatic refresh keeps it. Absent: automatic. */
+  manual?: boolean;
+  /** When it was made (ms since 1970). */
+  linkedAt: number;
 }
 
 export interface Project {
@@ -623,6 +639,8 @@ export interface ThreadSummary {
   /** The model asked for, or null for the organization's default (`nexus/auto`). */
   model: string | null;
   permissionMode: PermissionMode;
+  /** The mode the running agent started in. Absent when stopped or from older hosts. */
+  startedMode?: PermissionMode;
   /** The effort asked for, or null for the model's default. */
   effort: Effort | null;
   via: Via;
@@ -1160,6 +1178,8 @@ export type SentFile = { name: string; data: string } | { name: string; upload: 
 
 export interface Commands {
   wb_computer_list: { args: Record<string, never>; result: import("@nexus/kit").ComputerList };
+  /** Remove from list: an offline computer leaves the list and keeps its device. `online`: Gateway refused, it is online. `unsupported`: an older Gateway with no such route. */
+  wb_computer_remove_from_list: { args: { computerId: string }; result: "removed" | "online" | "unsupported" };
   wb_computer_info: { args: Record<string, never>; result: import("./remote-computers").ComputerInfo };
   wb_computer_name_set: { args: { name: string }; result: import("./remote-computers").ComputerInfo };
   wb_computer_join_begin: { args: { link: string }; result: { inviteId: string; computerId: string; computerName: string; state: "pending" | "approved" | "cancelled" | "expired" } };
@@ -1178,6 +1198,8 @@ export interface Commands {
   /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
   wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
+  /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
+  wb_control_recent: { args: { threadId: string }; result: { deviceId: string; name?: string; at: number } | null };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
   wb_pull_watch: { args: { threadId: string }; result: PullWatch };
   /** Every pull request the core watches or read. */
@@ -1237,6 +1259,9 @@ export interface Commands {
    * project as saved. Offered when the core's features have "project-pin-archive".
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
+  wb_project_rename: { args: { projectId: string; name: string }; result: Project };
+  /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
+  wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */
@@ -1256,6 +1281,10 @@ export interface Commands {
   wb_project_claude_trust: { args: { projectId: string }; result: ClaudeTrust };
   /** Keeps the answer. Untrusted, Claude and OpenCode sessions there load only the person's own settings. */
   wb_project_claude_trust_set: { args: { projectId: string; trusted: boolean }; result: ClaudeTrust };
+  /** The project's Memory choice. "shared" is the default. "repository" keeps notes in this repository. "off" disables shared memory. */
+  wb_project_memory_sharing: { args: { projectId: string }; result: MemorySharing };
+  /** Keeps the choice and answers with it. Existing notes stay where they are. */
+  wb_project_memory_sharing_set: { args: { projectId: string; sharing: MemorySharing }; result: MemorySharing };
   /** The organization's schedules on this computer, oldest first. */
   wb_schedules: { args: Record<string, never>; result: Schedule[] };
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */

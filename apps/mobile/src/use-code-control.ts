@@ -1,14 +1,24 @@
 import type { CoreClient } from "@nexus/kit";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { codeControlSession, type CodeControlSession, type Slot } from "./code-control";
 import type { ReaderState } from "./code-sessions";
+import { useComputerLink } from "./use-computer-links";
 
-export function useCodeControl(core: CoreClient, threadId: string, reader: Extract<ReaderState, { kind: "ready" }>["reader"]) {
+/**
+ * `computerId`: the computer the session runs on, once its history names it. While a device link to it is live,
+ * control state and commands go over the link (`code-control.ts`).
+ */
+export function useCodeControl(core: CoreClient, threadId: string, reader: Extract<ReaderState, { kind: "ready" }>["reader"], computerId?: string) {
   const { deviceId, holder } = reader;
   const session = useMemo(() => codeControlSession(core, threadId, { deviceId, holder }), [core, threadId, deviceId, holder]);
   const state = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot);
+  const { links } = useComputerLink(computerId);
+  useEffect(() => {
+    session.attachLink(links, computerId);
+    return () => session.attachLink(undefined, undefined);
+  }, [session, links, computerId]);
   useFocusEffect(useCallback(() => {
     const update = () => AppState.currentState === "active" ? session.start() : session.pause();
     update();

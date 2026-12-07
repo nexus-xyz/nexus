@@ -233,6 +233,10 @@ impl Harness for Claude {
         ModeSettings(vec![("--permission-mode", permission_mode(mode).into())])
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &EVERY_MODE
     }

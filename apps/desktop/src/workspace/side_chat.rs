@@ -4,6 +4,7 @@ mod commands;
 mod composer;
 mod controls;
 mod creation;
+mod dictation;
 mod dock;
 mod echo;
 mod edit;
@@ -29,6 +30,7 @@ pub(in crate::workspace) use creation::Creation;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
+use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{StoredEvent, ThreadSummary};
 pub(in crate::workspace) use retention::{RetainedChat, RetainedSides};
 use serde_json::{Value, json};
@@ -41,6 +43,16 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
+    /// The composer's message left: the side chat's dictation ends, as the session composer's does on send
+    /// (`workspace.rs`).
+    EndDictation,
+    /// The message editor sent or closed: its dictation ends, keeping what is already in it. The quiet composer's last
+    /// words still land.
+    EndEditDictation,
+    /// Esc in the message editor while it dictates: its dictation stops, keeping its words, and the editor stays open.
+    StopEditDictation,
+    /// A message's editor opened over the quiet composer: the composer's dictation stops, keeping its words.
+    QuietDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -67,7 +79,7 @@ pub(super) struct SideChat {
     working_since: Option<std::time::Instant>,
     history: history::History,
     dock_height: super::floating_dock::DockHeight,
-    models: Vec<composer::Choice>,
+    models: Vec<Model>,
     model_input: Entity<InputState>,
     models_loading: bool,
     catalog_problem: Option<String>,
@@ -111,6 +123,7 @@ pub(super) struct SideChat {
     request: Option<String>,
     permission_reason: Entity<InputState>,
     remember_open: bool,
+    permission_scroll: ScrollHandle,
     secret: Entity<InputState>,
     secret_id: Option<String>,
     sending: bool,
@@ -150,7 +163,7 @@ impl SideChat {
                 return;
             }
             match event {
-                // As the session composer: Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
+                // Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
                 InputEvent::PressEnter {
                     shift: false,
                     secondary,
@@ -218,6 +231,7 @@ impl SideChat {
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
             remember_open: false,
+            permission_scroll: ScrollHandle::new(),
             secret,
             secret_id: None,
             sending: false,
@@ -364,6 +378,9 @@ impl SideChat {
             let after = self.events.last().map_or(0, |event| event.seq);
             self.events.extend(events.into_iter().filter(|event| event.seq > after));
             self.blocks = own_blocks(&self.events, self.summary.created_at);
+            self.history
+                .versions
+                .set_groups(own_versions(&self.events, self.summary.created_at));
             let placeholder = if self.is_empty() {
                 "Ask about this session…"
             } else {
@@ -434,8 +451,15 @@ impl SideChat {
         }
     }
 
+    /// Files dropped or picked: they attach to the message being edited, which is then the one place to type, or else
+    /// to the composer.
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        self.attach_files(paths.iter().map(|p| crate::attachments::from_path(p)).collect(), cx);
+        let files = paths.iter().map(|p| crate::attachments::from_path(p)).collect();
+        if self.editing.is_some() {
+            super::message_editor::attach(self, files, edit::edit_attachments, cx);
+        } else {
+            self.attach_files(files, cx);
+        }
     }
 
     fn attach_files(&mut self, files: Vec<crate::attachments::Incoming>, cx: &mut Context<Self>) {
@@ -537,6 +561,12 @@ fn own_blocks(events: &[StoredEvent], since: i64) -> Vec<Block> {
             .filter(|s| s.at >= since)
             .map(|s| (s.seq, s.at, s.event.clone())),
     )
+}
+
+/// Which of the side thread's own messages are versions of one edited message (`code::versions`), as `own_blocks`
+/// reads them.
+fn own_versions(events: &[StoredEvent], since: i64) -> Vec<Vec<i64>> {
+    code::versions::message_versions(events.iter().filter(|s| s.at >= since).map(|s| (s.seq, &s.event)))
 }
 
 /// Recognize only complete command names; /sideways is an agent message.

@@ -257,17 +257,11 @@ impl SignIn {
 }
 
 impl HeadlessHost {
-    /// What a repository's `.agents/resume` runs with: what an agent starts with (the host's environment, and the
-    /// person's credentials from `agent.env`). None while `agent.env` has none, so the hook waits for the person's
-    /// credentials and `.agents/setup` (which runs without them) never races them.
+    /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
+    /// Returns `None` until `agent.env` contains an allowed pair.
+    /// The filter keeps plan sign-ins out of the hook environment and provides no OS-level isolation.
     pub fn resume_env(&self) -> Option<Vec<(String, String)>> {
-        let personal = self.files.agent_env();
-        if personal.is_empty() {
-            return None;
-        }
-        let mut env = agent_env(&self.shell);
-        env.extend(personal);
-        Some(env.into_iter().collect())
+        self.files.hook_env(|| agent_env(&self.shell))
     }
 
     /// `on_server`: a remote server, not the desktop app's own service ([`HeadlessHost::on_server`]).
@@ -386,6 +380,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn tool_path(&self) -> String {
+        agent_env(&self.shell).remove("PATH").unwrap_or_default()
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -493,9 +491,22 @@ impl Host for HeadlessHost {
                     .unwrap_or(false)
         })
     }
+    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        Some(Arc::new(sessions))
+    }
+    /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
+        Some(Arc::new(children))
+    }
     /// The app's own switch ([`crate::local::set_antigravity_sandbox`]): on, agy runs with `--sandbox` here too.
     fn antigravity_sandbox(&self) -> bool {
         crate::local::antigravity_sandbox()
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
     }
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
@@ -626,13 +637,18 @@ impl Host for HeadlessHost {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = agent_env(&shell);
                 if !on_server
-                    && nexus_agent_memory::Store::local()
-                        .and_then(|store| store.enabled())
-                        .unwrap_or(false)
+                    && (request.memory_sharing == nexus_agent_memory::Sharing::Off
+                        || nexus_agent_memory::Store::local()
+                            .and_then(|store| store.enabled())
+                            .unwrap_or(false))
                 {
                     env.insert(
                         nexus_agent_memory::tools::AGENT_ENV.into(),
                         request.agent.as_str().into(),
+                    );
+                    env.insert(
+                        nexus_agent_memory::tools::SHARING_ENV.into(),
+                        request.memory_sharing.as_str().into(),
                     );
                 }
                 // Every signed-in person's commits name Nexus as a co-author, unless they turned it off.
@@ -663,9 +679,9 @@ impl Host for HeadlessHost {
                     client_agent.entry().install.command
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
-            let offers_tools =
-                behavior.app_tools().offered() || nexus_workbench::mcp_servers::in_session(request.agent);
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
+            let in_session_mcp = nexus_workbench::mcp_servers::in_session(request.agent);
+            let offers_tools = behavior.app_tools().offered() || in_session_mcp;
             let launch_env = agent_env(&shell);
             let launch_home = launch_env.get("HOME").cloned();
             let auto =
@@ -716,6 +732,7 @@ impl Host for HeadlessHost {
                 model,
                 team,
                 access,
+                agent_token,
                 mut args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -731,13 +748,20 @@ impl Host for HeadlessHost {
             )
             .await?;
             let mut env = agent_env(&shell);
+            // A memory server the person configured themselves inherits the session's mode too.
+            env.insert(
+                nexus_agent_memory::tools::SHARING_ENV.into(),
+                request.memory_sharing.as_str().into(),
+            );
             if let Some(dir) = &request.account_dir
                 && let Some(variable) = accounts::account_variable(request.agent)
             {
                 env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-            // Before the files: with it, Codex hands the fence to the person's own MCP servers too.
-            env.extend(fence_env.iter().cloned());
+            // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
+            if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
+                env.extend(fence_env.iter().cloned());
+            }
             // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
             // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
             files.apply(
@@ -759,6 +783,8 @@ impl Host for HeadlessHost {
                     &session_id,
                     &gateway,
                     &token,
+                    request.memory_sharing,
+                    &fence_env,
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -771,12 +797,13 @@ impl Host for HeadlessHost {
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
                 app_names = launched.names;
+                session_mcp = launched.session;
             }
             // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
             // the remote servers it skipped.
             let configured_mcp = (request.agent != SessionAgent::Nexus && offers_tools)
                 .then(|| {
-                    if nexus_workbench::mcp_servers::in_session(request.agent) {
+                    if in_session_mcp {
                         return session_mcp.names();
                     }
                     let mut names = app_names;
@@ -797,7 +824,8 @@ impl Host for HeadlessHost {
                 &data,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: launch_model(client_agent, request.model.as_deref(), model.as_deref()),
@@ -970,6 +998,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
+        let dir = tempfile::tempdir().expect("create resume test directory");
+        let host = HeadlessHost::new(
+            None,
+            dir.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        assert!(host.resume_env().is_none());
+        nexus_client::config::write_private(&dir.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("write plan-only agent.env");
+        let env = host.resume_env().expect("a plan sign-in makes resume ready");
+        let hooks = dir.path().join(".agents");
+        std::fs::create_dir(&hooks).expect("create hook directory");
+        process::write_fake_script(
+            &hooks.join("resume"),
+            "#!/bin/sh\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" && : > ran\n",
+        );
+        nexus_workbench::clone::run_agents_resume(dir.path(), dir.path(), &env, Duration::from_secs(10))
+            .expect("run resume without the plan key");
+        assert!(dir.path().join("ran").exists());
+    }
+
+    #[test]
     fn local_launch_keeps_subscriptions_with_a_sign_in_and_keeps_providers_signed_out() {
         nexus_client::install_tls();
         let mut request = LaunchRequest {
@@ -984,6 +1038,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let mode = LocalProvidersOptIn::Enabled(nexus_workbench::provider::LocalProviders {
             keys: Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys),
@@ -1133,6 +1188,7 @@ mod tests {
                     args: Vec::new(),
                     scope: "|".into(),
                     prompt_counts: None,
+                    memory_sharing: Default::default(),
                 };
                 let runtime = tokio::runtime::Builder::new_current_thread().build();
                 let error = runtime
@@ -1180,6 +1236,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let saved = LaunchRequest {
             provider: Some(nexus_workbench::provider::InstanceId::new("key:test".into())),
@@ -1208,6 +1265,80 @@ mod tests {
             host.launch(saved).await.err().as_deref(),
             Some(nexus_workbench::provider::saved_provider_refusal(false).as_str())
         );
+    }
+
+    /// A cloud child starts on Gateway with this host's sign-in, and a host that is not signed in has no cloud.
+    #[tokio::test]
+    async fn the_signed_in_host_starts_cloud_sessions_on_its_gateway() {
+        use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // Gateway's ids are `cs_` and 40 hex digits; the client refuses any other.
+        const SESSION: &str = "cs_1111111111111111111111111111111111111111";
+        nexus_client::install_tls();
+        let signed_out = HeadlessHost::new(
+            None,
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            false,
+            LocalProvidersOptIn::Disabled,
+        );
+        assert!(signed_out.cloud_sessions().is_none());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"idempotencyKey\"") {
+                let n = stream.read(&mut chunk).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let body = json!({ "id": SESSION, "state": "starting" }).to_string();
+            let answer = format!(
+                "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.expect("write");
+            String::from_utf8_lossy(&request).to_string()
+        });
+        let credentials = crate::files::Credentials {
+            gateway: format!("http://{addr}"),
+            token: "nx_test".into(),
+            org: Some("acme".into()),
+            label: "test".into(),
+        };
+        let host = HeadlessHost::new(
+            Some(&credentials),
+            std::env::temp_dir(),
+            Hub::new(),
+            Shell::sh(),
+            false,
+            LocalProvidersOptIn::Disabled,
+        );
+        let sessions = host
+            .cloud_sessions()
+            .expect("a signed-in host has Gateway's session routes");
+        let session = sessions
+            .start(CloudStart {
+                repo: Some("acme/web".into()),
+                agent: "claude".into(),
+                model: None,
+                prompt: "Fix it".into(),
+                title: "Fix".into(),
+                idempotency_key: "k1".into(),
+                started_by: StartedBy::session("sess_1"),
+            })
+            .await
+            .expect("started");
+        assert_eq!(session.id, SESSION);
+        let request = server.await.expect("server").to_lowercase();
+        assert!(request.starts_with("post /v1/sessions "), "{request}");
+        assert!(request.contains("authorization: bearer nx_test"), "{request}");
     }
 
     /// A session of another organization never starts on this host's sign-in: refused before Gateway is asked.
@@ -1240,6 +1371,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|other".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let error = runtime.map(|rt| rt.block_on(host.launch(request)).err()).ok().flatten();
@@ -1281,6 +1413,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|acme".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let launch = |via| {
@@ -1446,9 +1579,14 @@ mod tests {
                 args: vec!["--model".into(), "auto".into()],
                 scope: format!("{gateway}|acme").into(),
                 prompt_counts: Some(nexus_client::auto_route::Counts::of("hello", false)),
+                memory_sharing: nexus_agent_memory::Sharing::Off,
             };
             let launched = host.launch(request).await.expect("headless auto launch");
             server.abort();
+            assert_eq!(
+                launched.spawn.env.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
+                Some("off")
+            );
             assert!(routed.load(std::sync::atomic::Ordering::SeqCst));
             assert_eq!(launched.model.as_deref(), Some("claude-opus-5-5"));
             assert!(

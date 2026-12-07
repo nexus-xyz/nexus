@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.org_scope.account.as_ref().map(|account| {
+        let scope = self.org_scope.account(cx).map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),
@@ -111,15 +111,25 @@ impl Workspace {
 
     /// Every change of the main view goes through here. A native page left behind stops with it, and so do
     /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
-    /// between two pages or two Settings sections keeps what the caller just built.
-    pub(super) fn set_view(&mut self, next: View) {
+    /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
+    /// whether the person looks at it (`assistant.rs`).
+    pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
+        // Leaving New session forgets the section its "+" named: a session started later goes to its project.
+        if !matches!(self.view, View::NewCode) {
+            self.groups.section_pending = None;
+        }
+        self.tell_assistant_viewing(cx);
         if !matches!(self.view, View::Page(_)) {
             self.native_page = None;
         }
         if !matches!(self.view, View::Settings(_)) {
             self.settings.shell.account_ctx = None;
             self.settings.shell.views.clear();
+        }
+        // The Library's reader ends with the Library; a page it showed goes on in the Workbench there.
+        if !matches!(self.view, View::Library) {
+            self.library.reader = None;
         }
     }
 
@@ -226,7 +236,7 @@ impl Workspace {
         if let Some(explicit) = explicit {
             let restoring = self.settings.shell.restoring;
             self.settings.shell.restoring = true;
-            self.visit(explicit.clone());
+            self.visit(explicit.clone(), cx);
             self.settings.shell.restoring = restoring;
             self.open_place(explicit, window, cx);
             if let Some((scope, position)) = explicit_position {
@@ -244,15 +254,16 @@ impl Workspace {
                     .is_some_and(|id| form.source.as_ref() != self.route_source(&Place::Code(id.clone())).as_ref())
                 {
                     self.code_form.project = None;
-                    self.composer_note =
-                        Some("The previous project's source changed. Select its project again before sending.".into());
+                    self.composer.set_note(
+                        Some("The previous project's source changed. Select its project again before sending.".into()),
+                        cx,
+                    );
                 } else {
                     self.code_form.project = form.project;
                 }
                 self.code_form.plain = form.plain;
                 self.cloud_ui.on = form.cloud;
                 self.code_form.use_project();
-                self.sync_draft(window, cx);
             }
         }
         self.navigation_restoring = false;
@@ -269,14 +280,18 @@ impl Workspace {
         if matches!(place, Place::Code(_) | Place::Pull(_))
             && self.navigation_sources.get(&self.history_at) != self.route_source(&place).as_ref()
         {
-            self.reset_chat();
-            self.composer_note =
-                Some("Reconnect to this session's original source, then open it from the sidebar.".into());
+            self.reset_chat(cx);
+            self.composer.set_note(
+                Some("Reconnect to this session's original source, then open it from the sidebar.".into()),
+                cx,
+            );
             return;
         }
         if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.navigation_sources.contains_key(&self.history_at) {
-            self.reset_chat();
-            self.composer_note = Some("Open this session from the sidebar after its source reconnects.".into());
+            self.reset_chat(cx);
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Open this session from the sidebar after its source reconnects.".into())
+            });
             return;
         }
         self.open_place(place, window, cx);

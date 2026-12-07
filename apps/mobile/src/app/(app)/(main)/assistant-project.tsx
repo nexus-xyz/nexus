@@ -56,7 +56,7 @@ function ProjectPage({ agent }: { agent: AgentClient }) {
         else if (call.kind === "gone") setRead({ kind: "gone" });
         else setRead({ kind: "problem", text: call.failure.detail || "This project could not be read. Try again in a moment." });
       },
-      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Nexus could not reach the Assistant. Try again in a moment." }),
+      () => !controller.signal.aborted && setRead({ kind: "problem", text: "Could not reach Nexus. Try again in a moment." }),
     );
     return () => controller.abort();
     // `key` stands for the target's fields.
@@ -86,7 +86,7 @@ function ProjectPage({ agent }: { agent: AgentClient }) {
       },
       () => {
         setWorking(false);
-        Alert.alert("That was not done", "Nexus could not reach the Assistant. Try again in a moment.");
+        Alert.alert("That was not done", "Could not reach Nexus. Try again in a moment.");
       },
     );
   };

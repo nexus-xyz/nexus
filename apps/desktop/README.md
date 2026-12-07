@@ -173,7 +173,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
-It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
+It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/services/attachments.rs`).
 It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
@@ -182,7 +182,7 @@ Install the toolchain once:
 
 | | What to install |
 | --- | --- |
-| Everyone | Rust 1.97 (`rustup toolchain install 1.97`), matching the build |
+| Everyone | Rust 1.97 through rustup. `rust-toolchain.toml` pins it, and rustup installs it on first use. |
 | macOS | The Xcode command line tools (`xcode-select --install`), cmake and Ninja (`brew install cmake ninja`). GPUI compiles its Metal shaders at run time, so full Xcode is not needed. |
 | Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator` and your GPU's Vulkan driver |
 | Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
@@ -191,7 +191,7 @@ Install the toolchain once:
 Then, from this folder:
 
 ```sh
-cargo +1.97 run --locked --release
+cargo run --locked --release
 ```
 
 The first build takes several minutes. Use the committed `Cargo.lock`.
@@ -201,14 +201,14 @@ To build while you use the computer for other things (a call, say), give the bui
 cores:
 
 ```sh
-nice -n 19 ionice -c 3 cargo +1.97 build --locked --release -j 4
+nice -n 19 ionice -c 3 cargo build --locked --release -j 4
 ```
 
 Later builds recompile only this crate, about 1.5 minutes with `--release` for a one-line edit (73–103 s, measured).
 For the edit loop, use the `fast` profile:
 
 ```sh
-cargo +1.97 run --locked --profile fast
+cargo run --locked --profile fast
 ```
 
 It optimizes every dependency as `release` does, so GPUI, web frames and images run at the same speed.
@@ -225,7 +225,7 @@ Two variables skip work that every worktree repeats:
 Point it at another Gateway with `NEXUS_URL`, as the CLI does:
 
 ```sh
-NEXUS_URL=http://localhost:8080 cargo +1.97 run --locked --release
+NEXUS_URL=http://localhost:8080 cargo run --locked --release
 ```
 
 The app logs to stderr. By default it prints warnings and one line for each step of its start: the Gateway, the
@@ -272,6 +272,28 @@ On macOS, measure the `dist` package (`packaging/package.sh`): the bare release 
 page never opens.
 Set `NEXUS_WEB_TRACE=1` when collecting embedded-page frame traces.
 
+A debug build, and a measuring one, also counts how many times each part of the window draws while a chat answer
+streams, and times `Workspace::render` (`measure::renders`). After the answer it logs one line such as
+`renders: one streamed reply drew Workspace 7 times (2 synced, 3.10 ms in its render, p50 0.40 ms, p95 0.90 ms a
+frame), the chat transcript 7, the main area 7 and the sidebar 0`. "Synced" counts the frames where `Workspace::render`
+brought its derived state up to date (`workspace/render_sync.rs`).
+With the layout dump on (`NEXUS_LAYOUT_DUMP`, as the polish tools run it) it also logs a `renders: burst drew ...` line
+for every burst of frames, once the window has rested for 300 ms, so a hover or a fold has its own count.
+GPUI draws every view above a changed one, so `Workspace` draws on every frame. The sidebar is a view of its own and
+the transcript is a cached pane (`workspace/pane.rs`): their counts say whether a frame reused them.
+
+### What it uses of the computer
+
+On Linux the app writes a resource sample every 5 s to `resources.jsonl` in its data folder
+(`crates/nexus-resources`, `src/services/resources.rs`). `NEXUS_RESOURCE_LOG=0` turns it off.
+Each sample sorts every process by role: the app, its web processes, the background service, Nexus's MCP helpers,
+each agent harness and the tools that a session runs. It ties a process to its session by `NEXUS_SESSION_ID`.
+It records CPU, resident memory, disk I/O, page faults and the system's memory and stall (PSI) figures.
+
+- `nexus-desktop-gpui resources` shows the use now. `--watch` repeats it; `--json` prints the sample.
+- `nexus-desktop-gpui resources --log --since=30` reads the log back: stalls, peaks and the worst moments.
+  A sample that came much later than 5 s marks a stall of the whole computer.
+
 ## Package it
 
 Package a build with CEF, from this folder:
@@ -312,17 +334,18 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 
 ### Updates
 
-The app updates through `nexus-desktop-updates` (`src/updates.rs`). It reads a channel's `latest.json`, picks its
+The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
 package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_64-exe`, `linux-x86_64-tarball`),
 and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexus employees) and beta
-(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
-signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
-install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
-key is broken sends you to that page too, not to the stable download page.
+(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). Settings › App's Update channel picks Stable or
+Beta, and a beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release. Each feed is
+checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than it. Nexus
+employees follow the internal channel and get no choice. A version without the choice refuses a beta: install a beta by
+hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
+sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
 - Windows: the installer runs silently with `/UPDATE` after the app quits, then starts the new version.
@@ -355,9 +378,9 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.
-- `src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
+- `src/services/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
-- `src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
+- `src/services/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
 - `src/workspace/mod.rs`: the window's state, what changes it, the title bar and the sign-in.
   - `sidebar.rs`: New chat, search, the sessions by day and the account.
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
@@ -385,8 +408,8 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   rules are `nexus_pull_requests::pull_page`.
 - `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
-- `src/model.rs`: the sessions and messages, read from Gateway's JSON.
-- `src/palette.rs`: the Brand v5 colors.
+- `src/services/model.rs`: the sessions and messages, read from Gateway's JSON.
+- `src/ui/palette.rs`: the Brand v5 colors.
 
 ## Decisions
 
@@ -426,7 +449,7 @@ These choices describe the current implementation and its remaining tradeoffs.
 
 - **Our own workbench host for Code sessions, not `nexus-host`.** `nexus-host` needs Unix sockets and does not
   build on Windows. `code_run.rs` ports its launch: the agent starts through Gateway with the keychain's token.
-  It gets the shared MCP servers and the built-in Nexus server (`src/mcp.rs`, this binary with `--mcp`).
+  It gets the shared MCP servers and the built-in Nexus server (`src/services/mcp.rs`, this binary with `--mcp`).
   It starts on the plan account named in the shared desktop settings.
   The native MCP editor updates those servers and their saved credentials for the next agent start.
 - **New-session choices are remembered here, not shared.** They go in this build's own settings file, per

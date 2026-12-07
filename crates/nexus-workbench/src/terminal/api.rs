@@ -44,6 +44,20 @@ impl Workbench {
         result
     }
 
+    fn check_terminal_launch(&self, thread: &str, mode: PermissionMode) -> Result<(), String> {
+        use crate::harness::antigravity::ToolStatus;
+
+        match self.live(thread).and_then(|live| self.antigravity_tool_status(&live, mode)) {
+            Some(ToolStatus::Sandboxed) => {
+                Err("terminal_sandboxed: This run uses the agent's sandboxed shell.".into())
+            }
+            Some(ToolStatus::RestartRequired) => {
+                Err("terminal_restart_required: Send a message after this turn to restart the agent with its current settings.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
     /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too. Asked
     /// for each command, so the person's switch applies to the next one.
@@ -71,6 +85,9 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        if !human {
+            self.check_terminal_launch(thread, mode)?;
+        }
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -83,15 +100,20 @@ impl Workbench {
             ));
         }
 
-        if matches!(op, "run" | "request_user" | "open" | "stage_shell") {
+        if stages_command(op) || op == "stage_shell" {
             if op == "stage_shell" && !human {
                 return Err("terminal_user_action_required".into());
             }
-            let watch = match args.get("watch") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(watch)) => *watch,
-                Some(_) => return Err("terminal_invalid_arguments: watch must be true or false.".into()),
+            let flag = |name: &str| match args.get(name) {
+                None | Some(Value::Null) => Ok(false),
+                Some(Value::Bool(set)) => Ok(*set),
+                Some(_) => Err(format!("terminal_invalid_arguments: {name} must be true or false.")),
             };
+            let watch = flag("watch")?;
+            let keep_running = flag("keep_running")?;
+            if keep_running && op != "run" {
+                return Err("terminal_invalid_arguments: keep_running is supported only on terminal_run.".into());
+            }
             if watch {
                 if op != "run" {
                     return Err("terminal_invalid_arguments: watch is supported only on terminal_run.".into());
@@ -131,6 +153,7 @@ impl Workbench {
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
                 state.watch.requested = watch && !human && op == "run";
+                state.keep_running = keep_running && !human;
                 state.info.decision_source = Some(
                     if human {
                         "person"
@@ -158,7 +181,13 @@ impl Workbench {
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
-                process::start(&entry, human, &self.config().shell, None, marked)?;
+                if !human {
+                    self.check_terminal_launch(thread, self.record(thread)?.summary.permission_mode)?;
+                }
+                self.settle_failed_start(
+                    thread,
+                    process::start(&entry, human, &self.config().shell, None, marked),
+                )?;
             }
             return Ok(json!(entry.view(human)));
         }
@@ -257,12 +286,27 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
-            process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked)?;
+            self.settle_failed_start(
+                thread,
+                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+            )?;
             return Ok(json!(entry.info()));
         }
         let mut state = entry.state();
         match op {
-            "input" | "interrupt" => {
+            // Ctrl+C reaches only the foreground process, and many servers and watchers ignore it. Stop hangs up the
+            // command and ends its whole process group, as the person's Stop does. No lease: it only ends what the
+            // agent still controls, and a command that already ended is returned as it is.
+            "stop" if !human => {
+                agent_control(&state, mode)?;
+                if !matches!(state.info.status.as_str(), "starting" | "running") {
+                    return Ok(json!(state.info.for_agent()));
+                }
+                drop(state);
+                entry.stop();
+                return Ok(json!(entry.view(false)));
+            }
+            op if LEASE_WRITES.contains(&op) => {
                 if !human {
                     agent_write(&state, mode, &args)?;
                 }
@@ -328,6 +372,8 @@ impl Workbench {
                     "stop" => {
                         drop(state);
                         entry.stop();
+                        // A staged command stops at once, without an exit: no notice will come for it.
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     "take" => state.info.owner = "user".into(),
@@ -353,6 +399,7 @@ impl Workbench {
                         state.info.closed = true;
                         drop(state);
                         entry.stop();
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     _ => return Err("terminal_invalid_state".into()),
@@ -361,10 +408,43 @@ impl Workbench {
             _ => return Err("terminal_invalid_operation".into()),
         }
         entry.persist(&state, op)?;
-        Ok(json!(if human {
+        let view = json!(if human {
             state.info.clone()
         } else {
             state.info.for_agent()
-        }))
+        });
+        drop(state);
+        if op == "decline" {
+            // A declined command never exits, so no notice will come for it.
+            self.watch_settled(thread);
+        }
+        Ok(view)
     }
+
+    /// A command that failed to start never exits, so no notice will come for it.
+    fn settle_failed_start<T, E>(&self, thread: &str, started: Result<T, E>) -> Result<T, E> {
+        if started.is_err() {
+            self.watch_settled(thread);
+        }
+        started
+    }
+}
+
+const LEASE_WRITES: [&str; 2] = ["input", "interrupt"];
+
+#[cfg(feature = "opencode")]
+pub(crate) fn lease_write_tools() -> impl Iterator<Item = String> {
+    LEASE_WRITES
+        .into_iter()
+        .map(|operation| format!("terminal_{operation}"))
+}
+
+fn stages_command(op: &str) -> bool {
+    matches!(op, "run" | "request_user" | "open")
+}
+
+/// Command requests already apply the mode here, including a person's approval when required.
+#[cfg(feature = "opencode")]
+pub(crate) fn stages_command_tool(tool: &str) -> bool {
+    tool.strip_prefix("terminal_").is_some_and(stages_command)
 }

@@ -6,7 +6,7 @@ import { useReducedMotion } from "react-native-reanimated";
 import { ago, spokenAgo } from "@/ago";
 import { useArtifacts, useAuth, useStored } from "@/auth";
 import { Icon } from "@/icon";
-import { itemLine, itemSubject, itemTarget, kindLook, shownItem, unreadBadge } from "@/inbox";
+import { itemLine, itemSubject, itemTarget, kindLook, unreadBadge } from "@/inbox";
 import { collapseNext } from "@/motion";
 import { pressedFill, ripple } from "@/press";
 import { RowMenu, type RowAction } from "@/row-menu";
@@ -51,10 +51,9 @@ export default function Inbox() {
       artifacts
         .notifications()
         .then((page) => {
-          const shown = page.items.filter((x) => shownItem(x));
-          setItems(shown);
+          setItems(page.items);
           setCursor(page.nextCursor);
-          cache.save(shown);
+          cache.save(page.items);
           setError(null);
         })
         .catch((e: Error) => setError(e.message))
@@ -72,7 +71,7 @@ export default function Inbox() {
     artifacts
       .notifications({ cursor })
       .then((page) => {
-        setItems((now) => [...now, ...page.items.filter((n) => shownItem(n) && !now.some((x) => x.id === n.id))]);
+        setItems((now) => [...now, ...page.items.filter((n) => !now.some((x) => x.id === n.id))]);
         setCursor(page.nextCursor);
       })
       .catch((e: Error) => setError(e.message))

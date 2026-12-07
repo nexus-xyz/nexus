@@ -2,6 +2,7 @@
 //! menus, then Stop, Queue and Send (`composer.rs`, `code_dock.rs`).
 use super::composer::Section;
 use super::*;
+use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::workspace::MenuTrigger;
@@ -302,7 +303,7 @@ impl SideChat {
             crate::workspace::composer::queue_keys()
         )
         .into();
-        let queue = queue_pill("queue-side-chat", p)
+        let queue = queue_pill("queue-side-chat", Lucide::ListOrdered, tr("Queue"), p)
             .debug_selector(|| "side-queue".into())
             .tooltip(move |window, cx| Tooltip::new(queue_tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.send(true, window, cx)));
@@ -381,6 +382,8 @@ impl SideChat {
                     .child(self.render_attach(p, cx))
                     .child(self.render_chips(p, cx))
                     .child(div().flex_1())
+                    // The session composer's mic, before Stop (`dictation.rs`).
+                    .children(self.render_dictation(p, cx))
                     // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there is a
                     // message, Queue (after the turn) and Send (into it now) stand beside Stop.
                     .child(toolbar_slot("side-stop-slot", busy, stop))
@@ -391,6 +394,7 @@ impl SideChat {
             .when(self.file_drag, |shell| {
                 shell.child(crate::workspace::composer::drop_overlay(
                     crate::i18n::tr("Drop files to attach them"),
+                    crate::workspace::composer::drop_hint(crate::attachments::Target::Code),
                     p,
                 ))
             });

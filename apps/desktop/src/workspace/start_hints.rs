@@ -36,8 +36,8 @@ impl Workspace {
                 .access
                 .as_ref()
                 .is_some_and(|access| access.subscriptions)
-            && self.plan_waiting.is_empty()
-            && matches!(&self.plan_usage, Some((_, Ok(plans))) if !plans.iter().any(|plan| plan.signed_in))
+            && self.plan_probe.waiting().is_empty()
+            && matches!(self.plan_probe.plans(), Some(plans) if !plans.iter().any(|plan| plan.signed_in))
             && self.code_form.setup_line.shown()
     }
 
@@ -108,9 +108,9 @@ impl Workspace {
             .sum::<usize>()
             + self.archived_code.len();
         if !setup_line::newcomer(
-            self.sessions_loaded,
+            self.chat_sessions.loaded(),
             self.code_overview_loaded,
-            self.sessions.len(),
+            self.chat_sessions.list().len(),
             code_sessions,
         ) {
             return None;
@@ -145,8 +145,9 @@ impl Workspace {
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.composer
+                                .text
                                 .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                            this.composer_empty = false;
+                            this.composer.edit(cx, |composer, _| composer.empty = false);
                             this.focus_composer(window, cx);
                             cx.notify();
                         }))
@@ -200,15 +201,15 @@ mod tests {
                 answer: None,
             });
             workspace.code_form.setup_line = setup_line::State::default();
-            workspace.plan_waiting.clear();
+            workspace.plan_probe.clear_waiting();
             let mut grok = PlanUsage::signed_out(crate::agents::grok_for_test(), None);
-            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok.clone()])));
+            workspace.plan_probe.set_reading(Some(Ok(vec![grok.clone()])));
             assert!(workspace.offer_setup_line());
             let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
             assert!(workspace.render_setup_line(palette, cx).is_some());
 
             grok.signed_in = true;
-            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok])));
+            workspace.plan_probe.set_reading(Some(Ok(vec![grok])));
             assert!(!workspace.offer_setup_line());
         });
     }

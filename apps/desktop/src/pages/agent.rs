@@ -25,7 +25,7 @@
 //! centered time line comes before the first message and after 15 quiet minutes or on a new day (`thread_layout.rs`).
 //! Before its first word Nexus types: three pulsing dots in its bubble. A sent bubble rises from the composer, a reply
 //! pops in; under less motion they show in place. A soft sound plays on
-//! send and on a reply (`sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
+//! send and on a reply (`services/sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
 //! its corner (`reactions.rs`).
 //!
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
@@ -83,11 +83,13 @@ pub fn build(
 }
 
 mod brief;
+mod child_cards;
 mod composer;
 mod contact_card;
 mod decisions;
 mod reactions;
 mod remembered;
+mod runs_on;
 mod short_links;
 mod sign_in;
 mod thread_cards;
@@ -142,6 +144,8 @@ pub struct AgentPage {
     composer_empty: bool,
     /// The Auto chip, the `@` and `/` menus and the chips they leave in the box (A24·c, `composer.rs`).
     boxed: composer::ComposerBox,
+    /// The Runs on chip beside the Auto chip (`runs_on.rs`).
+    runs_on: runs_on::RunsOnChip,
     /// The Markdown of each answer, by entry and message, and of the answer being written.
     answers: HashMap<(usize, usize), Entity<TextViewState>>,
     draft: Option<Entity<TextViewState>>,
@@ -154,6 +158,8 @@ pub struct AgentPage {
     person: Person,
     /// The person's decisions on waiting writes, and their calls in flight by card.
     decisions: Decisions,
+    /// The sessions the conversation started, as cards above the thread (`child_cards.rs`).
+    children: child_cards::ChildCards,
     /// The inputs of the cards whose Edit is open (A24·b).
     edit_boxes: EditBoxes,
     _deciding: HashMap<String, Task<()>>,
@@ -165,7 +171,7 @@ pub struct AgentPage {
     /// The Assistant's name: the person's choice, Nexus by default. The header, the thread's own lines and
     /// the notification use it; "Nexus" stays where it names the product.
     name: SharedString,
-    /// The person is looking at this page (`Workspace::sync_assistant`): a reply counts as seen.
+    /// The person is looking at this page (`Workspace::tell_assistant_viewing`): a reply counts as seen.
     viewing: bool,
     /// Nexus's replies since the person last looked.
     unread: u32,
@@ -344,6 +350,7 @@ impl AgentPage {
             composer,
             composer_empty: true,
             boxed: composer::ComposerBox::default(),
+            runs_on: runs_on::RunsOnChip::default(),
             answers: HashMap::new(),
             draft: None,
             asking: None,
@@ -352,6 +359,7 @@ impl AgentPage {
             _seen: None,
             person,
             decisions: Decisions::default(),
+            children: child_cards::ChildCards::default(),
             edit_boxes: EditBoxes::default(),
             _deciding: HashMap::new(),
             _resend: None,
@@ -386,6 +394,7 @@ impl AgentPage {
         };
         page.read_brief(window, cx);
         page.load_model(window, cx);
+        page.load_runs_on(window, cx);
         if let Some(call) = read {
             page._reading = Some(page.run(call, Kind::Read, window, cx));
         }
@@ -673,7 +682,7 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// Hand `text` to Nexus from elsewhere (the palette's Hand off, brand v5 A21·e): it is sent as if typed here. While
+    /// Hand `text` to Nexus from elsewhere (the palette's Delegate, brand v5 A21·e): it is sent as if typed here. While
     /// an answer is written it waits in the composer, so nothing is lost.
     pub fn hand_off(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.trim();
@@ -904,6 +913,8 @@ impl AgentPage {
             self._resend = None;
             self.arrivals = Arrivals::default();
             self.picking = None;
+            // The cards belong to the conversation left; dropping them also ends their poll.
+            self.children = child_cards::ChildCards::default();
             self.relayout(cx);
             self.placeholder(window, cx);
             self.composer.update(cx, |state, cx| state.focus(window, cx));
@@ -941,6 +952,9 @@ impl AgentPage {
         self.arrivals = Arrivals::default();
         self.picking = None;
         self.watch_stands.clear();
+        // The cards of the conversation left go, with their poll; this one's load beside its read-back.
+        self.children = child_cards::ChildCards::default();
+        self.read_children(cx);
         self.relayout(cx);
         self._reading = Some(self.run(call, Kind::Read, window, cx));
         self.placeholder(window, cx);
@@ -1002,6 +1016,8 @@ impl AgentPage {
                 // The answer may have asked for a login: its sheet shows over the chat. Read once per answer.
                 if ended {
                     self.vault.update(cx, |vault, cx| vault.reread(window, cx));
+                    // It may also have started a session, or a child may have moved.
+                    self.read_children(cx);
                 }
             }
             _ => {}
@@ -1088,7 +1104,12 @@ impl AgentPage {
 
     fn read_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.pane.entries.len();
+        let ended = matches!(chunk, Chunk::End);
         self.pane.read_chunk(chunk);
+        // A read-back ended (the Mac chat bar's turns included): a child may have moved.
+        if ended {
+            self.read_children(cx);
+        }
         if self.pane.entries.len() != before {
             // The turns read back go first: the answers' places moved, and nothing read back moves in.
             self.answers.clear();
@@ -1214,17 +1235,30 @@ impl Render for AgentPage {
         if let Some(shown) = &self.brief.shown {
             thread = thread.child(brief::row(shown, palette));
         }
+        // The sessions this conversation started: one live card each, above everything else in the thread.
+        if !self.pane.loading {
+            thread = thread.children(self.child_strip(palette, cx));
+        }
         // The main chat stays the overview (A12·c): what needs the person, one click to each errand's thread.
         if !self.pane.loading && self.pane.first_open().is_none() {
             thread = thread.children(self.errands_overview(palette, cx));
         }
         if let Some(intro) = self.pane.first_open().cloned() {
             thread = thread.child(self.first_open_view(&intro, palette, cx));
-        } else if self.pane.empty() && self.brief.shown.is_none() && self.errands.is_empty() {
-            thread = thread.child(div().w_full().text_center().child(ui::note(
-                format!("Ask {} anything. It knows your memory and your saved model.", self.name),
-                palette,
-            )));
+        } else if self.pane.empty() && !self.pane.intro_pending() {
+            // Every empty conversation opens with three starters, not only the first (ASSISTANT.md), whatever else
+            // is on screen. They wait for the first open's read, so a click never sends the fallback just before the
+            // person's own starters arrive.
+            let starters = self.starter_row(cards::starters_for(None), palette, cx);
+            let mut empty = v_flex().w_full().items_center().gap(px(14.));
+            // The line only stands alone: the brief and the errands already say something.
+            if self.brief.shown.is_none() && self.errands.is_empty() {
+                empty = empty.child(div().w_full().text_center().child(ui::note(
+                    format!("Ask {} anything. It knows your memory and your saved model.", self.name),
+                    palette,
+                )));
+            }
+            thread = thread.child(empty.child(starters));
         }
         let entries = self.pane.entries.clone();
         // Not sent goes under the person's last message only.
@@ -1249,6 +1283,13 @@ impl Render for AgentPage {
                     } else {
                         bubble.into_any_element()
                     }
+                }
+                Entry::Compaction => {
+                    thread = thread.child(time_line(
+                        nexus_desktop_core::agent_compaction::MARKER_LABEL.into(),
+                        palette,
+                    ));
+                    continue;
                 }
                 Entry::Voice(summary) => {
                     let column = v_flex()
@@ -1392,6 +1433,7 @@ impl Render for AgentPage {
                     .gap(px(12.))
                     // New conversation is in the title bar's ⋯ (A24·c; `workspace/assistant_title.rs`).
                     .children(self.model_chip(palette, cx))
+                    .children(self.runs_on_chip(palette, cx))
                     .child(div().flex_1())
                     // Voice mode (A18): before the send circle, quiet as the attach button. macOS only for now.
                     .when(crate::voice::speaker::BUILT && !busy, |bar| {
@@ -1868,9 +1910,9 @@ impl AgentPage {
                 };
                 self.nexus_bubble(key, bubble, palette, cx)
             }
-            Message::Forgotten { count } => {
-                let text = nexus_desktop_core::agent_memory::thread_forgotten_text(u64::from(*count));
-                self.nexus_bubble(key, bubble(palette, tail).child(text), palette, cx)
+            Message::Forgotten { count, notes } => {
+                let lines = nexus_desktop_core::agent_memory::thread_forgotten_lines(u64::from(*count), notes);
+                self.nexus_bubble(key, bubble(palette, tail).child(v_flex().children(lines)), palette, cx)
             }
             Message::Error { request_id, cut } => {
                 let what = if *cut {

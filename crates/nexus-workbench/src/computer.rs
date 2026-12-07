@@ -8,9 +8,12 @@ mod changes;
 mod client;
 mod join;
 mod link;
+pub(crate) mod link_request;
 pub mod settings;
 mod worker;
 pub(crate) use join::PAIRING_KIND;
+/// A computer request that took longer than five seconds.
+pub(crate) const TIMED_OUT: &str = "Computer request timed out.";
 pub use join::{JoinState, JoinStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,9 +472,37 @@ pub struct CallResult {
     pub result: Option<Outcome>,
     pub expires_at: i64,
 }
+/// What Remove from list did with another computer (`DELETE /v1/computers/{computerId}`). It takes an offline computer
+/// off the person's list and keeps its device: the computer keeps syncing, and its next presence lists it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListRemoval {
+    /// Off the list, or gone from it already.
+    Removed,
+    /// Gateway refused: the computer is online.
+    Online,
+    /// An older Gateway with no such route: the option hides.
+    Unsupported,
+}
+
+impl ListRemoval {
+    /// Gateway's refusal by its `status` and `code`. None for any other refusal, which stays an error.
+    pub fn from_refusal(status: u16, code: Option<&str>) -> Option<Self> {
+        match (status, code) {
+            (404, Some("computer_not_found")) => Some(Self::Removed),
+            (409, Some("computer_online")) => Some(Self::Online),
+            // No route: 404 or 405 in the router's own shape; the open build answers 501.
+            (404 | 405 | 501, _) => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}
+
 /// Purpose-built operations. No generic workbench or arbitrary signing command crosses this boundary.
 pub trait ClientTransport: Send + Sync {
     fn computers(&self) -> BoxFuture<'_, Result<serde_json::Value>>;
+    /// Takes an offline computer off the person's list (`DELETE /v1/computers/{computerId}`).
+    fn remove_from_list(&self, computer: String) -> BoxFuture<'_, Result<ListRemoval>>;
     fn seal_request(&self, computer: String, id: String, operation: Operation) -> BoxFuture<'_, Result<Outbound>>;
     fn send_request(&self, outbound: Outbound) -> BoxFuture<'_, Result<CallResult>>;
     fn get_request(&self, outbound: Outbound) -> BoxFuture<'_, Result<CallResult>>;

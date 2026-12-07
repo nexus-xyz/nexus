@@ -174,7 +174,10 @@ impl SkillsPage {
         let epoch = self.promotions.context_epoch;
         self.promotions.authority = Load::Loading;
         self.promotions.teams = Load::Loading;
-        let call = self.ctx.gateway.request_typed(Verb::Get, "/v1/tenants/me".into(), None);
+        let call = self
+            .ctx
+            .gateway
+            .request_typed(Verb::Get, nexus_client::account::TENANT.into(), None);
         fetch(cx, call, move |this, result, cx| {
             if !this.current() || this.promotions.context_epoch != epoch {
                 return;

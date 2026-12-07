@@ -1,10 +1,8 @@
 //! What a person puts in the host's folder for the agents it starts: `agent.env` (credentials) and `mcp.json` (tools).
 //!
-//! A cloud machine is a VM running this host. The desktop app writes the person's
-//! Claude token and GitHub token into `<root>/agent.env` each time it connects, and a browser tool into
-//! `<root>/mcp.json`. They are files, and not host settings, for three reasons: the host is a long-lived process, and a
-//! token replaced or removed in the app has to reach the very next session without restarting it; a token passed as an
-//! argument would show in the process list; and a person who set the machine up by hand can use the same files.
+//! Desktop writes the person's Claude token to `<root>/agent.env` and the browser tool to `<root>/mcp.json`.
+//! The files let the next session pick up changes without a host restart or a token in command arguments.
+//! A person who sets up the machine by hand can use the same files.
 //!
 //! Both are read fresh at every agent start ([`AgentFiles::apply`]), never cached.
 //!
@@ -19,14 +17,14 @@
 //!   Gateway route (where Claude Code signs in with `ANTHROPIC_AUTH_TOKEN`, and a second credential would compete
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
-//! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
+//! - `GH_TOKEN` and `GITHUB_TOKEN`: a person can set these by hand for any agent on any route.
+//!   Desktop provisions its GitHub token through the GitHub CLI login.
 //!
-//! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
-//! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
-//! in with ChatGPT partner program, which Nexus is not part of yet. So on a cloud machine (one with Gateway's
-//! `cloud.json`) Codex runs through Nexus only, and a start on a ChatGPT plan is refused
-//! ([`AgentFiles::launch_refusal`]). When Nexus joins that program, Codex's entry gets its token's variable, and the
-//! rest follows.
+//! Repository resume hooks wait until `agent.env` contains an allowed pair. The hooks receive the host environment
+//! and the file's GitHub keys. Agent plan sign-ins stay out of the hook environment.
+//!
+//! [`plan_credential`] reads the variable from `nexus_credentials` for the kind returned by `CloudAgent::plan_sign_in`.
+//! On a cloud machine Codex runs through Nexus. The host refuses a ChatGPT plan ([`AgentFiles::launch_refusal`]).
 //!
 //! The file must be readable by its owner only. A file anyone else can read (any group or other permission bit) is
 //! refused whole: a warning is printed once, and nothing in it is used, because a secret that was already exposed is
@@ -61,10 +59,8 @@
 //!   `.codex/config.toml` is not read.
 //! - Antigravity runs on the person's Google plan only, which a cloud machine refuses ([`AgentFiles::launch_refusal`]),
 //!   so it never runs a native session.
-//! - OpenCode gets no MCP server from this host: [`AgentFiles::apply`] passes it nothing of `mcp.json`, its harness
-//!   takes no session or app servers, and the config its Gateway launch injects (`OPENCODE_CONFIG_CONTENT`) names none.
-//!   It still starts with the fence in its environment. A test pins this, so whoever gives OpenCode a server decides
-//!   then how the fence reaches it.
+//! - OpenCode takes its servers through ACP. The app relay puts the fence in the built-in server's launcher
+//!   environment. This host gives OpenCode no servers through `mcp.json`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -72,12 +68,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nexus_workbench::cloud_agent::{cloud_agent, token_vars};
+use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH};
+use nexus_credentials::{AGENT_ENV_FILE, person_github};
+use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
-pub const GITHUB_KEYS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
 
 /// Whether a session may be handed `key` from `agent.env`: an agent's plan sign-in ([`plan_credentials`]) or one of
 /// [`GITHUB_KEYS`]. No other key is ever read.
@@ -85,23 +83,18 @@ pub fn is_agent_env_key(key: &str) -> bool {
     GITHUB_KEYS.contains(&key) || plan_credentials().contains(&key)
 }
 
-/// Every agent's plan sign-in variable in `agent.env`: its `CloudAgent::token_var`, from its `nexus-agents` entry.
-/// Codex has none yet (see the module's notes on Sign in with ChatGPT).
+/// Every agent's plan sign-in variable in `agent.env`.
 pub fn plan_credentials() -> Vec<&'static str> {
     token_vars()
 }
 
 /// The variable that holds `agent`'s plan sign-in in `agent.env`, if it has one.
 pub fn plan_credential(agent: SessionAgent) -> Option<&'static str> {
-    cloud_agent(agent).token_var()
+    plan_sign_in_env(agent)
 }
 
 /// Gateway's file on a cloud machine (crate::cloud): with it, this folder is a cloud machine's.
 const CLOUD_FILE: &str = "cloud.json";
-
-/// The variable that moves the Nexus CLI's config, and the file the host writes for it on a cloud machine.
-const NEXUS_CONFIG: &str = "NEXUS_CONFIG";
-const NEXUS_CLI_FILE: &str = "nexus-cli.json";
 
 /// More than any real file; a bigger one is something else, and is not read.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -146,6 +139,12 @@ impl AgentFiles {
             }
             env.insert(key, value);
         }
+        // A cloud machine copies this folder to Nexus, so the person keeps its files after the machine sleeps.
+        if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_some()
+            && let Some(folder) = crate::outputs::folder()
+        {
+            env.insert(crate::outputs::ENV.to_string(), folder.to_string_lossy().into_owned());
+        }
         let servers = self.mcp_servers();
         match agent.coding() {
             Some(nexus_client::agent_entries::Agent::Claude) => {
@@ -157,10 +156,15 @@ impl AgentFiles {
                 let servers = servers.unwrap_or_default();
                 let mut overrides = codex_overrides(&servers);
                 // Inside a native session, the person's own servers get the fence too (the module's notes).
+                let mut vars = Vec::new();
                 if FENCE_VARS.iter().all(|name| env.contains_key(*name)) {
-                    let own = codex_config(env)
-                        .map(|text| codex_fence_overrides(&text))
-                        .unwrap_or_default();
+                    vars.extend(FENCE_VARS.map(str::to_owned));
+                }
+                if env.contains_key(nexus_agent_memory::tools::SHARING_ENV) {
+                    vars.push(nexus_agent_memory::tools::SHARING_ENV.into());
+                }
+                if !vars.is_empty() {
+                    let own = nexus_workbench::mcp_servers::codex_memory::profile_env_overrides(env, &vars);
                     // A server of `mcp.json` replaces the person's of the same name, and already has the fence.
                     overrides.extend(
                         own.into_iter()
@@ -282,7 +286,7 @@ impl AgentFiles {
         if config::load_config(&own, &|_| None).api_key.is_some() {
             return;
         }
-        let path = self.root.join("run").join(NEXUS_CLI_FILE);
+        let path = self.root.join(CLI_CONFIG_PATH);
         let mut cli = config::load_config(&path, &|_| None);
         cli.url = gateway.trim_end_matches('/').to_string();
         cli.api_key = Some(token.to_string());
@@ -308,10 +312,27 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read("agent.env") else {
+        let Some(text) = self.read(AGENT_ENV_FILE) else {
             return Vec::new();
         };
         parse_env(&text)
+    }
+
+    /// Builds the resume hook environment once `agent.env` contains an allowed pair.
+    pub(crate) fn hook_env(&self, base: impl FnOnce() -> HashMap<String, String>) -> Option<Vec<(String, String)>> {
+        let credentials = self.agent_env();
+        if credentials.is_empty() {
+            return None;
+        }
+        let mut env = base();
+        let plan_keys = plan_credentials();
+        env.retain(|key, _| !plan_keys.contains(&key.as_str()));
+        env.extend(
+            credentials
+                .into_iter()
+                .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str())),
+        );
+        Some(env.into_iter().collect())
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
@@ -451,12 +472,18 @@ fn codex_overrides(servers: &Map<String, Value>) -> Vec<String> {
             if listed.is_some_and(|listed| listed.len() != args.len()) {
                 continue;
             }
+            let forwards_memory =
+                nexus_workbench::mcp_servers::codex_memory::is_nexus_command(command, args.first().copied());
+            let env_vars: Vec<_> = FENCE_VARS
+                .into_iter()
+                .chain(forwards_memory.then_some(nexus_agent_memory::tools::SHARING_ENV))
+                .collect();
             // The fence's variables, when the agent has them (a name Codex does not find is passed as nothing).
             overrides.push(format!(
                 "mcp_servers.{name}={{command={},args={},env_vars={}}}",
                 json!(command),
                 json!(args),
-                json!(FENCE_VARS)
+                json!(env_vars)
             ));
         } else if let Some(url) = server.get("url").and_then(Value::as_str) {
             overrides.push(format!("mcp_servers.{name}={{url={}}}", json!(url)));
@@ -467,83 +494,6 @@ fn codex_overrides(servers: &Map<String, Value>) -> Vec<String> {
 
 /// A native session's fence, as the agent gets it in its environment.
 const FENCE_VARS: [&str; 2] = [nexus_client::fence::SESSION_VAR, nexus_client::fence::TOKEN_VAR];
-
-/// The text of the person's Codex `config.toml`, from the agent's `CODEX_HOME` (an extra account's folder shares the
-/// file), else `~/.codex`. None when there is none; it is the person's, so no private-file rule applies.
-fn codex_config(env: &std::collections::HashMap<String, String>) -> Option<String> {
-    let home = match env.get("CODEX_HOME").filter(|home| !home.is_empty()) {
-        Some(home) => PathBuf::from(home),
-        None => PathBuf::from(env.get("HOME")?).join(".codex"),
-    };
-    let file = std::fs::File::open(home.join("config.toml")).ok()?;
-    let mut text = String::new();
-    file.take(MAX_BYTES).read_to_string(&mut text).ok()?;
-    Some(text)
-}
-
-/// For each stdio server of the person's Codex `config.toml` that does not name the fence's variables yet, its name and
-/// a `mcp_servers.<name>.env_vars=[…]` override: the names it already has, then the fence's. Codex merges the override
-/// into the person's table, so the rest of it stays. A file that is not TOML gives nothing (Codex refuses it too); so
-/// does a server with a URL, a name that is not a TOML bare key, or an `env_vars` this cannot copy whole.
-fn codex_fence_overrides(text: &str) -> Vec<(String, String)> {
-    let Ok(config) = text.parse::<toml::Table>() else {
-        return Vec::new();
-    };
-    let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) else {
-        return Vec::new();
-    };
-    let mut overrides = Vec::new();
-    for (name, server) in servers {
-        let bare = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        let Some(server) = server.as_table() else {
-            continue;
-        };
-        if !bare || !server.contains_key("command") || server.contains_key("url") {
-            continue;
-        }
-        let listed = match server.get("env_vars") {
-            None => Some(Vec::new()),
-            Some(value) => value
-                .as_array()
-                .and_then(|entries| entries.iter().map(env_var_entry).collect::<Option<Vec<_>>>()),
-        };
-        let Some(mut entries) = listed else {
-            continue;
-        };
-        let missing: Vec<&str> = FENCE_VARS
-            .into_iter()
-            .filter(|var| !entries.iter().any(|(listed, _)| listed == var))
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        entries.extend(missing.into_iter().map(|var| (var.to_string(), json!(var).to_string())));
-        let list: Vec<String> = entries.into_iter().map(|(_, toml)| toml).collect();
-        overrides.push((
-            name.clone(),
-            format!("mcp_servers.{name}.env_vars=[{}]", list.join(",")),
-        ));
-    }
-    overrides
-}
-
-/// One entry of a server's `env_vars`, as its variable's name and its TOML again: a name (`"KEY"`) or a table
-/// (`{name = "KEY", source = "local"}`). None for anything else.
-fn env_var_entry(entry: &toml::Value) -> Option<(String, String)> {
-    if let Some(name) = entry.as_str() {
-        return Some((name.to_string(), json!(name).to_string()));
-    }
-    let table = entry.as_table()?;
-    let mut fields = Vec::new();
-    for (key, value) in table {
-        if !["name", "source"].contains(&key.as_str()) {
-            return None;
-        }
-        fields.push(format!("{key}={}", json!(value.as_str()?)));
-    }
-    let name = table.get("name")?.as_str()?.to_string();
-    Some((name, format!("{{{}}}", fields.join(","))))
-}
 
 /// The `mcpServers` of an `mcp.json`, or why it is not one.
 fn parse_mcp(text: &str) -> Result<Map<String, Value>, String> {
@@ -591,6 +541,35 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn hook_env_keeps_github_keys_and_drops_plan_sign_ins_from_both_sources() {
+        let dir = tempfile::tempdir().expect("create hook test directory");
+        let plan_keys = plan_credentials();
+        assert!(!plan_keys.is_empty());
+        let mut file = String::new();
+        let mut base = HashMap::new();
+        for key in &plan_keys {
+            file.push_str(key);
+            file.push_str("=fake-file-plan\n");
+            base.insert((*key).into(), "fake-host-plan".into());
+        }
+        file.push_str("GH_TOKEN=fake-gh\nGITHUB_TOKEN=fake-github\n");
+        write(dir.path(), "agent.env", &file, 0o600);
+        let api_keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+        base.extend(api_keys.map(|key| (key.into(), "fake-host-api".into())));
+
+        let files = AgentFiles::new(dir.path().to_path_buf());
+        let env: HashMap<_, _> = files.hook_env(|| base).expect("hook is ready").into_iter().collect();
+        for key in plan_keys {
+            assert!(!env.contains_key(key), "hook received {key}");
+        }
+        assert!(env.get("GH_TOKEN").is_some_and(|value| value == "fake-gh"));
+        assert!(env.get("GITHUB_TOKEN").is_some_and(|value| value == "fake-github"));
+        for key in api_keys {
+            assert!(env.get(key).is_some_and(|value| value == "fake-host-api"));
+        }
     }
 
     fn started(
@@ -912,7 +891,9 @@ mod tests {
     /// The person's own servers: each stdio one gets the fence after its own names; nothing else changes.
     #[test]
     fn codex_hands_the_fence_to_the_persons_own_stdio_servers() {
-        let found = codex_fence_overrides(
+        use nexus_workbench::mcp_servers::codex_memory::env_overrides;
+        let vars = FENCE_VARS.map(str::to_owned);
+        let found = env_overrides(
             r#"
             model = "gpt-5"
             [mcp_servers.nexus]
@@ -936,6 +917,7 @@ mod tests {
             command = "tool"
             env_vars = [1]
             "#,
+            &vars,
         );
         assert_eq!(
             found,
@@ -956,7 +938,7 @@ mod tests {
             ]
         );
         for nothing in ["not toml [", "model = \"x\"", "mcp_servers = 1"] {
-            assert!(codex_fence_overrides(nothing).is_empty(), "{nothing}");
+            assert!(env_overrides(nothing, &vars).is_empty(), "{nothing}");
         }
     }
 
@@ -1067,6 +1049,7 @@ mod tests {
                 ("CODEX_HOME".to_string(), codex.display().to_string()),
                 ("NEXUS_TEAM".to_string(), "core".to_string()),
                 ("UNRELATED".to_string(), "x".to_string()),
+                (nexus_agent_memory::tools::SHARING_ENV.into(), "off".into()),
                 (nexus_client::fence::SESSION_VAR.to_string(), "cs_abc".to_string()),
                 (nexus_client::fence::TOKEN_VAR.to_string(), "7".to_string()),
             ])
@@ -1082,6 +1065,10 @@ mod tests {
         for server in ["nexus_tools", "nexus"] {
             let got = codex_server_env(config, &args, &env, server).unwrap_or_default();
             assert!(fenced(&got), "Codex's {server}: {got:?} from {args:?}");
+            assert_eq!(
+                got.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
+                Some("off")
+            );
             assert!(!got.contains_key("UNRELATED"), "Codex still filters: {got:?}");
         }
         // The person's own names stay.
@@ -1105,19 +1092,12 @@ mod tests {
         // Nexus's own agent gets no files: it starts with the host's environment and the fence (src/gateway.rs),
         // and starts its stdio servers with all of it.
         assert!(fenced(&agent_env()));
-        // OpenCode gets no MCP server from the host, so nothing to fence: not `mcp.json`, not the session's or the
-        // app's servers. A server added here must take the fence as Codex's do.
+        // OpenCode takes servers through ACP. The app relay passes the fence to the launcher.
         let (mut args, mut env) = (vec!["acp".to_string()], agent_env());
         files.apply(SessionAgent::Opencode, Via::Nexus, true, &mut args, &mut env);
         assert_eq!(args, vec!["acp".to_string()]);
         assert_eq!(env, agent_env());
-        let opencode = nexus_workbench::harness::harness(SessionAgent::Opencode);
-        assert!(matches!(
-            opencode.mcp_servers(&[], &Default::default()),
-            nexus_workbench::harness::McpDelivery::NotOffered
-        ));
-        assert!(!opencode.app_tools().offered());
-        assert!(!nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
+        assert!(nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
         // Antigravity never runs a native session: a cloud machine refuses its plan.
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
         assert!(

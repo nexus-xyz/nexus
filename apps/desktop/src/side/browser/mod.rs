@@ -271,7 +271,9 @@ impl Browser {
     }
 
     /// A Code session's browser on this computer or on a server: its agent may drive it, and it starts trusting the
-    /// agent with every tab until the person takes over, as in the Nexus app. Another browser (home, a project, a cloud
+    /// agent with every tab until the person takes over. The session's permission mode already gates each browser
+    /// tool call (Manual, Accept edits and Plan ask for it, Auto's safety check reviews it, Bypass permissions is the
+    /// person's choice), so a second prompt here would only repeat it. Another browser (home, a project, a cloud
     /// session) has no agent.
     pub fn allow_agent(&mut self) {
         self.agent_control = true;
@@ -428,7 +430,7 @@ impl Browser {
                         .flex_1()
                         .min_w(px(0.))
                         .text_color(palette.foreground)
-                        .child(format!("{} wants to use the browser{host}", self.agent_name)),
+                        .child(format!("{} wants the browser back{host}", self.agent_name)),
                 )
                 .child(
                     action("browser-request-allow", "Allow")
@@ -522,7 +524,7 @@ impl Browser {
     }
 
     /// The agent's button in the toolbar, for a local Code session's browser: lit while the agent may use the browser.
-    /// Clicking it takes the browser back (every tab), or hands every tab to the agent again, as the session starts.
+    /// Clicking it takes the browser back (every tab), or hands every tab to the agent ("Trust all tabs").
     fn render_agent_toggle(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.agent_control {
             return None;

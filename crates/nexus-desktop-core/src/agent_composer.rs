@@ -14,7 +14,7 @@ pub const MODEL_PATH: &str = "/agent/model";
 /// `GET` lists what `@` may pick.
 pub const CONTEXT_PATH: &str = "/agent/context";
 /// The composer's placeholder.
-pub const PLACEHOLDER: &str = "Hand off anything, / for skills, @ for context";
+pub const PLACEHOLDER: &str = "Delegate anything, / for skills, @ for context";
 /// The most picks one ask carries.
 pub const MAX_CONTEXT: usize = 8;
 /// A pick's id: 1 to this many printable characters.
@@ -31,7 +31,7 @@ pub enum Read<T> {
     Failed,
 }
 
-fn read_of<T>(status: u16, body: Option<&Value>, read: fn(&Value) -> Option<T>) -> Read<T> {
+pub(crate) fn read_of<T>(status: u16, body: Option<&Value>, read: fn(&Value) -> Option<T>) -> Read<T> {
     if status == 404 {
         return Read::Off;
     }
@@ -301,7 +301,7 @@ pub const SKILLS: [Skill; 7] = [
     },
     Skill {
         id: "handoff",
-        hint: "Hand off to a session",
+        hint: "Delegate to a session",
         takes_text: true,
     },
 ];

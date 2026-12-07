@@ -77,13 +77,7 @@ impl SideChat {
                     note,
                     handing_back,
                 } => {
-                    if let Ok(summary) = serde_json::from_value::<ThreadSummary>(value.clone())
-                        && summary.id == self.summary.id
-                        && summary.side_chat
-                        && summary.source_thread_id == self.summary.source_thread_id
-                    {
-                        self.summary = summary;
-                    }
+                    self.take_summary(&value);
                     self.note = if handing_back { None } else { note };
                     if handing_back {
                         self.brought_back = true;
@@ -109,6 +103,17 @@ impl SideChat {
         // The next message in the line goes once this answer is in, as the session's `outbox`.
         self.flush_outbox(window, cx);
         cx.notify();
+    }
+
+    /// A command's answer, when it is this side chat's summary: the side chat shows it at once, before the next read.
+    pub(super) fn take_summary(&mut self, value: &Value) {
+        if let Ok(summary) = serde_json::from_value::<ThreadSummary>(value.clone())
+            && summary.id == self.summary.id
+            && summary.side_chat
+            && summary.source_thread_id == self.summary.source_thread_id
+        {
+            self.summary = summary;
+        }
     }
 
     /// Whether the composer takes a message: a send or another command in flight does not stop it.
@@ -141,6 +146,8 @@ impl SideChat {
         self.held = None;
         self.replies.sent();
         let draft = std::mem::take(&mut self.draft);
+        // Dictation stops before the composer empties, so late words do not land in the next message.
+        cx.emit(SideEvent::EndDictation);
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.brought_back = false;
         self.problem = None;

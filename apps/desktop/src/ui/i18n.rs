@@ -27,6 +27,11 @@ pub fn tr(english: &'static str) -> SharedString {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn has_translation(code: &str, text: &str) -> bool {
+    code == "en" || _rust_i18n_try_translate(code, text).is_some()
+}
+
 /// The locale the interface uses: the person's choice in `settings.json` (`language`), else the computer's language
 /// (`system`, as the OS gives it: `es-MX`, `pt_BR.UTF-8`, `en-US`, `C`…), else English. Always one of [`LANGUAGES`].
 /// A saved code this build does not ship (a later build's) follows the computer. Every Spanish locale gets `es`, and

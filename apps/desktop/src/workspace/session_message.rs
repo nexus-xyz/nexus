@@ -1,7 +1,7 @@
 //! A linked session's message in a Code session's transcript. It never looks like a message the person wrote: it is a
 //! fold, in the same grammar as a thought or a run of work (`code_folds.rs`). Its row says "Message from <its
-//! session>" with the session's agent and age; two lines of the text hang under it, and a click opens the whole text.
-//! Every message starts folded. Under the pointer the row's fill fades in, and Open session and Copy fade in on it.
+//! session>" with the session's agent and age; two lines of the text, run together, hang under it, and a click opens
+//! the whole text as written. Every message starts folded, but one short line with no images shows whole, unfolded. Under the pointer the row's fill fades in, and Open session and Copy fade in on it.
 //!
 //! A batch of its children's results is one fold that starts open, with one folded row per child: how it ended, its
 //! title and agent, and one line of its report. The batch rule is `nexus_workbench::session_results`; this file only
@@ -23,6 +23,29 @@ use crate::palette::Palette;
 
 /// How many lines of a folded message show under its row.
 const PREVIEW_LINES: usize = 2;
+
+/// A message's line height (`message_body`).
+const LINE_HEIGHT: f32 = 22.;
+
+/// The longest one-line message that shows whole, with no fold: about one row of the transcript's column.
+const FOLD_CHARS: usize = 160;
+
+/// A folded excerpt: the text as one paragraph, its line breaks and runs of spaces made single spaces. GPUI's
+/// `line_clamp` counts only the wraps inside one paragraph, and still lays out every line after a `\n`, so a clamp on
+/// the text as written shows all of it.
+fn excerpt(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How many lines the text has as written, blank ones at its ends aside.
+fn line_count(text: &str) -> usize {
+    text.trim().lines().count()
+}
+
+/// Whether a message folds: it has more than one line, or more than about one row of text. A shorter one shows whole.
+fn foldable(text: &str) -> bool {
+    line_count(text) > 1 || text.trim().chars().count() > FOLD_CHARS
+}
 
 impl Workspace {
     /// The message `text` (event `seq`, sent at `at`, list row `ix`) that session `from` wrote into the session on
@@ -60,7 +83,7 @@ impl Workspace {
                         self.result_row(ix, seq, child, result, open, palette, cx)
                     })
                     .collect();
-                let head = fold_head(format!("session-message-{seq}"), open, palette)
+                let head = fold_head(format!("session-message-{seq}"), Some(open), palette)
                     .child(label(
                         tr("Received results from subsessions"),
                         format!("session-message-{seq}"),
@@ -83,7 +106,9 @@ impl Workspace {
                 ))
             }
             None => {
-                let open = view.messages_turned.contains(&(seq, None));
+                // A short message with no images shows whole; it has nothing to fold.
+                let folds = count > 0 || foldable(text);
+                let open = !folds || view.messages_turned.contains(&(seq, None));
                 // The session's first message from the one that handed its work to it is that handoff.
                 let handoff = self
                     .code_session()
@@ -106,7 +131,7 @@ impl Workspace {
                     .gap(px(2.))
                     .child(self.open_button(("session-message-open", seq as u64), thread_id, palette, cx))
                     .child(self.copy_button(seq, text, view.copied == Some(seq), palette, cx));
-                let head = fold_head(group.clone(), open, palette)
+                let head = fold_head(group.clone(), folds.then_some(open), palette)
                     .child(label(SharedString::from(verb.trim_end().to_string()), group, palette))
                     // A session in this one's crew wears its route's hue, as in the Agents tab and the mini map.
                     .when(route > 0, |row| {
@@ -120,10 +145,13 @@ impl Workspace {
                         ("session-message-actions", seq as u64),
                         if shown { 1. } else { 0. },
                     ))
-                    // Folded, the row says how many images wait inside.
+                    // Folded, the row says how many lines and images wait inside.
+                    .when(!open, |row| row.children(lines_count(text, palette)))
                     .when(!open && count > 0, |row| row.child(image_count(count, palette)))
                     .children(age.map(|age| facts(age, palette)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, None, cx)));
+                    .when(folds, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, None, cx)))
+                    });
                 text_fold(seq, head, text, open, images, palette)
             }
         };
@@ -151,23 +179,43 @@ impl Workspace {
     ) -> AnyElement {
         let group = format!("session-result-{seq}-{child}");
         let key = (seq as u64) << 8 | child as u64;
-        let head = fold_head(group.clone(), open, palette)
+        let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
+        // Open fades in and out on the same motion as a single message's actions.
+        let head = fold_head(group, Some(open), palette)
             .child(status_mark(result.status, palette))
             .child(session_title(&result.title, palette))
             .child(agent_tag(result.agent, palette))
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .opacity(0.)
-                    .group_hover(SharedString::from(group), |style| style.opacity(1.))
-                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
-            )
+            .child(motion::fade_to(
+                div().flex_none().child(self.open_button(
+                    ("session-result-open", key),
+                    &result.session_id,
+                    palette,
+                    cx,
+                )),
+                ("session-result-actions", key),
+                if shown { 1. } else { 0. },
+            ))
             .child(facts(tr(result.status_label()).to_string(), palette))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if *hovered {
+                        view.hovered_result = Some((seq, child));
+                    } else if view.hovered_result == Some((seq, child)) {
+                        view.hovered_result = None;
+                    }
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, Some(child), cx)));
         let preview = (!open).then(|| {
             rail(palette)
-                .child(message_body(result.text.clone(), palette.muted).line_clamp(1))
+                .child(
+                    message_body(excerpt(&result.text), palette.muted)
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .max_h(px(LINE_HEIGHT)),
+                )
                 .into_any_element()
         });
         let full = open.then(|| {
@@ -278,11 +326,12 @@ impl Workspace {
         };
         // Its own key in the copied, hovered and opened slots, apart from the events' seqs and the turns' keys.
         let key = i64::MIN + ix as i64;
-        let open = view.messages_turned.contains(&(key, None));
+        let folds = foldable(&text);
+        let open = !folds || view.messages_turned.contains(&(key, None));
         let copied = view.copied == Some(key);
         let shown = view.hovered_message == Some(key) || copied;
         let group = format!("session-message-{key}");
-        let head = fold_head(group.clone(), open, palette)
+        let head = fold_head(group.clone(), folds.then_some(open), palette)
             .child(label(says, group, palette))
             .when_some(role, |row, role| row.child(tag(role, palette)))
             .child(div().flex_1())
@@ -291,13 +340,17 @@ impl Workspace {
                 ("session-message-actions", key as u64),
                 if shown { 1. } else { 0. },
             ))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, key, None, cx)));
+            .when(!open, |row| row.children(lines_count(&text, palette)))
+            .when(folds, |row| {
+                row.on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, key, None, cx)))
+            });
         let body = text_fold(key, head, &text, open, None, palette);
         self.track_hover(body, key, cx).into_any_element()
     }
 }
 
-/// A folded text under its row `head`: two lines of it, or all of it with its `images` once `open`.
+/// A folded text under its row `head`: two lines of its excerpt, or all of it as written with its `images` once
+/// `open`. The excerpt is one paragraph clamped with an ellipsis, and its box is capped at two lines besides.
 fn text_fold(
     key: i64,
     head: Stateful<Div>,
@@ -309,8 +362,10 @@ fn text_fold(
     let preview = (!open).then(|| {
         rail(palette)
             .child(
-                message_body(text.to_string(), palette.muted)
+                message_body(excerpt(text), palette.muted)
                     .line_clamp(PREVIEW_LINES)
+                    .text_ellipsis()
+                    .max_h(px(LINE_HEIGHT * PREVIEW_LINES as f32))
                     .debug_selector(move || format!("session-message-preview-{key}")),
             )
             .into_any_element()
@@ -344,6 +399,12 @@ fn arrived_now(at: i64, now: i64) -> bool {
     at > 0 && (0..ARRIVAL_WINDOW_MS).contains(&(now - at))
 }
 
+/// "8 lines": the lines a folded message holds, when it has more than one.
+fn lines_count(text: &str, palette: Palette) -> Option<Div> {
+    let lines = line_count(text);
+    (lines > 1).then(|| facts(tr("{count} lines").replace("{count}", &lines.to_string()), palette))
+}
+
 /// "2" beside an image mark: the images a folded message holds.
 fn image_count(count: usize, palette: Palette) -> Div {
     h_flex()
@@ -361,12 +422,18 @@ fn focusable(element: Stateful<Div>, palette: Palette) -> Stateful<Div> {
         .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
 }
 
-/// A fold's row: the hover fill fading under it, then its turning chevron. Its owner adds what it says.
-fn fold_head(group: String, open: bool, palette: Palette) -> Stateful<Div> {
+/// A fold's row: the hover fill fading under it, then its turning chevron. Its owner adds what it says. `open` is
+/// None for a message too short to fold: no chevron (its space stays, so the rows line up), no keyboard stop, no hand.
+fn fold_head(group: String, open: Option<bool>, palette: Palette) -> Stateful<Div> {
     let id = SharedString::from(group);
     let selector = id.to_string();
-    focusable(h_flex().id(id.clone()), palette)
-        .debug_selector(move || selector)
+    let row = h_flex().id(id.clone());
+    let row = if open.is_some() {
+        focusable(row, palette).cursor_pointer()
+    } else {
+        row
+    };
+    row.debug_selector(move || selector)
         .group(id.clone())
         .relative()
         .w_full()
@@ -375,17 +442,17 @@ fn fold_head(group: String, open: bool, palette: Palette) -> Stateful<Div> {
         .mx(px(-6.))
         .gap(px(8.))
         .text_size(px(14.))
-        .cursor_pointer()
         .child(motion::hover_fill(
             SharedString::from(format!("{id}-fill")),
             palette.hover,
             8.,
         ))
-        .child(disclosure(
-            SharedString::from(format!("{id}-chevron")),
-            open,
-            palette.faint,
-        ))
+        .child(match open {
+            Some(open) => {
+                disclosure(SharedString::from(format!("{id}-chevron")), open, palette.faint).into_any_element()
+            }
+            None => div().flex_none().size(px(14.)).into_any_element(),
+        })
 }
 
 /// What the row says: muted, and full ink under the pointer.
@@ -475,7 +542,7 @@ fn message_body(text: String, color: Hsla) -> Div {
     div()
         .w_full()
         .text_size(px(14.))
-        .line_height(px(22.))
+        .line_height(px(LINE_HEIGHT))
         .text_color(color)
         .child(text)
 }

@@ -192,20 +192,10 @@ pub(in super::super) fn decision(action: Action, reason: &str) -> Result<Value, 
     Ok(body)
 }
 pub(in super::super) fn path(id: &str) -> String {
-    format!("/v1/skill-promotions/{}", nexus_client::url::enc(id))
+    nexus_client::skills::promotion(id)
 }
 pub(in super::super) fn query(mine: bool, state: &str, cursor: Option<&str>) -> String {
-    let mut q = "/v1/skill-promotions?limit=50".to_string();
-    if mine {
-        q.push_str("&mine=true");
-    }
-    if state != "all" {
-        q.push_str(&format!("&state={}", nexus_client::url::enc(state)));
-    }
-    if let Some(cursor) = cursor {
-        q.push_str(&format!("&cursor={}", nexus_client::url::enc(cursor)));
-    }
-    q
+    nexus_client::skills::promotions(mine, state, cursor)
 }
 /// A conservative line diff: common prefix/suffix are omitted; the changed middle is removed then added.
 /// This never hides a changed line by guessing its similarity. CR and invisible Unicode remain visible downstream.

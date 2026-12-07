@@ -22,7 +22,6 @@ import { chime } from "@/assistant-sounds";
 import { layoutThread, timesOf } from "@/assistant-texting";
 import { greetingOf, nextQueued, QUEUED, receiptAfter, receiptAfterFailure, receiptLine, SENDING, type Receipt } from "@/assistant-thread";
 import { useAuth, useCore, useStored } from "@/auth";
-import { haloOf } from "@/composer-halo";
 import { ComposerSend, composerControls } from "@/composer-controls";
 import { LINE, linesOf, MAX_LINES } from "@/composer-text";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -51,6 +50,7 @@ import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { useAssistantName } from "@/use-assistant-name";
+import { markSettingsSheet } from "@/settings-sheet";
 import { withExisting } from "@/share-inbox";
 import { useSharedHandoff } from "@/use-share-inbox";
 
@@ -93,7 +93,7 @@ const ERRANDS = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
  * first (`greetingOf`), with See what I can do under it.
  *
  * It is a page of the drawer, beside Chat, not a sheet, and works as Chat does: the sidebar button and a
- * glass bar over the feed, the floating glass composer and its halo, Send and Stop in one circle, haptics on send and
+ * glass bar over the feed, the floating glass composer in the desktop's frame, Send and Stop in one circle, haptics on send and
  * on the answer, and a feed that follows the answer only while you read at its end.
  */
 export default function YourAgent() {
@@ -104,7 +104,7 @@ export default function YourAgent() {
   if (!agent) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + BAR_HEIGHT }]}>
-        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use the Assistant in Nexus UI for now." />
+        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Talk to Nexus on the web for now." />
         <AgentBar theme={theme} />
       </View>
     );
@@ -132,9 +132,11 @@ function AgentBar({ theme, right }: { theme: Theme; right?: React.ReactNode }) {
           <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
             {assistant}
           </Text>
-          <Text style={[styles.where, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-            {orgName ? `${orgName} · Assistant` : "Assistant"}
-          </Text>
+          {orgName ? (
+            <Text style={[styles.where, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
+              {orgName}
+            </Text>
+          ) : null}
         </View>
       }
       right={right}
@@ -592,7 +594,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           {/* Errands on top (A12), behind EXPO_PUBLIC_NEXUS_AGENT_ERRANDS: read again as each answer lands. */}
           <ErrandsStrip agent={agent} revision={entries.length} />
           {/* Today's brief (A1·A): the thread's first message, unless another conversation is open. */}
-          {brief ? <BriefTurn brief={brief} agent={agent} theme={theme} /> : null}
+          {brief ? <BriefTurn brief={brief} theme={theme} /> : null}
           {loading ? <ActivityIndicator style={styles.loading} color={theme.muted} accessibilityLabel="Loading the conversation" /> : null}
           {firstOpen ? (
             <AgentFirstOpen
@@ -656,7 +658,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
             <View style={[styles.problem, { backgroundColor: theme.card, borderColor: theme.border }]} accessibilityRole="alert">
               <Text style={[styles.problemTitle, { color: theme.danger }]}>{problem.title}</Text>
               <Text style={[styles.quiet, { color: theme.muted }]}>{problem.detail}</Text>
-              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => router.push("/settings")} /> : null}
+              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => { markSettingsSheet(); router.push("/settings"); }} /> : null}
             </View>
           ) : null}
           {status ? <Text style={[styles.status, { color: theme.tertiary }]}>{status}</Text> : null}
@@ -674,7 +676,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           <Composer
             theme={theme}
-            halo={haloOf({ busy, chat: conversation ?? null, sent: entries.length })}
+           
             focused={focused}
             box={lines > 1}
           >

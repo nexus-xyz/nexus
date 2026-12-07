@@ -164,6 +164,103 @@ impl PrivacyPage {
         cx.notify();
     }
 
+    /// Esc from outside the dialog (Settings' keys): close it. True when one was open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.asking.is_some();
+        if open {
+            self.cancel(cx);
+        }
+        open
+    }
+
+    /// The pause once read: the paused bar's line while paused, else None. None as well before the read and after a
+    /// failed one ([`Self::read_pause`] tells them apart).
+    pub fn paused_line(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready(ready) => ready.paused_line.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the pause was read: Settings › Assistant draws its row only then.
+    pub fn read_pause(&self) -> bool {
+        matches!(self.state, State::Ready(_))
+    }
+
+    /// While a change is sent, its pills do nothing.
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
+    /// What the last change did, and why one failed.
+    pub fn said(&self) -> (Option<&str>, Option<&Problem>) {
+        (self.status.as_deref(), self.refused.as_ref())
+    }
+
+    /// Resume, from the paused bar (here and on Settings › Assistant).
+    pub fn resume_pill(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if self.working {
+            quiet_pill("privacy-resume", "Resume", palette).into_any_element()
+        } else {
+            primary_pill("privacy-resume", "Resume", palette)
+                .on_click(cx.listener(|page, _, window, cx| page.set_paused(false, window, cx)))
+                .into_any_element()
+        }
+    }
+
+    /// The open dialog (Pause, or Revoke all access) over the view that draws this page's controls: here, or
+    /// Settings › Assistant.
+    pub fn dialog(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let asking = self.asking?;
+        let (title, body, action, id) = match asking {
+            Asking::Pause => (
+                words::PAUSE_TITLE,
+                words::PAUSE_BODY.to_string(),
+                "Pause",
+                "privacy-dialog-pause",
+            ),
+            Asking::Revoke => {
+                let State::Ready(ready) = &self.state else {
+                    return None;
+                };
+                (
+                    words::REVOKE_TITLE,
+                    ready.revoke_text.clone(),
+                    "Revoke all",
+                    "privacy-dialog-revoke",
+                )
+            }
+        };
+        let confirm =
+            danger_pill((id, 1usize), action, palette).on_click(cx.listener(move |page, _, window, cx| match asking {
+                Asking::Pause => page.set_paused(true, window, cx),
+                Asking::Revoke => page.revoke(window, cx),
+            }));
+        Some(modal(
+            "privacy-scrim",
+            sheet(id, &self.focus, 420., palette)
+                .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        page.cancel(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().text_size(px(16.)).text_color(palette.strong).child(title))
+                .child(div().text_size(px(13.)).text_color(palette.muted).child(body))
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            pill((id, 0usize), "Cancel", palette)
+                                .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
+                        )
+                        .child(confirm),
+                ),
+            palette,
+        ))
+    }
+
     /// Send one change; `done` gets its body once it succeeded.
     fn change(
         &mut self,
@@ -260,14 +357,27 @@ impl PrivacyPage {
             _ => None,
         }
     }
+}
 
-    #[cfg(test)]
-    pub fn paused_line(&self) -> Option<&str> {
-        match &self.state {
-            State::Ready(ready) => ready.paused_line.as_deref(),
-            _ => None,
-        }
-    }
+/// The bar while paused: since when, and Resume.
+pub fn paused_bar(line: &str, resume: AnyElement, palette: Palette) -> Div {
+    h_flex()
+        .w_full()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(px(12.))
+        .bg(palette.hover)
+        .child(ui::icon(Lucide::Pause, palette.foreground))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(13.))
+                .text_color(palette.foreground)
+                .child(line.to_string()),
+        )
+        .child(resume)
 }
 
 /// A switch's row: its name and line, and its pill.
@@ -367,32 +477,7 @@ impl Render for PrivacyPage {
 
         // The paused bar, with Resume.
         if let Some(line) = &ready.paused_line {
-            let resume = if working {
-                quiet_pill("privacy-resume", "Resume", palette).into_any_element()
-            } else {
-                primary_pill("privacy-resume", "Resume", palette)
-                    .on_click(cx.listener(|page, _, window, cx| page.set_paused(false, window, cx)))
-                    .into_any_element()
-            };
-            page = page.child(
-                h_flex()
-                    .w_full()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(12.))
-                    .bg(palette.hover)
-                    .child(ui::icon(Lucide::Pause, palette.foreground))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .text_color(palette.foreground)
-                            .child(line.clone()),
-                    )
-                    .child(resume),
-            );
+            page = page.child(paused_bar(line, self.resume_pill(palette, cx), palette));
         }
 
         // The two switches.
@@ -417,7 +502,7 @@ impl Render for PrivacyPage {
                 .gap(px(0.))
                 .pt(px(2.))
                 .child(switch_row(
-                    "Pause the Assistant",
+                    "Pause Nexus",
                     "Every errand, watch, brief and message stops at once. Nothing is deleted.",
                     pause,
                     palette,
@@ -472,51 +557,7 @@ impl Render for PrivacyPage {
             ));
         }
 
-        let dialog = self.asking.map(|asking| {
-            let (title, body, action, id) = match asking {
-                Asking::Pause => (
-                    words::PAUSE_TITLE,
-                    words::PAUSE_BODY.to_string(),
-                    "Pause",
-                    "privacy-dialog-pause",
-                ),
-                Asking::Revoke => (
-                    words::REVOKE_TITLE,
-                    ready.revoke_text.clone(),
-                    "Revoke all",
-                    "privacy-dialog-revoke",
-                ),
-            };
-            let confirm = danger_pill((id, 1usize), action, palette).on_click(cx.listener(
-                move |page, _, window, cx| match asking {
-                    Asking::Pause => page.set_paused(true, window, cx),
-                    Asking::Revoke => page.revoke(window, cx),
-                },
-            ));
-            modal(
-                "privacy-scrim",
-                sheet(id, &self.focus, 420., palette)
-                    .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" {
-                            page.cancel(cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(div().text_size(px(16.)).text_color(palette.strong).child(title))
-                    .child(div().text_size(px(13.)).text_color(palette.muted).child(body))
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                pill((id, 0usize), "Cancel", palette)
-                                    .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
-                            )
-                            .child(confirm),
-                    ),
-                palette,
-            )
-        });
+        let dialog = self.dialog(palette, cx);
         div().relative().size_full().child(outer.child(page)).children(dialog)
     }
 }

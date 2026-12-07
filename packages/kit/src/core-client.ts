@@ -4,7 +4,8 @@
  */
 import { recordClockOffset } from "./code-control-clock";
 import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
-import type { ComputerList, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { DevicePresence, DevicePresenceBeat, DevicePresenceList } from "./device-presence";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
   AgentAdoption,
@@ -94,7 +95,14 @@ import type {
   Connection,
   ConnectionScope,
   ConnectionsResponse,
+  ApprovedConnectorRequest,
   ConnectorAvailability,
+  ConnectorAvailabilityLevel,
+  ConnectorRequestList,
+  ConnectorRequestState,
+  CreateConnectorRequest,
+  CreatedConnectorRequest,
+  ConnectorRequest,
   DisconnectedResponse,
   OAuthFinishRequest,
   OAuthFinishedResponse,
@@ -218,6 +226,7 @@ import type {
   Session,
   SessionList,
   SessionMessage,
+  SessionAnswer,
   VoiceSpeechRequest,
   VoiceToken,
   Whoami,
@@ -744,6 +753,11 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
+    /** When each of your devices last said it is here. An older Gateway answers 404. */
+    devicePresence: (signal?: AbortSignal) => call<DevicePresenceList>("GET", "/v1/devices/presence", undefined, undefined, signal),
+    /** This device says it is here, signed by its own key (`signDevicePresence`). */
+    publishDevicePresence: (deviceId: string, body: DevicePresenceBeat, signal?: AbortSignal) =>
+      call<DevicePresence>("PUT", `/v1/devices/${encodeURIComponent(deviceId)}/presence`, body, undefined, signal),
     /** The team key's newest epoch and `holder`'s copies of every epoch (ADR 0011, M5). */
     teamKey: (holder: string) => call<TeamKeyState>("GET", `/v1/orgs/team-key${search({ holder })}`),
     /** A team-visible thread's content key versions locked to the team key (M6). */
@@ -805,6 +819,9 @@ export function createCoreClient(options: CoreClientOptions) {
     /** Send a follow-up message to a cloud agent session (wakes a sleeping machine). */
     sendCloudSessionMessage: (id: string, body: SessionMessage, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/messages`, body, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Answer a cloud agent session's open prompt (wakes a sleeping machine). */
+    answerCloudSession: (id: string, body: SessionAnswer, signal?: AbortSignal) =>
+      call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/approvals`, body, undefined, signal),
     /** Stop a running or starting cloud agent session. */
     stopCloudSession: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/stop`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
@@ -871,6 +888,29 @@ export function createCoreClient(options: CoreClientOptions) {
     cancelCodeCommand: (threadId: string, id: string, body: CodeCommandCancel, signal?: AbortSignal) =>
       call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/cancel`, body, undefined, signal),
     computers: (signal?: AbortSignal) => call<ComputerList>("GET", "/v1/computers", undefined, undefined, signal),
+    /**
+     * Device link v1: your computers with a live link host connection now, on any Gateway copy. A plain read. An older
+     * Gateway answers 404: no computer speaks the link through it.
+     */
+    connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
+    /**
+     * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
+     * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
+     * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
+     */
+    computerLinkConnect: <T>(computerId: string, proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
+      if (!/^https?:\/\//.test(base)) throw new Error("A computer link needs the Gateway's full address.");
+      const headers: Record<string, string> = { ...options.headers, ...proof };
+      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+      if (options.client) headers["x-nexus-client"] = options.client;
+      return open(`${base.replace(/^http/, "ws")}/v1/computers/${encodeURIComponent(computerId)}/link/connect`, headers);
+    },
+    /**
+     * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
+     * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway
+     * has no such route: 404 with another code.
+     */
+    removeComputerFromList: (computerId: string) => call<Record<string, never>>("DELETE", `/v1/computers/${encodeURIComponent(computerId)}`),
     streamComputerEvents,
     publishComputerPresence: (computerId: string, body: ComputerPresence) =>
       call<ComputerPresence>("PUT", `/v1/computers/${encodeURIComponent(computerId)}/presence`, body),
@@ -1151,6 +1191,16 @@ export function createCoreClient(options: CoreClientOptions) {
     /** Rust gateway, owners and admins: who may use a connector. */
     setConnectorAvailability: (name: string, body: SetConnectorAvailability) =>
       call<ConnectorAvailability>("PUT", `/v1/policies/connectors/${encodeURIComponent(name)}`, body),
+    /** Rust gateway: the connector requests you may see. An admin sees the organization's unless `mine`. */
+    connectorRequests: (query: { state?: ConnectorRequestState; mine?: boolean } = {}) =>
+      call<ConnectorRequestList>("GET", `/v1/connector-requests${search({ state: query.state, mine: query.mine ? "true" : undefined })}`),
+    /** Rust gateway, a person: ask the admins to allow a connector that is off for you. */
+    requestConnector: (body: CreateConnectorRequest) => call<CreatedConnectorRequest>("POST", "/v1/connector-requests", body),
+    /** Rust gateway, owners and admins: approve a request; the connector turns on for its scope. */
+    approveConnectorRequest: (id: string, availability?: Exclude<ConnectorAvailabilityLevel, "disabled">) =>
+      call<ApprovedConnectorRequest>("POST", `/v1/connector-requests/${encodeURIComponent(id)}/approve`, availability ? { availability } : {}),
+    /** Rust gateway, owners and admins: decline a request; the connector stays as it is. */
+    declineConnectorRequest: (id: string) => call<ConnectorRequest>("POST", `/v1/connector-requests/${encodeURIComponent(id)}/decline`),
     /** Rust gateway: your own connections and the organization's. */
     connections: () => call<ConnectionsResponse>("GET", "/v1/connections"),
     /** Connect an account with the connector's form fields; the vendor checks them first. `org` needs an owner or admin. */

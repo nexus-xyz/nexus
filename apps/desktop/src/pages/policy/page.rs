@@ -192,7 +192,7 @@ impl PolicyPage {
     }
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/tenants/me".into());
+        let request = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::super::read(cx, request, |this, answer, cx| {
             if let Ok(value) = &answer {
                 this.led = led_teams(value);
@@ -234,7 +234,7 @@ impl PolicyPage {
     pub(super) fn load_catalog(&mut self, cx: &mut Context<Self>) {
         self.catalog = Load::Loading;
         let mut drafts = self.cards.iter().map(|card| card.draft(cx)).collect::<Vec<_>>();
-        let request = self.ctx.gateway.query("/v1/models?status=supported".into());
+        let request = self.ctx.gateway.query(nexus_client::models::SUPPORTED.into());
         super::super::read(cx, request, move |this, answer, cx| {
             this.catalog = match answer {
                 Ok(value) => Load::Ready(parse_catalog(&value)),
@@ -252,7 +252,7 @@ impl PolicyPage {
     }
 
     pub(super) fn load_people(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/orgs/members".into());
+        let request = self.ctx.gateway.query(nexus_client::account::MEMBERS.into());
         super::super::read(cx, request, |this, answer, _| {
             this.members = match answer {
                 Ok(value) => Load::Ready(parse_members(&value)),

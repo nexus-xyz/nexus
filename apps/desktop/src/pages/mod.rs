@@ -198,7 +198,7 @@ impl PageId {
         match self {
             PageId::Overview => "Overview",
             PageId::Usage => "Usage",
-            PageId::Agent => "Assistant",
+            PageId::Agent => "Nexus",
             PageId::AgentErrands => "Errands",
             PageId::AgentDiscover => "Discover",
             // Nexus UI's name for the view; "What Nexus knows" before the design named it.
@@ -555,7 +555,9 @@ impl PageId {
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
-            Self::Subsessions => Device(|_, ctx, window, cx| subsessions::build(ctx, window, cx)),
+            Self::Subsessions => {
+                Mixed(|_, device, account, window, cx| subsessions::build(device, account, window, cx))
+            }
             Self::Hooks => Device(|_, ctx, window, cx| hooks::build(ctx, window, cx)),
             Self::Servers => Mixed(|_, device, account, window, cx| servers::build(device, account, window, cx)),
             Self::Cloud => Builder::account_with_locked(
@@ -565,7 +567,7 @@ impl PageId {
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
             Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
-            Self::SharedMemory => Device(|_, _, _, cx| shared_memory::build(cx)),
+            Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),
             Self::Members => Builder::account_with_locked(
                 |_, ctx, window, cx| members::build(ctx, window, cx),

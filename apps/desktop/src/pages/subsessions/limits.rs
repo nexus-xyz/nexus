@@ -29,16 +29,28 @@ impl Limit {
         Self::Spend,
     ];
 
+    /// The cards the page draws, each under its heading: what one session may do, what a whole tree of sessions may
+    /// do, and what this computer runs at once. Spend leads its card: it is the one limit with a cost.
+    pub(super) const GROUPS: [(&'static str, &'static [Self]); 3] = [
+        ("Each session", &[Self::Workers, Self::Depth]),
+        (
+            "Each tree of sessions",
+            &[Self::Spend, Self::Starts, Self::AutomaticTurns, Self::EmptyWaits],
+        ),
+        ("This computer", &[Self::Sessions, Self::Worktrees]),
+    ];
+
+    /// Its name inside its card, whose heading says what it counts.
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Workers => "Workers per session",
-            Self::Sessions => "Sessions on this computer",
+            Self::Workers => "Live subsessions",
+            Self::Sessions => "Live subsessions",
             Self::Worktrees => "Child worktrees",
-            Self::Starts => "Starts per tree",
-            Self::AutomaticTurns => "Automatic turns per tree",
+            Self::Starts => "Starts",
+            Self::AutomaticTurns => "Automatic turns",
             Self::EmptyWaits => "Empty waits",
             Self::Depth => "Nesting depth",
-            Self::Spend => "Spend per tree",
+            Self::Spend => "Spend",
         }
     }
 

@@ -1,18 +1,20 @@
-import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorDetail, TeamSummary } from "@nexus/kit";
+import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorDetail, ConnectorRequest, TeamSummary } from "@nexus/kit";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { connectorLabel } from "@/activity";
 import { useAuth, useCore } from "@/auth";
 import { Fact } from "@/fact";
-import { canDo, canDoLine, connectionStatus, integrationsOn, whoLine } from "@/integrations";
-import { Blank, Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
+import { haptic } from "@/haptics";
+import { askState, canDo, canDoLine, connectionStatus, integrationsOn, whoLine } from "@/integrations";
+import { Blank, Empty, Field, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 /**
  * One connector, full screen (brand v5's P105·D "An item", from P11·C): what it is for, who may use it and when that
- * last changed, the accounts it runs with, and what it can do, each operation a read or a change. It has no action on
- * the phone: connecting, signing in again and choosing who may use it are on a computer, which its foot says.
+ * last changed, the accounts it runs with, and what it can do, each operation a read or a change. Connecting, signing
+ * in again and choosing who may use it are on a computer, which its foot says. The one action here is a member's: one
+ * that is off for them asks an admin, with an optional note, for the whole organization (P11·B).
  * With `EXPO_PUBLIC_NEXUS_INTEGRATIONS=on` (Assistant board A6), it also says what Nexus can do with your
  * accounts there, in Nexus UI's words.
  */
@@ -29,6 +31,10 @@ export default function Integration() {
   const [chat, setChat] = useState<ChatWriteSetting | undefined>();
   const [mine, setMine] = useState<AgentWriteSetting | undefined>();
   const [error, setError] = useState<string | null>(null);
+  const [requests, setRequests] = useState<ConnectorRequest[]>([]);
+  const [note, setNote] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
   const load = useCallback(() => {
     core.describeConnector(name).then(
       (c) => {
@@ -40,12 +46,29 @@ export default function Integration() {
     core.connectorAvailability().then((r) => setAvailability(r.connectors.find((c) => c.name === name)), () => undefined);
     core.connections().then((r) => setConnections(r.connections.filter((c) => c.connector === name)), () => undefined);
     core.teams().then((r) => setTeams(r.teams), () => undefined);
+    core.connectorRequests({ mine: true, state: "held" }).then((r) => setRequests(r.requests), () => setRequests([]));
     if (A6) {
       core.chatWrites().then(setChat, () => setChat(undefined));
       core.agentWrites().then(setMine, () => setMine(undefined));
     }
   }, [core, name]);
   useEffect(load, [load]);
+
+  const ask = async () => {
+    setAsking(true);
+    setAskError(null);
+    try {
+      const { request } = await core.requestConnector({ connector: name, ...(note.trim() ? { note: note.trim() } : {}) });
+      setRequests((held) => [request, ...held.filter((r) => r.id !== request.id)]);
+      setNote("");
+      haptic("success");
+    } catch (e) {
+      haptic("error");
+      setAskError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAsking(false);
+    }
+  };
 
   const title = connectorLabel(name);
   if (!connector) return error ? <Blank title={`Couldn't load ${title}`} body={error} tone="danger" /> : <Loading alone />;
@@ -67,6 +90,13 @@ export default function Integration() {
         {connector.stage === "preview" ? <Fact label="Release" value={offered ? "Preview" : "In preview, not offered here yet"} /> : null}
       </Section>
       {offered ? null : <Footnote>{`This Gateway does not offer ${title} yet. Its accounts are kept, and no call uses them.`}</Footnote>}
+      {!availability && askState(connector, requests) === "Ask" ? (
+        <Section title={`Ask to use ${title}`} footer={askError ?? `For all of ${org || "the organization"}. Owners and admins decide, and you'll hear in Nexus.`} footerTone={askError ? "danger" : undefined}>
+          <Field value={note} onChangeText={setNote} placeholder="Why (optional)" maxLength={500} multiline accessibilityLabel="Why you need it" />
+          <Row label={asking ? "Sending…" : "Send request"} onPress={asking ? undefined : () => void ask()} accessibilityRole="button" />
+        </Section>
+      ) : null}
+      {!availability && askState(connector, requests) === "Asked" ? <Footnote>{`You asked for ${title}. An owner or admin decides, and you'll hear in Nexus.`}</Footnote> : null}
       {connections.length ? (
         <Section title="Accounts">
           {connections.map((c) => (

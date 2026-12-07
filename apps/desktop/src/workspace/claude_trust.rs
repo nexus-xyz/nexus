@@ -33,6 +33,8 @@ pub(super) struct Asks {
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
     pub(super) saving: HashSet<String>,
+    /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
+    pub(super) memory: super::project_memory_menu::MemoryMenu,
 }
 
 pub(super) async fn trust_reply(answer: oneshot::Receiver<Result<Value, String>>) -> Result<ClaudeTrust, String> {
@@ -119,7 +121,7 @@ impl Workspace {
             return;
         };
         let Some(runs) = self.runs(&project) else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             return;
         };
         if !self.claude_trust.saving.contains(&project) {
@@ -194,7 +196,8 @@ impl Workspace {
                                 .replace("{total}", &total.to_string()),
                         );
                     }
-                    this.composer_note = Some(errors.join(" ").into());
+                    this.composer
+                        .edit(cx, |composer, _| composer.note = Some(errors.join(" ").into()));
                 }
                 cx.notify();
             })

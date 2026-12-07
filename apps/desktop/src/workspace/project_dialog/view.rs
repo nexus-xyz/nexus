@@ -1,27 +1,26 @@
 //! How Add a project looks: one title, a Folder | Clone switch, the computer as a chip with its menu,
 //! the mode's body, and a footer that is always there. It fades in and rises 8 px as it opens (`motion::arrive`).
-use super::*;
+use super::dialog::*;
 use crate::machine_view::{Action, Tone, status_view};
 use crate::motion::{self, presence};
-use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::side::icon_button_when;
 use crate::workspace::clone_form::{clone_progress, ready};
 use crate::workspace::code_dock::MenuTrigger as _;
 use crate::workspace::glass::FloatingGround;
-use crate::workspace::{SettingsSection, glyph};
+use crate::workspace::glyph;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 
-impl Workspace {
-    pub(in crate::workspace) fn render_project_dialog(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let dialog = self.project_dialog.as_ref()?;
+impl Render for ProjectDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::pages::palette(cx);
+        let dialog = &*self;
         let remote = dialog.machine.as_deref();
         let server = remote.and_then(|id| self.servers.iter().find(|server| server.id == id));
         let name = server
@@ -31,8 +30,8 @@ impl Workspace {
             } else {
                 crate::code::THIS_COMPUTER
             });
-        let connected = self.project_target_ready(remote, false);
-        let busy = self.project_dialog_busy();
+        let connected = self.target_ready(false);
+        let busy = self.busy(cx);
         let body = if !connected {
             self.render_project_unreachable(name, palette, cx)
         } else {
@@ -78,8 +77,7 @@ impl Workspace {
                             .focus(|style| style.border_color(palette.muted))
                             .tooltip(|window, cx| Tooltip::new("Close  Esc").build(window, cx))
                             .when(!busy, |button| {
-                                button
-                                    .on_click(cx.listener(|this, _, window, cx| this.close_project_dialog(window, cx)))
+                                button.on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                             }),
                     ),
             )
@@ -96,37 +94,32 @@ impl Workspace {
             )
             .child(self.render_project_footer(palette, cx))
             .children(self.render_project_computers(palette, cx));
-        Some(
-            deferred(motion::fade_in(
-                div()
-                    .id("project-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .bg(palette.scrim)
-                    // A fixed top, not centred: the title and the field stay put while the list grows and shrinks.
-                    .flex()
-                    .items_start()
-                    .justify_center()
-                    .pt(relative(0.12))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_project_dialog(window, cx)),
-                    )
-                    .child(motion::arrive(panel, "project-dialog-arrive", 8.)),
-                "project-overlay-fade",
-            ))
-            .with_priority(3)
-            .into_any_element(),
+        motion::fade_in(
+            div()
+                .id("project-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(palette.scrim)
+                // A fixed top, not centred: the title and the field stay put while the list grows and shrinks.
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(relative(0.12))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx)))
+                .child(motion::arrive(panel, "project-dialog-arrive", 8.)),
+            "project-overlay-fade",
         )
     }
+}
 
+impl ProjectDialog {
     /// Folder | Clone, and "on <computer>" as a chip that opens the computer menu.
     fn render_project_toolbar(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let dialog = self.project_dialog.as_ref().unwrap();
-        let busy = self.project_dialog_busy();
+        let dialog = self;
+        let busy = self.busy(cx);
         let tab = |control: usize, mode: Mode, icon: Lucide, label: &'static str, cx: &mut Context<Self>| {
             let on = dialog.mode == mode;
             h_flex()
@@ -154,7 +147,7 @@ impl Workspace {
                 .when(!busy && !on, |tab| {
                     tab.cursor_pointer()
                         .hover(|style| style.text_color(palette.foreground))
-                        .on_click(cx.listener(move |this, _, window, cx| this.project_mode(mode, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, false, window, cx)))
                 })
         };
         let server = dialog
@@ -200,8 +193,8 @@ impl Workspace {
                     .menu_trigger(
                         open,
                         cx,
-                        |this: &Workspace| this.project_dialog.as_ref().is_some_and(|dialog| dialog.computers),
-                        |this, _, cx| this.toggle_project_computers(cx),
+                        |this: &ProjectDialog| this.computers,
+                        |this, _, cx| this.toggle_computers(cx),
                     )
             });
         h_flex()
@@ -226,7 +219,7 @@ impl Workspace {
 
     /// The computer menu under the chip: each computer with its status. It opens and closes as menus do.
     fn render_project_computers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dialog = self.project_dialog.as_ref()?;
+        let dialog = &*self;
         let phase = presence("project-computers", dialog.computers, cx)?;
         let mut list = v_flex()
             .id("project-computer-list")
@@ -288,9 +281,9 @@ impl Workspace {
                     .when(machine == dialog.machine, |row| {
                         row.child(glyph(Lucide::Check, palette.muted))
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_project_computer(machine.clone(), window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.choose_computer(machine.clone(), window, cx)),
+                    ),
             );
         }
         let manage = h_flex()
@@ -302,13 +295,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
             .child("Manage computers…")
-            .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(dialog) = &mut this.project_dialog {
-                    dialog.computers = false;
-                }
-                this.close_project_dialog(window, cx);
-                this.open_settings(SettingsSection::Page(PageId::Servers), window, cx);
-            }));
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         let menu = v_flex()
             .id("project-computer-menu")
             .debug_selector(|| "project-computer-menu".into())
@@ -318,12 +305,7 @@ impl Workspace {
             .rounded(px(14.))
             .floating_ground(14., palette.pop, false, &palette)
             .shadow(palette.pop_shadow(palette.border))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if let Some(dialog) = &mut this.project_dialog {
-                    dialog.computers = false;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_computers(cx)))
             .child(list)
             .child(div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(palette.border))
             .child(manage);
@@ -339,7 +321,7 @@ impl Workspace {
 
     /// A computer that cannot take a project now: why, and the one thing to do.
     fn render_project_unreachable(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let dialog = self.project_dialog.as_ref().unwrap();
+        let dialog = self;
         let remote = dialog.machine.clone();
         let view = remote
             .as_deref()
@@ -369,7 +351,6 @@ impl Workspace {
             palette,
         )
         .when_some(action, |body, action| {
-            let id = remote.unwrap_or_default();
             body.child(
                 project_button(
                     "project-reconnect",
@@ -383,17 +364,7 @@ impl Workspace {
                     palette,
                 )
                 .track_focus(&dialog.controls[RECOVER])
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if action == Action::Retry {
-                        if let Err(error) = crate::machines::get().reconnect(&id) {
-                            eprintln!("nexus-desktop-gpui: reconnect {id}: {error}");
-                        }
-                    } else {
-                        this.close_project_dialog(window, cx);
-                        this.open_settings(SettingsSection::Page(PageId::Servers), window, cx);
-                    }
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.recover(cx))),
             )
         })
         .into_any_element()
@@ -401,12 +372,12 @@ impl Workspace {
 
     /// Folder mode: the folder field with its list (`browser.rs`), and Browse… on this computer.
     fn render_project_folder(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let dialog = self.project_dialog.as_ref().unwrap();
+        let dialog = self;
         let Some(browser) = dialog.browser.clone() else {
             return div().into_any_element();
         };
         let local = dialog.machine.is_none();
-        let busy = self.project_dialog_busy();
+        let busy = self.busy(cx);
         v_flex()
             .gap(px(8.))
             .child(
@@ -430,9 +401,7 @@ impl Workspace {
                                     button
                                         .cursor_pointer()
                                         .hover(|style| style.text_color(palette.foreground))
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| this.browse_project_folder(window, cx)),
-                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx)))
                                 })
                                 .child("Browse…"),
                         )
@@ -444,10 +413,10 @@ impl Workspace {
 
     /// Clone mode: Repository, Clone into, where it lands, and git's progress while it runs.
     fn render_project_clone(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let dialog = self.project_dialog.as_ref().unwrap();
+        let dialog = self;
         let remote = dialog.machine.as_deref();
-        let busy = self.project_dialog_busy();
-        let clones = self.project_target_ready(remote, true);
+        let busy = self.busy(cx);
+        let clones = self.target_ready(true);
         if !clones {
             return empty_state(
                 Lucide::GitBranch,
@@ -458,21 +427,17 @@ impl Workspace {
             .child(
                 project_button("project-update-host", "Open computer settings", false, true, palette)
                     .track_focus(&dialog.controls[RECOVER])
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_project_dialog(window, cx);
-                        this.open_settings(SettingsSection::Page(PageId::Servers), window, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
             .into_any_element();
         }
-        let form = self
-            .clone_form
+        let here = self.here_form();
+        let form = here
             .as_ref()
+            .map(|form| form.read(cx))
             .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             .or_else(|| {
-                self.server_folder
-                    .as_ref()
-                    .and_then(|form| form.clone.as_ref())
+                self.server_clone(cx)
                     .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             });
         let Some((source, parent, progress, error)) = form else {
@@ -499,7 +464,7 @@ impl Workspace {
                             project_button("project-choose-folder", "Choose…", false, !busy, palette)
                                 .track_focus(&dialog.controls[CHOOSE])
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if !this.project_dialog_busy() {
+                                    if !this.busy(cx) {
                                         this.choose_clone_parent(window, cx);
                                     }
                                 })),
@@ -523,26 +488,23 @@ impl Workspace {
 
     /// Always there, so the main action never moves: a keyboard hint, Cancel, and Add or Clone.
     fn render_project_footer(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let dialog = self.project_dialog.as_ref().unwrap();
-        let remote = dialog.machine.as_deref();
-        let busy = self.project_dialog_busy();
+        let dialog = self;
+        let busy = self.busy(cx);
         let clone = dialog.mode == Mode::Clone;
         let uncertain = self
-            .server_folder
-            .as_ref()
-            .and_then(|form| form.clone.as_ref())
+            .server_clone(cx)
             .is_some_and(|clone_form| clone && clone_form.uncertain);
         let browser = dialog.browser.as_ref().filter(|_| !clone);
         let target = browser
             .filter(|browser| !browser.read(cx).blocked(cx))
             .and_then(|browser| browser.read(cx).target(cx));
-        let reachable = self.project_target_ready(remote, clone);
+        let reachable = self.target_ready(clone);
         let opens = target.as_ref().is_some_and(|target| target.project.is_some());
         let can_submit = !busy
             && !uncertain
-            && self.project_target_ready(remote, clone)
+            && self.target_ready(clone)
             && if clone {
-                match self.project_inputs(cx).as_slice() {
+                match self.inputs(cx).as_slice() {
                     [source, parent] => ready(source.read(cx).value().as_ref(), parent.read(cx).value().as_ref()),
                     _ => false,
                 }
@@ -582,13 +544,13 @@ impl Workspace {
             .child(
                 project_button("project-cancel", "Cancel", false, !busy, palette)
                     .track_focus(&dialog.controls[CANCEL])
-                    .on_click(cx.listener(|this, _, window, cx| this.close_project_dialog(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
                 project_button("project-submit", label, true, can_submit, palette)
                     .track_focus(&dialog.controls[SUBMIT])
                     .when(can_submit, |button| {
-                        button.on_click(cx.listener(|this, _, window, cx| this.submit_project(window, cx)))
+                        button.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     }),
             )
     }
@@ -657,7 +619,8 @@ fn project_field(
         )
 }
 
-fn project_button(
+/// A dialog's footer button: filled when primary, greyed when off. New project's dialog uses it too.
+pub(in crate::workspace) fn project_button(
     id: &'static str,
     label: &'static str,
     primary: bool,

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The leak gate (see .github/oss-leak-gate/README.md). Standard library only.
 
-  leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist
+  leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist,
+                                                   and the permissive-default rules (permissive.yml)
   leak_gate.py commits BASE HEAD [--summary FILE]  gitleaks and the blocklist on the lines each commit in BASE..HEAD adds
   leak_gate.py staged                              gitleaks on the staged changes only (the pre-commit hook)
 
@@ -21,10 +22,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".github" / "oss-leak-gate"
-# The gate's own config and the semgrep rules' test cases (synthetic secrets): the only files the scan skips. Named one
-# by one, so a file someone adds to the folder is scanned like any other.
+# The gate's own config and the semgrep rules' test cases (synthetic secrets, permissive defaults): the only files the
+# scan skips. Named one by one, so a file someone adds to the folder is scanned like any other.
 OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
-             ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts")}
+             ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts", "permissive.yml",
+              "permissive.rs", "permissive.ts")}
 
 
 def need(*tools: str) -> None:
@@ -64,8 +66,8 @@ def gitleaks(source: Path, config: Path, report: Path) -> list[dict]:
             for f in json.loads(report.read_text() or "[]")]
 
 
-def semgrep(source: Path) -> list[dict]:
-    out = run(["semgrep", "scan", "--config", str(CONFIG / "semgrep.yml"), "--json", "--quiet", "--metrics=off",
+def semgrep(source: Path, rules: str = "semgrep.yml") -> list[dict]:
+    out = run(["semgrep", "scan", "--config", str(CONFIG / rules), "--json", "--quiet", "--metrics=off",
                "--disable-version-check", "--no-git-ignore", str(source)], ok=(0, 1))
     data = json.loads(out or "{}")
     # An error-level problem (a rule that does not load, a config semgrep refuses) means the scan did not happen: fail.
@@ -116,18 +118,23 @@ def tree(summary: str | None) -> int:
         secrets += relative(semgrep(source), source)
         secrets += relative(trufflehog(source), source)
         refs = relative(gitleaks(source, CONFIG / "blocklist.toml", Path(tmp) / "b.json"), source)
-    return report(secrets, refs, summary)
+        permissive = relative(semgrep(source, "permissive.yml"), source)
+    return report(secrets, refs, summary, permissive)
 
 
-def report(secrets: list[dict], refs: list[dict], summary: str | None) -> int:
+def report(secrets: list[dict], refs: list[dict], summary: str | None, permissive: list[dict] | None = None) -> int:
     text = table("Secrets (fail)", secrets) + "\n" + table("Internal references (fail)", refs)
+    if permissive is not None:
+        text += "\n" + table("Permissive defaults (fail)", permissive)
     print(text)
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text + "\n")
     if refs:
         print(f"::error::{len(refs)} internal references (see the summary)")
-    return 1 if secrets or refs else 0
+    if permissive:
+        print(f"::error::{len(permissive)} permissive defaults (see the summary and permissive.yml)")
+    return 1 if secrets or refs or permissive else 0
 
 
 def history(config: Path, log_opts: str, report_path: Path) -> list[dict]:

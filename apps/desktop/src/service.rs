@@ -36,7 +36,7 @@ use std::path::Path;
 use nexus_desktop_core::settings::Settings;
 use nexus_remote::machine::Status;
 
-/// The shared app identifier: the service socket's folder in the runtime folder (`paths.rs` has its data folder).
+/// The shared app identifier: the service socket's folder in the runtime folder (`services/paths.rs` has its data folder).
 pub const APP_ID: &str = "xyz.nexus.desktop";
 
 /// Whether this launch runs Code sessions in the service: the switch is on, and the policy lets it be.

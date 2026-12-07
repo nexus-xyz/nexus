@@ -176,6 +176,10 @@ impl Harness for Codex {
         ])
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &EVERY_MODE
     }
@@ -259,11 +263,15 @@ impl Harness for Codex {
                     .tool_timeout_sec
                     .map(|seconds| format!(",tool_timeout_sec={seconds}"))
                     .unwrap_or_default();
-                Some(format!(
-                    "mcp_servers.{name}={{command={},args={},env_vars={}{timeout}}}",
-                    Value::from(command.as_str()),
-                    json!(server.args),
+                let env_vars = if mcp_servers::codex_memory::is_nexus_server(server) {
+                    json!(mcp_servers::codex_memory::with_sharing_env(&server.secrets))
+                } else {
                     json!(server.secrets)
+                };
+                Some(format!(
+                    "mcp_servers.{name}={{command={},args={},env_vars={env_vars}{timeout}}}",
+                    Value::from(command.as_str()),
+                    json!(server.args)
                 ))
             } else if let Some(url) = &server.url {
                 let headers = server

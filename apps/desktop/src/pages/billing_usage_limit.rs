@@ -65,7 +65,7 @@ impl UsageLimit {
         self.me = Load::Loading;
         read(
             cx,
-            self.ctx.gateway.query("/v1/tenants/me".into()),
+            self.ctx.gateway.query(nexus_client::account::TENANT.into()),
             move |this, answer, cx| {
                 if !this.current() || this.account_epoch != epoch {
                     return;

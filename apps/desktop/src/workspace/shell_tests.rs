@@ -6,7 +6,7 @@ use crate::gateway::Event;
 use crate::model::SessionSummary;
 use crate::pages::PageId;
 use crate::tray::Command;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 const COMPUTER: SettingsSection = SettingsSection::Page(PageId::DesktopApp);
 
@@ -119,7 +119,7 @@ fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut Test
     cx.executor().allow_parking();
     let (workspace, cx) = fixture(cx, &probe);
     let _data = hold_test_runner(&workspace, cx);
-    workspace.update(cx, |workspace, _| workspace.org_scope.account = None);
+    workspace.update(cx, |workspace, cx| workspace.org_scope.put_account(None, cx));
     tray(&workspace, cx, Command::Settings);
     assert!(on_chat(&workspace, cx), "nothing to show without the account");
     assert!(workspace.read_with(cx, |workspace, _| workspace.tray_pending.is_some()));
@@ -185,7 +185,32 @@ fn tray_feedback_explains_why_an_account_is_needed_in_local_and_signed_out(cx: &
                 "Sign in to send feedback."
             );
             use super::overlay::OverlaySlot as _;
-            assert!(!workspace.overlay.feedback());
+            assert!(workspace.overlay.feedback().is_none());
         });
     }
+}
+
+#[gpui_kit::test]
+fn account_menu_feedback_opens_the_feedback_dialog(cx: &mut TestAppContext) {
+    use super::overlay::OverlaySlot as _;
+
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.open = true;
+        cx.set_reduce_motion(true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let person = cx.debug_bounds("person").expect("the sidebar account row is visible");
+    cx.simulate_click(person.center(), Modifiers::none());
+    let feedback = cx.debug_bounds("menu-feedback").expect("the account menu has feedback");
+    cx.simulate_click(feedback.center(), Modifiers::none());
+
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.overlay.feedback().is_some());
+        assert!(!workspace.overlay.person_menu());
+    });
 }

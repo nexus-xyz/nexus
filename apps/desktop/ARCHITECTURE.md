@@ -15,7 +15,7 @@ Measured on 2026-12-01 (`src/` and `src/workspace/`):
 - `src/workspace/` has 445 files.
 - 92 calls to `self.sync_*(` repair state.
 - 537 lines contain a `"/v1/` Gateway path.
-- 98 distinct `NEXUS_*` names appear in `src/`.
+- 98 distinct `NEXUS_*` names appear in `src/`. The check now counts only the ones outside `services/config.rs`.
 - 115 Rust files sit directly in `src/`.
 
 One struct that owns everything causes four kinds of bugs.
@@ -102,4 +102,6 @@ Each step ships on its own. The app builds and passes tests after every step.
 
 `scripts/architecture_check.py` counts the numbers in "Today" and compares them with a baseline file.
 A count may go down. It may never go up.
-See `scripts/architecture_check.py`.
+When one grows, the check prints what is new and where it belongs.
+It runs in its own CI job, `architecture`, and takes seconds.
+Run it before you push. See `scripts/architecture_check.py`.

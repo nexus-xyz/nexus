@@ -2,15 +2,17 @@ import type { ChatSessionSummary } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
 import { router, usePathname } from "expo-router";
 import { useDrawerStatus, type DrawerContentComponentProps } from "expo-router/drawer";
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ComponentRef } from "react";
 import { Alert, AppState, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Reanimated, { FadeIn, FadeOut, useReducedMotion, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
+import { GlassButton } from "@/glass";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
+import { CONFIRM_HREF } from "@/code-sessions";
 import { sessionHref, useSessionHistory } from "@/session-history";
 import { cloudHref } from "@/cloud-sessions";
-import { useCloudRows } from "@/use-cloud-rows";
+import { useCloud } from "@/cloud-store";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, errandHref, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
@@ -19,7 +21,7 @@ import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { shownItem, unreadBadge } from "@/inbox";
+import { unreadBadge } from "@/inbox";
 import { Initial } from "@/list";
 import { DURATION, timing } from "@/motion";
 import { NavIcon, NavRow } from "@/nav-row";
@@ -27,11 +29,13 @@ import { OrgChoices } from "@/org-sheet";
 import { useOrgs } from "@/org-switcher";
 import { orgLabel } from "@/orgs";
 import { ripple } from "@/press";
+import { PressScale } from "@/press-scale";
 import type { RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
+import { markSettingsSheet } from "@/settings-sheet";
 import { Sheet, SheetTitle } from "@/sheet";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
-import { font, text, useTheme, type Theme } from "@/theme";
+import { font, mono, text, useTheme, type Theme } from "@/theme";
 import { useToast } from "@/toast";
 import { EdgeFade } from "@/top-bar";
 import { useHiddenMobilePlaces } from "@/use-hidden-mobile-places";
@@ -45,8 +49,9 @@ const DRAWER_REFRESH_MS = 10_000;
 const AFTER_CONTEXT_MENU_MS = Platform.OS === "ios" ? 400 : 0;
 
 /**
- * The iOS Shell · Drawer starts with Assistant, New, Search, Artifacts, Customize and More. Its footer holds the
- * account and the Settings gear. Projects and Recent use the session groups in `drawer-sessions.tsx`.
+ * The drawer: the organization's name (a tap switches it) and Search at the head; the Assistant, Inbox, Artifacts,
+ * Customize and More; then Projects and Recents (`drawer-sessions.tsx`). The foot holds you, which opens Settings
+ * (your profile, organizations and Sign out live there), and New session.
  * The list scrolls under the head and the foot. All of it loads each time it opens, so a session just had is in the list.
  *
  * A chat has no project. An errand's row
@@ -60,7 +65,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const toast = useToast();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
-  const [panel, setPanel] = useState<"organizations" | "search" | "account" | "more" | null>(null);
+  const [panel, setPanel] = useState<"organizations" | "search" | "more" | null>(null);
   const openPanel = (next: NonNullable<typeof panel>) => {
     haptic("tap");
     setPanel(next);
@@ -87,7 +92,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     artifacts.notifications({ unread: true }).then(
       (page) => {
         if (!active) return;
-        const badge = unreadBadge(page.items.filter((x) => shownItem(x)).length, !!page.nextCursor);
+        const badge = unreadBadge(page.items.length, !!page.nextCursor);
         setUnread(badge);
         if (badge) unreadCache.save(badge);
         else unreadCache.remove();
@@ -97,7 +102,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
   const history = useSessionHistory(core, DRAWER_SESSIONS);
-  const cloud = useCloudRows(core, opened);
+  const cloud = useCloud(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.
   const [head, setHead] = useState(0);
@@ -135,8 +140,11 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const personal = current ? current.kind === "personal" : orgName === "Personal";
   const role = current?.role ?? (personal ? "owner" : undefined);
   const account = current ? orgLabel(current) : orgName || "Nexus";
-  // Settings is a full-screen page, as Claude's and ChatGPT's are, on both platforms (`(main)/settings.tsx`).
-  const openSettings = () => go("/settings");
+  // Settings is a page sheet on iPhone, as Claude's and ChatGPT's are, and a full-screen page on Android (`settings-sheet.ts`).
+  const openSettings = () => {
+    markSettingsSheet();
+    go("/settings");
+  };
 
   // P43's undo: archived at once, and a toast that puts it back.
   const archive = (chat: ChatSessionSummary) => {
@@ -178,26 +186,24 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const hiddenPlaces = useHiddenMobilePlaces(opened);
   const assistant = assistantPlace(agent);
   const assistantVisibility = mobilePlaceVisibility("assistant", hiddenPlaces, role);
-  const placeRow = (place: DrawerPlace) => {
-    const visibility = mobilePlaceVisibility(place.id, hiddenPlaces, role);
-    if (visibility === "hidden") return null;
-    const marked = visibility === "owner";
-    const badge = place.id === "more" ? unread : undefined;
-    const hint = place.label === "More" ? "Inbox, archived sessions and help" : undefined;
-    return (
-      <NavRow
-        key={place.label}
-        leading={<NavIcon name={place.icon} />}
-        label={place.label}
-        badge={badge}
-        detail={marked ? "Hidden for members" : undefined}
-        selected={pathname === (typeof place.href === "string" ? place.href : place.href.pathname)}
-        onPress={() => place.label === "More" ? openPanel("more") : go(place.href)}
-        accessibilityLabel={[place.label, marked ? "Hidden for members" : badge ? `${badge} unread in Inbox` : undefined].filter(Boolean).join(", ")}
-        accessibilityHint={hint}
-      />
-    );
-  };
+  // The places, one short strip of tiles under New and Search, so the sessions start right after them: Inbox (with its
+  // unread count), then the drawer's places (`drawer-places.ts`). More opens Archived and help.
+  const strip: StripPlace[] = [
+    { key: "inbox", label: "Inbox", icon: "inbox", badge: unread, selected: pathname === "/inbox", onPress: () => go("/inbox") },
+    ...drawerPlaces().flatMap((place: DrawerPlace): StripPlace[] => {
+      const visibility = mobilePlaceVisibility(place.id, hiddenPlaces, role);
+      if (visibility === "hidden") return [];
+      return [{
+        key: place.id,
+        label: place.label,
+        icon: place.icon,
+        hiddenForMembers: visibility === "owner",
+        selected: pathname === place.href,
+        onPress: () => place.id === "more" ? openPanel("more") : go(place.href),
+        hint: place.id === "more" ? "Archived sessions and help" : undefined,
+      }];
+    }),
+  ];
 
   return (
     <View style={[styles.sidebar, { backgroundColor: theme.sidebar }]} accessibilityRole="menu">
@@ -225,13 +231,26 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
             onErrand={(id) => go(errandHref(id), true)}
           />
         ) : null}
-        <NavRow leading={<NavIcon name="compose" />} label={IOS ? "New" : "New session"} accessibilityLabel="New session" selected={onNewSession} onPress={newSession} />
-        {IOS ? <NavRow leading={<NavIcon name="search" />} label="Search" onPress={() => openPanel("search")} /> : null}
-        {drawerPlaces().map(placeRow)}
+        {/* The places, one row each: New session waits at the foot and Search in the head. */}
+        {strip.map((place) => (
+          <NavRow
+            key={place.key}
+            leading={<NavIcon name={place.icon} />}
+            label={place.label}
+            badge={place.badge}
+            detail={place.hiddenForMembers ? "Hidden for members" : undefined}
+            selected={place.selected}
+            onPress={place.onPress}
+            accessibilityLabel={[place.label, place.hiddenForMembers ? "Hidden for members" : undefined, place.badge ? `${place.badge} unread` : undefined].filter(Boolean).join(", ")}
+            accessibilityHint={place.hint}
+          />
+        ))}
 
         <DrawerSessions
           sessions={history.sessions}
           cloud={cloud.rows}
+          cloudStale={!!cloud.error}
+          onRetryCloud={cloud.refresh}
           currentCloud={(row) => pathname === `/cloud-sessions/${row.sessionId ?? row.machineId}`}
           onOpenCloud={(row) => go(cloudHref(row))}
           drawerOpen={opened && !appRowsHidden}
@@ -241,6 +260,8 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           foot={foot}
           titles={history.titles}
           error={history.error}
+          unconfirmed={history.approver ? history.approver.name : undefined}
+          onConfirm={() => go(CONFIRM_HREF)}
           loading={history.loading}
           more={history.more}
           onRefresh={history.refresh}
@@ -261,12 +282,14 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         />
       </ScrollView>
 
-      <View pointerEvents={appRowsHidden || IOS ? "none" : "auto"} accessibilityElementsHidden={appRowsHidden} importantForAccessibility={appRowsHidden ? "no-hide-descendants" : "auto"} style={[styles.head, { paddingTop: insets.top + (IOS ? 0 : 8) }]} onLayout={(e) => setHead(e.nativeEvent.layout.height)}>
+      {/* The head: the organization's name, large, which switches it when you have several, and a round Search. */}
+      <View pointerEvents={appRowsHidden ? "none" : "auto"} accessibilityElementsHidden={appRowsHidden} importantForAccessibility={appRowsHidden ? "no-hide-descendants" : "auto"} style={[styles.head, { paddingTop: insets.top + 8 }]} onLayout={(e) => setHead(e.nativeEvent.layout.height)}>
         <EdgeFade color={theme.sidebar} edge="top" style={[StyleSheet.absoluteFill, { bottom: -HEAD_FADE }]} />
-        {IOS ? null : <>
-        <Pressable
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.account, pressed && { backgroundColor: theme.sidebarRow }]}
+        {/* The organization you are in, as a switch: its logo or initial, its name, and ⌃⌄ when you are in several.
+            One tap opens the list of them (`org-sheet.tsx`), the ones you were in last first. */}
+        <PressScale
+          hostStyle={styles.titleHost}
+          style={styles.titleButton}
           onPress={() => openPanel("organizations")}
           disabled={!canSwitch}
           accessibilityRole={canSwitch ? "button" : "header"}
@@ -274,62 +297,41 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           accessibilityHint={canSwitch ? "Switches organization" : undefined}
           accessibilityState={{ disabled: !canSwitch, expanded: panel === "organizations" }}
         >
-          <AccountMark personal={personal} account={account} logo={current?.imageUrl} person={name} theme={theme} />
-          <Text style={[styles.accountName, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
+          <Initial name={account} size={30} logo={personal ? undefined : current?.imageUrl} />
+          {/* A long name shrinks to fit, down to three quarters, before it truncates. */}
+          <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
             {account}
           </Text>
-          {canSwitch ? <Icon name="chevron" size={13} color={theme.muted} /> : null}
-        </Pressable>
-        <Pressable
-          style={({ pressed }) => [styles.iconButton, pressed && { backgroundColor: theme.sidebarRow }]}
-          android_ripple={HEAD_RIPPLE(theme)}
-          onPress={() => openPanel("search")}
-          accessibilityRole="button"
-          accessibilityLabel="Search"
-          accessibilityHint="Sessions, settings and artifacts"
-        >
-          <Icon name="search" size={20} color={theme.foreground} />
-        </Pressable>
-        </>}
+          {canSwitch ? <Icon name="updown" size={13} color={theme.muted} /> : null}
+        </PressScale>
+        <GlassButton label="Search" hint="Searches your sessions" onPress={() => setPanel("search")}>
+          <Icon name="search" size={19} color={theme.foreground} />
+        </GlassButton>
       </View>
 
+      {/* The foot floats over the list: you, round, for the account menu (Settings, organizations, sign out), and New session. */}
       <View pointerEvents={appRowsHidden ? "none" : "auto"} accessibilityElementsHidden={appRowsHidden} importantForAccessibility={appRowsHidden ? "no-hide-descendants" : "auto"} style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 12) }]} onLayout={(e) => setFoot(e.nativeEvent.layout.height)}>
         <EdgeFade color={theme.sidebar} edge="bottom" style={[StyleSheet.absoluteFill, { top: -28 }]} />
-        <Pressable
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.you, pressed && !ANDROID && { backgroundColor: theme.sidebarRow }]}
-          onPress={() => openPanel("account")}
+        {/* You, which opens Settings: your profile, organizations and Sign out all live there. Yours, never the
+            account's letter: without a name, a person. */}
+        <GlassButton label={[name || "Account", "Settings"].join(", ")} hint="Your profile, organizations and sign out" onPress={openSettings}>
+          {initials(name) ? (
+            <Text style={[styles.avatarText, { color: theme.foreground }]} allowFontScaling={false}>{initials(name)}</Text>
+          ) : (
+            <Icon name="person" size={18} color={theme.foreground} />
+          )}
+        </GlassButton>
+        {/* New session, the one filled control: sized to its words, on the right. */}
+        <PressScale
+          style={[styles.newButton, { backgroundColor: theme.primary }, IOS ? styles.newShadow : styles.newElevation]}
+          onPress={newSession}
           accessibilityRole="button"
-          accessibilityLabel={[name, IOS ? account : undefined, "Account menu"].filter(Boolean).join(", ")}
-          accessibilityState={{ expanded: panel === "account" }}
+          accessibilityLabel="New session"
+          accessibilityState={{ selected: onNewSession }}
         >
-          <View style={[styles.avatar, { backgroundColor: theme.fill }]}>
-            {/* Yours, never the account's letter: without a name, a person. */}
-            {initials(name) ? (
-              <Text style={[styles.avatarText, { color: theme.muted }]} allowFontScaling={false}>
-                {initials(name)}
-              </Text>
-            ) : (
-              <Icon name="person" size={15} color={theme.muted} />
-            )}
-          </View>
-          <View style={styles.youText}>
-            <Text style={[styles.youName, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
-              {name || "Account"}
-            </Text>
-            {Platform.OS === "ios" ? <Text style={[styles.youOrg, { color: theme.muted }]} numberOfLines={1} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{account}</Text> : null}
-          </View>
-          <Icon name={Platform.OS === "ios" ? "updown" : "chevron"} size={12} color={theme.muted} />
-        </Pressable>
-        <Pressable
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.iconButton, pressed && { backgroundColor: theme.sidebarRow }]}
-          onPress={openSettings}
-          accessibilityRole="button"
-          accessibilityLabel="Settings"
-        >
-          <Icon name="settings" size={20} color={theme.foreground} />
-        </Pressable>
+          <Icon name="plus" size={16} color={theme.onPrimary} />
+          <Text style={[styles.newText, { color: theme.onPrimary }]} numberOfLines={1} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>New session</Text>
+        </PressScale>
       </View>
 
       {panel === "search" ? (
@@ -362,12 +364,11 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         }}
         onError={(message) => Alert.alert("Couldn't do that", message)}
       />
-      <Sheet visible={panel === "account" || panel === "organizations" || panel === "more"} onClose={() => setPanel(null)}>
+      <Sheet visible={panel === "organizations" || panel === "more"} onClose={() => setPanel(null)}>
         {panel === "more" ? (
           <>
             <SheetTitle>More</SheetTitle>
             <DrawerMenuRow icon="archive" label="Archived" onPress={() => go("/archived")} />
-            <DrawerMenuRow icon="inbox" label="Inbox" detail={unread ? `${unread} unread` : undefined} onPress={() => go("/inbox")} />
             <DrawerMenuRow icon="info" label="Help and feedback" onPress={() => go("/settings-group/more")} />
           </>
         ) : panel === "organizations" ? (
@@ -383,39 +384,24 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
             recent={switcher.recent}
             onPick={switcher.pick}
           />
-        ) : (
-          <>
-            <SheetTitle>{`${name || "Account"} · ${account}`}</SheetTitle>
-            <DrawerMenuRow icon="settings" label="Settings" onPress={openSettings} />
-            <DrawerMenuRow icon="org" label="Switch organization" disabled={unreachable} detail={unreachable ? "Needs a connection" : account} onPress={() => openPanel("organizations")} />
-            <DrawerMenuRow icon="logout" label="Sign out" destructive onPress={() => {
-              haptic("tap");
-              setPanel(null);
-              void signOut().catch((e: Error) => {
-                haptic("error");
-                Alert.alert("Couldn't sign out", e.message);
-              });
-            }} />
-          </>
-        )}
+        ) : null}
       </Sheet>
     </View>
   );
 }
 
-/** The account's mark in the head: Personal is you (your initials, round); a company its logo, else its initial on a tile. */
-function AccountMark({ personal, account, logo, person, theme }: { personal: boolean; account: string; logo?: string; person?: string; theme: Theme }) {
-  if (personal && initials(person)) {
-    return (
-      <View style={[styles.mark, { backgroundColor: theme.fill }]}>
-        <Text style={[styles.markText, { color: theme.muted }]} allowFontScaling={false}>
-          {initials(person)}
-        </Text>
-      </View>
-    );
-  }
-  return <Initial name={account} size={24} logo={personal ? undefined : logo} />;
-}
+type StripPlace = {
+  key: string;
+  label: string;
+  icon: ComponentProps<typeof NavIcon>["name"];
+  /** The inbox's unread count, in a pill on the tile's corner. */
+  badge?: string;
+  /** An owner sees a place hidden for members, marked so on the tile. */
+  hiddenForMembers?: boolean;
+  selected: boolean;
+  onPress: () => void;
+  hint?: string;
+};
 
 const SEARCH_ENTER = timing(DURATION.base);
 const SEARCH_FADE = timing(DURATION.fast);
@@ -435,33 +421,25 @@ const ANDROID = Platform.OS === "android";
 const IOS = Platform.OS === "ios";
 /** How far the head's fade reaches below it, over the list as it scrolls up. */
 const HEAD_FADE = 8;
-// An icon button's ripple: borderless, the 44 dp target's circle.
-const HEAD_RIPPLE = (theme: Theme) => (ANDROID ? { color: theme.ripple, borderless: true, radius: 22 } : undefined);
-// The organization owns its chevron; Search and Settings each have a separate 44 pt target.
+// The head: the organization's name in DM Sans's display cut, 24 pt (it shrinks to fit a long name), and Search as a
+// 44 pt round glass button. The foot: you as the same glass button, and New session, a 44 pt pill sized to its words.
+// The rows' text starts 20 pt in; the head's title and the foot's buttons line up with it.
 const styles = StyleSheet.create({
   sidebar: { flex: 1 },
   scroll: { flex: 1, paddingHorizontal: 8 },
-  head: { position: "absolute", top: 0, left: 0, right: 0, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingBottom: 8 },
-  account: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12, borderCurve: "continuous" },
-  accountName: { ...text.body, fontFamily: font.medium, flexShrink: 1 },
-  mark: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  markText: { fontFamily: font.medium, fontSize: 10, letterSpacing: 0.2 },
-  iconButton: { width: 44, height: 44, borderRadius: 12, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
-  foot: { position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 8 },
-  you: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    minHeight: 44,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    borderCurve: "continuous",
-    ...(ANDROID ? { borderRadius: 28, overflow: "hidden" as const } : null),
-  },
-  youText: { flex: 1, minWidth: 0 },
-  youName: { ...text.body, fontFamily: font.medium },
-  youOrg: { ...text.caption, fontFamily: font.regular },
-  avatar: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  avatarText: { fontFamily: font.medium, fontSize: 10 },
+  // 16 pt in, so the 30 pt mark centres on the rows' 22 pt icons (20 pt in): the head and the list share one column.
+  head: { position: "absolute", top: 0, left: 0, right: 0, flexDirection: "row", alignItems: "center", gap: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 },
+  titleHost: { flex: 1, minWidth: 0 },
+  // The mark 10 pt from its name, the ⌃⌄ 6 pt after it: they read as one control.
+  titleButton: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, alignSelf: "flex-start", maxWidth: "100%" },
+  title: { fontSize: 22, lineHeight: 28, fontFamily: font.display, letterSpacing: -0.3, flexShrink: 1, marginRight: -4 },
+  pressed: { opacity: 0.6 },
+  foot: { position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, paddingHorizontal: 16, paddingTop: 8 },
+  avatarText: { fontFamily: font.medium, fontSize: 14, letterSpacing: 0.2 },
+  // The trailing icon side 2 pt tighter, so the plus and its words read centred.
+  newButton: { height: 44, borderRadius: 22, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 14, paddingRight: 18 },
+  // A soft lift, so the pill floats over the list as it scrolls under it; Android raises it as Material's FAB.
+  newShadow: { shadowColor: "#000000", shadowOpacity: 0.18, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
+  newElevation: { elevation: 3 },
+  newText: { ...text.secondary, fontFamily: font.medium },
 });

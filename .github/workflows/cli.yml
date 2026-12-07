@@ -4,10 +4,10 @@ name: cli
 
 on:
   pull_request:
-    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "Cargo.lock", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/cli.yml"]
+    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/cli.yml"]
   push:
     branches: [main]
-    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "Cargo.lock", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/cli.yml"]
+    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/cli.yml"]
 
 permissions:
   contents: read
@@ -23,7 +23,10 @@ env:
 
 jobs:
   cli:
-    runs-on: ubuntu-latest
+    # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
+    # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
+    # security boundary.
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

@@ -182,8 +182,8 @@ pub fn to_cli_error(error: &Error, url: &str) -> CliError {
                     return CliError::hint(
                         message,
                         format!(
-                            "Not installed with Nexus's installer? Reinstall: `curl -fsSL {}/install.sh | bash`.",
-                            url.strip_suffix('/').unwrap_or(url)
+                            "Not installed with Nexus's installer? Reinstall: `{}`.",
+                            crate::update::installer_line(url.strip_suffix('/').unwrap_or(url))
                         ),
                     );
                 }
@@ -485,7 +485,13 @@ mod tests {
         let old = to_cli_error(&core(426, "Run `nexus update`.", "cli_too_old"), url);
         assert_eq!(
             old.hint.as_deref(),
-            Some("Not installed with Nexus's installer? Reinstall: `curl -fsSL http://core.test/install.sh | bash`.")
+            Some(
+                format!(
+                    "Not installed with Nexus's installer? Reinstall: `{}`.",
+                    crate::update::installer_line("http://core.test")
+                )
+                .as_str()
+            )
         );
         let style = Style::new(false);
         assert_eq!(
@@ -584,6 +590,7 @@ mod tests {
         );
         let mut org = consent_details();
         org["consent"]["body"]["scope"] = "org".into();
+        // nosemgrep: rust-permissive-default -- a test reads the answer it checks
         let hint = to_cli_error(&consent_refusal(org), url).hint.unwrap_or_default();
         assert!(hint.contains("`nexus connect microsoft-todo --org --write`"), "{hint}");
     }

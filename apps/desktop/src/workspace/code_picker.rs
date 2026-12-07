@@ -179,7 +179,7 @@ pub(crate) fn rows<A: Copy + Eq>(
         .collect()
 }
 
-/// The model panel's list (P32): calm by default, so only the favorites show, followed by "All models". Browsing
+/// The model panel's list (P32): calm by default, so only the pinned models show, followed by "More models". Browsing
 /// adds every installed agent's rows, Your plans first, without the favorites, so a favorite shows once. With no
 /// favorite there is nothing to be calm about, so the panel browses at once. A search or an open session lists as
 /// `rows` does.
@@ -187,7 +187,7 @@ pub(crate) struct Panel<A> {
     pub rows: Vec<Row<A>>,
     /// How many of `rows` are favorites, at the top.
     pub starred: usize,
-    /// Only the favorites are listed: the panel draws "All models" under them.
+    /// Only the pinned models are listed: the panel draws "More models" under them.
     pub calm: bool,
 }
 
@@ -242,11 +242,6 @@ pub(crate) fn listed_favorites<A: Copy + Eq>(
     favorites: &[Row<A>],
 ) -> Vec<Row<A>> {
     rows(catalogs, ready, None, Section::Favorites, favorites, "")
-}
-
-/// Effort belongs to a model. Keep it only when the effective model stays the same.
-pub(crate) fn effort_after_pick<E>(current: Option<&str>, picked: Option<&str>, effort: Option<E>) -> Option<E> {
-    if current == picked { effort } else { None }
 }
 
 #[cfg(test)]
@@ -526,19 +521,5 @@ mod tests {
         assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
-    }
-
-    #[test]
-    fn effort_survives_only_reselecting_the_same_effective_model() {
-        for (current, picked, expected) in [
-            (None, None, Some("high")),
-            (Some("sonnet"), Some("sonnet"), Some("high")),
-            (Some("sonnet"), None, None),
-            (None, Some("sonnet"), None),
-            (Some("sonnet"), Some("opus"), None),
-        ] {
-            assert_eq!(effort_after_pick(current, picked, Some("high")), expected);
-        }
-        assert_eq!(effort_after_pick::<&str>(Some("sonnet"), Some("sonnet"), None), None);
     }
 }

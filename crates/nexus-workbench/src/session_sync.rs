@@ -15,6 +15,14 @@ use crate::{Result, Workbench};
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
+/// The command pass's backstop while a live command stream is open here. The stream wakes the pass for each command
+/// queued for this computer, so the poll only catches a stream that went quiet without ending. The pass runs at the
+/// first 2 s tick past this, so 15 seconds bounds that case's delay to 16, and cuts an idle run's inbox reads
+/// (`GET /v1/devices` and its commands) from 60 a minute to about 8.
+pub(crate) const LIVE_BACKSTOP: Duration = Duration::from_secs(15);
+/// How long a live command stream stays open before the command passes count on it. One that cannot open fails well
+/// within this.
+pub(crate) const STREAM_SETTLED: Duration = Duration::from_secs(5);
 /// A live command stream open this long was healthy when it ended: it is reopened without a growing wait.
 const WATCH_HEALTHY: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,10 +40,12 @@ const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
 pub mod approver;
+pub(crate) mod archive;
 mod contract;
 pub use contract::*;
 pub mod control;
 pub mod control_loop;
+pub mod control_records;
 mod explain;
 mod gateway;
 mod keystore;
@@ -64,6 +74,8 @@ pub enum FailureKind {
     /// This device has an approver the person has not confirmed on this computer. Nothing syncs until they confirm it
     /// (Settings › Devices, or `nexus devices pair`).
     ApproverUnconfirmed,
+    /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
+    ThreadGone,
 }
 
 #[derive(Debug, Default)]
@@ -79,6 +91,10 @@ pub(crate) struct Coordinator {
     next_keys: Option<Instant>,
     /// Set when a pass met [`FailureKind::ApproverUnconfirmed`]: no pass runs before it, and any success clears it.
     approver_wait: Option<Instant>,
+    /// The backend's [`Backend::holders_gained`] at the last look, and the threads whose keys a device that joined since
+    /// still lacks, the most recently updated first. Each pass takes as many as it has room for.
+    holders_seen: Option<(Identity, u64)>,
+    backfill: std::collections::VecDeque<String>,
 }
 
 #[derive(Clone)]
@@ -133,6 +149,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .map_err(|error| match error.as_str() {
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
+            THREAD_GONE => FailureKind::ThreadGone,
             trust::APPROVER_UNCONFIRMED => FailureKind::ApproverUnconfirmed,
             _ => FailureKind::Unavailable,
         })
@@ -249,13 +266,47 @@ impl Workbench {
             report.failures.push((String::new(), FailureKind::ApproverUnconfirmed));
             return report;
         }
+        let gained = Some((backend.identity().clone(), backend.holders_gained()));
+        if gained != coordinator.holders_seen {
+            // A trusted device joined: it gets every synced thread's keys now, not a few idle threads at a time.
+            coordinator.holders_seen = gained;
+            match self.store().sync_keyed_targets(backend.identity()) {
+                Ok(keyed) => {
+                    let ids: Vec<String> = keyed.iter().map(|target| target.sync_id.clone()).collect();
+                    let lacking: HashSet<String> = backend.lacking_copies(&ids).into_iter().collect();
+                    coordinator.backfill = keyed
+                        .into_iter()
+                        .filter(|target| lacking.contains(&target.sync_id))
+                        .map(|target| target.local)
+                        .collect();
+                }
+                Err(_) => report.failures.push((String::new(), FailureKind::LocalStore)),
+            }
+        }
+        while targets.len() < MAX_THREADS
+            && let Some(local) = coordinator.backfill.pop_front()
+        {
+            // Read again: the thread may have been deleted, or bound again, since the list was made.
+            if let Ok(Some(target)) = self.store().sync_target(&local)
+                && target.identity == *backend.identity()
+                && target.epoch.is_some()
+                && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
+            {
+                targets.push(target);
+            }
+        }
         if targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
             // Uploads and deletions keep priority. Idle history advances in a bounded, oldest-attempt-first wave.
             match self.store().sync_idle_targets(backend.identity()) {
-                Ok(idle) => targets.extend(
-                    idle.into_iter()
-                        .take((MAX_THREADS - targets.len()).min(MAX_IDLE_THREADS)),
-                ),
+                Ok(idle) => {
+                    let room = (MAX_THREADS - targets.len()).min(MAX_IDLE_THREADS);
+                    let idle: Vec<Target> = idle
+                        .into_iter()
+                        .filter(|target| !targets.iter().any(|queued| queued.sync_id == target.sync_id))
+                        .take(room)
+                        .collect();
+                    targets.extend(idle);
+                }
                 Err(_) => report.failures.push((String::new(), FailureKind::LocalStore)),
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
@@ -343,20 +394,51 @@ impl Workbench {
                 self.sync_sessions_once().await;
             }
         };
-        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        let wakes = Wakes::default();
+        let wake = wakes.commands.clone();
         let controls = async {
             if !control {
                 return std::future::pending::<()>().await;
             }
             let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = tokio::time::Instant::now();
             loop {
-                // A command queued for this computer wakes the loop at once. The tick stays the backstop.
-                tokio::select! {
-                    _ = ticks.tick() => {},
-                    () = wake.notified() => {},
+                // A command queued for this computer wakes the loop at once. The tick stays the backstop, slower while
+                // the live stream is open.
+                let ticked = tokio::select! {
+                    _ = ticks.tick() => true,
+                    () = wake.notified() => false,
+                };
+                if ticked && self.command_backstop_waits(last) {
+                    continue;
                 }
-                self.control_desktop_commands_once().await;
+                last = tokio::time::Instant::now();
+                // Without the mailbox, the device link's host reads the inbox only at start, on wake and on connect.
+                if self.legacy_mailbox() {
+                    self.control_desktop_commands_once().await;
+                }
+            }
+        };
+        // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
+        // the live stream, and on a poll. The poll waits longer while the stream is open.
+        let sessions = wakes.sessions.clone();
+        let local_children = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut last = crate::linked::local_child::Pass::Offered;
+            loop {
+                let pass = self.local_children_once().await;
+                if pass != last && pass == crate::linked::local_child::Pass::NotOffered {
+                    crate::linked::local_child::log("Gateway does not offer them; reading again every 5 minutes");
+                }
+                last = pass;
+                let live = self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                tokio::select! {
+                    () = tokio::time::sleep(pass.wait(live)) => {},
+                    () = sessions.notified(), if pass == crate::linked::local_child::Pass::Offered => {},
+                }
             }
         };
         // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
@@ -368,7 +450,22 @@ impl Workbench {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
-                self.control_leases_once().await;
+                // The link's `control` messages replace leases.
+                if self.legacy_mailbox() {
+                    self.control_leases_once().await;
+                }
+            }
+        };
+        // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
+        let archives = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(archive::ARCHIVE_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.sync_archives_once().await;
             }
         };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
@@ -378,8 +475,10 @@ impl Workbench {
             _ = stop.changed() => {},
             _ = uploads => {},
             _ = leases => {},
+            _ = archives => {},
             _ = controls => {},
-            () = self.watch_control(wake.clone()) => {},
+            _ = local_children => {},
+            () = self.watch_control(wakes.clone()) => {},
         }
     }
 
@@ -387,7 +486,7 @@ impl Workbench {
     /// states and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
     /// wait while it fails; a Gateway without it leaves the loop on its poll. The account or the local opt-in changing
     /// closes it within [`CONTROL_INTERVAL`].
-    async fn watch_control(&self, wake: std::sync::Arc<tokio::sync::Notify>) {
+    async fn watch_control(&self, wakes: Wakes) {
         let mut failures: u32 = 0;
         loop {
             let Some(backend) = self
@@ -409,19 +508,33 @@ impl Workbench {
                     }
                 }
             };
+            // Counted live once it settles, and no longer as soon as it ends (the guard drops with this future).
+            let live = async {
+                tokio::time::sleep(STREAM_SETTLED).await;
+                let _live = LiveStream::open(&self.inner.control_streams);
+                std::future::pending::<()>().await
+            };
             // A stream that ran a while was healthy, even when it ended on the client's own time limit.
             let healthy = tokio::select! {
-                _ = backend.control_watch(wake.clone()) => opened.elapsed() >= WATCH_HEALTHY,
+                _ = backend.control_watch(wakes.clone()) => opened.elapsed() >= WATCH_HEALTHY,
                 () = changed => true,
+                () = live => true,
             };
             failures = if healthy { 0 } else { failures.saturating_add(1) };
             tokio::time::sleep(CONTROL_INTERVAL * (1 << failures.min(5))).await;
         }
     }
 
+    /// Whether a command pass's tick can be skipped: a live command stream is open here, and the last pass ran within
+    /// [`LIVE_BACKSTOP`]. A pass the stream wakes always runs.
+    pub(crate) fn command_backstop_waits(&self, last: tokio::time::Instant) -> bool {
+        self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0 && last.elapsed() < LIVE_BACKSTOP
+    }
+
     /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
-        self.persistent()
+        self.legacy_mailbox()
+            && self.persistent()
             && backend.supports_control()
             && self.sync_current(backend)
             && self
@@ -665,6 +778,22 @@ fn decimal(number: &str) -> SyncResult<String> {
     } else {
         let (left, right) = digits.split_at(point as usize);
         Ok(format!("{left}.{right}"))
+    }
+}
+
+/// One live command stream counted in [`Workbench::command_backstop_waits`] while this is held.
+struct LiveStream<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> LiveStream<'a> {
+    fn open(count: &'a std::sync::atomic::AtomicUsize) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LiveStream(count)
+    }
+}
+
+impl Drop for LiveStream<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

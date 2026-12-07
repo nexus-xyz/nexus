@@ -1,4 +1,4 @@
-//! A selected passage of a finished answer offers, over it, Start a side chat, Reply (`stacked_replies.rs`) and a
+//! A selected passage of a finished answer offers, over it, Ask on the side, Reply (`stacked_replies.rs`) and a
 //! reply by voice. The selection rules are the Nexus app's (`cite-selection.tsx`).
 
 use super::glass::FloatingGround;
@@ -29,7 +29,7 @@ struct Selection {
 pub(super) struct CiteState {
     selected: Option<Selection>,
     dismissed: Option<Selection>,
-    pub observers: Vec<Subscription>,
+    pub observers: std::collections::HashMap<EntityId, Subscription>,
     button: BoundsCell,
     focus: FocusHandle,
     pointer: Point<Pixels>,
@@ -48,7 +48,7 @@ impl CiteState {
         Self {
             selected: None,
             dismissed: None,
-            observers: Vec::new(),
+            observers: std::collections::HashMap::new(),
             button: Default::default(),
             focus,
             pointer: point(px(0.), px(0.)),
@@ -269,7 +269,7 @@ impl Workspace {
         self.begin_reply(text, at, listen, window, cx);
     }
 
-    /// Start a side chat with the passage quoted in its composer.
+    /// Ask on the side with the passage quoted in its composer.
     fn side_chat_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, _)) = self.take_selection() else { return };
         let quote = cite::quote_block(&text);
@@ -280,7 +280,7 @@ impl Workspace {
         self.create_side_chat_with_draft(format!("{quote}\n\n"), window, cx);
     }
 
-    /// Over a selected passage: Start a side chat, Reply, and the microphone, which replies by voice.
+    /// Over a selected passage: Ask on the side, Reply, and the microphone, which replies by voice.
     pub(super) fn render_cite(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let View::Code(view) = &self.view else {
             return div().into_any_element();
@@ -326,7 +326,7 @@ impl Workspace {
             .when(!too_long, |bar| {
                 bar.child(
                     item("cite-side-chat")
-                        .child("Start a side chat")
+                        .child("Ask on the side")
                         .on_click(cx.listener(|this, _, window, cx| this.side_chat_from_selection(window, cx))),
                 )
                 .child(divider())
@@ -432,6 +432,7 @@ mod tests {
                 ));
                 workspace
                     .composer
+                    .text
                     .update(cx, |state, cx| state.set_value("Existing draft", window, cx));
                 workspace
             }))
@@ -480,7 +481,7 @@ mod tests {
         cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {
             // Reply opens the reply box over the passage; the composer and its files stay as they were.
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "Existing draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Existing draft");
             assert_eq!(workspace.draft.files.len(), 1);
             assert_eq!(workspace.draft.files[0].bytes.as_slice(), b"kept");
             assert_eq!(workspace.replies.is_composing(), !cancel);

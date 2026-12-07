@@ -1,7 +1,8 @@
-import { CoreError, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudRows, cloudRowState, latestOf, projectOfRepo, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
 
@@ -18,6 +19,45 @@ const session = (id: string, fields: Partial<Session> = {}): Session => ({
   fencingToken: 1, runner: null, ...fields,
 });
 
+describe("a cloud session's history on its screen", () => {
+  const events = (...seqs: number[]) => seqs.map((seq) => ({ seq, at: seq, body: `{"kind":"text","seq":${seq}}` }));
+  const page = (seqs: number[], fields: Partial<CloudHistoryEventPage> = {}): CloudHistoryEventPage => ({
+    machineId: "cm_1", threadId: "t_1", enabled: true, firstSeq: 1, lastSeq: seqs.at(-1) ?? 0, events: events(...seqs), ...fields,
+  });
+  const seqs = (shown: CloudHistoryEventPage | undefined) => shown?.events.map((event) => event.seq);
+
+  it("reads after the last event held, and the latest page for another thread or none held", () => {
+    expect(historyAfter(page([4, 5, 6]), "cm_1", "t_1")).toBe(6);
+    expect(historyAfter(page([4, 5, 6]), "cm_1", "t_2")).toBeUndefined();
+    expect(historyAfter(page([]), "cm_1", "t_1")).toBeUndefined();
+    expect(historyAfter(page([4], { enabled: false }), "cm_1", "t_1")).toBeUndefined();
+    expect(historyAfter(undefined, "cm_1", "t_1")).toBeUndefined();
+  });
+
+  it("appends new events once each, and keeps the held page when nothing came", () => {
+    const held = page([4, 5, 6]);
+    expect(seqs(nextHistory(held, page([6, 7, 8])))).toEqual([4, 5, 6, 7, 8]);
+    expect(nextHistory(held, page([], { lastSeq: 6 }))).toBe(held);
+    // Earlier events go before the held ones, and the page keeps its place.
+    expect(seqs(nextHistory(held, page([1, 2, 3], { lastSeq: 9 }), true))).toEqual([1, 2, 3, 4, 5, 6]);
+    // A gap, or another thread, takes the held events' place.
+    expect(seqs(nextHistory(held, page([200, 201])))).toEqual([200, 201]);
+    expect(seqs(nextHistory(held, page([1], { threadId: "t_2" })))).toEqual([1]);
+    // Events Gateway no longer keeps go.
+    expect(seqs(nextHistory(held, page([7], { firstSeq: 5 })))).toEqual([5, 6, 7]);
+  });
+
+  it("rests when stopped, failed or asleep", () => {
+    expect(cloudResting(session("a"), machine("cm_a"))).toBe(false);
+    expect(cloudResting(session("a", { state: "starting", machine: null }), null)).toBe(false);
+    expect(cloudResting(session("a", { state: "stopped" }), machine("cm_a"))).toBe(true);
+    expect(cloudResting(session("a", { state: "failed" }), machine("cm_a"))).toBe(true);
+    expect(cloudResting(session("a"), machine("cm_a", { state: "sleeping" }))).toBe(true);
+    expect(cloudResting(undefined, machine("cm_a"))).toBe(false);
+    expect(cloudResting(undefined, machine("cm_a", { state: "gone" }))).toBe(true);
+  });
+});
+
 describe("cloudError", () => {
   it("says the cloud trial's limits in its own words, never Gateway's pointer to Billing (App Review 3.1.1)", () => {
     const limit = new CoreError(429, "the cloud trial ran all its time: add credits or a card in Billing to run more", "cloud_trial_limit");
@@ -25,6 +65,21 @@ describe("cloudError", () => {
     expect(cloudError(limit)).toBe("This organization ran all the cloud time it has for now.");
     expect(cloudError(busy)).toBe("Another cloud machine is running. Put it to sleep or try again in a few minutes.");
     for (const error of [limit, busy]) expect(cloudError(error)).not.toMatch(/billing|credits|card|plan|buy|pay/i);
+  });
+
+  it("tells a session missing from this organization from cloud sessions that are off", () => {
+    const session = new CoreError(404, "no such session", "not_found");
+    const machine = new CoreError(404, "no such cloud machine", "not_found");
+    const route = new CoreError(404, "no such endpoint", "not_found");
+    expect(cloudError(session, "session")).toBe("This session isn't in this organization.");
+    expect(cloudError(machine, "session")).toBe("This session isn't in this organization.");
+    // Every sessions route answers the missing route while the sessions API is off.
+    expect(cloudError(route, "session")).toBe(CLOUD_OFF);
+    // The list's 404 is the feature check, and a role that may not use them says the same.
+    expect(cloudError(session)).toBe(CLOUD_OFF);
+    expect(cloudError(new CoreError(403, "role required", "role_required"))).toBe(CLOUD_OFF);
+    expect([session, machine, route].map(sessionMissing)).toEqual([true, true, false]);
+    expect(sessionMissing(new CoreError(403, "no", "cloud_not_enabled"))).toBe(false);
   });
 
   it("falls back to Gateway's message for a code it does not know", () => {
@@ -49,6 +104,12 @@ describe("the phone's cloud sessions, as one list", () => {
       { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null },
       { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page" },
     ]);
+  });
+
+  it("lists a desktop session's machine lease as its machine, not as a Gateway session", () => {
+    const lease = session("cs_desk", { agent: "desktop", repo: "", threadId: null, machine: machine("cm_desk", { sessionId: null }) });
+    const rows = cloudRows([lease], [machine("cm_desk", { sessionId: "t_desk" })]);
+    expect(rows.map(({ key, sessionId, threadId }) => [key, sessionId, threadId])).toEqual([["cloud:cm_desk", null, "t_desk"]]);
   });
 
   it("reads a sleeping machine as asleep and not live, and a failed one as failed", () => {
@@ -93,7 +154,7 @@ describe("a cloud session's mark, from its latest event", () => {
 });
 
 const cloud = (key: string, state: CloudListRow["state"], project: string | null, minutesAgo: number): CloudListRow => ({
-  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, state,
+  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, rootId: null, state,
 });
 const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
   source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
@@ -138,5 +199,40 @@ describe("the drawer with cloud sessions in it", () => {
     const now = new Date(Date.UTC(2026, 10, 30, 12, 0));
     const sections = entrySections(allEntries([code("done", 5)], {}, [cloud("cm_wait", "needsYou", null, 600), cloud("cm_run", "working", null, 1)]), now);
     expect(sections.map(({ title, data }) => [title, keys(data)])).toEqual([["Needs you", ["cm_wait"]], ["Running", ["cm_run"]], ["Done today", ["synced:done"]]]);
+  });
+});
+
+describe("cloud sessions as a tree", () => {
+  const sub = (id: string, root: string, minutesAgo: number, state: CloudListRow["state"] = "idle"): CloudListRow =>
+    ({ ...cloud(`cloud:${id}`, state, "api", minutesAgo), sessionId: id, rootId: root });
+  const root = (id: string, minutesAgo: number, state: CloudListRow["state"] = "idle"): CloudListRow =>
+    ({ ...cloud(`cloud:${id}`, state, "api", minutesAgo), sessionId: id });
+
+  it("reads a session's root from Gateway's tree fields, and a root as none", () => {
+    const [child, top] = cloudRows([
+      session("cs_child", { parentSessionId: "cs_mid", rootSessionId: "cs_top", depth: 2, updatedAt: at(1) }),
+      session("cs_top", { depth: 0, rootSessionId: null }),
+    ], []);
+    expect([child?.rootId, top?.rootId]).toEqual(["cs_top", null]);
+    // A Gateway before the tree fields: every row is a root.
+    expect(cloudRows([session("cs_old")], [])[0]?.rootId).toBeNull();
+  });
+
+  it("puts each subsession under its root, and keeps one whose root is not listed as its own", () => {
+    const trees = cloudTrees([sub("cs_b", "cs_a", 1), root("cs_a", 5), sub("cs_x", "local_1", 2), sub("cs_c", "cs_a", 3)]);
+    expect(trees.map(({ row, children }) => [row.sessionId, children.map((child) => child.sessionId)])).toEqual([
+      ["cs_a", ["cs_b", "cs_c"]],
+      ["cs_x", []],
+    ]);
+  });
+
+  it("shows the tree as one drawer entry under its project, as new as its newest session, and loud when a child needs you", () => {
+    const groups = drawerEntries([], {}, "folder", [sub("cs_b", "cs_a", 1, "needsYou"), root("cs_a", 30)]);
+    const [entry] = groups.projects[0]!.entries;
+    expect(groups.projects.map(({ name, entries }) => [name, keys(entries)])).toEqual([["api", ["cloud:cs_a"]]]);
+    expect(entry).toMatchObject({ kind: "cloud", state: "needsYou", updatedAt: at(1) });
+    expect(entry?.kind === "cloud" && entry.children.map((child) => child.sessionId)).toEqual(["cs_b"]);
+    const sections = entrySections(allEntries([], {}, [sub("cs_b", "cs_a", 1), root("cs_a", 30)]), new Date(Date.UTC(2026, 10, 30, 12, 0)));
+    expect(sections.flatMap(({ data }) => keys(data))).toEqual(["cloud:cs_a"]);
   });
 });

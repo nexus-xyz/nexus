@@ -19,6 +19,10 @@ impl SideChat {
         if let Some(note) = &self.note {
             dock = dock.child(line(note.clone(), p.muted));
         }
+        // Dictation's note, while this composer dictates (`dictation.rs`).
+        if let Some(note) = self.render_dictation_note(p, cx) {
+            dock = dock.child(note);
+        }
         // The used-up budget's amber line, as over the session's composer (`limit_line.rs`).
         if let Some(budget) = self.budget_note() {
             dock = dock.child(line(budget, p.warning).debug_selector(|| "side-budget".into()));
@@ -163,6 +167,12 @@ impl SideChat {
                         ),
                 ),
             );
+        } else if self.editing.is_some() {
+            // While a message is edited, the editor is the one place to type.
+            let composer = self.render_message_composer(window, p, cx).into_any_element();
+            dock = dock
+                .children(self.render_queued(p, cx))
+                .child(crate::workspace::message_editor::quiet(composer));
         } else {
             dock = dock
                 .children(self.render_queued(p, cx))

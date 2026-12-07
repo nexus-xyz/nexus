@@ -17,6 +17,8 @@ paths = [
   '''(^|/)nexus-workbench/tests/fixtures/computer-v1\.json$''',
   '''(^|/)nexus-workbench/tests/fixtures/phone-command\.json$''',
   '''(^|/)kit/src/fixtures/computer-v1\.json$''',
+  # The device link's handshake: fixed test keys and ephemerals, replayed byte for byte by nexus-link and the kit.
+  '''(^|/)kit/src/link/handshake-v1\.fixture\.json$''',
 ]
 
 [[allowlists]]

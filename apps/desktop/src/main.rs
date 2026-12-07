@@ -2,99 +2,82 @@
 
 // A shipped Windows build opens no console window beside the app's own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+// Tests write the store as a running session does.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
 mod agent;
 mod agents;
 mod app_socket;
-mod artifact_refs;
-mod assets;
-mod attachments;
 mod backend;
-mod canon_preview;
-mod catalog;
 mod chat_bar;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod crash;
-mod desktop_settings;
-mod dictation;
 mod editor_choice;
-mod feedback;
 mod file_icons;
 mod frost;
 mod gateway;
-#[cfg(test)]
-mod guest;
 mod inbox;
 mod keep_awake;
-mod key_bindings;
-mod launch;
-mod library;
 mod limit_stop;
-mod logging;
 mod machines;
-mod mcp;
 mod measure;
-mod model;
 mod motion;
 mod notify;
 mod onboarding;
 mod outside;
 mod pages;
-mod palette;
 mod panel;
 mod path_notices;
-mod paths;
 mod pay_notice;
 mod plan_book;
 mod pr_watch;
 mod prefs;
-mod project_commands;
-mod project_groups;
 mod pull_page;
 mod record;
-mod revoked;
 mod rich_text;
 mod selection;
 mod service;
-mod settings;
 mod settings_fields;
 mod setup;
-mod shortcut_label;
 mod side;
-mod single_instance;
-mod sounds;
 mod tray;
-mod updates;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod warm_cache;
 mod web;
 mod windows;
 mod workspace;
 
+mod models;
 mod services;
 mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, internal_access, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+#[allow(unused_imports)]
+pub(crate) use models::{project_create, project_import, project_store, projects_mode};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use services::guest;
 #[cfg(unix)]
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
 pub(crate) use services::touch_id;
+pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, chat_width, crew_route, external_link, i18n, machine_view, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
 use crate::workspace::{
     AskAboutNexus, FindChat, NewErrand, NewTerminal, OpenAssistant, OpenSettings, StashPrompt, SwitchAccount,
-    ToggleChatBrowser, ToggleSidebar,
+    ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -169,6 +152,14 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             SwitchAccount,
             Some("Workspace"),
         ),
+        // The open page's comment mode, as Claude's artifacts take Alt+C (`workspace/page_header.rs`). A text box keeps
+        // the key: Option+C types ç on a Mac, and Ctrl+Alt is AltGr elsewhere.
+        KeyBinding::new("alt-c", TogglePageCommentMode, Some("Workspace")),
+        KeyBinding::new(
+            "alt-c",
+            gpui_kit::Unbind("workspace::TogglePageCommentMode".into()),
+            Some("Workspace > Input"),
+        ),
     ];
     if canon {
         bindings.extend([
@@ -189,7 +180,7 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
 fn main() {
     // `npm run measure`'s first mark, the process start (`measure.rs`).
     measure::start();
-    // Log lines on stderr at `NEXUS_LOG`'s level (`logging.rs`), in every process this binary runs.
+    // Log lines on stderr at `NEXUS_LOG`'s level (`services/logging.rs`), in every process this binary runs.
     logging::install();
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
@@ -201,6 +192,7 @@ fn main() {
         .or_else(nexus_desktop_mcp::launch::serve)
         .or_else(service::serve)
         .or_else(record::cli)
+        .or_else(services::resources::cli)
     {
         std::process::exit(code);
     }
@@ -235,6 +227,8 @@ fn main() {
             None
         }
     };
+    // What the app, its agents and their tools use, every 5 s to `resources.jsonl` (`services/resources.rs`).
+    services::resources::start();
     // What a later launch brings: its `nexus://` prompt links, or nothing (`services/links.rs`).
     let (arrive, arrivals) = futures::channel::mpsc::unbounded();
     if let Some(instance) = instance {
@@ -257,6 +251,8 @@ fn main() {
     nexus_client::install_tls();
     // Checks wait for the workspace to say who is signed in (`updates::session`).
     updates::start();
+    // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
+    services::server_notice::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
@@ -341,6 +337,8 @@ fn main() {
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx);
+        // The OS will-sleep notice: the device link says goodbye to its phones.
+        services::will_sleep::start();
         #[cfg(target_os = "macos")]
         if menu_bar_only {
             // No Dock icon and no app menu, as `LSUIElement` gives an app.
@@ -397,7 +395,26 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
     })
     .detach();
     cx.on_system_notification_response(move |response, cx| {
+        // "Mute": the session's later moments stay quiet (Settings lists it); no window comes forward.
+        if response.action_id.as_deref() == Some(notify::MUTE) {
+            if let Err(error) = notify::mute(&response.tag) {
+                eprintln!("nexus-desktop: notifications: mute: {error}");
+            }
+            return;
+        }
         let opens = notify::clicked(&response.tag);
+        // "Send to the agent": the pull request change goes to the session's agent, as the pull request card sends it.
+        if response.action_id.as_deref() == Some(notify::SEND)
+            && let Some(notify::Opens { thread_id, .. }) = opens.clone()
+        {
+            cx.spawn(async move |_| {
+                if let Err(error) = crate::pr_watch::send(thread_id).await {
+                    eprintln!("nexus-desktop: notifications: send to the agent: {error}");
+                }
+            })
+            .detach();
+            return;
+        }
         // "Allow once": the approval is answered where the session runs, and no window comes forward. With no window
         // that runs it (the Nexus app holds the sessions), the session opens instead.
         if response.action_id.as_deref() == Some(notify::ALLOW)

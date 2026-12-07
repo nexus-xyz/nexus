@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, harness};
+use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -41,6 +41,10 @@ pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app,
 /// inline in Nexus ([`crate::output_media`] sets the types and caps named here).
 pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
 
+/// Files the person keeps: on a cloud machine the host names a folder in `NEXUS_OUTPUTS_DIR` and copies each file
+/// saved there to Nexus, where the person downloads it from the session after the machine sleeps.
+pub const OUTPUTS_GUIDANCE: &str = "When the variable `NEXUS_OUTPUTS_DIR` is set, save each file the person asked for or should keep, such as a PDF, a report, a data export or a built document, in that folder. Nexus keeps a copy of each file there, and the person downloads it from the session after this machine stops. Keep the source files in the project, and save only the finished files there. Save a file again under the same name to replace it. Files over 1 GB and hidden files are not copied. When you saved a file there, tell the person its name.";
+
 /// A file an answer names opens in the Workbench on a click, and following the agent opens a linked one on its own.
 /// Both read the path from the folder the session started in, so a bare name or a path from another folder opens
 /// "File not found".
@@ -61,19 +65,117 @@ pub fn instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 
-/// [`instructions`] for an agent that takes its MCP servers in its session (Antigravity, [`crate::acp`]): it gets the
-/// built-in `nexus` server (pages, connectors) and `nexus_browser`, but not the app's session tools (`nexus_app`: the
-/// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
-/// that the tool is missing.
+/// Session guidance for the built-in Nexus and browser servers.
 pub fn session_tool_instructions() -> String {
+    session_tool_instructions_with(ToolNames::Bare)
+}
+
+pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
+    session_tool_instructions_for(names, None)
+}
+
+/// Adds guidance for the app tools granted to this session, using the agent's tool names.
+pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
+    let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
+    if matches!(names, ToolNames::ServerQualified) {
+        text = qualify_session_tool_names(text);
+        if tools.is_some_and(|tools| tools.crew) {
+            text = qualify_app_tool_names(&text);
+        }
+    }
+    if let Some(tools) = tools {
+        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+
+        for section in [
+            tools.crew.then_some(CREW_INSTRUCTIONS),
+            tools.report.then_some(REPORT_INSTRUCTIONS),
+            tools.terminal.then_some(TERMINAL_INSTRUCTIONS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push_str("\n\n");
+            if matches!(names, ToolNames::ServerQualified) {
+                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
+            } else {
+                text.push_str(section);
+            }
+        }
+    }
+    text
+}
+
+fn qualify_app_tool_names(text: &str) -> String {
+    let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+        let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+        let app_tool = crate::orchestra::tools::NAMES.contains(&word)
+            || word == crate::orchestra::tools::REPORT
+            || crate::terminal::NAMES.contains(&word);
+        (span, app_tool)
+    });
+    qualify_tool_names(spans, crate::orchestra::SERVER)
+}
+
+fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+    use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
+    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, tool_names};
+
+    tool_names()
+        .iter()
+        .map(String::as_str)
+        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME])
+        .chain(PULL_WATCH_TOOL_NAMES)
+        .chain(nexus_agent_memory::tools::NAMES)
+}
+
+fn qualify_session_tool_names(mut text: String) -> String {
+    use crate::mcp_servers::{BROWSER, BUILTIN};
+
+    // Qualify exact backticked Nexus names, regardless of other backticks in the text.
+    for name in builtin_tool_names() {
+        let bare = format!("`{name}`");
+        if text.contains(&bare) {
+            text = text.replace(&bare, &format!("`{BUILTIN}__{name}`"));
+        }
+    }
+
+    let browser_tools = crate::browser_routing::tool_definitions();
+    qualify_tool_names(
+        text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+            let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+            (
+                span,
+                browser_tools.iter().any(|tool| tool["name"].as_str() == Some(word)),
+            )
+        }),
+        BROWSER,
+    )
+}
+
+fn tool_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
+}
+
+fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: &str) -> String {
+    let mut text = String::new();
+    for (span, is_tool) in spans {
+        if is_tool {
+            text.push_str(server);
+            text.push_str("__");
+        }
+        text.push_str(span);
+    }
+    text
+}
+
+fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
-    let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -218,6 +320,8 @@ pub enum Say {
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
+    /// The live runtime cannot take the prepared app server. Revoke the grant before opening the session.
+    AppToolsUnavailable,
     /// Runtime observations. The workbench whitelists fields before storing or displaying them.
     Observe(Value),
     /// A navigation title from the session's own agent. Manual titles always win.
@@ -317,6 +421,10 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// The capability checked for the installed binary before configuring the app's HTTP server.
+    fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
+    /// Evidence that a run's authenticated MCP server was asked for its tools.
+    fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
@@ -383,6 +491,8 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
     let run = RunFacts {
         sandbox,
         auto_offered: auto,
+        opencode_mcp_reads: None,
+        app_tools: None,
     };
     harness(agent).args(start, &run)
 }
@@ -405,14 +515,59 @@ pub(crate) fn semver(version: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
-/// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(agent: SessionAgent, mode: PermissionMode) -> Result<(), String> {
-    let harness = harness(agent);
-    if harness.offered_modes().contains(&mode) {
-        Ok(())
-    } else {
-        Err(format!("{} does not offer this permission mode.", harness.label()))
+/// The modes `agent` offers at or below `ceiling`, lowest risk first.
+pub(crate) fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
+    let mut modes: Vec<PermissionMode> = harness(agent)
+        .offered_modes()
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() <= ceiling.rank())
+        .collect();
+    modes.sort_by_key(|mode| mode.rank());
+    modes
+}
+
+pub(crate) fn mode_choices(reason: &str, modes: impl Iterator<Item = PermissionMode>) -> String {
+    let names: Vec<_> = modes.map(PermissionMode::as_str).collect();
+    if names.is_empty() {
+        return reason.to_owned();
     }
+    format!(
+        "{reason} The modes it offers here: permission_mode {}.",
+        names.join(" or ")
+    )
+}
+
+/// Explain unavailable Auto and list the less permissive choices.
+pub(crate) fn auto_mode_refusal(
+    behavior: &dyn Harness,
+    mode: PermissionMode,
+    within: &[PermissionMode],
+) -> Option<String> {
+    if mode != PermissionMode::Auto {
+        return None;
+    }
+    let reason = behavior.no_auto_reason()?;
+    let modes = within
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() < PermissionMode::Auto.rank());
+    Some(mode_choices(reason, modes))
+}
+
+/// Refuse a mode the agent does not offer before it can start or change a session.
+pub(crate) fn check_mode(
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ceiling: Option<PermissionMode>,
+) -> Result<(), String> {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
+        return Ok(());
+    }
+    let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
+    Err(auto_mode_refusal(behavior, mode, &within)
+        .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 
 /// The agent as people name it.
@@ -559,6 +714,90 @@ mod tests {
         assert!(!session_tool_instructions().contains("terminal_run"));
     }
 
+    /// Every session with the shared terminal is told to stop what it no longer needs before its turn ends, with the
+    /// tool that ends a whole process group, and to mark what must outlive the turn.
+    #[test]
+    fn sessions_are_told_to_stop_commands_they_leave_running() {
+        let text = instructions();
+        let cleanup = TERMINAL_GUIDANCE
+            .lines()
+            .find(|line| line.starts_with("Leave nothing running that nobody needs."))
+            .expect("the cleanup guidance");
+        assert!(text.contains(cleanup));
+        assert!(cleanup.contains("Before you end your turn"));
+        assert!(cleanup.contains("terminal_stop"));
+        assert!(cleanup.contains("keep_running set to true"));
+        assert!(!session_tool_instructions().contains("terminal_stop"));
+    }
+
+    #[test]
+    fn qualified_session_guidance_names_only_the_expected_tools() {
+        use std::collections::BTreeSet;
+
+        let builtin_names: BTreeSet<_> = builtin_tool_names().collect();
+        let unknown_page_names: BTreeSet<_> = PAGE_INSTRUCTIONS
+            .match_indices('`')
+            .filter_map(|(index, _)| PAGE_INSTRUCTIONS[index + 1..].split_once('`').map(|(code, _)| code))
+            .filter(|code| {
+                code.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && code.bytes().any(|byte| byte.is_ascii_uppercase())
+                    && !builtin_names.contains(code)
+            })
+            .collect();
+        assert!(
+            unknown_page_names.is_empty(),
+            "Backticked camelCase names in page guidance must name Nexus tools: {unknown_page_names:?}"
+        );
+
+        let text = session_tool_instructions_with(ToolNames::ServerQualified);
+        let browser_tools = crate::browser_routing::tool_definitions();
+        let bare_names: BTreeSet<_> = builtin_names
+            .into_iter()
+            .chain(browser_tools.iter().filter_map(|tool| tool["name"].as_str()))
+            .filter(|name| text.contains(&format!("`{name}`")))
+            .collect();
+        assert!(bare_names.is_empty(), "Published tool names left bare: {bare_names:?}");
+        let actual: BTreeSet<_> = text
+            .split(|ch| !tool_name_char(ch))
+            .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
+            .collect();
+        let expected = BTreeSet::from([
+            "nexus__changePageTrash",
+            "nexus__checkPage",
+            "nexus__createPage",
+            "nexus__getDesignSystem",
+            "nexus__getPage",
+            "nexus__getPageSource",
+            "nexus__writePageVersion",
+            "nexus_browser__browser_bypass",
+            "nexus_browser__browser_click",
+            "nexus_browser__browser_open",
+            "nexus_browser__browser_read",
+            "nexus_browser__browser_screenshot",
+            "nexus_browser__browser_type",
+        ]);
+        assert_eq!(actual, expected, "Qualified tool names in session guidance changed");
+        assert!(
+            !text.contains("nexus__nexus__"),
+            "A Nexus tool name was qualified twice"
+        );
+        assert!(
+            !text.contains("terminal_run"),
+            "Session tool guidance names the shared terminal"
+        );
+    }
+
+    #[test]
+    fn session_tool_qualification_survives_stray_backticks_and_uses_both_catalogs() {
+        let text = "` stray `createPage` `ask` `remember` `watch_pull_request` `request_secret` \
+                    `pageId` `browser_open` browser_take_screenshot playwright__browser_open";
+        let expected = "` stray `nexus__createPage` `nexus__ask` `nexus__remember` \
+                        `nexus__watch_pull_request` `nexus__request_secret` `pageId` \
+                        `nexus_browser__browser_open` browser_take_screenshot playwright__browser_open";
+        assert_eq!(qualify_session_tool_names(text.into()), expected);
+    }
+
     #[test]
     fn every_agent_is_told_to_stop_a_server_it_started_only_for_a_check() {
         for text in [instructions(), session_tool_instructions()] {
@@ -574,6 +813,8 @@ mod tests {
         assert!(text.ends_with(PAGE_INSTRUCTIONS));
         assert!(text.contains(WEB_OUTPUT_GUIDANCE));
         assert!(text.contains(MEDIA_GUIDANCE));
+        assert!(text.contains(OUTPUTS_GUIDANCE));
+        assert!(session_tool_instructions().contains(OUTPUTS_GUIDANCE));
         assert!(text.contains(FILE_LINK_GUIDANCE));
         assert!(session_tool_instructions().contains(FILE_LINK_GUIDANCE));
         assert!(text.contains(TERMINAL_GUIDANCE));

@@ -21,15 +21,15 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace._code_poll = Task::ready(());
         workspace
     });
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.view = crate::workspace::View::Chat;
-        workspace.sessions = vec![crate::model::SessionSummary {
+        workspace.chat_sessions.set_list(vec![crate::model::SessionSummary {
             id: "chat".into(),
             title: "Gateway release".into(),
             day: None,
             at_ms: None,
-        }];
+        }]);
         let session = |id: &str, title: &str| {
             let summary = serde_json::from_value(serde_json::json!({
                 "id": id, "projectId": "p", "title": title, "agent": "claude", "model": null,
@@ -54,7 +54,9 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             ],
             empty_workspace: false,
         }];
-        workspace.folded_projects.insert("p".into());
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, _| sidebar.folded_projects.insert("p".into()));
     });
     (workspace, cx)
 }
@@ -64,22 +66,24 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.sidebar_filter.scroll.set_offset(point(px(0.), px(-64.)));
+        workspace.sidebar.edit(cx, |sidebar, _| {
+            sidebar.filter.scroll.set_offset(point(px(0.), px(-64.)))
+        });
         workspace.toggle_project_filter(window, cx);
-        assert!(workspace.project_filter_open());
+        assert!(workspace.project_filter_open(workspace.sidebar.state(cx)));
         assert!(
             workspace
-                .render_filter_field(crate::palette::Palette::for_choice(
-                    crate::palette::ThemeChoice::Light,
-                    window.appearance()
-                ))
+                .render_filter_field(
+                    workspace.sidebar.state(cx),
+                    crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Light, window.appearance())
+                )
                 .is_none()
         );
-        let input = workspace.sidebar_filter.input.clone().unwrap();
+        let input = workspace.sidebar.state(cx).filter.input.clone().unwrap();
         assert!(input.focus_handle(cx).is_focused(window));
         workspace.filter_typed("retries".into(), cx);
-        assert!(workspace.filter_kept().chats.is_empty());
-        let kept = workspace.filter_kept();
+        assert!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.is_empty());
+        let kept = workspace.filter_kept(workspace.sidebar.state(cx));
         assert_eq!(kept.projects.len(), 1);
         assert_eq!(
             kept.projects[0]
@@ -89,28 +93,33 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
                 .collect::<Vec<_>>(),
             ["retries"]
         );
-        assert_eq!(workspace.sessions[0].title, "Gateway release");
+        assert_eq!(workspace.chat_sessions.list()[0].title, "Gateway release");
         assert!(
-            workspace.sidebar_filter.pause.is_none(),
+            workspace.sidebar.state(cx).filter.pause.is_none(),
             "project search must not start message search"
         );
-        assert!(workspace.filter_hits().is_empty());
-        assert!(workspace.folded_projects.contains("p"));
+        assert!(workspace.filter_hits(workspace.sidebar.state(cx)).is_empty());
+        assert!(workspace.sidebar.state(cx).folded_projects.contains("p"));
         assert!(workspace.filter_key("escape", window, cx));
-        assert!(workspace.project_filter_open());
-        assert!(!workspace.filtering());
+        assert!(workspace.project_filter_open(workspace.sidebar.state(cx)));
+        assert!(!workspace.filtering(workspace.sidebar.state(cx)));
         assert!(workspace.filter_key("escape", window, cx));
-        assert!(!workspace.sidebar_filter.open);
+        assert!(!workspace.sidebar.state(cx).filter.open);
         assert!(
             workspace
-                .sidebar_filter
+                .sidebar
+                .state(cx)
+                .filter
                 .project_trigger
                 .as_ref()
                 .unwrap()
                 .is_focused(window)
         );
-        assert_eq!(workspace.sidebar_filter.scroll.offset(), point(px(0.), px(-64.)));
-        assert!(workspace.folded_projects.contains("p"));
+        assert_eq!(
+            workspace.sidebar.state(cx).filter.scroll.offset(),
+            point(px(0.), px(-64.))
+        );
+        assert!(workspace.sidebar.state(cx).folded_projects.contains("p"));
     });
 }
 
@@ -121,28 +130,34 @@ fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_filter(window, cx);
         workspace.filter_typed("Gateway".into(), cx);
-        let stale = workspace.sidebar_filter.seq | super::SEQ_BIT;
-        assert_eq!(workspace.filter_kept().chats.len(), 1);
+        let stale = workspace.sidebar.state(cx).filter.seq | super::SEQ_BIT;
+        assert_eq!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.len(), 1);
         workspace.toggle_project_filter(window, cx);
-        assert!(workspace.sidebar_filter.query.is_empty());
+        assert!(workspace.sidebar.state(cx).filter.query.is_empty());
         workspace.filter_searched(stale, Ok(vec![]), cx);
-        assert!(workspace.filter_hits().is_empty());
+        assert!(workspace.filter_hits(workspace.sidebar.state(cx)).is_empty());
         workspace.filter_typed("GATEWAY main".into(), cx);
-        assert_eq!(workspace.filter_kept().projects[0].1.len(), 2);
+        assert_eq!(
+            workspace.filter_kept(workspace.sidebar.state(cx)).projects[0].1.len(),
+            2
+        );
         assert!(
             workspace
-                .filter_targets()
+                .filter_targets(workspace.sidebar.state(cx))
                 .iter()
                 .all(|(target, _)| matches!(target, super::Open::Code(_)))
         );
         workspace.filter_typed("missing".into(), cx);
-        assert!(workspace.filter_kept().projects.is_empty());
+        assert!(workspace.filter_kept(workspace.sidebar.state(cx)).projects.is_empty());
         workspace.clear_filter(window, cx);
-        assert_eq!(workspace.filter_kept().projects[0].1.len(), 2);
+        assert_eq!(
+            workspace.filter_kept(workspace.sidebar.state(cx)).projects[0].1.len(),
+            2
+        );
         workspace.open_filter(window, cx);
-        assert!(!workspace.project_filter_open());
-        assert!(workspace.sidebar_filter.query.is_empty());
-        assert_eq!(workspace.filter_kept().chats.len(), 1);
+        assert!(!workspace.project_filter_open(workspace.sidebar.state(cx)));
+        assert!(workspace.sidebar.state(cx).filter.query.is_empty());
+        assert_eq!(workspace.filter_kept(workspace.sidebar.state(cx)).chats.len(), 1);
     });
 }
 
@@ -178,8 +193,20 @@ fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppCont
             .collect();
         assert_eq!(loose, ["memo"]);
         // Recent is above the projects, so its session is first in the keys' order.
-        assert_eq!(workspace.jump_order().first().map(String::as_str), Some("memo"));
-        assert_eq!(workspace.drawn_code_ids().first().map(String::as_str), Some("memo"));
+        assert_eq!(
+            workspace
+                .jump_order(workspace.sidebar.state(cx))
+                .first()
+                .map(String::as_str),
+            Some("memo")
+        );
+        assert_eq!(
+            workspace
+                .drawn_code_ids(workspace.sidebar.state(cx))
+                .first()
+                .map(String::as_str),
+            Some("memo")
+        );
         // No picker offers it, and New session never lands on it.
         assert!(
             super::super::repo_groups::group_projects(&workspace.projects)
@@ -188,12 +215,12 @@ fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppCont
         );
         workspace.open_filter(window, cx);
         workspace.filter_typed("memo".into(), cx);
-        let kept = workspace.filter_kept();
+        let kept = workspace.filter_kept(workspace.sidebar.state(cx));
         assert_eq!(kept.loose.len(), 1);
         assert!(kept.projects.is_empty());
         assert!(
             workspace
-                .filter_targets()
+                .filter_targets(workspace.sidebar.state(cx))
                 .iter()
                 .any(|(target, _)| matches!(target, super::Open::Code(id) if id == "memo"))
         );

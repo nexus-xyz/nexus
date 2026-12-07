@@ -55,7 +55,7 @@ impl Workspace {
     /// The chat on screen's queue key: its session id, or none yet for a new chat.
     fn queue_key(&self) -> String {
         self.gateway_queue_key()
-            .unwrap_or_else(|| self.current.clone().unwrap_or_default())
+            .unwrap_or_else(|| self.open_chat.id().map(String::from).unwrap_or_default())
     }
 
     /// Queue what the composer holds behind the answer; `now`: and send it next at once, stopping the answer.
@@ -298,13 +298,14 @@ impl Workspace {
         {
             self.edit_queued_chat(seq, text, window, cx);
         } else if !text.trim().is_empty() {
-            let current = self.composer.read(cx).value().to_string();
+            let current = self.composer.text.read(cx).value().to_string();
             let merged = if current.is_empty() {
                 text
             } else {
                 format!("{current}\n\n{text}")
             };
             self.composer
+                .text
                 .update(cx, |input, cx| input.set_value(merged, window, cx));
         }
     }

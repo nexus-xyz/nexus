@@ -10,7 +10,7 @@ import { useCore, useStored } from "@/auth";
 import { AnswerRatingFooter } from "@/answer-rating-footer";
 import { answerRatingsOn, useAnswerRatings } from "@/use-answer-ratings";
 import { CodeControls } from "@/code-controls";
-import { useReader, useSyncedThread } from "@/code-reader";
+import { useReader, useSyncedThread, useUnconfirmedApprover } from "@/code-reader";
 import { agentName, costText, latestTitle, STATUS_WORDS, unreadCounts } from "@/code-sessions";
 import { turnStartedAt } from "@/session-activity";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TimelineItem, type TranscriptView } from "@/code-timeline";
@@ -57,6 +57,9 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const view = useSyncedThread(core, ready, threadId);
+  // Trusted on Gateway, approver not confirmed here: the composer names it while the session is locked.
+  const approver = useUnconfirmedApprover(ready);
+  const unconfirmed = approver && view.keyHeld !== true ? approver.name : undefined;
   const running = view.thread?.status === "running";
   const last = useStored<SessionPlace>("place", LAST_SESSION_PLACE);
   const loaded = view.thread?.threadId;
@@ -158,7 +161,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   if (view.error && !view.thread) return gate(<Blank title="Couldn't load this session" body={view.error} tone="danger" action={{ label: "Retry", onPress: view.retry }} />);
   if (!view.thread) return gate(<Loading alone rows={5} />);
 
-  const notes = [
+  // An unconfirmed approver is why no event opens: the composer says so, so these notes do not guess another reason.
+  const notes = unconfirmed !== undefined ? [] : [
     unread.noKey ? `${unread.noKey} ${unread.noKey === 1 ? "event" : "events"} this phone holds no key for: they were synced before it was paired.` : null,
     unread.local ? `${unread.local} ${unread.local === 1 ? "event stays" : "events stay"} on the computer, by your organization's policy.` : null,
     unread.unreadable ? `${unread.unreadable} ${unread.unreadable === 1 ? "event" : "events"} didn't open on this phone.` : null,
@@ -208,8 +212,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
         keyboardShouldPersistTaps="handled"
       />
-      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} reader={ready.reader} events={timeline.events} running={running}
-        unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
+      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} reader={ready.reader} events={timeline.events} running={running}
+        unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
       {settings}
     </ScreenKeyboardAvoidingView>
   );

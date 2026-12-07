@@ -14,6 +14,8 @@ pub fn start(cx: &mut App) {
         return;
     };
     gpui_kit::layout_dump::enable(path.into());
+    // The polish tools read what each burst of frames drew from the log.
+    crate::measure::renders::report_bursts();
     cx.spawn(async |cx| {
         loop {
             cx.background_executor().timer(Duration::from_millis(250)).await;

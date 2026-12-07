@@ -93,9 +93,7 @@ impl LibraryDialog {
                     return Ok(json!({}));
                 }
                 let id = page.ok_or("This page is not owned by the current account.")?;
-                gateway
-                    .request(Verb::Get, format!("/v1/pages/{}", nexus_client::url::enc(&id)), None)
-                    .await
+                gateway.request(Verb::Get, nexus_client::library::page(&id), None).await
             },
             |this, answer, cx| {
                 this.busy = false;
@@ -127,11 +125,11 @@ impl LibraryDialog {
         let (verb, path) = match self.action {
             Action::Delete => {
                 let Some(id) = &self.row.owned_page else { return };
-                (Verb::Delete, format!("/v1/pages/{}", nexus_client::url::enc(id)))
+                (Verb::Delete, nexus_client::library::page(id))
             }
             Action::Revoke => {
                 let Some(id) = self.row.artifact_id() else { return };
-                (Verb::Delete, format!("/v1/artifacts/{}", nexus_client::url::enc(id)))
+                (Verb::Delete, nexus_client::library::artifact(id))
             }
             _ => return,
         };

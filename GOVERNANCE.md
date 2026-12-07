@@ -5,11 +5,15 @@ Nexus Desktop is maintained by Nexus Laboratories, Inc. This page says how decis
 ## Maintainers
 
 Maintainers review and merge pull requests, triage issues, cut releases and enforce the [Code of Conduct](CODE_OF_CONDUCT.md).
-Maintainers are Nexus engineers, and the team reviews every pull request.
+Maintainers are members of Nexus, the [nexus-xyz](https://github.com/nexus-xyz) organization on GitHub, and the team
+reviews every pull request.
+
+Anyone may open a pull request. Only members of Nexus merge them.
 
 ## How decisions are made
 
-- Most changes are decided in pull requests. One maintainer's approval and passing checks are enough to merge.
+- Most changes are decided in pull requests. One maintainer's approval and passing checks are enough for a member of
+  Nexus to merge.
 - Larger changes (new features, big refactors, anything that changes how the app behaves) start as an issue.
   Maintainers and contributors discuss it there. The maintainers decide when the discussion ends.
 - We look for agreement. When there is none, the maintainers at Nexus make the call, and they explain it in the issue.
@@ -18,7 +22,7 @@ Maintainers are Nexus engineers, and the team reviews every pull request.
 
 ## Becoming a maintainer
 
-Contributors who do good work over time can be invited to become maintainers.
+Contributors who do good work over time can be invited to join the nexus-xyz organization as maintainers.
 We look for:
 
 - A record of merged contributions of good quality, with tests.
@@ -31,4 +35,4 @@ A maintainer who is inactive for six months, or who asks to step down, becomes a
 
 ## Changes to this document
 
-Open a pull request. The maintainers approve changes to this file.
+Anyone may open a pull request. The maintainers approve changes to this file, and a member of Nexus merges them.

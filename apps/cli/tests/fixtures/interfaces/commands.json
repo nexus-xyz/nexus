@@ -1,6 +1,6 @@
 {
   "schema": "nexus-cli-commands/1",
-  "version": "0.45.0",
+  "version": "0.45.1",
   "usage": "nexus <command> [options]",
   "globalFlags": [
     {
@@ -74,6 +74,10 @@
     {
       "name": "NEXUS_GROK_AUTH",
       "description": "subscription: run nexus grok on your Grok plan"
+    },
+    {
+      "name": "NEXUS_RUNNER_TOKEN",
+      "description": "nexus runner: the runner token from your organization's settings (starts with nxr_; required)"
     },
     {
       "name": "NEXUS_RECORDINGS_DIR",
@@ -3440,14 +3444,15 @@
     },
     {
       "name": "agent",
-      "usage": "nexus agent <ask|chat> [options]",
-      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+      "usage": "nexus agent <ask|chat|pause|resume|trust> [options]",
+      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
       "flags": [],
       "examples": [
         "nexus agent ask \"What did I decide about the launch?\"",
         "nexus agent ask --conversation <id> \"And the date?\"",
         "nexus agent chat",
-        "nexus agent ask \"Summarize my week\" --json"
+        "nexus agent ask \"Summarize my week\" --json",
+        "nexus agent trust set ana@example.com replies"
       ],
       "subcommands": [
         {
@@ -3485,6 +3490,33 @@
             }
           ],
           "examples": []
+        },
+        {
+          "name": "agent pause",
+          "usage": "nexus agent pause",
+          "description": "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent resume",
+          "usage": "nexus agent resume",
+          "description": "Resume Nexus for you in this organization",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent trust",
+          "usage": "nexus agent trust [list]",
+          "description": "List how freely Nexus may message each colleague for you, and the most your organization allows",
+          "flags": [],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus agent trust set <person> <never|ask_first|replies|trusted>",
+              "description": "Set how freely Nexus may message a colleague (an email or user id) for you"
+            }
+          ]
         }
       ]
     },
@@ -3562,13 +3594,46 @@
       ]
     },
     {
+      "name": "runner",
+      "usage": "nexus runner <dispatch-script> [--name N] [--concurrency N] [--url U] [--json]",
+      "description": "Run your company's own machines from your cloud account. The runner dials Nexus with NEXUS_RUNNER_TOKEN and waits; for each job (start, sleep or delete a machine) it runs your dispatch script once, with the job in environment variables",
+      "examples": [
+        "NEXUS_RUNNER_TOKEN=nxr_… nexus runner /opt/nexus/dispatch.sh",
+        "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
+        "nexus runner help"
+      ],
+      "flags": [
+        {
+          "name": "--name",
+          "value": "<N>",
+          "description": "The name your organization's settings show for this runner (default: this computer's name)"
+        },
+        {
+          "name": "--concurrency",
+          "value": "<N>",
+          "description": "Jobs at once (1 to 256, default 8)"
+        },
+        {
+          "name": "--url",
+          "value": "<U>",
+          "description": "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)"
+        },
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
       "name": "memory",
-      "usage": "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-      "description": "Manage the local shared memory that coding agents use across sessions and worktrees",
+      "usage": "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+      "description": "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
       "examples": [
         "nexus memory enable",
         "nexus memory import claude",
-        "nexus memory list --json"
+        "nexus memory list --all --json",
+        "nexus memory sharing repository",
+        "nexus memory sharing off"
       ],
       "subcommands": [
         {
@@ -3619,13 +3684,17 @@
         },
         {
           "name": "memory list",
-          "usage": "nexus memory list [--repo <path>] [--json]",
-          "description": "List personal and repository entries",
+          "usage": "nexus memory list [--repo <path>] [--all] [--json]",
+          "description": "List the notes agents see in this repository. Use --all to see every note",
           "flags": [
             {
               "name": "--repo",
               "value": "<path>",
               "description": "Choose the repository whose notes to use"
+            },
+            {
+              "name": "--all",
+              "description": "List every note on this computer, with where it applies"
             },
             {
               "name": "--json",
@@ -3636,28 +3705,61 @@
         },
         {
           "name": "memory add",
-          "usage": "nexus memory add <text>",
-          "description": "Save a personal note",
-          "flags": [],
-          "examples": []
-        },
-        {
-          "name": "memory edit",
-          "usage": "nexus memory edit <id> <text> [--repo <path>]",
-          "description": "Replace the text of an entry",
+          "usage": "nexus memory add <text> [--repo <path>]",
+          "description": "Save a note in Shared. Use --repo to save it in one repository",
           "flags": [
             {
               "name": "--repo",
               "value": "<path>",
-              "description": "Choose the repository whose notes to use"
+              "description": "Save the note for this repository"
             }
           ],
           "examples": []
         },
         {
+          "name": "memory edit",
+          "usage": "nexus memory edit <id> <text>",
+          "description": "Replace the text of a note",
+          "flags": [],
+          "examples": []
+        },
+        {
           "name": "memory forget",
-          "usage": "nexus memory forget <id> [--repo <path>]",
-          "description": "Delete an entry",
+          "usage": "nexus memory forget <id>",
+          "description": "Delete a note",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "memory move",
+          "usage": "nexus memory move <id> --to <all|path>",
+          "description": "Move a note to Shared or to a repository",
+          "flags": [
+            {
+              "name": "--to",
+              "value": "<all|path>",
+              "description": "Use all for Shared, or give a folder in the target repository"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "memory copy",
+          "usage": "nexus memory copy <id> --to <all|path>",
+          "description": "Copy a note to Shared or to a repository",
+          "flags": [
+            {
+              "name": "--to",
+              "value": "<all|path>",
+              "description": "Use all for Shared, or give a folder in the target repository"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "memory sharing",
+          "usage": "nexus memory sharing [shared|repository|off] [--repo <path>]",
+          "description": "Show or set shared memory for sessions in this repository. Shared is the default",
           "flags": [
             {
               "name": "--repo",
@@ -3683,7 +3785,7 @@
         {
           "name": "memory export",
           "usage": "nexus memory export <claude|codex|markdown> [--output <path>] [--repo <path>]",
-          "description": "Export to an agent profile or Markdown. Codex loads every repository block in every session on that profile",
+          "description": "Export to an agent profile or Markdown. Codex reads Shared and repository notes in every session",
           "flags": [
             {
               "name": "--output",
@@ -3887,20 +3989,22 @@
     },
     {
       "name": "devices",
-      "usage": "nexus devices [list|pair|revoke|org-key|control|trust] [--json]",
-      "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here",
+      "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+      "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
       "examples": [
         "nexus devices pair",
         "nexus devices",
         "nexus devices control",
         "nexus devices trust gateway",
+        "nexus devices folders add ~/code/app",
+        "nexus devices serve --install",
         "nexus devices revoke dev_…"
       ],
       "subcommands": [
         {
           "name": "devices list",
           "usage": "nexus devices list [--json]",
-          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code",
+          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
           "flags": [
             {
               "name": "--json",
@@ -3976,7 +4080,7 @@
         {
           "name": "devices control",
           "usage": "nexus devices control [on|off] [--json]",
-          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
           "flags": [
             {
               "name": "--json",
@@ -3988,7 +4092,51 @@
         {
           "name": "devices trust",
           "usage": "nexus devices trust [gateway] [--json]",
-          "description": "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+          "description": "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices serve",
+          "usage": "nexus devices serve [--install] [--uninstall] [--json]",
+          "description": "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
+          "flags": [
+            {
+              "name": "--install",
+              "description": "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows"
+            },
+            {
+              "name": "--uninstall",
+              "description": "Stop it, and no longer start it at login"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices phone",
+          "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
+          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices folders",
+          "usage": "nexus devices folders [add|remove] [folder] [--json]",
+          "description": "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
           "flags": [
             {
               "name": "--json",

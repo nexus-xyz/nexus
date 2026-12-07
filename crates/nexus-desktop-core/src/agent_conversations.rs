@@ -6,17 +6,21 @@
 //! - The list's search box narrows it by title ([`filter`]).
 //! - A row's title is the agent API's. A blank one reads [`UNTITLED`]. Over the thread, a conversation the list does
 //!   not hold yet takes the first line of its first message ([`title_of`]).
-//! - A dot marks a conversation with a reply the person has not seen here ([`Seen`]). The API keeps no read marks, so
-//!   this computer keeps when it last saw each conversation.
+//! - A dot marks a conversation with a reply the person has not read ([`Seen::dot`]): the agent API's `unread`, or a
+//!   reply not seen here. An agent API without read marks sends no `unread`, so this computer keeps when it last saw
+//!   each conversation. Opening one, or a reply ending in the open one, reads it at the agent API ([`read_path`]).
+//! - A row's archive takes it out of the list ([`archive_path`], [`archive_dropped`]).
 //! - The agent API answers 404 while the list is off: the shell hides it ([`Outcome::Hidden`]).
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::agent::{CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE, conversation_id, conversations_list, cursor};
+use crate::agent::{
+    CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE, conversation_id, conversation_path, conversations_list, cursor,
+};
 
 /// A conversation not used for this long is inactive.
 pub const INACTIVE_AFTER: Duration = Duration::hours(72);
@@ -75,6 +79,8 @@ pub struct Summary {
     pub turns: u32,
     /// The start of the last turn.
     pub preview: String,
+    /// The agent API's read mark: a reply the person has not read on any surface. False from an agent API without it.
+    pub unread: bool,
 }
 
 /// One page of the list, and the cursor of the next one (None on the last).
@@ -117,7 +123,36 @@ fn summary_of(row: &Value) -> Option<Summary> {
         updated: updated.with_timezone(&Utc),
         turns,
         preview: text("preview").unwrap_or_default().trim().to_string(),
+        unread: row.get("unread").and_then(Value::as_bool).unwrap_or(false),
     })
+}
+
+/// `POST /agent/conversations/{id}/{action}`'s path. Never for `.` or `..`, which a URL reads as a step up the path.
+fn action_path(id: &str, action: &str) -> Option<String> {
+    let path = conversation_path(id).filter(|_| !matches!(id, "." | ".."))?;
+    Some(format!("{path}/{action}"))
+}
+
+/// `POST /agent/conversations/{id}/read`: the person read the conversation.
+pub fn read_path(id: &str) -> Option<String> {
+    action_path(id, "read")
+}
+
+/// The read's body: up to the row's `updatedAt` the app showed, so a reply that lands meanwhile stays unread. None
+/// reads it up to its last change now.
+pub fn read_body(up_to: Option<DateTime<Utc>>) -> Option<String> {
+    up_to.map(|at| json!({ "upTo": at.to_rfc3339_opts(SecondsFormat::AutoSi, true) }).to_string())
+}
+
+/// `POST /agent/conversations/{id}/archive`: the conversation leaves the list.
+pub fn archive_path(id: &str) -> Option<String> {
+    action_path(id, "archive")
+}
+
+/// Whether an archive's answer takes the row out of the list: done, or 404 (gone already, or archive is off). Any
+/// other answer keeps it.
+pub fn archive_dropped(status: u16) -> bool {
+    (200..300).contains(&status) || status == 404
 }
 
 /// What a read of the list means for the view.
@@ -132,6 +167,9 @@ pub enum Outcome {
 
 /// The line the list shows when it cannot be read.
 pub const LIST_UNAVAILABLE: &str = "Your earlier conversations could not be read. The chat still works.";
+
+/// The line the list shows when an archive failed: the row stays.
+pub const ARCHIVE_FAILED: &str = "That conversation could not be archived. Try again.";
 
 /// A read's status and body as the view reads them.
 pub fn outcome(status: u16, body: Option<&Value>) -> Outcome {
@@ -255,6 +293,12 @@ impl Seen {
         }
     }
 
+    /// Whether `row` shows a dot: the agent API says it is unread, or it has a reply not seen here. Never the open
+    /// conversation.
+    pub fn dot(&self, row: &Summary, open: Option<&str>) -> bool {
+        Some(row.id.as_str()) != open && (row.unread || self.unread(row, open))
+    }
+
     /// Whether `row` has a reply not seen here: it changed after its mark, and it is not the open conversation. A row
     /// without a mark is not.
     pub fn unread(&self, row: &Summary, open: Option<&str>) -> bool {
@@ -283,6 +327,7 @@ mod tests {
             updated: at(updated),
             turns: 2,
             preview: String::new(),
+            unread: false,
         }
     }
 
@@ -468,5 +513,58 @@ mod tests {
         assert_eq!(serde_json::to_value(&seen).expect("json"), json!({ "c2": millis }));
         let back: Seen = serde_json::from_value(json!({ "c2": millis })).expect("kept marks");
         assert_eq!(back, seen);
+    }
+
+    #[test]
+    fn a_row_reads_the_apis_unread_and_an_older_api_reads_as_read() {
+        let body = json!({ "conversations": [
+            { "id": "c1", "title": "One", "updatedAt": "2026-11-27T10:00:00Z", "unread": true },
+            { "id": "c2", "title": "Two", "updatedAt": "2026-11-27T10:00:00Z", "unread": "yes" },
+            { "id": "c3", "title": "Three", "updatedAt": "2026-11-27T10:00:00Z" },
+        ]});
+        let page = page_of(&body).expect("a page");
+        let unread: Vec<_> = page.conversations.iter().map(|row| row.unread).collect();
+        assert_eq!(unread, [true, false, false]);
+    }
+
+    #[test]
+    fn the_dot_is_the_apis_unread_or_a_reply_not_seen_here_and_never_the_open_one() {
+        let mut seen = Seen::default();
+        let read = row("c1", "One", "2026-11-27T10:00:00Z");
+        seen.observe(std::slice::from_ref(&read), None);
+        assert!(!seen.dot(&read, None));
+        let server = Summary {
+            unread: true,
+            ..read.clone()
+        };
+        assert!(seen.dot(&server, None), "the API's mark");
+        assert!(!seen.dot(&server, Some("c1")), "never the open one");
+        let local = row("c1", "One", "2026-11-27T11:00:00Z");
+        assert!(seen.dot(&local, None), "an older API: the mark kept here");
+    }
+
+    #[test]
+    fn read_and_archive_paths_check_the_id_and_the_read_is_up_to_the_row_shown() {
+        assert_eq!(read_path("c1").as_deref(), Some("/agent/conversations/c1/read"));
+        assert_eq!(archive_path("c1").as_deref(), Some("/agent/conversations/c1/archive"));
+        for bad in ["", "..", ".", "a/b", "a b"] {
+            assert_eq!((read_path(bad), archive_path(bad)), (None, None), "{bad:?}");
+        }
+        assert_eq!(read_body(None), None);
+        let body = read_body(Some(at("2026-11-27T10:00:00.123456Z"))).expect("a body");
+        assert_eq!(body, r#"{"upTo":"2026-11-27T10:00:00.123456Z"}"#);
+        assert_eq!(
+            read_body(Some(at("2026-11-27T12:00:00+02:00"))).as_deref(),
+            Some(r#"{"upTo":"2026-11-27T10:00:00Z"}"#)
+        );
+    }
+
+    #[test]
+    fn an_archive_drops_the_row_when_done_or_gone_and_keeps_it_on_failure() {
+        assert!(archive_dropped(200) && archive_dropped(204));
+        assert!(archive_dropped(404), "gone, or archive is off");
+        for kept in [401, 409, 500, 502, 503] {
+            assert!(!archive_dropped(kept), "{kept}");
+        }
     }
 }

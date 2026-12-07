@@ -18,13 +18,13 @@ fn session(id: &str, updated_at: i64) -> CodeSession {
 }
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-    fixture_with(cx, |_| {})
+    fixture_with(cx, |_, _| {})
 }
 
 /// The fixture, with its sessions changed by `change` before the sidebar draws them.
 fn fixture_with(
     cx: &mut TestAppContext,
-    change: impl FnOnce(&mut Workspace),
+    change: impl FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>),
 ) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
@@ -57,7 +57,7 @@ fn fixture_with(
             sessions: vec![session("a", 3), session("b", 2), session("c", 1)],
             empty_workspace: false,
         }];
-        change(workspace);
+        change(workspace, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -94,10 +94,10 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     // The lower half of "c": "a" goes after it.
     let to = point(c.center().x, c.bottom() - px(4.));
     drag(cx, from, to);
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert!(
             matches!(
-                workspace.session_drag.phase.over(),
+                workspace.sidebar.state(cx).session_drag.phase.over(),
                 Some((_, Target::Row(spot))) if spot.id == "c" && spot.after
             ),
             "the line shows under c"
@@ -105,9 +105,13 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     });
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.session_order("p"), ["b", "c", "a"]);
-        assert_eq!(workspace.session_drag.phase, Phase::Idle, "the drag is over");
+        assert_eq!(
+            workspace.sidebar.state(cx).session_drag.phase,
+            Phase::Idle,
+            "the drag is over"
+        );
         assert!(
             !matches!(&workspace.view, crate::workspace::View::Code(_)),
             "a drag never opens the session it moved"
@@ -134,7 +138,7 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
 #[gpui_kit::test]
 fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (workspace, cx) = fixture_with(cx, |workspace| {
+    let (workspace, cx) = fixture_with(cx, |workspace, _| {
         workspace.projects[0].sessions[0].pinned = true;
     });
     // "a" is pinned, on top; "c" goes over it.
@@ -142,8 +146,14 @@ fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppCo
     let a = cx.debug_bounds("session-drag-a").unwrap();
     let to = point(a.center().x, a.top() + px(4.));
     drag(cx, from, to);
-    workspace.update_in(cx, |workspace, _, _| {
-        let over = workspace.session_drag.phase.over().map(|(_, target)| target.clone());
+    workspace.update_in(cx, |workspace, _, cx| {
+        let over = workspace
+            .sidebar
+            .state(cx)
+            .session_drag
+            .phase
+            .over()
+            .map(|(_, target)| target.clone());
         let Some(Target::Row(spot)) = over else {
             panic!("over a's row, not {over:?}");
         };
@@ -151,25 +161,105 @@ fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppCo
     });
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.session_order("p"), ["c", "a", "b"]);
-        assert_eq!(workspace.session_drag.phase, Phase::Idle);
+        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
     });
+}
+
+#[gpui_kit::test]
+fn a_session_dropped_on_a_section_head_lights_the_whole_section_and_the_pin_still_leads(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let mut week = String::new();
+    let (workspace, cx) = fixture_with(cx, |workspace, _| {
+        // "c" is pinned and in the section; "a" comes in over its head.
+        workspace.projects[0].sessions[2].pinned = true;
+        let groups = &mut workspace.groups.groups;
+        week = groups.add_section("Release week", 1);
+        groups.file_in_section("b", Some(&week));
+        groups.file_in_section("c", Some(&week));
+    });
+    let head: &'static str = format!("session-drop-zone-section-head-{week}").leak();
+    let lit: &'static str = format!("session-drop-lit-{week}").leak();
+    // "b" and "c" just left the project for the section: let its rows settle.
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let from = center(cx, "session-drag-a");
+    let to = center(cx, head);
+    drag(cx, from, to);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(
+            workspace
+                .sidebar
+                .state(cx)
+                .session_drag
+                .phase
+                .over()
+                .map(|(_, target)| target.clone()),
+            Some(Target::Section(week.clone()))
+        );
+    });
+    // One light over the head and the rows under it, not the head alone.
+    let whole = cx.debug_bounds(lit).expect("the section is drawn as one");
+    for part in [head, "session-drag-b", "session-drag-c"] {
+        let bounds = cx.debug_bounds(part).unwrap();
+        assert!(
+            whole.top() <= bounds.top() && bounds.bottom() <= whole.bottom(),
+            "{part} is inside the lit section"
+        );
+    }
+    // The light starts at the head: the gap over the section stays outside it.
+    let head_top = cx.debug_bounds(head).unwrap().top();
+    assert_eq!(whole.top(), head_top, "no gap between the light's top and the head");
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    // The rows take their new places when drawn (`sidebar_hold.rs`), then glide there.
+    // A test window runs no frames, so each draw here stands for the frame a moving row asks for.
+    for _ in 0..3 {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.sidebar.edit(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+        cx.run_until_parked();
+    }
+    workspace.update_in(cx, |workspace, _, _| {
+        assert_eq!(
+            workspace.groups.groups.section_of("a").map(|s| s.id.clone()),
+            Some(week.clone())
+        );
+    });
+    // The pointer still rests on the section, so the sidebar holds its rows: the dropped one shows all the same.
+    // Pinned "c" leads the section; "a" lands on top of the unpinned ones.
+    let c = center(cx, "session-drag-c").y;
+    let a = center(cx, "session-drag-a").y;
+    let b = center(cx, "session-drag-b").y;
+    assert!(c < a && a < b, "pinned c leads the dropped a and unpinned b");
 }
 
 #[gpui_kit::test]
 fn an_open_settled_group_takes_a_session_dropped_on_its_rows(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (workspace, cx) = fixture_with(cx, |workspace| {
+    let (workspace, cx) = fixture_with(cx, |workspace, cx| {
         workspace.projects[0].sessions[2].settled = true;
-        workspace.open_aside.insert(crate::code::Aside::Settled);
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, _| sidebar.open_aside.insert(crate::code::Aside::Settled));
     });
     let from = center(cx, "session-drag-a");
     let settled_row = center(cx, "session-drag-c");
     drag(cx, from, settled_row);
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.session_drag.phase.over().map(|(_, target)| target),
+            workspace
+                .sidebar
+                .state(cx)
+                .session_drag
+                .phase
+                .over()
+                .map(|(_, target)| target),
             Some(&Target::Group(Place::Aside(crate::code::Aside::Settled))),
             "a settled row is part of its group's target"
         );
@@ -179,24 +269,32 @@ fn an_open_settled_group_takes_a_session_dropped_on_its_rows(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_closed_group_springs_open_while_a_session_rests_over_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (workspace, cx) = fixture_with(cx, |workspace| {
+    let (workspace, cx) = fixture_with(cx, |workspace, _| {
         workspace.projects[0].sessions[2].settled = true;
     });
     let from = center(cx, "session-drag-a");
     let head = center(cx, "session-drop-zone-Aside(Settled)");
     drag(cx, from, head);
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert!(
-            !workspace.open_aside.contains(&crate::code::Aside::Settled),
+            !workspace
+                .sidebar
+                .state(cx)
+                .open_aside
+                .contains(&crate::code::Aside::Settled),
             "not at once"
         );
     });
     cx.executor()
         .advance_clock(crate::workspace::session_drag_edge::SPRING * 2);
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert!(
-            workspace.open_aside.contains(&crate::code::Aside::Settled),
+            workspace
+                .sidebar
+                .state(cx)
+                .open_aside
+                .contains(&crate::code::Aside::Settled),
             "it opened while the session rested over it"
         );
     });
@@ -211,9 +309,9 @@ fn esc_cancels_a_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(c.center().x, c.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.session_drag.phase.over().is_some());
+        assert!(workspace.sidebar.state(cx).session_drag.phase.over().is_some());
         assert!(workspace.cancel_session_drag(window, cx), "a drag went on");
-        assert_eq!(workspace.session_drag.phase, Phase::Idle);
+        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_session_drag(window, cx), "nothing left to cancel");
     });
@@ -246,16 +344,21 @@ fn a_picked_row_carries_the_other_picked_sessions(cx: &mut TestAppContext) {
     let to = point(c.center().x, c.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, _, cx| {
-        let drag = workspace.session_drag.drag(cx).expect("a drag goes on");
+        let drag = workspace
+            .sidebar
+            .state(cx)
+            .session_drag
+            .drag(cx)
+            .expect("a drag goes on");
         let carried: Vec<&str> = drag.all().map(|one| one.id.as_str()).collect();
         assert_eq!(carried, ["a", "b"], "the dragged one first, then the picked one");
     });
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.session_order("p"), ["c", "a", "b"]);
         assert!(
-            !workspace.sidebar_filter.picked.has("a"),
+            !workspace.sidebar.state(cx).filter.picked.has("a"),
             "the drop let go of the picked rows"
         );
     });
@@ -276,26 +379,38 @@ fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
         .advance_clock(crate::workspace::session_drag_edge::SPRING * 2);
     cx.executor().advance_clock(crate::motion::COLLAPSE * 2);
     cx.run_until_parked();
-    let (label, at) = workspace.update_in(cx, |workspace, _, _| {
-        let presets = workspace.session_drag.presets.clone().expect("the presets opened");
+    let (label, at) = workspace.update_in(cx, |workspace, _, cx| {
+        let presets = workspace
+            .sidebar
+            .state(cx)
+            .session_drag
+            .presets
+            .clone()
+            .expect("the presets opened");
         presets[0]
     });
     let selector: &'static str = Box::leak(format!("session-drop-zone-snooze-{label}").into_boxed_str());
     let preset = center(cx, selector);
     cx.simulate_mouse_move(preset, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.session_drag.phase.over().map(|(_, target)| target),
+            workspace
+                .sidebar
+                .state(cx)
+                .session_drag
+                .phase
+                .over()
+                .map(|(_, target)| target),
             Some(&Target::SnoozeUntil(at))
         );
     });
     cx.simulate_mouse_up(preset, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
-        assert_eq!(workspace.session_drag.phase, Phase::Idle);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
         assert!(
-            workspace.session_drag.presets.is_none(),
+            workspace.sidebar.state(cx).session_drag.presets.is_none(),
             "they close when the drag ends"
         );
     });
@@ -322,16 +437,22 @@ fn an_empty_settled_group_opens_as_a_target_only_during_a_drag(cx: &mut TestAppC
     let target = open.center();
     cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.session_drag.phase.over().map(|(_, target)| target),
+            workspace
+                .sidebar
+                .state(cx)
+                .session_drag
+                .phase
+                .over()
+                .map(|(_, target)| target),
             Some(&Target::Group(Place::Aside(crate::code::Aside::Settled)))
         );
     });
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
-        assert_eq!(workspace.session_drag.phase, Phase::Idle);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.sidebar.state(cx).session_drag.phase, Phase::Idle);
         assert!(
             workspace.groups.groups.session_order("p").is_empty(),
             "settling moves no session in its project"

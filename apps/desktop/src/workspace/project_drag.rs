@@ -1,7 +1,7 @@
 //! Dragging a project in the sidebar to give the list the person's own order. A project's head lifts into a raised
 //! copy under the pointer, and its place dims. Over another project, a line shows where it lands: above it with the
 //! pointer on its head's upper half, below it anywhere else. Pinned projects stay above the others, so a project
-//! lands only among the ones pinned as it is. The order keeps (`project_groups.rs`) and `project_list::arrange` reads
+//! lands only among the ones pinned as it is. The order keeps (`workspace/project_groups.rs`) and `project_list::arrange` reads
 //! it.
 //!
 //! What the drag is over is [`ProjectDragState`], a plain state with no UI. This file draws it and tells it what the
@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use super::folder_motion::Transition;
 use super::sidebar::{ROW, ROW_TEXT};
+use super::sidebar::{Sidebar, SidebarEvent};
 use super::{Workspace, glyph};
 use crate::motion;
 use crate::palette::Palette;
@@ -183,10 +184,12 @@ impl Workspace {
                 let begun = workspace.update(cx, |this, cx| {
                     this.peek.dismiss();
                     // A session drag GPUI let go of outside every target left its state: end it.
-                    this.session_drag.stop_assists();
-                    this.drag_step(super::session_drag::Event::Cancel, cx);
-                    this.project_drag.lift(drag.key.clone(), drag.pinned);
-                    cx.notify();
+                    this.sidebar.edit(cx, |sidebar, cx| {
+                        sidebar.session_drag.stop_assists();
+                        sidebar.drag_step(super::session_drag::Event::Cancel, cx);
+                        sidebar.project_drag.lift(drag.key.clone(), drag.pinned);
+                        cx.notify();
+                    });
                 });
                 if let Err(error) = begun {
                     eprintln!("nexus-desktop-gpui: a project drag had no window: {error}");
@@ -200,14 +203,15 @@ impl Workspace {
     /// and the dragged project's own block dims.
     pub(super) fn project_drop_target(
         &self,
+        sb: &Sidebar,
         block: AnyElement,
         slot: ProjectSlot,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = slot.key.clone();
-        let line = self.project_drag.line(&key, cx);
-        let dragged = self.project_drag.dragging(cx) == Some(key.as_str());
+        let line = sb.project_drag.line(&key, cx);
+        let dragged = sb.project_drag.dragging(cx) == Some(key.as_str());
         let dropped = slot.clone();
         let selector = format!("project-drop-{key}");
         let frame = div()
@@ -216,23 +220,28 @@ impl Workspace {
             .relative()
             .child(block)
             .when_some(line, |frame, after| frame.child(drop_line(&key, after, palette)))
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<ProjectDrag>, _, cx| {
+            .on_drag_move(sb.on(move |sb, event: &DragMoveEvent<ProjectDrag>, _, cx| {
                 let position = event.event.position;
                 // Above the project only from its head's upper half: below it anywhere else, as a session's family.
                 let after = position.y > event.bounds.top() + px(ROW / 2.);
-                if this.project_drag.moved(&slot, event.bounds.contains(&position), after) {
+                if sb.project_drag.moved(&slot, event.bounds.contains(&position), after) {
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(move |this, _: &ProjectDrag, _, cx| {
-                if let Some(order) = this.project_drag.dropped(&dropped) {
-                    this.groups.groups.set_project_order(order);
-                    this.save_groups();
+            .on_drop(sb.on(move |sb, _: &ProjectDrag, _, cx| {
+                if let Some(order) = sb.project_drag.dropped(&dropped) {
+                    // Keeping the order is the window's (`on_sidebar_event`). Gateway projects keep an order of their
+                    // own, so Local mode's stays as it was.
+                    cx.emit(if dropped.key.starts_with(super::gateway_groups::GATEWAY_KEY) {
+                        SidebarEvent::ReorderGatewayProjects(order)
+                    } else {
+                        SidebarEvent::ReorderProjects(order)
+                    });
                 }
                 cx.notify();
             }));
         if dragged {
-            self.project_drag
+            sb.project_drag
                 .lift
                 .draw(div().child(frame), format!("project-lifted-{key}"), |frame, value| {
                     frame.opacity(1. - (1. - LIFTED) * value)
@@ -244,18 +253,20 @@ impl Workspace {
 
     /// Esc during a project drag: GPUI lets go of it, and nothing lands. False when no drag goes on.
     pub(super) fn cancel_project_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.project_drag.dragging(cx).is_none() {
+        if self.sidebar.state(cx).project_drag.dragging(cx).is_none() {
             return false;
         }
         cx.stop_active_drag(window);
-        self.project_drag.cancel();
-        cx.notify();
+        self.end_project_drag(cx);
         true
     }
 
     /// A session row was lifted: a project drag GPUI let go of outside every project ends.
-    pub(super) fn end_project_drag(&mut self) {
-        self.project_drag.cancel();
+    pub(super) fn end_project_drag(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.project_drag.cancel();
+            cx.notify();
+        });
     }
 }
 

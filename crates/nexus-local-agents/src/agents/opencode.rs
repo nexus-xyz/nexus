@@ -17,7 +17,7 @@ use crate::launch::{CredentialEnv, LaunchOptions, SESSION_HEADER, TEAM_HEADER, a
 
 /// The environment variable OpenCode reads its Nexus key from (`{env:NEXUS_OPENCODE_API_KEY}` inside
 /// `OPENCODE_CONFIG_CONTENT`), keeping the secret out of the JSON config string and out of argv.
-pub const OPENCODE_KEY_ENV: &str = "NEXUS_OPENCODE_API_KEY";
+pub const OPENCODE_KEY_ENV: &str = nexus_credentials::machine_key::OPENCODE_KEY_ENV;
 
 /// A session keeps its native provider ID across resume. A distinct ID avoids collisions with ambient providers.
 pub fn opencode_server_provider(thread_id: &str) -> String {
@@ -49,6 +49,11 @@ impl LocalAgentT for Opencode {
         _dir: &'a Path,
     ) -> CatalogFuture<'a> {
         Box::pin(async { None })
+    }
+
+    /// The discovered provider list can omit models available in the launch configuration.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
     }
 
     /// The models OpenCode's own providers reach, from its server (`opencode api`), with their reasoning variants.
@@ -318,7 +323,7 @@ mod tests {
         assert_eq!(parsed["enabled_providers"], json!(["nexus"]));
         assert_eq!(parsed["share"], json!("disabled"));
         assert_eq!(parsed["autoupdate"], json!(false));
-        // No MCP server: one added here must also get the session's fence.
+        // Session servers and their fence reach the launcher through ACP.
         assert!(parsed.get("mcp").is_none(), "{parsed}");
         assert_eq!(parsed["model"], json!("nexus/deepseek/deepseek-v4.1-flash-1017"));
         assert_eq!(

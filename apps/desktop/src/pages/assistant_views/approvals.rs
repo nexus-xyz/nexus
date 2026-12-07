@@ -1,8 +1,10 @@
 //! Approvals, as Nexus UI's `agent-approvals.tsx`: the three tiers as columns, with what falls in each;
 //! the tiers' rows, where the person sets the line over which a spend always asks and the rest are the rules the core
 //! applies (If nobody answers says how long a card waits); then the learned rules by recipient, with Reset for one and
-//! Reset all. The words and the strict read are `nexus_desktop_core::agent_approvals`'s. Under them, Proactivity
-//! is its own view (`proactivity.rs`), as the web draws it on this view.
+//! Reset all. Before them, who the Assistant may message and how freely (`trust.rs`). The words and the strict read
+//! are `nexus_desktop_core::agent_approvals`'s and `agent_trust`'s.
+
+mod trust;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
@@ -17,6 +19,7 @@ use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
 use nexus_desktop_core::agent_approvals::{self as words, ApprovalsView, FixedRow, Rule, Tier, TierColumn};
 use nexus_desktop_core::agent_cards::{self as cards, Voice};
+use nexus_desktop_core::agent_trust::{self as trusts, TrustLevel, TrustMember};
 
 /// What the page shows: loading, the settings, or why they did not open.
 enum State {
@@ -66,10 +69,16 @@ pub struct ApprovalsPage {
     line_error: Option<String>,
     asking: Option<Asking>,
     working: bool,
+    /// The organization's members, for the trust list's names and its picker. None while they load or when they
+    /// cannot be read.
+    members: Option<Vec<TrustMember>>,
+    /// Who the person is, so the picker does not offer them: their user id, else their email.
+    self_id: Option<String>,
+    /// The member picked under Add a person, and the level they get.
+    adding: Option<String>,
+    adding_level: TrustLevel,
     _read: Task<()>,
     _change: Option<Task<()>>,
-    /// The dial and quiet hours, under the learned rules.
-    proactivity: Entity<super::proactivity::ProactivityPanel>,
 }
 
 pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entity<ApprovalsPage> {
@@ -78,9 +87,16 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
         let read = call(&ctx, Call::Approvals, window, cx, ApprovalsPage::read);
         let full = moves.person.as_deref();
         let first = full.and_then(cards::first_name_of);
-        let proactivity = super::proactivity::panel(ctx.clone(), moves.name(), window, cx);
+        super::super::read(
+            cx,
+            ctx.gateway.query(nexus_client::account::MEMBERS.into()),
+            |page: &mut ApprovalsPage, answer, _| {
+                if let Ok(body) = answer {
+                    page.members = Some(trusts::trust_members(&body));
+                }
+            },
+        );
         ApprovalsPage {
-            proactivity,
             ctx,
             state: State::Loading,
             voices: cards::write_voices(first.as_deref(), full),
@@ -90,6 +106,10 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
             line_error: None,
             asking: None,
             working: false,
+            members: None,
+            self_id: moves.self_id.clone(),
+            adding: None,
+            adding_level: TrustLevel::Never,
             _read: read,
             _change: None,
         }
@@ -124,11 +144,6 @@ impl ApprovalsPage {
     #[cfg(test)]
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
-    }
-
-    #[cfg(test)]
-    pub fn proactivity(&self) -> Entity<super::proactivity::ProactivityPanel> {
-        self.proactivity.clone()
     }
 
     #[cfg(test)]
@@ -192,6 +207,62 @@ impl ApprovalsPage {
             Err(error) => self.line_error = Some(error),
         }
         cx.notify();
+    }
+
+    /// Set one person's level; `who` names them in what the page says after.
+    fn set_trust(
+        &mut self,
+        user_id: &str,
+        level: TrustLevel,
+        who: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let added = self.adding.as_deref() == Some(user_id);
+        self.change(
+            Call::save_trust(user_id, level),
+            window,
+            cx,
+            move |page, body, _, _| match words::approvals_view_of(&body) {
+                Some(view) => {
+                    page.status = Some(format!("{who}: {}.", level.label()));
+                    page.state = State::Ready(Box::new(Ready::of(view)));
+                    if added {
+                        page.adding = None;
+                    }
+                }
+                None => page.refused = Some(words::approvals_problem(502, None)),
+            },
+        );
+    }
+
+    /// Add the member picked under Add a person, at the level picked.
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.adding.clone() else { return };
+        let who = self
+            .members
+            .iter()
+            .flatten()
+            .find(|member| member.user_id == id)
+            .map(|member| member.name.clone());
+        if let Some(who) = who {
+            self.set_trust(&id, self.adding_level, who, window, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn trust_rows(&self) -> Vec<trusts::TrustRow> {
+        self.view()
+            .and_then(|view| view.trust.as_deref())
+            .map(|trust| trusts::trust_rows(trust, self.members.as_deref()))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn add_person(&mut self, user_id: &str, level: TrustLevel, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding = Some(user_id.into());
+        self.adding_level = level;
+        self.add(window, cx);
     }
 
     fn revoke(&mut self, rule: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,10 +445,7 @@ impl Render for ApprovalsPage {
         }
         let ready = match &self.state {
             State::Loading => return outer.child(page.child(quiet("Loading your approval settings…", palette))),
-            // The dial is its own read: it still shows when the tiers did not open.
-            State::Failed(failed) => {
-                return outer.child(page.child(problem(failed, palette)).child(self.proactivity.clone()));
-            }
+            State::Failed(failed) => return outer.child(page.child(problem(failed, palette))),
             State::Ready(ready) => ready,
         };
         let view = &ready.view;
@@ -467,6 +535,9 @@ impl Render for ApprovalsPage {
             }
         }
         page = page.child(tune);
+        if let Some(trust) = &view.trust {
+            page = page.child(trust::section(self, trust, view.trust_cap, palette, cx));
+        }
 
         // Learned.
         let mut learned = v_flex()
@@ -579,6 +650,6 @@ impl Render for ApprovalsPage {
                 );
             }
         }
-        outer.child(page.child(learned).child(self.proactivity.clone()))
+        outer.child(page.child(learned))
     }
 }

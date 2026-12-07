@@ -91,7 +91,8 @@ impl Api {
         if !wb.sync_current(backend.as_ref()) {
             return Err("Account changed.".into());
         }
-        wb.store().control_grant(backend.identity(), &inviter)?;
+        wb.store()
+            .control_grant(backend.identity(), backend.device_trust(), &inviter)?;
         wb.code_control()
     }
 

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod cross;
+pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    ThreadPatch, Workbench,
+    SubsessionAgents, ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -33,6 +34,8 @@ pub const TOP_PRICE: f64 = 0.001;
 #[derive(Default)]
 pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
+    /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
+    pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
@@ -49,8 +52,13 @@ pub struct TestHost {
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    #[cfg(feature = "opencode")]
+    pub opencode_program: Mutex<Option<PathBuf>>,
+    pub antigravity_program: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
+    pub opencode_allow_mcp_reads: AtomicBool,
+    pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -58,6 +66,13 @@ pub struct TestHost {
 }
 
 impl Host for TestHost {
+    fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
+        nexus_workbench::opencode_config::Roots {
+            system: Some(self.memory.join("system-opencode")),
+            project_boundary: self.memory.parent().map(PathBuf::from),
+        }
+    }
+
     #[cfg(feature = "grok")]
     fn allows_live_plan_usage(&self) -> bool {
         self.grok_billing.load(Ordering::SeqCst)
@@ -66,12 +81,14 @@ impl Host for TestHost {
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
     fn session_choice_identity(&self) -> Option<String> {
-        self.choice_identity
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .or_else(|| Some("test-person".into()))
+        self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
@@ -80,7 +97,13 @@ impl Host for TestHost {
             launches.len()
         };
         let memory = self.memory.to_string_lossy().into_owned();
-        let extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        #[cfg(feature = "opencode")]
+        if request.agent == SessionAgent::Opencode {
+            extra.entry("HOME".into()).or_insert_with(|| memory.clone());
+            extra.entry("USERPROFILE".into()).or_insert_with(|| memory.clone());
+        }
+        let extra = std::mem::take(&mut extra);
         let (program, env) = match request.agent {
             SessionAgent::Claude => (
                 env!("CARGO_BIN_EXE_fake-claude"),
@@ -109,12 +132,29 @@ impl Host for TestHost {
             request.agent,
             self.nexus.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         ) {
+            (SessionAgent::Antigravity, _) => self
+                .antigravity_program
+                .lock()
+                .expect("Antigravity fixture")
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(program)),
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };
+        #[cfg(feature = "opencode")]
+        let program = if request.agent == SessionAgent::Opencode {
+            self.opencode_program
+                .lock()
+                .expect("OpenCode fixture")
+                .clone()
+                .unwrap_or(program)
+        } else {
+            program
+        };
+        let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
             Ok(Launch {
-                session_mcp: Default::default(),
+                session_mcp,
                 attribution: None,
                 spawn: Spawn {
                     program,
@@ -218,7 +258,36 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
+pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
+    setup_with(name, limits, true, |config| Config {
+        subsession_agents: SubsessionAgents::all(),
+        ..config
+    })
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
+    setup_with_workbench(name, limits, repository, config, open)
+}
+
+pub fn setup_with_workbench(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+) -> Setup {
+    build(name, limits, repository, config, open, true)
+}
+
+fn build(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+    trusted: bool,
+) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (repo, memory) = (root.join("repo"), root.join("memory"));
@@ -230,6 +299,7 @@ pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnO
     }
     let host = Arc::new(TestHost {
         memory,
+        choice_identity: Mutex::new(Some("test-person".into())),
         ..TestHost::default()
     });
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
@@ -240,17 +310,32 @@ pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnO
         shell: nexus_workbench::process::Shell::sh(),
         ..Config::default()
     });
-    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let workbench = open(store, host.clone(), config);
     let project = workbench
         .add_project(&repo)
         .map(|p| p.id)
         .unwrap_or_else(|e| panic!("{e}"));
+    // The person trusts the project, so its sessions may start and schedule others; [`setup_unanswered`] does not.
+    if trusted {
+        workbench
+            .set_claude_trust(&project, true)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// [`setup`] over a project the person was never asked about.
+pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
+    build(name, limits, true, |config| config, open, false)
+}
+
+fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
+    Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub fn new_root(project: &str, text: &str) -> NewThread {

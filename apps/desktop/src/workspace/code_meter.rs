@@ -9,6 +9,7 @@
 //! how long it stays warm ("Cache warm · 4:12 left", then "Cache cold"), by `nexus_workbench::prompt_cache`'s rules.
 //! Codex and the Nexus agent report no cache lifetime and show no timer.
 
+use crate::ui::format::{compact_caps, count, usd_rounded_cents};
 use crate::workspace::MenuTrigger;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::component::h_flex;
@@ -26,49 +27,6 @@ use crate::palette::Palette;
 use crate::workspace::View;
 use crate::workspace::Workspace;
 use crate::workspace::code_dock::menu_box;
-
-/// Dollars at the precision the amount needs, as Nexus UI's `usd`: cents when whole, else four or six places.
-pub(in crate::workspace) fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0.0 {
-        return "$0.00".into();
-    }
-    if abs >= 100.0 || (value * 100.0 - (value * 100.0).round()).abs() < 1e-9 {
-        let cents = (value * 100.0).round() as i64;
-        let whole = (cents / 100).abs().to_string();
-        let mut grouped = String::new();
-        for (index, digit) in whole.chars().enumerate() {
-            if index > 0 && (whole.len() - index) % 3 == 0 {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        let sign = if value < 0.0 { "-" } else { "" };
-        return format!("{sign}${grouped}.{:02}", (cents % 100).abs());
-    }
-    if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
-/// A token count, short: `850`, `1.2K`, `200K`, `1M`.
-pub(in crate::workspace) fn compact(value: u64) -> String {
-    let short = |value: f64, unit: &str| {
-        let rounded = (value * 10.0).round() / 10.0;
-        if rounded.fract() == 0.0 {
-            format!("{rounded:.0}{unit}")
-        } else {
-            format!("{rounded:.1}{unit}")
-        }
-    };
-    match value {
-        0..1_000 => value.to_string(),
-        1_000..999_950 => short(value as f64 / 1e3, "K"),
-        _ => short(value as f64 / 1e6, "M"),
-    }
-}
 
 /// How full the context is, 0 to 1, and as a whole percent; none until the agent reports it.
 pub(in crate::workspace) fn share(context: Option<(u64, u64)>) -> Option<(f32, u32)> {
@@ -145,8 +103,8 @@ impl Workspace {
             }
             _ => None,
         }
-        .map(|cost| format!("{} this turn", usd(cost)));
-        (usd(session.cost_usd), turn)
+        .map(|cost| format!("{} this turn", usd_rounded_cents(cost)));
+        (usd_rounded_cents(session.cost_usd), turn)
     }
 
     /// The pill, with its card under it while open. A tight bar leaves out the turn's cost (`with_turn`).
@@ -274,7 +232,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .gap(px(4.))
-                    .child(head("Cost", usd(session.cost_usd)))
+                    .child(head("Cost", usd_rounded_cents(session.cost_usd)))
                     .child(quiet(if session.saved_provider {
                         "The saved provider handles billing. This session sends no usage to Nexus Gateway.".into()
                     } else if session.via == Via::Subscription {
@@ -289,13 +247,13 @@ impl Workspace {
                     .gap(px(6.))
                     .child(head(
                         "Context window",
-                        format!("{} of {} tokens ({percent}%)", compact(tokens), compact(size)),
+                        format!("{} of {} tokens ({percent}%)", compact_caps(tokens), compact_caps(size)),
                     ))
                     .child(meter_bar(share, relative(1.), palette).h(px(6.)))
                     .child(quiet(format!(
                         "{} used · {} left",
-                        grouped(tokens),
-                        grouped(size.saturating_sub(tokens))
+                        count(tokens),
+                        count(size.saturating_sub(tokens))
                     ))),
             ),
             _ => card.child(quiet("The agent has not reported context usage.".into())),
@@ -340,7 +298,7 @@ impl Workspace {
                                 div()
                                     .flex_none()
                                     .text_color(palette.foreground)
-                                    .child(grouped(part.tokens)),
+                                    .child(count(part.tokens)),
                             )
                     })),
             );
@@ -383,22 +341,9 @@ fn meter_bar(share: f32, width: impl Into<Length>, palette: Palette) -> Div {
         )
 }
 
-/// A whole number with thousands grouped: `12,345`.
-fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{cache_line, cache_tip, compact, grouped, share, usd};
+    use super::{cache_line, cache_tip, share};
     use crate::code::Transcript;
     use nexus_workbench::event::{CacheWrites, WbEvent};
     use nexus_workbench::prompt_cache::{FIVE_MINUTES_MS, ONE_HOUR_MS};
@@ -460,28 +405,10 @@ mod tests {
     }
 
     #[test]
-    fn cost_reads_as_nexus_ui_writes_it() {
-        assert_eq!(usd(0.0), "$0.00");
-        assert_eq!(usd(3.42), "$3.42");
-        assert_eq!(usd(1234.5), "$1,234.50");
-        assert_eq!(usd(0.12345), "$0.1235");
-        assert_eq!(usd(0.001234), "$0.001234");
-    }
-
-    #[test]
     fn the_share_is_rounded_and_capped() {
         assert_eq!(share(None), None);
         assert_eq!(share(Some((10, 0))), None);
         assert_eq!(share(Some((76_000, 200_000))), Some((0.38, 38)));
         assert_eq!(share(Some((300_000, 200_000))).map(|(_, percent)| percent), Some(100));
-    }
-
-    #[test]
-    fn token_counts_are_short() {
-        assert_eq!(compact(850), "850");
-        assert_eq!(compact(1_234), "1.2K");
-        assert_eq!(compact(200_000), "200K");
-        assert_eq!(compact(1_000_000), "1M");
-        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 }

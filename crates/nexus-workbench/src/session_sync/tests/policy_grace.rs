@@ -39,7 +39,9 @@ async fn a_policy_that_keeps_content_here_turns_phone_control_off_at_once() {
     let f = controlled();
     f.wb.control_sessions_once().await;
     assert_eq!(reads(&f.backend), 1);
+    // One policy read serves every run for a pass (2 seconds): the change applies at the next pass.
     *f.backend.policy.lock().expect("policy") = ContentPolicy::NeverLeaves;
+    tokio::time::advance(Duration::from_secs(2)).await;
     f.wb.control_sessions_once().await;
     assert_eq!(reads(&f.backend), 1);
     // A failure after it does not bring back the older policy.

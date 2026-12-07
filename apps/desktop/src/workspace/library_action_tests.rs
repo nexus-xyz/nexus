@@ -41,7 +41,8 @@ fn stale_share_menus_recheck_revocation_ownership_and_the_current_role(cx: &mut 
         workspace
     });
     workspace.update_in(cx, |this, window, cx| {
-        this.org_scope.account = Account::from_json(&json!({"tenant":{"id":"acme"},"role":"admin"}));
+        this.org_scope
+            .put_account(Account::from_json(&json!({"tenant":{"id":"acme"},"role":"admin"})), cx);
         let original = lists(false, true);
         let stale = original.find("other-share").unwrap().clone();
         assert!(stale.actions(true).contains(&Action::Revoke));
@@ -69,7 +70,9 @@ fn stale_share_menus_recheck_revocation_ownership_and_the_current_role(cx: &mut 
         assert_eq!(this.library.note.as_deref(), Some("unchanged"));
 
         this.library.lists = Some(Ok(original));
-        this.org_scope.account.as_mut().unwrap().role = "member".into();
+        let mut member = this.org_scope.account(cx).cloned().unwrap();
+        member.role = "member".into();
+        this.org_scope.put_account(Some(member), cx);
         this.library_action(Action::Revoke, &stale, window, cx);
         assert!(
             this.library.dialog.is_none(),

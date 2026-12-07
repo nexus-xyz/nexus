@@ -7,8 +7,9 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
     let blocks: Vec<_> = (0..600)
         .map(|ix| Block::Text(format!("Answer {ix}\n\n```rust\nfn main() {{}}\n```")))
         .collect();
+    let starts: Vec<i64> = (1..=600).collect();
     cx.update(|cx| {
-        let mut texts = retain_texts(&[], &mut [], &blocks, cx);
+        let mut texts = retain_texts(&[], &[], &mut [], &blocks, &starts, cx);
         assert_eq!(texts.len(), blocks.len());
         assert!(texts.iter().all(Option::is_none));
         // The list asks for one answer. A refresh preserves that entity without parsing the other 599.
@@ -17,9 +18,24 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
         };
         let visible = cx.new(|cx| TextViewState::markdown(markdown, cx));
         texts[599] = Some(visible.clone());
-        let refreshed = retain_texts(&blocks, &mut texts, &blocks, cx);
+        let refreshed = retain_texts(&blocks, &starts, &mut texts, &blocks, &starts, cx);
         assert!(refreshed[..599].iter().all(Option::is_none));
         assert_eq!(refreshed[599].as_ref(), Some(&visible));
+
+        // A subagent step inserted above shifts index 599 to 600; the same TextViewState survives by seq.
+        let mut shifted_blocks = blocks.clone();
+        shifted_blocks.insert(
+            10,
+            Block::Inside {
+                path: vec!["explore".into()],
+                block: Box::new(tool("Read", "src/lib.rs")),
+            },
+        );
+        let mut shifted_starts = starts.clone();
+        shifted_starts.insert(10, 999);
+        let mut cached = refreshed;
+        let after = retain_texts(&blocks, &starts, &mut cached, &shifted_blocks, &shifted_starts, cx);
+        assert_eq!(after[600].as_ref(), Some(&visible));
     });
 }
 
@@ -262,13 +278,6 @@ fn a_message_sent_into_the_turn_leaves_the_now_line_on_the_call() {
 }
 
 #[test]
-fn elapsed_reads_as_the_working_line() {
-    assert_eq!(elapsed(Duration::from_secs(8)), "8s");
-    assert_eq!(elapsed(Duration::from_secs(125)), "2m 05s");
-    assert_eq!(elapsed(Duration::from_secs(3780)), "1h 03m");
-}
-
-#[test]
 fn plumbing_tools_take_no_row() {
     assert!(hidden_tool("ToolSearch"));
     assert!(hidden_tool("AskUserQuestion"));
@@ -361,6 +370,21 @@ fn only_your_own_live_messages_take_edit_and_rewind() {
 }
 
 #[test]
+fn edit_opens_while_the_agent_runs_but_rewind_waits() {
+    assert_eq!(action_now(MessageAction::Edit, false), (true, "Edit this message"));
+    // The editor's primary stops the turn first (Stop and send), so Edit takes a click while the agent runs.
+    assert_eq!(action_now(MessageAction::Edit, true), (true, "Edit this message"));
+    assert_eq!(
+        action_now(MessageAction::Rewind, false),
+        (true, "Rewind to this message")
+    );
+    assert_eq!(
+        action_now(MessageAction::Rewind, true),
+        (false, "Stop the agent before rewinding")
+    );
+}
+
+#[test]
 fn a_restore_puts_back_the_first_message_it_undoes() {
     let blocks = vec![
         user(1, "first", false, false),
@@ -434,6 +458,7 @@ fn session() -> CodeSession {
         limited: None,
         interrupted: false,
         live: false,
+        started_mode: None,
         parent: None,
         background: false,
         background_busy: false,

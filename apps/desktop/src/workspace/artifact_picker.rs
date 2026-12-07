@@ -122,7 +122,7 @@ impl Workspace {
         search.update(cx, |state, cx| state.focus(window, cx));
         // The rows come from the Library's lists: read them if this is the first look.
         if !matches!(self.library.lists, Some(Ok(_))) {
-            self.reload_library();
+            self.reload_library(cx);
         }
         self.overlay.close_attach_menu();
         self.artifact_picker = Some(ArtifactPicker {
@@ -234,7 +234,8 @@ impl Workspace {
             .unwrap_or_default();
         let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
         let mut recent: Vec<(i64, Choice)> = self
-            .sessions
+            .chat_sessions
+            .list()
             .iter()
             .map(|session| {
                 (
@@ -332,7 +333,7 @@ impl Workspace {
         match dest {
             Dest::NewCode => self.start_new_session(window, cx),
             Dest::Chat(id) => {
-                if let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() {
+                if let Some(session) = self.chat_sessions.find(&id).cloned() {
                     self.open(&session, window, cx);
                 }
             }
@@ -360,12 +361,12 @@ impl Workspace {
             .iter()
             .map(|reference| account_gateway.text(reference.source_path()))
             .collect();
-        self.attaching += 1;
+        self.composer.edit(cx, |composer, _| composer.attaching += 1);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sources = futures::future::join_all(reads).await;
             let _ = this.update(cx, |this, cx| {
-                this.attaching -= 1;
+                this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let mut unread = Vec::new();
                 let files = refs
                     .into_iter()
@@ -394,7 +395,8 @@ impl Workspace {
                         unread.join(", ")
                     )
                 });
-                this.composer_note = problem.or(unread).map(Into::into);
+                this.composer
+                    .edit(cx, |composer, _| composer.note = problem.or(unread).map(Into::into));
                 cx.notify();
             });
         })
@@ -417,7 +419,7 @@ impl Workspace {
             return;
         };
         use crate::artifact_refs::Target;
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         let path = |tail: String| match &org {
             Some(org) => format!("/app/{org}{tail}"),
             None => format!("/app?next={tail}"),
@@ -543,7 +545,7 @@ impl Workspace {
                             ui::button("artifact-picker-retry", "Try again", palette).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.library.lists = None;
-                                    this.reload_library();
+                                    this.reload_library(cx);
                                     cx.notify();
                                 },
                             )),

@@ -139,8 +139,8 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
-        fetch(cx, request, |this, answer, _| {
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
+        fetch(cx, request, |this, answer, cx| {
             let read = match answer {
                 Ok(list) => {
                     let orgs = ordered_orgs(&list);
@@ -151,8 +151,8 @@ impl Workspace {
             };
             if let Some(menu) = this.overlay.org_menu_mut() {
                 *menu = read;
-            } else if let Some(Some(orgs)) = this.overlay.palette_mut() {
-                *orgs = read;
+            } else if let Some(open) = this.overlay.palette() {
+                open.entity.update(cx, |palette, cx| palette.set_orgs(read, cx));
             }
         });
     }
@@ -166,7 +166,7 @@ impl Workspace {
         if crate::managed::policy().organization.is_none() {
             return;
         }
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
         fetch(cx, request, |this, answer, _| {
             let moved = answer.and_then(|orgs| crate::managed::pinned_target(crate::managed::policy(), &orgs));
             match moved {
@@ -196,14 +196,14 @@ impl Workspace {
             return;
         }
         // The Assistant view open now opens on the new account, and ⌘[ comes back (A24·g).
-        self.before_switch();
+        self.before_switch(cx);
         // The other organization's sessions and account come with `SignedIn`; until then, nothing of this one shows.
         // The account lands the window on its last place there, else New session (`last_place::landing`).
         self.new_chat(window, cx);
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.
         self.leave_org(cx);
-        let leaving = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let leaving = self.org_scope.account(cx).map(|account| account.org.clone());
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,
@@ -376,7 +376,7 @@ impl Workspace {
                     ),
             )
             // Each account's Assistant (A24·f): live for the one on screen, the last read for the others.
-            .children(self.account_badge(org, palette))
+            .children(self.account_badge(org, palette, cx))
             .when(org.current, |row| {
                 row.child(glyph(Lucide::Check, palette.strong).size(px(14.)))
             })

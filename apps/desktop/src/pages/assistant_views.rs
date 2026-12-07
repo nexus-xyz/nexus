@@ -27,8 +27,8 @@ mod approvals;
 mod discover;
 mod errands;
 mod memory;
+mod overview;
 mod privacy;
-mod proactivity;
 mod vault;
 mod watches;
 
@@ -39,11 +39,10 @@ pub use discover::{DiscoverPage, Section};
 pub use errands::{ErrandsPage, mark as errand_mark};
 #[cfg(test)]
 pub use memory::{LineMode, MemoryPage};
+pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, build as build_overview};
 #[cfg(test)]
-pub use privacy::{Asking, PrivacyPage};
-#[cfg(test)]
-pub use proactivity::{ProactivityPanel, lede as proactivity_lede, local_zone};
-pub use proactivity::{WhySheet, why_sheet};
+pub use privacy::Asking;
+pub use privacy::PrivacyPage;
 #[cfg(test)]
 pub use vault::VaultPart;
 pub use vault::{VaultPage, asks as vault_asks};
@@ -56,6 +55,8 @@ pub struct Moves {
     pub personal: bool,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
+    /// The signed-in person's user id, so Approvals' trust list does not offer them themselves.
+    pub self_id: Option<String>,
     pub hand_off: Option<HandOff>,
     pub open: Option<Open>,
     /// Tell the window what Errands read or changed: the sidebar's rows and the chat's card follow it.
@@ -144,6 +145,104 @@ pub fn build_on(
         PageId::AgentWatches => watches::build(ctx, moves, window, cx).into(),
         _ => approvals::build(ctx, moves, window, cx).into(),
     }
+}
+
+/// A view that Settings › Assistant lists and opens inside Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Memory,
+    Approvals,
+    Watches,
+    Vault,
+    Privacy,
+}
+
+impl Part {
+    /// The list's order on Settings › Assistant.
+    pub const ALL: [Part; 5] = [Part::Memory, Part::Approvals, Part::Watches, Part::Vault, Part::Privacy];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Part::Memory => "Memory",
+            Part::Approvals => "Approvals",
+            Part::Watches => "Watches",
+            Part::Vault => "Passwords and payments",
+            Part::Privacy => "Privacy and trust",
+        }
+    }
+
+    /// Its row's one line on Settings › Assistant, and its search description.
+    pub fn description(self) -> &'static str {
+        match self {
+            Part::Memory => "What it noted about you. Import, export or forget it.",
+            Part::Approvals => "What it does freely, what it asks first, and what it always asks.",
+            Part::Watches => "Standing instructions. They tell and ask; they never act on their own.",
+            Part::Vault => "The logins and the card Nexus may use. It never sees a password or a card number.",
+            Part::Privacy => "Revoke all access, and what Nexus can see in each account.",
+        }
+    }
+
+    /// Its stable anchor under `/settings/assistant`.
+    pub fn anchor(self) -> &'static str {
+        match self {
+            Part::Memory => "memory",
+            Part::Approvals => "approvals",
+            Part::Watches => "watches",
+            Part::Vault => "vault",
+            Part::Privacy => "privacy",
+        }
+    }
+
+    pub fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Part::Memory => &["memory", "notes", "what nexus knows", "forget", "export", "import"],
+            Part::Approvals => &["approvals", "tiers", "asks first", "spend", "learned rules"],
+            Part::Watches => &["watches", "standing instructions", "alerts"],
+            Part::Vault => &[
+                "passwords",
+                "payments",
+                "vault",
+                "logins",
+                "card",
+                "1password",
+                "bitwarden",
+                "freeze",
+            ],
+            Part::Privacy => &["pause", "revoke", "trust", "what it can see", "training", "disconnect"],
+        }
+    }
+
+    pub fn icon(self) -> gpui_kit::assets::IconName {
+        use gpui_kit::assets::IconName as Lucide;
+        match self {
+            Part::Memory => Lucide::Brain,
+            Part::Approvals => Lucide::ShieldCheck,
+            Part::Watches => Lucide::Eye,
+            Part::Vault => Lucide::KeyRound,
+            Part::Privacy => Lucide::Lock,
+        }
+    }
+
+    /// The Assistant's view that draws it beside the chat.
+    pub fn page(self) -> PageId {
+        match self {
+            Part::Memory => PageId::AgentMemory,
+            Part::Approvals => PageId::AgentApprovals,
+            Part::Watches => PageId::AgentWatches,
+            Part::Vault => PageId::AgentVault,
+            Part::Privacy => PageId::AgentPrivacy,
+        }
+    }
+
+    /// The part a view of the Assistant is, when Settings lists it.
+    pub fn of_page(id: PageId) -> Option<Part> {
+        Part::ALL.into_iter().find(|part| part.page() == id)
+    }
+}
+
+/// The view for `part`, to draw inside Settings: the same views as beside the chat.
+pub fn build_part(part: Part, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
+    build(part.page(), ctx, moves, window, cx)
 }
 
 /// The views, in the strip's order: the chat first.

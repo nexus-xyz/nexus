@@ -200,11 +200,11 @@ impl Workspace {
         let (cost, turn) = self.meter_texts(session);
         let crew = self.crew_pill_words();
         let tags = self.title_has_tags(session);
-        let title = self.title.clone();
+        let title = self.open_chat.title().clone();
         let renaming = self
-            .renaming
+            .rename
             .as_ref()
-            .is_some_and(|renaming| renaming.in_title && renaming.id == session.id);
+            .is_some_and(|open| open.session(&session.id, true).is_some());
         let parts = Parts {
             crew: crew.map(|(words, count)| {
                 (
@@ -231,7 +231,7 @@ impl Workspace {
         } else {
             text_width(window, &title, 13., None, FontWeight::MEDIUM) + TITLE_CHROME
         };
-        let fit = &mut self.title_fit;
+        let fit = &mut self.code_state.title_fit;
         // The parts that never collapse: the right side as drawn, less what the collapsing parts took in that frame.
         let fixed = (fit.facts.get() - fit.drawn).max(0.);
         let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed;

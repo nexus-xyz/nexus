@@ -80,13 +80,13 @@ export const SETTINGS: SettingsPart[] = [
     key: "you",
     rows: [
       { label: "Organizations", icon: "org", href: "/accounts", words: ["switch", "accounts", "sign out", "personal", "team", "company"] },
-      { label: "Profile", icon: "person", href: "/profile", words: ["name", "photo"] },
+      { label: "Profile", icon: "person", href: "/profile", words: ["name", "photo", "email", "delete account", "close account", "remove account"] },
       hub("preferences", "Preferences", "sliders", "Appearance and notifications", [
         { label: "Appearance", icon: "sliders", href: "/appearance", about: "Theme, text size, motion and haptics.", words: ["theme", "dark", "light", "text size", "motion", "haptic", "vibration"] },
         { label: "Notifications", icon: "bell", href: "/notification-settings", about: "What reaches you, and where.", words: ["push", "email"] },
       ]),
       // Account › Assistant (A4·B): Nexus, the person's own agent. Hidden in a build without the agent API (`settings.tsx`).
-      { label: "Assistant", icon: "comment", href: "/assistant-settings", words: ["nexus", "approvals", "always allow", "memory", "what nexus knows", "learning", "sounds", "mute"] },
+      { label: "Nexus", icon: "comment", href: "/assistant-settings", words: ["assistant", "approvals", "always allow", "memory", "what nexus knows", "learning", "sounds", "mute"] },
       { label: "Agents and plans", icon: "agents", href: "/agents", words: ["coding agents", "claude", "codex", "subscriptions", "who pays"] },
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
       hub("connections", "Connections", "connector", "Computers and integrations", [

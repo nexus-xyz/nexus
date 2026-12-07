@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::mcp_servers::{self, McpServer, Values};
+use nexus_workbench::mcp_servers::{self, McpServer, SessionMcp};
 
 /// What an agent on a cloud machine starts with for the built-in server: arguments to put before its own, variables to
 /// add to its environment, and the server's name for the session's attribution.
@@ -26,12 +26,12 @@ pub struct CloudTools {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub names: Vec<String>,
+    pub session: SessionMcp,
 }
 
 /// The built-in server for `agent` on the cloud machine whose host is `program`, signed in to `gateway` with `token`.
 /// `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native session's fence
-/// (empty outside one). Empty for an agent that takes no MCP servers from Nexus (OpenCode, Cursor, Grok), as on the
-/// desktop.
+/// (empty outside one). Only agents that take servers at process launch get an entry here.
 pub fn launch(
     agent: SessionAgent,
     program: &Path,
@@ -40,6 +40,16 @@ pub fn launch(
     taken: &[String],
     fence: &[(String, String)],
 ) -> CloudTools {
+    // Cloud machines have no app socket to start ACP session servers.
+    if mcp_servers::in_session(agent) {
+        return CloudTools {
+            session: SessionMcp {
+                cloud_without_tools: true,
+                ..SessionMcp::default()
+            },
+            ..CloudTools::default()
+        };
+    }
     let named = taken
         .iter()
         .map(|name| McpServer {
@@ -57,7 +67,7 @@ pub fn launch(
     else {
         return CloudTools::default();
     };
-    with_fence(&mut server, &mut values, fence);
+    mcp_servers::with_fence(&mut server, &mut values, fence);
     let (args, env) = mcp_servers::launch(agent, std::slice::from_ref(&server), &values);
     if args.is_empty() {
         return CloudTools::default();
@@ -66,16 +76,7 @@ pub fn launch(
         args,
         env,
         names: vec![server.name],
-    }
-}
-
-/// Names the fence's variables as the server's own, so an agent that passes a stdio server only the variables it names
-/// (Codex) passes them on.
-fn with_fence(server: &mut McpServer, values: &mut Values, fence: &[(String, String)]) {
-    let own = values.entry(server.name.clone()).or_default();
-    for (name, value) in fence {
-        server.secrets.push(name.clone());
-        own.insert(name.clone(), value.clone());
+        session: SessionMcp::default(),
     }
 }
 
@@ -146,7 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_that_takes_no_servers_gets_none_as_on_the_desktop() {
-        assert_eq!(tools(SessionAgent::Opencode, &[], &[]), CloudTools::default());
+    fn an_agent_that_takes_session_servers_gets_the_skipped_servers_notice() {
+        let tools = tools(SessionAgent::Opencode, &[], &[]);
+        assert!(tools.args.is_empty() && tools.env.is_empty() && tools.names.is_empty());
+        assert!(tools.session.servers.is_empty());
+        assert!(tools.session.cloud_without_tools);
+        assert!(tools.session.left_out.is_empty());
     }
 }

@@ -319,6 +319,10 @@ paths:
     $ref: ./paths/billing.yaml#/~1v1~1billing~1operations~1{operationId}
   /v1/billing/payment-method:
     $ref: ./paths/billing.yaml#/~1v1~1billing~1payment-method
+  /v1/billing/payment-method/additional:
+    $ref: ./paths/billing.yaml#/~1v1~1billing~1payment-method~1additional
+  /v1/billing/payment-method/additional/promote:
+    $ref: ./paths/billing.yaml#/~1v1~1billing~1payment-method~1additional~1promote
   /v1/billing/plan:
     $ref: ./paths/billing.yaml#/~1v1~1billing~1plan
   /v1/billing/plan/change:

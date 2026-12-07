@@ -5,7 +5,7 @@ describe("the drawer's places", () => {
   it("puts the Assistant at the top, with the Nexus mark, in a build with the agent API", () => {
     const fakeAgent = { ask: () => undefined };
     const assistant = assistantPlace(fakeAgent);
-    expect(assistant && [assistant.label, assistant.icon, assistant.href]).toEqual(["Assistant", "mark", "/agent"]);
+    expect(assistant && [assistant.label, assistant.icon, assistant.href]).toEqual(["Nexus", "mark", "/agent"]);
   });
 
   it("leaves the Assistant out without one, as its screen and desktop do", () => {
@@ -13,10 +13,10 @@ describe("the drawer's places", () => {
     expect(assistantPlace(undefined)).toBeNull();
   });
 
-  it("shows the phone's primary destinations and opens Customize on Connectors", () => {
+  it("shows the phone's primary destinations, Customize as one page with its tabs", () => {
     expect(drawerPlaces().map(({ label, href }) => [label, href])).toEqual([
       ["Artifacts", "/pages"],
-      ["Customize", { pathname: "/integrations", params: { customize: "1" } }],
+      ["Customize", "/customize"],
       ["More", "/settings-group/more"],
     ]);
   });

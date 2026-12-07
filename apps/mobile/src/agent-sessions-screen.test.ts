@@ -20,6 +20,7 @@ vi.mock("@/auth", () => ({
     return stores.get(name);
   },
 }));
+vi.mock("@/provider-mark", () => ({ ProviderMark: () => null }));
 vi.mock("expo-router", () => ({
   useFocusEffect: (effect: () => (() => void) | void) => {
     const focused = useContext(Focused);

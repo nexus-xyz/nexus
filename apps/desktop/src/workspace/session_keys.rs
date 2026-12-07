@@ -15,9 +15,10 @@ use nexus_workbench::cycle;
 use nexus_workbench::event::Effort;
 
 use super::code_dock::Menu;
-use super::new_code::LaunchMenu;
+use super::new_code::{LaunchMenu, LaunchRow};
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
+use super::sidebar::Sidebar;
 use super::{View, Workspace};
 use crate::cloud::words::End;
 use crate::code::{CodeProject, CodeSession};
@@ -127,12 +128,12 @@ impl Workspace {
 
     /// The sessions in the sidebar's order, as it lists them now: the filter's matches while it filters, else each
     /// project's sessions but the snoozed and settled ones (the one on screen stays).
-    pub(super) fn jump_order(&self) -> Vec<String> {
+    pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        // Recent is drawn above the projects: its sessions with no project come first.
-        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering() {
-            let kept = self.filter_kept();
+        // The default section is drawn above the projects: the sessions with no project come first.
+        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
+            let kept = self.filter_kept(sb);
             (kept.loose, kept.projects)
         } else {
             let listed = self
@@ -172,7 +173,8 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        if let Some(id) = self.jump_order().get(place) {
+        let order = self.jump_order(self.sidebar.state(cx));
+        if let Some(id) = order.get(place) {
             let id = id.clone();
             self.open_code(&id, window, cx);
         }
@@ -182,7 +184,7 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        let order = self.jump_order();
+        let order = self.jump_order(self.sidebar.state(cx));
         let current = self.open_session();
         if let Some(id) = nexus_desktop_core::key_bindings::neighbour(&order, current.as_deref(), forward)
             && Some(id) != current.as_ref()
@@ -262,7 +264,7 @@ impl Workspace {
     }
 
     /// Mod+Shift+M: the next of the default and the newest model of each family, for the session or the new one.
-    fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }
@@ -277,12 +279,12 @@ impl Workspace {
                 .map(|model| model.id)
                 .collect();
             let next = cycle::next_model(&cycle::latest_models(&ids), self.code_form.model.as_deref());
-            // An effort stays only with the model it was picked for, as a pick in the menu.
-            if self.code_form.model != next {
-                self.code_form.effort = None;
-            }
+            self.code_form.effort = self.launch_row_effort(&LaunchRow {
+                agent: self.code_form.agent,
+                model: next.clone(),
+            });
             self.code_form.model = next;
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -297,7 +299,7 @@ impl Workspace {
             self.update_session(None, Some(next), None, cx);
         } else {
             self.code_form.effort = cycle::next_effort(&with_default(self.form_efforts()), self.code_form.effort);
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -308,15 +310,12 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            let modes = nexus_workbench::harness::harness(session.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(session.mode, modes) {
-                self.update_session(None, None, Some(next), cx);
-            }
+            self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
                 self.code_form.mode = next;
-                self.code_form.remember();
+                self.code_form.remember_mode();
                 cx.notify();
             }
         }
@@ -461,6 +460,7 @@ pub(super) mod tests {
             connection: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,

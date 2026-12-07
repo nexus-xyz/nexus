@@ -47,7 +47,13 @@ fn a_cards_share_opens_the_share_sheet_over_the_conversation(cx: &mut gpui_kit::
 
     let _agents = crate::code_run::fixture_agents(Vec::new());
     cx.update(gpui_kit::init);
-    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    // The sheet reads the page, its shares and the organization as it opens. On the `nexus-code` runtime those reads
+    // answer from its threads, and GPUI's test scheduler aborts the binary on that. This runtime is never driven: the
+    // reads wait, and when the test ends they are dropped on this thread.
+    let idle = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let gateway = crate::gateway::Gateway::for_view_test(idle.handle().clone());
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
     let (workspace, cx) = cx.add_window_view(|window, cx| {

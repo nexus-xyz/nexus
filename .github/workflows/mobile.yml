@@ -59,7 +59,10 @@ jobs:
 
   android-debug:
     needs: checks
-    runs-on: ubuntu-latest
+    # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
+    # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
+    # security boundary.
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -92,6 +95,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      # Boat machines have no Android SDK; ubuntu-latest has one. This sets ANDROID_HOME on both, installs the command
+      # line tools and platform-tools where they are missing, and accepts the licenses, so Gradle fetches the rest.
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.native.outputs.build == 'true'
+        with:
+          log-accepted-android-sdk-licenses: false
       # main writes the cache, every other ref only restores it.
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: gradle-cache

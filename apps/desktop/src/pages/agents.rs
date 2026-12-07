@@ -8,7 +8,9 @@
 
 mod accounts;
 mod computer_setup;
+mod opencode_reads;
 mod plans_off;
+mod read_permissions;
 mod sandbox;
 mod sign_in_card;
 
@@ -60,12 +62,15 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         plans.update(cx, |plans, cx| plans.connect(agent, account, cx));
     }
     let sandbox = cx.new(|cx| sandbox::Sandbox::new(ctx.clone(), cx));
+    let read_permissions = cx.new(read_permissions::ReadPermissions::new);
+    let opencode_reads = cx.new(|cx| opencode_reads::OpencodeReads::new(ctx.clone(), cx));
     let view = cx.new(|cx| {
         cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         // A sign-in finished in a terminal: read it when the window comes back to the front.
         cx.observe_window_activation(window, |page: &mut AgentsPage, window, cx| {
             if window.is_window_active() {
                 page.plans.update(cx, |plans, cx| plans.window_active(cx));
+                page.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
             }
         })
         .detach();
@@ -74,6 +79,8 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         let mut page = AgentsPage {
             code_input,
             sandbox,
+            read_permissions,
+            opencode_reads,
             ctx,
             access: if account.is_some() {
                 Load::Loading
@@ -409,6 +416,9 @@ struct AgentsPage {
     code_input: Entity<InputState>,
     /// Antigravity's Sandbox switch, a row of its section.
     sandbox: Entity<sandbox::Sandbox>,
+    /// Antigravity's read-only Nexus MCP allow list, a row of its section.
+    read_permissions: Entity<read_permissions::ReadPermissions>,
+    opencode_reads: Entity<opencode_reads::OpencodeReads>,
     /// The agent whose update runs. One at a time: two npm installs at once can clash.
     updating: Option<String>,
     /// The last failed update: (agent, text).
@@ -499,6 +509,7 @@ impl AgentsPage {
     fn check_all(&mut self, cx: &mut Context<Self>) {
         self.check_computer(cx);
         self.plans.update(cx, |plans, cx| plans.check(cx));
+        self.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
         self.load(cx);
     }
 
@@ -776,13 +787,21 @@ impl AgentsPage {
             )
             .into_any_element()
         });
-        let sandbox_row = (plan_agent(&entry.agent) == Some(SessionAgent::Antigravity))
-            .then(|| self.sandbox.clone().into_any_element());
+        let agent = SessionAgent::parse(&entry.agent);
+        let sandbox_row = (agent == Some(SessionAgent::Antigravity)).then(|| self.sandbox.clone().into_any_element());
+        let read_permissions_row = if agent == Some(SessionAgent::Antigravity) {
+            Some(self.read_permissions.clone().into_any_element())
+        } else if agent == Some(SessionAgent::Opencode) {
+            Some(self.opencode_reads.clone().into_any_element())
+        } else {
+            None
+        };
         let card = ui::group(
             [
                 Some(pays_row.into_any_element()),
                 Some(computer_row.into_any_element()),
                 sandbox_row,
+                read_permissions_row,
                 start_row,
             ],
             palette,

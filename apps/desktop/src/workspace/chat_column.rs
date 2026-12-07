@@ -64,7 +64,7 @@ impl Workspace {
         if self.panel {
             return room;
         }
-        if self.sidebar_open {
+        if self.sidebar.open {
             room -= self.sidebar_room();
         }
         room - self.side_room(window)
@@ -257,7 +257,7 @@ impl Workspace {
         } else {
             0.
         };
-        let sidebar = if self.sidebar_open {
+        let sidebar = if self.sidebar.open {
             self.sidebar_room() * scale
         } else {
             0.
@@ -279,8 +279,17 @@ impl Workspace {
             .border_color(palette.border)
             .bg(palette.background)
             .overflow_hidden()
+            // The frame clips to a rectangle, not to its rounded corners: each side strip rounds its outer corners to
+            // the frame's 8 less its 1 px border.
             .when(sidebar > 0., |frame| {
-                frame.child(div().flex_none().w(px(sidebar)).h_full().bg(palette.sidebar))
+                frame.child(
+                    div()
+                        .flex_none()
+                        .w(px(sidebar))
+                        .h_full()
+                        .rounded_l(px(7.))
+                        .bg(palette.sidebar),
+                )
             })
             .child(
                 v_flex()
@@ -322,6 +331,7 @@ impl Workspace {
                         .flex_none()
                         .w(px(side))
                         .h_full()
+                        .rounded_r(px(7.))
                         .border_l_1()
                         .border_color(palette.border)
                         .bg(palette.sidebar),

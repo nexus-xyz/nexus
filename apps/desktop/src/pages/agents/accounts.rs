@@ -268,20 +268,27 @@ pub(super) fn section(
         });
         parts.push(motion::reveal(SharedString::from(id), open, content).into_any_element());
     };
-    for plan in &account_rows {
+    // The parts under the rows, for the last row's edge (`ui::CardEdge`).
+    let shown: Vec<bool> = account_rows
+        .iter()
+        .map(|plan| !seen.removed.contains(&fold_key(plan)) && !hidden(plan))
+        .collect();
+    let parts_below = accounts > 1 || (suggest.is_some() && accounts == 0);
+    for (ix, plan) in account_rows.iter().enumerate() {
         let key = fold_key(plan);
         let state = seen.row_state(plan);
-        let leaving = seen.removed.contains(&key);
-        let shows = !leaving && !hidden(plan);
+        let shows = shown[ix];
+        let card_under = under_row.as_deref() == Some(key.as_str());
+        let edge = ui::CardEdge::among(&shown, ix).above(parts_below || card_under);
         part(
             format!("plans-row-{key}"),
             shows,
             shows,
-            Some(account_row(page, &seen, entry, plan, state, choosing, use_plan, cx).into_any_element()),
+            Some(account_row(page, &seen, entry, plan, state, choosing, use_plan, edge, cx).into_any_element()),
             true,
         );
         // Each row has a slot for the card, so it folds in place when the sign-in ends.
-        let here = under_row.as_deref() == Some(key.as_str());
+        let here = card_under;
         let content = card
             .as_ref()
             .filter(|_| here)
@@ -435,6 +442,8 @@ fn keeps_failed(route: Route, group: &Group<'_>) -> bool {
 ///
 /// While its removal runs, the row dims, takes no clicks, folds its limits, and says "Removing…" over its controls,
 /// which keep their place so nothing moves. After a failed removal, why shows under it, with Try again and Dismiss.
+///
+/// `edge`: the card's edges the row meets. Its head's hover fill rounds those corners.
 #[allow(clippy::too_many_arguments)]
 fn account_row(
     page: &AgentsPage,
@@ -444,6 +453,7 @@ fn account_row(
     state: RowState,
     choosing: bool,
     use_plan: bool,
+    edge: ui::CardEdge,
     cx: &mut Context<AgentsPage>,
 ) -> Div {
     let palette = palette(cx);
@@ -585,7 +595,9 @@ fn account_row(
             controls.child(menu(page, seen, plan, &key, confirming, cx))
         })
         .child(chevron);
-    let head = ui::card_row()
+    // The head meets the card's bottom edge only with nothing under it in the row.
+    let under = matches!(state, RowState::Failed(_)) || confirming || (open && !pending);
+    let head = ui::card_edge(ui::card_row(), edge.above(under))
         .id(id("fold"))
         .when(foldable && !pending, |head| {
             let plans = page.plans.clone();
@@ -909,7 +921,7 @@ fn menu(
         })
 }
 
-/// A row's tightest limit: "62% left" over a short bar. Nearly out, it turns to the warning color.
+/// A row's tightest limit: "38% used" over a short bar of what is used. Nearly out, it turns to the warning color.
 fn summary(limit: &Limit, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -937,7 +949,7 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                     div()
                         .flex_none()
                         .text_color(if low { palette.warning } else { palette.foreground })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -946,11 +958,11 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                 .w_full()
                 .rounded(px(2.))
                 .bg(palette.selected)
-                .child(div().h_full().rounded(px(2.)).w(relative(left as f32 / 100.)).bg(color)),
+                .child(div().h_full().rounded(px(2.)).w(relative(used as f32 / 100.)).bg(color)),
         )
 }
 
-/// One limit, in full: its name, what is left, a bar, and when it resets.
+/// One limit, in full: its name, what is used, a bar of it, and when it resets.
 fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -965,7 +977,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 .child(
                     div()
                         .text_color(if low { palette.warning } else { palette.muted })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -973,7 +985,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 div()
                     .h_full()
                     .rounded(px(3.))
-                    .w(relative(left as f32 / 100.))
+                    .w(relative(used as f32 / 100.))
                     .bg(if low { palette.warning } else { palette.muted }),
             ),
         )

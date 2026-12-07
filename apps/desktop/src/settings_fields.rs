@@ -1,5 +1,6 @@
 //! Per-window settings targets. Native controls register their stable registry anchor with the shell's scroll view.
 
+use crate::pages::ui::CardEdge;
 use gpui_kit::{component::v_flex, prelude::*, *};
 use std::{
     cell::RefCell,
@@ -90,6 +91,43 @@ impl SettingsFields {
     }
     /// Register an exact row. Text fields supply their own focus handle; read-only rows use a neutral row focus.
     pub fn field(&self, id: &'static str, body: impl IntoElement, primary: Option<FocusHandle>, cx: &mut App) -> Div {
+        self.shaped_field(id, body, primary, Shape::Row, cx)
+    }
+
+    /// `field` for a full-width row of a `card_frame`, at `edge` of its card (`ui::CardEdge`).
+    pub fn card_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        edge: CardEdge,
+        cx: &mut App,
+    ) -> Div {
+        self.shaped_field(id, body, primary, Shape::CardRow(edge), cx)
+    }
+
+    /// `field` for a whole card, or a heading over its card, whose corners have `radius`.
+    pub fn card_block_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        radius: f32,
+        cx: &mut App,
+    ) -> Div {
+        self.shaped_field(id, body, primary, Shape::Card(radius), cx)
+    }
+
+    fn shaped_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        shape: Shape,
+        cx: &mut App,
+    ) -> Div {
+        // The executor's clock: the real one in the app, the fake one a test advances.
+        let now = cx.background_executor().now();
         let (anchor, focus, window, requested, arrival) = {
             let mut state = self.0.borrow_mut();
             let scroll = state.scroll.clone();
@@ -101,11 +139,11 @@ impl SettingsFields {
             let requested = state.pending == Some(id);
             if requested {
                 state.pending = None;
-                state.highlighted = Some((id, Instant::now()));
+                state.highlighted = Some((id, now));
             }
             let arrival = state
                 .highlighted
-                .filter(|(key, at)| *key == id && at.elapsed() < ARRIVAL)
+                .filter(|(key, at)| *key == id && now.saturating_duration_since(*at) < ARRIVAL)
                 .map(|(_, at)| at);
             (anchor, focus, state.window, requested, arrival)
         };
@@ -150,13 +188,15 @@ impl SettingsFields {
         let palette = crate::pages::palette(cx);
         // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
         // push every setting 2 px right of its section head.
+        // In a card, the card clips to a rectangle: the ring draws inside the row instead (`ui::card_focusable`).
+        let inset = shape.ring_inside();
         let ring = move || {
             vec![BoxShadow {
                 color: palette.muted,
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(2.),
-                inset: false,
+                inset,
             }]
         };
         let row = v_flex()
@@ -167,34 +207,49 @@ impl SettingsFields {
             .tab_group()
             .tab_index(0)
             .tab_stop(false)
-            .anchor_scroll(Some(anchor))
-            .rounded(px(crate::tokens::radius::CONTROL))
+            .anchor_scroll(Some(anchor));
+        let row = shape
+            .round(row)
             .focus_visible(move |style| style.shadow(ring()))
             .child(body);
-        let row = match arrival {
-            None => row.into_any_element(),
+        // The arrival draws on a layer behind the row, not around it: the row and its controls keep one element path
+        // when the arrival starts and ends. A control's own focus handle lives in that path's element state, so a
+        // wrapper that comes and goes would drop the handle and take the focus the request just gave it.
+        let fill = || {
+            shape.round(
+                div()
+                    .id(SharedString::from(format!("settings-arrival-{id}")))
+                    .absolute()
+                    .inset_0(),
+            )
+        };
+        let fill = match arrival {
+            None => None,
             // Less motion keeps the fill and the ring, still, and drops the fade.
-            Some(_) if cx.reduce_motion() => arrived(row, palette, 1.).into_any_element(),
+            Some(_) if cx.reduce_motion() => Some(arrived(fill(), palette, inset, 1.).into_any_element()),
             Some(at) => {
                 let hold = HOLD.as_secs_f32();
                 let total = ARRIVAL.as_secs_f32();
-                row.with_animation(
-                    ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
-                    Animation::new(ARRIVAL),
-                    move |row, t| {
-                        let into = t * total;
-                        let shown = if into < hold {
-                            1.
-                        } else {
-                            1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
-                        };
-                        arrived(row, palette, shown)
-                    },
+                Some(
+                    fill()
+                        .with_animation(
+                            ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
+                            Animation::new(ARRIVAL),
+                            move |fill, t| {
+                                let into = t * total;
+                                let shown = if into < hold {
+                                    1.
+                                } else {
+                                    1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
+                                };
+                                arrived(fill, palette, inset, shown)
+                            },
+                        )
+                        .into_any_element(),
                 )
-                .into_any_element()
             }
         };
-        div().w_full().min_w(px(0.)).child(row)
+        div().relative().w_full().min_w(px(0.)).children(fill).child(row)
     }
 }
 
@@ -203,14 +258,40 @@ const HOLD: Duration = Duration::from_millis(450);
 /// A row's whole arrival: the hold, then the fade over `motion::SLOW`.
 const ARRIVAL: Duration = Duration::from_millis(450 + 600);
 
-/// The row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of their strength.
-fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, shown: f32) -> Stateful<Div> {
+/// How a field's fill and ring take their shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// A row of its own on the page: rounded as a control, the ring outside.
+    Row,
+    /// A full-width row of a `card_frame`: the corners it shares with the card, the ring inside.
+    CardRow(CardEdge),
+    /// A whole card, or a heading over its card: the card's corners, the ring outside.
+    Card(f32),
+}
+
+impl Shape {
+    fn ring_inside(self) -> bool {
+        matches!(self, Shape::CardRow(_))
+    }
+
+    fn round(self, row: Stateful<Div>) -> Stateful<Div> {
+        match self {
+            Shape::Row => row.rounded(px(crate::tokens::radius::CONTROL)),
+            Shape::CardRow(edge) => crate::pages::ui::card_edge(row, edge),
+            Shape::Card(radius) => row.rounded(px(radius)),
+        }
+    }
+}
+
+/// The layer behind the row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of
+/// their strength. `inset`: the ring draws inside the row, as in a card.
+fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, inset: bool, shown: f32) -> Stateful<Div> {
     row.bg(palette.selected.opacity(shown)).shadow(vec![BoxShadow {
         color: palette.muted.opacity(shown),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.5),
-        inset: false,
+        inset,
     }])
 }
 

@@ -7,6 +7,8 @@ fn paths_name_each_route_once_and_encode_segments() {
     assert_eq!(CATALOG, "/v1/connectors");
     assert_eq!(connector("google drive"), "/v1/connectors/google%20drive");
     assert_eq!(connect("jira"), "/v1/connections/jira");
+    assert_eq!(oauth("microsoft todo"), "/v1/connections/microsoft%20todo/oauth");
+    assert_eq!(LINEAR_ISSUES_READ, "/v1/connectors/linear/issues/read");
     assert_eq!(disconnect("jira", "a/1", false), "/v1/connections/jira/a%2F1");
     assert_eq!(disconnect("jira", "a1", true), "/v1/connections/jira/a1?scope=org");
     assert_eq!(availability("jira"), "/v1/policies/connectors/jira");

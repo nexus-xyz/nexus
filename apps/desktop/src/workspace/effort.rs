@@ -9,13 +9,19 @@ use super::{EFFORTS, raw_id};
 /// Codex has no Default entry, and the composer names its first model.
 fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
     match selected {
-        Some(id) => models.iter().find(|model| {
-            raw_id(&model.id) == raw_id(id)
-                || model
-                    .resolved_id
-                    .as_deref()
-                    .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
-        }),
+        Some(id) => models
+            .iter()
+            .find(|model| model.id == id)
+            .or_else(|| models.iter().find(|model| model.resolved_id.as_deref() == Some(id)))
+            .or_else(|| models.iter().find(|model| raw_id(&model.id) == raw_id(id)))
+            .or_else(|| {
+                models.iter().find(|model| {
+                    model
+                        .resolved_id
+                        .as_deref()
+                        .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
+                })
+            }),
         None => models
             .iter()
             .find(|model| crate::code::is_default_entry(model))
@@ -45,7 +51,7 @@ pub(in crate::workspace) fn options(
     models: &[Model],
     selected: Option<&str>,
 ) -> Vec<(Effort, &'static str)> {
-    if !harness(agent).session_features().effort_selection {
+    if selected.is_some_and(is_auto) || !harness(agent).session_features().effort_selection {
         return Vec::new();
     }
     let model = entry(models, selected);
@@ -59,15 +65,76 @@ pub(in crate::workspace) fn options(
         .collect()
 }
 
+pub(in crate::workspace) fn is_auto(model: &str) -> bool {
+    matches!(model, super::super::code_picker::AUTO | crate::model::AUTO)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workspace) enum ModelEffort {
+    Unlinked(Option<Effort>),
+    Linked(Option<Effort>),
+}
+
+impl ModelEffort {
+    pub(in crate::workspace) fn for_session(parent: Option<&str>, shown: Option<Effort>) -> Self {
+        if parent.is_some() {
+            Self::Linked(shown)
+        } else {
+            Self::Unlinked(shown)
+        }
+    }
+}
+
+/// Keep a supported level or use Default. For a linked session with an explicit level, prefer the highest
+/// supported level at or below it. If all listed levels are higher, let Workbench check the lowest one.
+pub(in crate::workspace) fn effort_after_model_change(
+    agent: SessionAgent,
+    models: &[Model],
+    model: Option<&str>,
+    selection: ModelEffort,
+) -> Option<Effort> {
+    let picked = match selection {
+        ModelEffort::Unlinked(picked) | ModelEffort::Linked(picked) => picked?,
+    };
+    let options = options(agent, models, model);
+    if options.iter().any(|(level, _)| *level == picked) {
+        return Some(picked);
+    }
+    let ModelEffort::Linked(_) = selection else {
+        return None;
+    };
+    options
+        .iter()
+        .map(|&(level, _)| level)
+        .filter(|level| *level <= picked)
+        .max()
+        .or_else(|| options.into_iter().map(|(level, _)| level).min())
+}
+
+pub(in crate::workspace) struct EffortState {
+    pub confirmed: Option<Effort>,
+    pub shown: Option<Effort>,
+}
+
+/// Reapply explicit levels after selecting the model. Reset if either the saved or the pending choice is explicit.
+pub(in crate::workspace) fn model_effort_update(next: Option<Effort>, current: EffortState) -> Option<Option<Effort>> {
+    (next.is_some() || current.confirmed.is_some() || current.shown.is_some()).then_some(next)
+}
+
+#[cfg(test)]
+#[path = "effort_model_tests.rs"]
+mod effort_model_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn model(id: &str, efforts: &[Effort]) -> Model {
+    pub(super) fn model(id: &str, efforts: &[Effort]) -> Model {
         Model {
             id: id.into(),
             name: id.into(),
             efforts: efforts.to_vec(),
+            synthetic_default: false,
             resolved_id: None,
             fast: false,
         }

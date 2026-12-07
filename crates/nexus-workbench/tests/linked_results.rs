@@ -649,9 +649,10 @@ async fn a_new_wait_supersedes_the_open_one() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A command cannot launch a replacement process. Pending child results survive rejection and resume normally.
+/// With no process, a command resumes the lead as any message does, but goes alone: a pending child result is not
+/// framed into it, and follows as its own message after the command's turn.
 #[tokio::test]
-async fn an_unavailable_slash_command_preserves_results_until_a_normal_resume() {
+async fn a_slash_command_resumes_a_stopped_lead_alone_and_its_results_follow() {
     let s = setup("slash", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     // Not running, and not halted as the person's Stop would.
@@ -663,20 +664,21 @@ async fn an_unavailable_slash_command_preserves_results_until_a_normal_resume() 
         thread(&s.workbench, &lead.id).pending_results == 1
     })
     .await;
-    let before = s.workbench.events(&lead.id, 0).expect("existing events").len();
-    assert!(s.workbench.send(&lead.id, "/compact").await.is_err());
-    assert!(!s.workbench.is_live(&lead.id));
-    assert_eq!(s.workbench.events(&lead.id, 0).expect("unchanged events").len(), before);
-    assert_eq!(thread(&s.workbench, &lead.id).pending_results, 1);
+    let rows_before = users(&s.workbench.events(&lead.id, 0).expect("existing events")).len();
     s.workbench
-        .send(&lead.id, "Resume the release")
+        .send(&lead.id, "/compact")
         .await
-        .expect("normal resume");
-    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() >= 2).await;
-    let rows = users(&events);
-    assert!(rows.iter().all(|(text, _)| text != "/compact"));
-    assert!(rows.iter().any(|(text, _)| text == "Resume the release"));
-    until("the message is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
+        .expect("the command resumes the lead");
+    until("the result follows the command", || {
+        !has_result(&s.workbench, &lead.id, &c.id)
+    })
+    .await;
+    let rows = users(&s.workbench.events(&lead.id, 0).expect("events"));
+    let after = &rows[rows_before..];
+    assert_eq!(after.len(), 2, "{rows:?}");
+    assert_eq!(after[0], ("/compact".to_string(), None), "the command goes alone");
+    assert!(after[1].0.starts_with(RESULTS_HEADER), "{:?}", after[1]);
+    assert!(matches!(&after[1].1, Some(Sender::Session { thread_id, .. }) if *thread_id == c.id));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -853,7 +855,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
 /// that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
 #[tokio::test]
 async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() {
-    let s = setup("message", bounded());
+    let s = setup_all_agents("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Antigravity, "Holder", "please run ls").await;

@@ -105,7 +105,7 @@ struct ShareView: View {
           EmptyView()
         } footer: {
           Text(model.signedIn
-            ? "Save keeps this on your iPhone. Then open Nexus to choose a chat or the Assistant. Nothing is sent until you tap Send."
+            ? "Save keeps this on your iPhone. Then open Nexus to choose a chat or Nexus. Nothing is sent until you tap Send."
             : "Save keeps this on your iPhone. Sign in to Nexus to use it. Nothing is sent until you tap Send.")
         }
       }

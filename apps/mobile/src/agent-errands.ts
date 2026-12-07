@@ -190,7 +190,7 @@ export function inProject(errand: Pick<AgentErrand, "project">): string | undefi
 /** What the screen says once an errand moved: into a project, or out of one (Nexus UI's words). */
 export function movedText(project: string | null | undefined, errand?: Pick<AgentErrand, "goal" | "title">): string {
   const name = errand ? errandName(errand) : "The errand";
-  return project ? `${name} is in ${project} now.` : `${name} is loose again, under the Assistant.`;
+  return project ? `${name} is in ${project} now.` : `${name} is loose again, under Nexus.`;
 }
 
 /** What the screen says once an edit is done. */

@@ -1,6 +1,10 @@
 //! Session-scoped PTYs shared with the person and the active agent. Commands have real process exit statuses.
 //! Each command gets its own PTY; terminal input addresses that process, never an unrelated provider-owned shell.
 mod api;
+mod attribution;
+pub(crate) mod leftover;
+#[cfg(feature = "opencode")]
+pub(crate) use api::{lease_write_tools, stages_command_tool};
 mod observe;
 #[cfg(all(test, unix))]
 mod pager_tests;
@@ -153,6 +157,12 @@ struct State {
     /// When the running process last printed, or started. In memory only: it means nothing after a restart.
     last_output: Option<Instant>,
     watch: watch::Watch,
+    /// The agent's `terminal_run` said the command outlives its turn (`keep_running`), such as a server the person
+    /// asked for: no turn-end reminder names it ([`leftover`]). In memory only: a restart leaves no process.
+    keep_running: bool,
+    /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
+    /// once.
+    reminded: bool,
 }
 
 impl State {
@@ -238,6 +248,7 @@ struct Registry {
     scope: String,
     identity: Option<String>,
     routing_failures: HashMap<(String, String), String>,
+    pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
     /// Evicting output never makes an old execution request runnable again.
     seen: HashMap<(String, String), (uuid::Uuid, String)>,
@@ -393,6 +404,8 @@ impl Terminals {
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
+                keep_running: false,
+                reminded: false,
             }),
         })
     }
@@ -404,6 +417,7 @@ impl Terminals {
         }
         entries.seen.clear();
         entries.routing_failures.clear();
+        entries.pending_parents.clear();
         entries.watch_budget.clear();
     }
 
@@ -417,6 +431,7 @@ impl Terminals {
         }
         registry.seen.clear();
         registry.routing_failures.clear();
+        registry.pending_parents.clear();
         registry.watch_budget.clear();
         registry.scope = scope.into();
         registry.identity = identity;
@@ -442,6 +457,7 @@ impl Terminals {
             }
         }
         registry.watch_budget.remove(thread);
+        registry.pending_parents.retain(|pending| pending.thread != thread);
     }
 
     fn find(&self, scope: &str, thread: &str, id: &str) -> Result<Arc<Execution>, String> {
@@ -559,6 +575,7 @@ impl Terminals {
                 .ok_or("terminal_limit: Close a terminal before starting another.")?;
             entries.remove(at);
         }
+        let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
             scope: scope.into(),
             thread: thread.into(),
@@ -596,7 +613,7 @@ impl Terminals {
                     restored: false,
                     route: workbench_route(),
                     provider_call_id: None,
-                    parent_agent_id: None,
+                    parent_agent_id: pending_parent.map(|index| registry.pending_parents[index].parent.clone()),
                     bypass_code: None,
                     bypass_reason: None,
                     permission_mode: None,
@@ -614,6 +631,8 @@ impl Terminals {
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
+                keep_running: false,
+                reminded: false,
             }),
         });
         if let Some(store) = &self.1 {
@@ -632,6 +651,9 @@ impl Terminals {
                     },
                     &entry.info(),
                 )?;
+        }
+        if let Some(index) = pending_parent {
+            registry.pending_parents.remove(index);
         }
         registry.entries.push(entry.clone());
         registry
@@ -655,13 +677,20 @@ fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {
         .ok_or_else(|| format!("terminal_invalid_arguments: {field} must contain 1 to {max} bytes."))
 }
 
-fn agent_write(state: &State, mode: PermissionMode, args: &Value) -> Result<(), String> {
+/// The agent controls the command: Auto or Full access, not private, and the person has not taken it over.
+fn agent_control(state: &State, mode: PermissionMode) -> Result<(), String> {
     if !mode.allows_unasked() || state.info.private || state.info.owner != "agent" {
         return Err(
             "terminal_user_control: The person must run this action or return terminal control in Auto or Full access mode."
                 .into(),
         );
     }
+    Ok(())
+}
+
+/// [`agent_control`], and the lease the agent last read: input and Ctrl+C go to the process the agent saw.
+fn agent_write(state: &State, mode: PermissionMode, args: &Value) -> Result<(), String> {
+    agent_control(state, mode)?;
     if args.get("lease").and_then(Value::as_u64) != Some(state.info.lease) {
         return Err("terminal_stale_lease: Read the terminal again before sending input.".into());
     }

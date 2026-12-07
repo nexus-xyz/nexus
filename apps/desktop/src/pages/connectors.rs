@@ -92,7 +92,7 @@ pub(crate) fn oauth_request(
     connector: &str,
     scope: &'static str,
 ) -> crate::backend::Request {
-    let path = format!("/v1/connections/{}/oauth", segment(connector));
+    let path = nexus_client::connectors::oauth(connector);
     gateway.request(Verb::Post, path, Some(json!({ "scope": scope })))
 }
 

@@ -4,6 +4,10 @@
 //! The stand-ins record what they were started with (`FAKE_LAUNCH_RECORD`); the requests here are written by hand, so
 //! each check meets exactly the bytes it is about.
 
+#[path = "orchestra/model_alias.rs"]
+mod model_alias;
+#[path = "orchestra/session_choice.rs"]
+mod session_choice;
 mod support;
 
 #[cfg(unix)]
@@ -221,7 +225,10 @@ fn setup_timed(name: &str, timing: Timing) -> Setup {
 /// A root with orchestration on running `prompt`, and the server its run was given. With `relay`, its turn is still
 /// under way; otherwise its first turn has ended and its agent waits for the next message.
 async fn lead_with(name: &str, timing: Timing, prompt: &str) -> Lead {
-    let s = setup_timed(name, timing);
+    lead_from(setup_timed(name, timing), prompt).await
+}
+
+async fn lead_from(s: Setup, prompt: &str) -> Lead {
     let id = if prompt.contains("relay") {
         root_at_work(&s, new_root(&s.project, prompt)).await.id
     } else {
@@ -737,7 +744,11 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     for name in nexus_workbench::orchestra::tools::NAMES {
         assert_eq!(names.contains(&name), crew, "{case}: {name}");
     }
-    let mut expected: Vec<_> = names.iter().map(|name| format!("mcp__nexus_app__{name}")).collect();
+    let mut expected: Vec<_> = names
+        .iter()
+        .filter(|name| !nexus_workbench::orchestra::tools::ASKS.contains(name))
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
     let mut allowed: Vec<_> = launch
         .args
         .iter()
@@ -796,7 +807,11 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
-    assert_eq!(names, allowed_tools());
+    let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
+        .iter()
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
+    assert_eq!(names, all);
     let unknown = rpc(&post(at, &json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover"})).await);
     assert_eq!(unknown["error"]["code"], -32601);
     let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
@@ -1060,7 +1075,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Codex => {
                 let server = format!(
                     "mcp_servers.nexus_app={{url=\"{url}\",bearer_token_env_var=\"NEXUS_APP_MCP_TOKEN\",\
-                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}"
+                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",\
+                     tools={{schedule_session={{approval_mode=\"prompt\"}},cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 );
                 let at_server = launch.args.iter().position(|arg| *arg == server).unwrap_or_else(|| {
                     panic!("{:?}", launch.args);
@@ -1088,9 +1104,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
-                "mcp__nexus_app__schedule_session",
                 "mcp__nexus_app__list_schedules",
-                "mcp__nexus_app__cancel_schedule",
             ]
         );
         assert_eq!(at.token.len(), 64);
@@ -1334,12 +1348,16 @@ async fn pending_choice(lead: &Lead) -> nexus_workbench::session_choice::StartCh
     }
 }
 async fn open_start(lead: &Lead, key: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
+    open_call(&lead.at, &start_call(key)).await
+}
+
+async fn open_call(at: &Endpoint, call: &Value) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", at.port))
         .await
         .expect("valid test fixture");
-    let body = start_call(key).to_string();
+    let body = call.to_string();
     stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
+        .write_all(&raw("POST", &at.path, &good_head(at, body.len()), &body))
         .await
         .expect("valid test fixture");
     stream
@@ -1425,10 +1443,8 @@ async fn a_start_loads_the_price_catalog_before_it_admits_the_child() {
     done(lead).await;
 }
 
-/// A start in another project shows that project's folder on the card. The lead's project's preference decides
-/// whether to ask: the choice is about the lead's work, so the other project's saved preference is not read.
 #[tokio::test]
-async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_project() {
+async fn a_start_in_another_project_uses_its_saved_choice() {
     use nexus_workbench::session_choice::Preference;
     let lead = lead("choice-cross-project").await;
     let repo = lead.s.root.join("elsewhere");
@@ -1437,42 +1453,65 @@ async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_proje
     git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
     let other = lead.s.workbench.add_project(&repo).expect("a project");
     lead.s.workbench.set_claude_trust(&other.id, true).expect("trusted");
-    lead.s
-        .workbench
-        .set_session_start_preference(&other.id, Preference::New)
-        .expect("valid test fixture");
-    ask(&lead);
-    let call = json!({"jsonrpc":"2.0","id":993,"method":"tools/call","params":{"name":"start_session","arguments":{
-        "agent":"claude","title":"Sample child","prompt":"Build the changelog","key":"cross","project":other.id},
-        "_meta":{"progressToken":"choice-cross"}}});
-    let body = call.to_string();
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
-        .await
-        .expect("valid test fixture");
-    stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
-        .await
-        .expect("valid test fixture");
+    let wb = &lead.s.workbench;
+    wb.set_subsessions(nexus_workbench::linked::Subsessions {
+        first_start: Preference::New,
+        limits: bounded(),
+        ..Default::default()
+    });
+    wb.session_start_overrides(true).expect("clear the fixture's saved New");
+    let cross_start = |key| {
+        let mut call = start_call(key);
+        call["params"]["arguments"]["project"] = json!(other.id);
+        call
+    };
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project")).await)["choice"],
+        "new"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::Here)
+        .expect("save Here for the parent project");
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project-here")).await)["choice"],
+        "here"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::New)
+        .expect("save New only for the parent project");
+
+    let mut stream = open_call(&lead.at, &cross_start("cross-first")).await;
     let choice = pending_choice(&lead).await;
     assert_eq!(choice.workspace, other.path);
-    drop(stream);
+    assert!(choice.cross_project);
+    assert!(choice.can_remember);
+    assert!(
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, true)
+            .expect_err("remembered Here is refused across projects")
+            .contains("only save Do it here")
+    );
+    assert_eq!(wb.session_start_overrides(false), Ok(1));
+    wb.answer_session_start(&lead.id, &choice.id, Preference::New, true)
+        .expect("remember New for the target project");
+    assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "new");
+    assert_eq!(wb.session_start_preference(&other.id), Ok(Preference::New));
+    assert_eq!(wb.session_start_preference(&lead.s.project), Ok(Preference::New));
 
-    // The other way round: the lead's project says New, the other project Ask. No card; the child starts there.
-    lead.s
-        .workbench
-        .set_session_start_preference(&lead.s.project, Preference::New)
-        .expect("valid test fixture");
-    lead.s
-        .workbench
-        .set_session_start_preference(&other.id, Preference::Ask)
-        .expect("valid test fixture");
-    let call = json!({"jsonrpc":"2.0","id":994,"method":"tools/call","params":{"name":"start_session","arguments":{
-        "agent":"claude","prompt":"Build the docs","key":"cross-new","project":other.id},
-        "_meta":{"progressToken":"choice-cross-new"}}});
-    let data = result_data(&post(&lead.at, &call).await);
+    let data = result_data(&post(&lead.at, &cross_start("cross-new")).await);
     assert_eq!(data["choice"], "new", "{data}");
-    let started = data["session_id"].as_str().unwrap_or_default();
-    assert_eq!(thread(&lead.s.workbench, started).project_id, other.id);
+    let started = data["session_id"].as_str().expect("started child id");
+    assert_eq!(thread(wb, started).project_id, other.id);
+    assert!(thread(wb, &lead.id).start_choices.is_empty());
+
+    for (key, preference) in [("cross-ask", Preference::Ask), ("cross-here", Preference::Here)] {
+        wb.set_session_start_preference(&other.id, preference)
+            .expect("save a choice for the target project");
+        let mut stream = open_call(&lead.at, &cross_start(key)).await;
+        let choice = pending_choice(&lead).await;
+        assert_eq!(choice.workspace, other.path);
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, false)
+            .expect("continue in the parent session");
+        assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+        assert_eq!(wb.session_start_preference(&other.id), Ok(preference));
+    }
     done(lead).await;
 }
 

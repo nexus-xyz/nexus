@@ -44,11 +44,12 @@ No `nexus` command does this yet.
 
 ## Connect a computer from the phone
 
-Sign in to the same Nexus account on the phone and the computer: the desktop app or `nexus auth login`. Each signed-in device is trusted at once.
+Sign in to the same Nexus account on the phone and the computer: the desktop app or `nexus auth login`.
+A computer uses approvals until you opt in: Trust Gateway's list in Settings › Devices, or `nexus devices trust gateway`.
+Then every device Gateway lists gets your synced sessions' keys.
 The phone lists the computer under Settings › Connections › Computers.
-Remote control is on for your own devices. A computer turns it off with its Remote control switch.
+Remote control stays off until you turn it on: its switch, or `nexus devices control on`.
 Revoking a device in Settings › Devices ends its access at once.
-A computer that approved devices before asks once to follow Gateway's trust: Settings › Devices, or `nexus devices trust gateway`.
 The phone controls the session. The computer runs the agent and keeps its files.
 
 A Gateway with `NEXUS_DEVICE_TRUST=approvals` keeps the older steps:

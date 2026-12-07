@@ -31,7 +31,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.title = TITLE.into();
+        workspace.open_chat.set_title(TITLE.into());
         let mut open = session("fit");
         open.title = TITLE.into();
         open.branch = Some(BRANCH.into());
@@ -81,12 +81,12 @@ fn the_bar_sheds_in_steps_and_stays_inside_the_window(cx: &mut TestAppContext) {
         2400., 1600., 1300., 1150., 1050., 980., 900., 850., 800., 760., 720., 640., 600.,
     ] {
         at_width(width, cx);
-        let step = workspace.read_with(cx, |workspace, _| workspace.title_fit.step);
+        let step = workspace.read_with(cx, |workspace, _| workspace.code_state.title_fit.step);
         let git = cx.debug_bounds("code-git").expect("the git button is drawn");
         let title = cx.debug_bounds("code-title").expect("the title is drawn");
         let viewport = cx.update(|window, _| window.viewport_size().width);
         let (row, facts, tags) = workspace.read_with(cx, |workspace, _| {
-            let fit = &workspace.title_fit;
+            let fit = &workspace.code_state.title_fit;
             (fit.row.get(), fit.facts.get(), fit.tags.get())
         });
         eprintln!(
@@ -111,12 +111,12 @@ fn the_bar_sheds_in_steps_and_stays_inside_the_window(cx: &mut TestAppContext) {
     // A wide window shows everything; the narrowest sheds.
     at_width(2400., cx);
     assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.title_fit.step),
+        workspace.read_with(cx, |workspace, _| workspace.code_state.title_fit.step),
         Step::FULL
     );
     at_width(600., cx);
     assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.title_fit.step),
+        workspace.read_with(cx, |workspace, _| workspace.code_state.title_fit.step),
         Step::TIGHTEST,
         "the narrowest window reaches the tightest step"
     );
