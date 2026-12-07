@@ -6,7 +6,8 @@
 //! It reads your prompts and the agent's answers, not a linked session's messages, thinking or tool rows. It counts in
 //! the stored text, so a block the list has not drawn is found too, and marks what is drawn: an answer shows its
 //! Markdown rendered, so where it draws fewer matches than it holds, its last drawn one stands in for the one shown.
-//! The matching is the chat's (`find_bar.rs`'s `find_ranges`: any case, the text as typed).
+//! The matching is a compiled `Query` (`find_query.rs`). With its default options it is the chat's (`find_bar.rs`'s
+//! `find_ranges`: any case, the text as typed), compared in NFC.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -21,7 +22,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_view::CodeView;
-use super::find_bar::{Bar, find_bar, find_ranges, mark_colors, reveal_bounds, step};
+use super::find_bar::{Bar, find_bar, mark_colors, reveal_bounds, step};
+use super::find_query::{FindOptions, Query};
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 use crate::palette::Palette;
@@ -48,7 +50,8 @@ pub(super) fn find_text(block: &Block) -> Option<&str> {
 /// Every place `query` sits in the blocks find reads, oldest first (`findMatches`).
 #[cfg(test)]
 pub(super) fn find_matches(blocks: &[Block], query: &str) -> Vec<FindMatch> {
-    matches_by(blocks.iter().map(find_text), |_, text| find_ranges(text, query).len())
+    let query = Query::new(query, FindOptions::default()).expect("a plain query compiles");
+    matches_by(blocks.iter().map(find_text), |_, text| query.ranges(text).len())
 }
 
 /// The text find reads in a sub-agent's view, where only its part shows: its answers and the lead's messages to it
@@ -103,6 +106,10 @@ pub(super) struct CodeFind {
     pub open: bool,
     input: Option<(Entity<InputState>, Subscription)>,
     query: String,
+    /// The bar's toggles.
+    options: FindOptions,
+    /// `query` compiled with `options`.
+    compiled: Query,
     /// New with each query: a mark painted for an older one is painted again.
     version: u64,
     /// What `matches` was found for: the query and the transcript as read.
@@ -151,7 +158,7 @@ impl CodeView {
             return Vec::new();
         }
         let (plain, strong) = mark_colors();
-        let drawn = find_ranges(text, &find.query);
+        let drawn = find.compiled.ranges(text);
         let shown = find
             .shown_in(ix, self.shifted)
             .and_then(|occurrence| place_of(&drawn, occurrence));
@@ -242,6 +249,11 @@ impl Workspace {
         if query == find.query {
             return;
         }
+        match Query::new(&query, find.options) {
+            Ok(compiled) => find.compiled = compiled,
+            // A pattern that does not parse finds nothing.
+            Err(_) => find.compiled = Query::Empty,
+        }
         find.query = query;
         find.version += 1;
         find.stamp = 0;
@@ -275,7 +287,9 @@ impl Workspace {
         if view.more && view.reading.is_none() && view.asked_before != view.start {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let _ = this.update(cx, |this, cx| this.read_older_code(cx));
+                if let Err(error) = this.update(cx, |this, cx| this.read_older_code(cx)) {
+                    log::debug!("Find's page read outlived its window: {error}");
+                }
             });
         }
         let mut hasher = DefaultHasher::new();
@@ -337,7 +351,7 @@ impl Workspace {
         if find.painted.get(&id).is_some_and(|(_, painted)| *painted == key) {
             return;
         }
-        let drawn = find_ranges(rendered.as_str(), &find.query);
+        let drawn = find.compiled.ranges(rendered.as_str());
         let current = shown.and_then(|occurrence| place_of(&drawn, occurrence));
         let (plain, strong) = mark_colors();
         let highlights: Vec<RangeHighlight> = drawn
@@ -352,7 +366,9 @@ impl Workspace {
             })
             .collect();
         text.update(cx, |state, cx| {
-            let _ = state.set_range_highlights(highlights, cx);
+            if let Err(error) = state.set_range_highlights(highlights, cx) {
+                log::debug!("Find could not mark an answer: {error:?}");
+            }
         });
         find.painted.insert(id, (text.downgrade(), key));
     }
@@ -426,7 +442,7 @@ pub(super) fn update_matches(view: &mut CodeView) {
         let anchor = block as isize - shifted;
         let count = match find.cache.get(&anchor) {
             Some((length, count)) if *length == text.len() => *count,
-            _ => find_ranges(text, &find.query).len(),
+            _ => find.compiled.ranges(text).len(),
         };
         cache.insert(anchor, (text.len(), count));
         count
@@ -460,12 +476,14 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
             if rendered.is_empty() {
                 return false;
             }
-            let Some(range) = place_of(&find_ranges(rendered.as_str(), &view.find.query), occurrence) else {
+            let Some(range) = place_of(&view.find.compiled.ranges(rendered.as_str()), occurrence) else {
                 // Drawn without the text (a link's address): showing its block shows where it is.
                 return true;
             };
             text.update(cx, |state, cx| {
-                let _ = state.reveal_range(range, cx);
+                if let Err(error) = state.reveal_range(range, cx) {
+                    log::debug!("Find could not scroll to a match: {error:?}");
+                }
             });
             true
         }

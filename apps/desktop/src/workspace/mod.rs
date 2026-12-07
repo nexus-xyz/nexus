@@ -137,6 +137,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
+mod find_query;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
