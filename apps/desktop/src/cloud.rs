@@ -318,7 +318,7 @@ pub async fn start_session(
         return project_start::start(machines, cloud, settings, start, run).await;
     }
     let id = start.session_id();
-    let mut clock = StartClock::new(&id);
+    let mut clock = StartClock::new();
     let title = words::session_title(&start.new.text);
     // A session with no project asks for a machine with no repository: Gateway starts it from its base image and sets
     // nothing up at boot (`repo` is only a hint there), and the project step below makes the empty workspace.

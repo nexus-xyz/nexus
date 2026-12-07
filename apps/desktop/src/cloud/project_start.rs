@@ -135,7 +135,7 @@ pub async fn start(
     if !start.new.attachments.images.is_empty() || !start.new.attachments.files.is_empty() {
         return Err(refuse(run, FILES_FIRST.to_string()));
     }
-    let mut clock = StartClock::new(&format!("{} in {}", start.session_id(), run.name));
+    let mut clock = StartClock::new();
     let started = match clock.step_gateway("create", cloud.start_project(&ask(start, run)).await, |error| {
         error.code()
     }) {

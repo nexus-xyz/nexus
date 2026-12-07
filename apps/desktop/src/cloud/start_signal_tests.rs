@@ -90,13 +90,13 @@ fn a_slow_step_names_a_name_the_contract_takes() {
 
 #[test]
 fn a_start_names_each_step_and_the_total() {
-    let mut clock = StartClock::new("t_abc");
+    let mut clock = StartClock::new();
     clock.lap("create");
     clock.lap("machine");
     clock.lap("project-clone");
     clock.lap("session");
     let line = clock.line();
-    assert!(line.starts_with("cloud start t_abc: create "), "{line}");
+    assert!(line.starts_with("cloud start: create "), "{line}");
     for step in ["machine ", "project-clone ", "session "] {
         assert!(line.contains(step), "{line}");
     }
@@ -105,14 +105,10 @@ fn a_start_names_each_step_and_the_total() {
 
 #[test]
 fn a_failed_step_ends_the_step_and_goes_back() {
-    let mut clock = StartClock::new("t_abc");
+    let mut clock = StartClock::new();
     let result = clock.step("create", Err::<(), String>("refused".to_string()));
     assert_eq!(result, Err("refused".to_string()));
-    assert!(
-        clock.line().starts_with("cloud start t_abc: create "),
-        "{}",
-        clock.line()
-    );
+    assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
 }
 
 #[test]
@@ -120,37 +116,48 @@ fn a_failed_step_with_gateways_code_ends_the_step() {
     #[derive(Debug, PartialEq)]
     struct Refusal(&'static str);
 
-    let mut clock = StartClock::new("t_abc");
+    let mut clock = StartClock::new();
     let result = clock.step_gateway("create", Err::<(), Refusal>(Refusal("project_archived")), |refusal| {
         Some(refusal.0)
     });
     assert_eq!(result, Err(Refusal("project_archived")));
-    assert!(
-        clock.line().starts_with("cloud start t_abc: create "),
-        "{}",
-        clock.line()
-    );
+    assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
 }
 
 #[test]
 fn a_failed_step_with_no_result_ends_the_step() {
-    let mut clock = StartClock::new("t_abc");
+    let mut clock = StartClock::new();
     clock.failed("files", None);
-    assert!(
-        clock.line().starts_with("cloud start t_abc: files "),
-        "{}",
-        clock.line()
-    );
+    assert!(clock.line().starts_with("cloud start: files "), "{}", clock.line());
 }
 
 #[test]
 fn a_working_step_ends_the_step_and_keeps_its_answer() {
-    let mut clock = StartClock::new("t_abc");
+    let mut clock = StartClock::new();
     let result: Result<u8, String> = clock.step("machine", Ok(3));
     assert_eq!(result, Ok(3));
-    assert!(
-        clock.line().starts_with("cloud start t_abc: machine "),
-        "{}",
-        clock.line()
+    assert!(clock.line().starts_with("cloud start: machine "), "{}", clock.line());
+}
+
+#[test]
+fn a_start_the_person_ended_records_nothing() {
+    let mut clock = StartClock::new();
+    let result: Result<u8, String> = clock.step("running", Err(super::super::ENDED.to_string()));
+    assert_eq!(result, Err(super::super::ENDED.to_string()));
+    assert_eq!(clock.recorded.get(), 0);
+}
+
+#[test]
+fn a_failed_step_records_once() {
+    let mut clock = StartClock::new();
+    let _: Result<u8, String> = clock.step("running", Err("The machine did not answer.".into()));
+    assert_eq!(clock.recorded.get(), 1);
+}
+
+#[test]
+fn a_gateway_code_with_the_separator_leaves_the_step_alone() {
+    assert_eq!(
+        signal(&fast(), Some(("create", Some("repo.not.found")))),
+        Some((FAILED, "create".into()))
     );
 }

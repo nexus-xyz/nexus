@@ -31,10 +31,14 @@ pub fn signal(laps: &[(&str, Duration)], failed: Option<(&str, Option<&str>)>) -
 }
 
 /// Step `step` with Gateway's `gateway` code after it, as one name: `project-clone.repo_setup_unavailable`. A code that
-/// makes no name, and a code that makes the name over the contract's 64 characters, leaves the step alone.
+/// makes no name, a code with a `.` (the separator), and a code that makes the name over the contract's 64 characters,
+/// leave the step alone.
 fn code_of(step: &str, gateway: Option<&str>) -> String {
     let step = signals::name(step);
-    let Some(gateway) = gateway.map(signals::name).filter(|code| code != "other") else {
+    let Some(gateway) = gateway
+        .map(signals::name)
+        .filter(|code| code != "other" && !code.contains('.'))
+    else {
         return step;
     };
     let joined = format!("{step}.{gateway}");
@@ -48,20 +52,21 @@ fn code_of(step: &str, gateway: Option<&str>) -> String {
 /// How long each step of one cloud start took: from the click to the session holding the first message. The steps go to
 /// the app's log as one line, and the start's [`signal`] to the app's diagnostics.
 pub(crate) struct StartClock {
-    session: String,
     began: Instant,
     last: Instant,
     laps: Vec<(&'static str, Duration)>,
+    /// How many signals this start recorded: at most one.
+    recorded: std::cell::Cell<u8>,
 }
 
 impl StartClock {
-    pub(crate) fn new(session: &str) -> StartClock {
+    pub(crate) fn new() -> StartClock {
         let now = Instant::now();
         StartClock {
-            session: session.to_string(),
             began: now,
             last: now,
             laps: Vec::new(),
+            recorded: std::cell::Cell::new(0),
         }
     }
 
@@ -73,9 +78,11 @@ impl StartClock {
     }
 
     /// Ends step `name` with `result`, which goes back: a failed step is recorded.
+    /// A start the person ended ([`super::ENDED`]) is not a failure: it records nothing.
     pub(crate) fn step<T>(&mut self, name: &'static str, result: Result<T, String>) -> Result<T, String> {
         match &result {
             Ok(_) => self.lap(name),
+            Err(error) if error == super::ENDED => self.lap(name),
             Err(_) => self.failed(name, None),
         }
         result
@@ -111,6 +118,7 @@ impl StartClock {
         eprintln!("nexus-desktop-gpui: {}", self.line());
         if let Some((component, code)) = signal(&self.laps, failed) {
             signals::record(Kind::Other, component, &code, false);
+            self.recorded.set(self.recorded.get() + 1);
         }
     }
 
@@ -123,8 +131,7 @@ impl StartClock {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "cloud start {}: {laps}; first message in {:.1}s",
-            self.session,
+            "cloud start: {laps}; first message in {:.1}s",
             (self.last - self.began).as_secs_f64()
         )
     }
