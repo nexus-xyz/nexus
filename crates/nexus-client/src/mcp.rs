@@ -20,6 +20,7 @@
 //! Behind the `mcp` feature: the gateway's image does not need it.
 
 use std::io::BufRead;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::Method;
@@ -184,7 +185,43 @@ pub fn tools() -> Vec<Tool> {
                 name,
             }
         })
+        .map(|mut tool| {
+            if PAGE_WRITES.contains(&tool.name.as_str()) {
+                with_content_path(&mut tool.input_schema["properties"]["body"]);
+            }
+            tool
+        })
         .collect()
+}
+
+/// What a page write's `contentPath` is, as the agent reads it.
+const CONTENT_PATH: &str = "A file on this machine holding the content, instead of `content`: the file getPageSource \
+                            saved, or one in this session's folder. Edit that file, then pass its path: the content \
+                            never has to fit in your answer.";
+
+/// A page write's body takes `contentPath` beside `content`, for the root and each route, and needs one of the two
+/// ([`with_file_contents`] reads it before the request goes).
+fn with_content_path(body: &mut Value) {
+    fn one(schema: &mut Value) {
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            properties.insert(
+                "contentPath".into(),
+                json!({ "type": "string", "minLength": 1, "description": CONTENT_PATH }),
+            );
+        }
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.retain(|name| name != "content");
+        }
+        let content = &mut schema["properties"]["content"]["description"];
+        if let Some(text) = content.as_str() {
+            *content = json!(format!("{text} Give this or `contentPath`."));
+        }
+    }
+    one(body);
+    // A route's item is a schema of its own.
+    if let Some(item) = body.pointer_mut("/properties/routes/items") {
+        one(item);
+    }
 }
 
 impl Tool {
@@ -526,31 +563,157 @@ fn copied_note(body: &Value) -> Option<&'static str> {
         if content.contains(CUT_NOTE_START) {
             return Some(
                 "content holds the note of a cut answer ([answer_cut: …]): the source you read was incomplete, and \
-                 writing it would delete the rest of the page. Nothing was written.",
+                 writing it would delete the rest of the page.",
             );
         }
         if content.trim_start().starts_with(MARKER_START) {
             return Some(
                 "content starts with the [connector_data: …] marker, which a read puts before what it answers and is \
-                 not part of the page. Remove it and write again. Nothing was written.",
+                 not part of the page. Remove it and write again.",
             );
         }
     }
     None
 }
 
-/// One tool call: the request it stands for, sent by `send(method, path, headers, body)`.
+/// The most a page's content may be, as Gateway takes it: 16 MiB of UTF-8.
+const PAGE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Where a page's source is saved when it is read, and which folders a write's `contentPath` may name. A source in a
+/// file is one an agent edits with its own tools and writes back by its path, whatever its size: no answer has to
+/// hold it, and no write has to repeat it.
+pub struct PageFiles {
+    /// Each source read: `<dir>/<page id>/v<version>.<ext>`.
+    pub dir: PathBuf,
+    /// The folders a `contentPath` may be in: `dir`, and the session's folder. Any other file is refused, so a request
+    /// slipped into what an agent reads cannot publish a file of the person's, such as a key.
+    pub roots: Vec<PathBuf>,
+}
+
+impl PageFiles {
+    /// `~/.nexus/pages`, and the server's working folder (the session's) unless it is the home folder or a root.
+    pub fn from_env() -> Self {
+        let env = |name: &str| std::env::var(name).ok();
+        let home = crate::config::home_dir(&env);
+        let dir = home.join(".nexus").join("pages");
+        let mut roots = vec![dir.clone()];
+        let home = home.canonicalize().ok();
+        if let Some(cwd) = std::env::current_dir().ok().and_then(|cwd| cwd.canonicalize().ok())
+            && cwd.parent().is_some()
+            && Some(&cwd) != home.as_ref()
+        {
+            roots.push(cwd);
+        }
+        Self { dir, roots }
+    }
+
+    /// Saves a version's source, and says where; `None` when it could not.
+    fn save(&self, id: &str, version: u64, format: &str, source: &str) -> Option<PathBuf> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return None;
+        }
+        let ext = match format {
+            "html" | "md" | "jsx" => format,
+            _ => "txt",
+        };
+        let folder = self.dir.join(id);
+        crate::config::create_private_dir(&folder).ok()?;
+        let path = folder.join(format!("v{version}.{ext}"));
+        std::fs::write(&path, source).ok()?;
+        Some(path)
+    }
+
+    /// A `contentPath`'s text: an absolute path to a file in one of [`Self::roots`], at most [`PAGE_MAX_BYTES`].
+    fn read(&self, given: &str) -> std::result::Result<String, String> {
+        let path = Path::new(given);
+        if !path.is_absolute() {
+            return Err(format!("contentPath {given} is not an absolute path."));
+        }
+        let path = path
+            .canonicalize()
+            .map_err(|error| format!("contentPath {given}: {error}."))?;
+        let inside = self
+            .roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok())
+            .any(|root| path.starts_with(root));
+        if !inside {
+            let roots: Vec<String> = self.roots.iter().map(|root| root.display().to_string()).collect();
+            return Err(format!(
+                "contentPath {given} is outside the folders a page may be written from ({}).",
+                roots.join(", ")
+            ));
+        }
+        let meta = std::fs::metadata(&path).map_err(|error| format!("contentPath {given}: {error}."))?;
+        if !meta.is_file() {
+            return Err(format!("contentPath {given} is not a file."));
+        }
+        if meta.len() > PAGE_MAX_BYTES {
+            return Err(format!(
+                "contentPath {given} is {} bytes; a page holds at most 16 MiB.",
+                meta.len()
+            ));
+        }
+        std::fs::read_to_string(&path).map_err(|error| format!("contentPath {given}: {error}."))
+    }
+}
+
+/// A page write's body with each `contentPath` (the root's, each route's) read into its `content`.
+fn with_file_contents(body: &Value, files: &PageFiles) -> std::result::Result<Value, String> {
+    let mut body = body.clone();
+    let fill = |part: &mut Value| -> std::result::Result<(), String> {
+        let Some(object) = part.as_object_mut() else {
+            return Ok(());
+        };
+        let Some(given) = object.remove("contentPath") else {
+            return Ok(());
+        };
+        if object.get("content").is_some_and(|content| !content.is_null()) {
+            return Err("Give content or contentPath, not both.".into());
+        }
+        let given = given.as_str().ok_or("contentPath is not a string.")?;
+        object.insert("content".into(), json!(files.read(given)?));
+        Ok(())
+    };
+    fill(&mut body)?;
+    if let Some(routes) = body["routes"].as_array_mut() {
+        for route in routes {
+            fill(route)?;
+        }
+    }
+    Ok(body)
+}
+
+/// One tool call: the request it stands for, sent by `send(method, path, headers, body)`, with page sources saved in
+/// and written from [`PageFiles::from_env`].
 pub fn call(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
-    if PAGE_WRITES.contains(&tool.name.as_str())
-        && let Some(message) = copied_note(&args["body"])
-    {
-        return text(
-            &json!({ "error": { "code": "page_content_copied_note", "message": message } }),
-            true,
-        );
+    call_with(tool, args, send, &PageFiles::from_env())
+}
+
+/// [`call`] with page sources saved in and written from `files`.
+pub fn call_with(tool: &Tool, args: &Value, send: &Gateway<'_>, files: &PageFiles) -> Value {
+    if PAGE_WRITES.contains(&tool.name.as_str()) {
+        let refused = |code: &str, message: &str| {
+            text(
+                &json!({ "error": { "code": code, "message": format!("{message} Nothing was written.") } }),
+                true,
+            )
+        };
+        let body = match with_file_contents(&args["body"], files) {
+            Ok(body) => body,
+            Err(message) => return refused("page_content_path", &message),
+        };
+        if let Some(message) = copied_note(&body) {
+            return refused("page_content_copied_note", message);
+        }
+        let mut args = args.clone();
+        if !args["body"].is_null() {
+            args["body"] = body;
+        }
+        return request(tool, &args, send);
     }
     if tool.name == PAGE_SOURCE {
-        return page_source(tool, args, send);
+        return page_source(tool, args, send, files);
     }
     request(tool, args, send)
 }
@@ -558,17 +721,23 @@ pub fn call(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
 /// A page's source with the version it is, which the answer's text cannot carry (Gateway names it in a header): the
 /// page first, for its latest version, then the source of that version by its number. A version never changes, so
 /// the source is the version named even when another write lands between the two. Without the page, the source alone.
-fn page_source(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
+///
+/// The source is saved in `files` too, and the answer says where: an agent edits that file and writes it back by its
+/// path. A source longer than the tool's answer is in the file only, never cut; it is cut, as any answer, only when
+/// it could not be saved.
+fn page_source(tool: &Tool, args: &Value, send: &Gateway<'_>, files: &PageFiles) -> Value {
     let id = args["id"].as_str().unwrap_or_default();
-    let latest = match id {
+    let page = match id {
         "" => None,
-        id => send(Method::GET, &format!("/v1/pages/{}", enc(id)), vec![], None)
-            .ok()
-            .and_then(|page| page["latestVersion"].as_u64()),
+        id => send(Method::GET, &format!("/v1/pages/{}", enc(id)), vec![], None).ok(),
     };
-    let Some(latest) = latest else {
+    let Some(latest) = page.as_ref().and_then(|page| page["latestVersion"].as_u64()) else {
         return request(tool, args, send);
     };
+    let format = page
+        .as_ref()
+        .and_then(|page| page["format"].as_str())
+        .unwrap_or_default();
     let asked = match &args["version"] {
         Value::String(v) if v == "latest" => Some(latest),
         Value::String(v) => v.parse::<u64>().ok(),
@@ -580,32 +749,66 @@ fn page_source(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
     };
     let mut args = args.clone();
     args["version"] = json!(version.to_string());
-    let mut answer = request(tool, &args, send);
-    if answer.get("isError").is_none() {
-        let cut_short = answer["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|block| block["text"].as_str().is_some_and(|text| text.contains(CUT_NOTE_START)));
-        let note = if cut_short {
+    // The whole source, to save: the limit applies below, to what the answer holds.
+    let whole = Tool {
+        answer_chars: None,
+        ..tool.clone()
+    };
+    let mut answer = request(&whole, &args, send);
+    if answer.get("isError").is_some() {
+        return answer;
+    }
+    // The source's block: after the marker's, when the tool has one.
+    let at = usize::from(tool.untrusted);
+    let Some(source) = answer["content"][at]["text"].as_str().map(str::to_string) else {
+        return answer;
+    };
+    let saved = files.save(id, version, format, &source);
+    let length = source.encode_utf16().count();
+    let limit = tool.answer_chars.map(|limit| match tool.untrusted {
+        true => limit.saturating_sub(OUTSIDE_DATA.encode_utf16().count()),
+        false => limit,
+    });
+    let fits = limit.is_none_or(|limit| length <= limit);
+    let place = match (fits, &saved, limit) {
+        (true, Some(path), _) => format!("This is version {version} of {id}, saved to {}.", path.display()),
+        (true, None, _) | (false, None, None) => format!("This is version {version} of {id}."),
+        (false, Some(path), _) => {
+            answer["content"].as_array_mut().map(|content| content.remove(at));
             format!(
+                "Version {version} of {id} is {length} characters, more than one answer holds, so it is only in {}: \
+                 read it there in parts.",
+                path.display()
+            )
+        }
+        (false, None, Some(limit)) => {
+            answer["content"][at]["text"] = json!(cut(&source, limit));
+            let note = format!(
                 "This is the start of version {version} of {id} (the latest is {latest}): the source is longer than \
                  this answer. Do not write it back with writePageVersion: the rest of the page would be lost."
-            )
-        } else if version == latest {
-            format!(
-                "This is version {version} of {id}, the latest. To change the page, call writePageVersion with \
-                 baseVersion {version}."
-            )
-        } else {
-            format!(
-                "This is version {version} of {id}; the latest is {latest}. Read version {latest} before you change \
-                 the page: a write replaces the latest."
-            )
-        };
-        if let Some(content) = answer["content"].as_array_mut() {
-            content.push(json!({ "type": "text", "text": note }));
+            );
+            if let Some(content) = answer["content"].as_array_mut() {
+                content.push(json!({ "type": "text", "text": note }));
+            }
+            return answer;
         }
+    };
+    let next = match (&saved, version == latest) {
+        (Some(path), true) => format!(
+            "It is the latest. To change the page, edit that file and call writePageVersion with baseVersion \
+             {version} and contentPath {}; nothing else needs to hold the content.",
+            path.display()
+        ),
+        (None, true) => {
+            format!("It is the latest. To change the page, call writePageVersion with baseVersion {version}.")
+        }
+        (_, false) => format!(
+            "The latest is {latest}: read version {latest} before you change the page, since a write replaces the \
+             latest."
+        ),
+    };
+    if let Some(content) = answer["content"].as_array_mut() {
+        content.push(json!({ "type": "text", "text": format!("{place} {next}") }));
     }
     answer
 }
@@ -1125,17 +1328,18 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         };
-        let answer = call(
+        let answer = call_with(
             &tool("getPageSource"),
             &json!({ "id": "art_1", "version": "latest" }),
             &send,
+            &unsaved(),
         );
         // The marker, then the source alone, then the version it is: an agent writes back the source block as it is.
         assert_eq!(answer["content"][0]["text"], OUTSIDE_DATA);
         assert_eq!(answer["content"][1]["text"], "# Title\n\nBody\n");
         let note = answer["content"][2]["text"].as_str().expect("the version note");
         assert!(
-            note.contains("version 3 of art_1, the latest") && note.contains("baseVersion 3"),
+            note.contains("version 3 of art_1.") && note.contains("It is the latest") && note.contains("baseVersion 3"),
             "{note}"
         );
         let seen = seen.borrow();
@@ -1160,10 +1364,13 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         };
-        let answer = call(source, &json!({ "id": "pag_1", "version": "2" }), &send);
+        let answer = call_with(source, &json!({ "id": "pag_1", "version": "2" }), &send, &unsaved());
         assert_eq!(answer["content"][1]["text"], "old");
         let note = answer["content"][2]["text"].as_str().expect("the version note");
-        assert!(note.contains("version 2 of pag_1; the latest is 5"), "{note}");
+        assert!(
+            note.contains("version 2 of pag_1.") && note.contains("The latest is 5"),
+            "{note}"
+        );
 
         // Gateway refused the page: the source is asked as it was, and nothing is said of its version.
         let send = |_: Method, path: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
@@ -1180,7 +1387,12 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         };
-        let answer = call(source, &json!({ "id": "pag_1", "version": "latest" }), &send);
+        let answer = call_with(
+            source,
+            &json!({ "id": "pag_1", "version": "latest" }),
+            &send,
+            &unsaved(),
+        );
         let content = answer["content"].as_array().expect("content");
         assert_eq!(content.len(), 2, "{answer}");
         assert_eq!(content[1]["text"], "body");
@@ -1197,7 +1409,13 @@ mod tests {
                 _ => Ok(json!("x".repeat(limit + 10))),
             }
         };
-        let answer = call(source, &json!({ "id": "pag_1", "version": "latest" }), &send);
+        // Cut only when the source could not be saved.
+        let answer = call_with(
+            source,
+            &json!({ "id": "pag_1", "version": "latest" }),
+            &send,
+            &unsaved(),
+        );
         let blocks: Vec<&str> = answer["content"]
             .as_array()
             .expect("content")
@@ -1208,6 +1426,172 @@ mod tests {
         assert!(blocks[1].contains(CUT_NOTE_START));
         assert!(blocks[0].encode_utf16().count() + blocks[1].encode_utf16().count() <= limit);
         assert!(blocks[2].contains("Do not write it back"), "{}", blocks[2]);
+    }
+
+    /// Page files that can never be saved: their folder is under a file.
+    fn unsaved() -> PageFiles {
+        let file = std::env::temp_dir().join(format!("nexus-mcp-file-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "").expect("a file");
+        PageFiles {
+            dir: file.join("pages"),
+            roots: vec![],
+        }
+    }
+
+    /// Page files in a fresh folder: sources saved in `<root>/pages`, writes taken from there and from `<root>/work`.
+    fn page_files() -> (PageFiles, PathBuf) {
+        let root = std::env::temp_dir().join(format!("nexus-mcp-pages-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("work")).expect("the work folder");
+        let files = PageFiles {
+            dir: root.join("pages"),
+            roots: vec![root.join("pages"), root.join("work")],
+        };
+        (files, root)
+    }
+
+    #[test]
+    fn a_source_is_saved_for_the_agent_to_edit_and_one_too_long_for_an_answer_is_only_in_its_file() {
+        let tools = tools();
+        let source = tools.iter().find(|t| t.name == "getPageSource").expect("getPageSource");
+        let limit = source.answer_chars.expect("a limit");
+        let (files, root) = page_files();
+        let long = "y".repeat(limit + 10);
+        let send = |_: Method, path: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            match path {
+                "/v1/pages/pag_1" => Ok(json!({ "latestVersion": 3, "format": "html" })),
+                "/v1/pages/pag_1/versions/3/source" => Ok(json!("<p>hi</p>")),
+                "/v1/pages/pag_1/versions/2/source" => Ok(json!(long)),
+                other => panic!("unexpected {other}"),
+            }
+        };
+        let saved = root.join("pages").join("pag_1").join("v3.html");
+        let answer = call_with(source, &json!({ "id": "pag_1", "version": "latest" }), &send, &files);
+        assert_eq!(
+            answer["content"][1]["text"], "<p>hi</p>",
+            "a short source is in the answer too"
+        );
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "<p>hi</p>");
+        let note = answer["content"][2]["text"].as_str().expect("note");
+        let shown = saved.display().to_string();
+        assert!(
+            note.contains(&format!("saved to {shown}")) && note.contains(&format!("contentPath {shown}")),
+            "{note}"
+        );
+
+        let answer = call_with(source, &json!({ "id": "pag_1", "version": "2" }), &send, &files);
+        let blocks = answer["content"].as_array().expect("content");
+        assert_eq!(blocks.len(), 2, "the marker and the note, no source: {answer}");
+        assert_eq!(blocks[0]["text"], OUTSIDE_DATA);
+        let note = blocks[1]["text"].as_str().expect("note");
+        assert!(note.contains("only in") && note.contains("The latest is 3"), "{note}");
+        assert!(!note.contains(ANSWER_CUT));
+        let whole = std::fs::read_to_string(root.join("pages").join("pag_1").join("v2.html")).expect("saved");
+        assert_eq!(whole, long, "the file holds the whole source, never a cut one");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_page_write_takes_its_content_from_a_file_in_the_pages_or_the_sessions_folder_only() {
+        let tools = tools();
+        let write = tools
+            .iter()
+            .find(|t| t.name == "writePageVersion")
+            .expect("writePageVersion");
+        let (files, root) = page_files();
+        let page = root.join("work").join("page.html");
+        let route = root.join("work").join("route.html");
+        std::fs::write(&page, "<p>root</p>").expect("page");
+        std::fs::write(&route, "<p>route</p>").expect("route");
+        let sent = RefCell::new(None);
+        let send = |_: Method, _: &str, _: Vec<(String, String)>, body: Option<Value>| -> Result<Value> {
+            *sent.borrow_mut() = body;
+            Ok(json!({ "page": { "id": "pag_1" } }))
+        };
+        let args = json!({ "id": "pag_1", "body": { "baseVersion": 3, "contentPath": page.display().to_string(),
+            "routes": [{ "path": "/a", "title": "A", "contentPath": route.display().to_string() }] } });
+        assert_eq!(call_with(write, &args, &send, &files).get("isError"), None);
+        assert_eq!(
+            sent.borrow_mut().take().expect("sent"),
+            json!({ "baseVersion": 3, "content": "<p>root</p>",
+                "routes": [{ "path": "/a", "title": "A", "content": "<p>route</p>" }] })
+        );
+
+        let never = |_: Method, _: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            panic!("called Gateway")
+        };
+        let outside = std::env::temp_dir().join(format!("nexus-mcp-outside-{}.html", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, "secret").expect("outside");
+        let refusals = [
+            (json!({ "contentPath": "page.html" }), "not an absolute path"),
+            (
+                json!({ "contentPath": outside.display().to_string() }),
+                "outside the folders",
+            ),
+            (
+                json!({ "contentPath": root.join("work").join("missing.html").display().to_string() }),
+                "contentPath",
+            ),
+            (
+                json!({ "contentPath": root.join("work").display().to_string() }),
+                "not a file",
+            ),
+            (
+                json!({ "content": "x", "contentPath": page.display().to_string() }),
+                "not both",
+            ),
+        ];
+        for (body, why) in refusals {
+            let answer = call_with(write, &json!({ "id": "pag_1", "body": body }), &never, &files);
+            assert_eq!(answer["isError"], true, "{body}");
+            let text = answer["content"][0]["text"].as_str().expect("text");
+            assert!(
+                text.contains("page_content_path") && text.contains(why),
+                "{why}: {text}"
+            );
+        }
+        // A symbolic link out of the folder is refused by where it leads.
+        #[cfg(unix)]
+        {
+            let link = root.join("work").join("link.html");
+            std::os::unix::fs::symlink(&outside, &link).expect("link");
+            let answer = call_with(
+                write,
+                &json!({ "id": "pag_1", "body": { "contentPath": link.display().to_string() } }),
+                &never,
+                &files,
+            );
+            assert_eq!(answer["isError"], true);
+        }
+        // A file is guarded as content is: a copied marker never goes.
+        std::fs::write(&page, format!("{OUTSIDE_DATA}\n\n<p>root</p>")).expect("page");
+        let answer = call_with(
+            write,
+            &json!({ "id": "pag_1", "body": { "contentPath": page.display().to_string() } }),
+            &never,
+            &files,
+        );
+        assert!(
+            answer["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("page_content_copied_note")
+        );
+        let _ = std::fs::remove_file(outside);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_page_writes_take_content_or_content_path_for_the_root_and_each_route() {
+        let tools = tools();
+        for name in PAGE_WRITES {
+            let tool = tools.iter().find(|t| t.name == name).expect("page write");
+            let body = &tool.input_schema["properties"]["body"];
+            for schema in [body, &body["properties"]["routes"]["items"]] {
+                assert!(schema["properties"]["contentPath"].is_object(), "{name}: {schema}");
+                let required = schema["required"].as_array().expect("required");
+                assert!(!required.contains(&json!("content")), "{name}: {schema}");
+            }
+        }
     }
 
     #[test]
@@ -1227,7 +1611,7 @@ mod tests {
                 json!({ "id": "pag_1", "body": { "title": "T", "content": "<p>root</p>",
                     "routes": [{ "path": "/a", "title": "A", "content": marker }] } }),
             ] {
-                let answer = call(tool, &body, &never);
+                let answer = call_with(tool, &body, &never, &unsaved());
                 assert_eq!(answer["isError"], true, "{name}: {body}");
                 let text = answer["content"][0]["text"].as_str().expect("text");
                 assert!(
@@ -1248,7 +1632,7 @@ mod tests {
         };
         let about =
             json!({ "id": "pag_1", "body": { "content": format!("# Notes\n\nReads start with `{MARKER_START}`.\n") } });
-        assert_eq!(call(write, &about, &send).get("isError"), None);
+        assert_eq!(call_with(write, &about, &send, &unsaved()).get("isError"), None);
         assert_eq!(*sent.borrow(), 1);
     }
 
