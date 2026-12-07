@@ -409,16 +409,21 @@ impl Workbench {
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
-        {
+        let limit_changed = {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
+            let changed = config.watch_notice_limit != subsessions.watch_notice_limit;
             config.cross_agent_off = subsessions.cross_agent_off;
             config.cross_project_on = subsessions.cross_project_on;
             config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
             config.watch_notice_limit = subsessions.watch_notice_limit;
-        }
+            changed
+        };
         self.set_orchestration_limits(subsessions.limits);
+        if limit_changed {
+            self.watch_limit_changed();
+        }
     }
 
     /// Applies this computer's subsession limits at once, to the trees at work too. A spend trip ends when the cap is
