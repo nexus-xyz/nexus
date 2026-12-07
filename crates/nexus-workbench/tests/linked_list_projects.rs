@@ -153,7 +153,7 @@ async fn a_child_outside_the_root_checks_its_own_project_too() {
     let (code, message) = refused(&s, &child.id, start.clone()).await;
     assert_eq!(code, OrchCode::ProjectUntrusted);
     assert_eq!(own["refusal"], json!({"code": code, "message": message}));
-    assert!(message.contains("chose Don't trust"), "{message}");
+    assert!(message.contains("You chose Don't trust"), "{message}");
 
     s.workbench.set_claude_trust(&other.id, true).expect("trust again");
     s.workbench.set_subsessions(Subsessions {

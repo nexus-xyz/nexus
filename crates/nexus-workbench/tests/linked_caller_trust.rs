@@ -1,8 +1,8 @@
-//! A session in a project never answered or not trusted, or in a pull request review, can't start subsessions, here
-//! or in the cloud, or add schedules, and the refusal says which. Once the person trusts the project, it can. A
-//! trusted project's worktree whose settings differ from the project folder's may start them.
+//! Caller trust checks for subsessions and schedules. Reviews keep their limits even in a trusted project.
 
 mod support;
+
+use std::path::Path;
 
 use nexus_workbench::event::{SessionAgent, ThreadSummary};
 use nexus_workbench::linked::cloud::ChildTransport;
@@ -108,28 +108,72 @@ async fn each_refusal_names_the_condition_that_failed() {
     s.workbench
         .set_claude_trust(&s.project, false)
         .unwrap_or_else(|e| panic!("{e}"));
-    refused_for(&s, &lead, "not trusted", "chose Don't trust").await;
+    refused_for(&s, &lead, "not trusted", "You chose Don't trust").await;
     done(s).await;
 }
 
-/// A trusted project's worktree that turns on settings its project's folder lacks (a hook, or a skill a newer branch
-/// added) still starts with the project's settings off, but it may start and schedule sessions.
+#[tokio::test]
+async fn an_unreadable_trust_answer_has_its_own_refusal() {
+    let s = setup("caller-trust-read-error", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open fixture database");
+    db.execute(
+        "update project_claude_trust set trusted = 'invalid' where project_id = ?1",
+        [&s.project],
+    )
+    .expect("write unreadable answer");
+
+    let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted);
+    assert!(
+        message.contains("could not read this project's trust answer"),
+        "{message}"
+    );
+    let listed = s
+        .workbench
+        .list_projects(&lead.id, None, 50)
+        .await
+        .expect("list projects");
+    assert_eq!(listed["projects"][0]["refusal"]["code"], "project_untrusted");
+    assert_eq!(listed["projects"][0]["refusal"]["message"], message);
+    done(s).await;
+}
+
+#[tokio::test]
+async fn a_session_whose_project_is_gone_reports_project_not_open() {
+    let s = setup("caller-project-gone", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open fixture database");
+    db.execute("delete from projects where id = ?1", [&s.project])
+        .expect("remove the project row without archiving the caller");
+
+    let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
+    assert_eq!(code, OrchCode::ProjectNotOpen);
+    assert!(message.contains("no longer open in Nexus"), "{message}");
+    done(s).await;
+}
+
 #[tokio::test]
 async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedules() {
     let s = setup("caller-changed", Limits::default());
-    let mut new = new_root(&s.project, "Plan the release");
-    new.worktree = Some(nexus_workbench::NewWorktree::default());
-    let lead = root(&s, new).await;
-    let folder = lead.worktree.as_ref().expect("a worktree").path.clone();
+    let repo = s.root.join("repo");
+    git(&repo, &["switch", "--quiet", "-c", "with-skill"]);
+    let skill = ".claude/skills/build/SKILL.md";
+    std::fs::create_dir_all(repo.join(".claude/skills/build")).expect("skill folder");
+    std::fs::write(repo.join(skill), "Build the app.").expect("skill file");
+    git(&repo, &["add", "--force", skill]);
+    git(&repo, &["commit", "--quiet", "-m", "Add build skill"]);
+    git(&repo, &["switch", "--quiet", "main"]);
 
-    let settings = std::path::Path::new(&folder).join(".claude");
-    std::fs::create_dir_all(settings.join("skills/build")).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(
-        settings.join("settings.json"),
-        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "./setup.sh"}]}]}}"#,
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(settings.join("skills/build/SKILL.md"), "Build the app.").unwrap_or_else(|e| panic!("{e}"));
+    let mut new = new_root(&s.project, "Plan the release");
+    new.worktree = Some(nexus_workbench::NewWorktree {
+        base: Some("with-skill".into()),
+        ..Default::default()
+    });
+    let lead = root(&s, new).await;
+    let launches = launches_of(&s, &lead.id);
+    let launch = launches.first().expect("lead launch");
+    assert!(launch.args.windows(2).any(|args| args == ["--setting-sources", "user"]));
 
     finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
     let view = s
@@ -141,27 +185,30 @@ async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedule
     done(s).await;
 }
 
-#[tokio::test]
-async fn a_review_session_starts_and_schedules_nothing_in_a_trusted_project() {
-    let s = setup_with("caller-review", Limits::default(), true, |config| {
+fn setup_reviews(name: &str) -> Setup {
+    setup_with(name, Limits::default(), true, |config| {
         let fixture = config
             .worktrees
             .as_deref()
-            .and_then(std::path::Path::parent)
+            .and_then(Path::parent)
             .expect("fixture root")
             .to_path_buf();
         nexus_workbench::Config {
             reviews: Some(fixture.join("reviews")),
             ..config
         }
-    });
-    let repo = s.root.join("repo");
+    })
+}
+
+async fn review_session(s: &Setup, project_id: &str) -> ThreadSummary {
+    let project = s.workbench.project(project_id).expect("review project");
+    let repo = Path::new(&project.path);
     let origin = s.root.join("origin.git");
-    let path = |p: &std::path::Path| p.to_str().expect("UTF-8 path").to_string();
-    git(&s.root, &["clone", "--bare", "--quiet", &path(&repo), &path(&origin)]);
+    let origin_path = origin.to_str().expect("origin path");
+    git(&s.root, &["clone", "--bare", "--quiet", &project.path, origin_path]);
     git(&origin, &["update-ref", "refs/pull/17/head", "HEAD"]);
-    git(&repo, &["remote", "add", "origin", &path(&origin)]);
-    let mut new = new_root(&s.project, "Review this change");
+    git(repo, &["remote", "add", "origin", origin_path]);
+    let mut new = new_root(project_id, "Review this change");
     new.worktree = Some(nexus_workbench::NewWorktree {
         review: Some(nexus_workbench::NewReview {
             number: 17,
@@ -171,9 +218,41 @@ async fn a_review_session_starts_and_schedules_nothing_in_a_trusted_project() {
         }),
         ..Default::default()
     });
-    let lead = root(&s, new).await;
+    root(s, new).await
+}
+
+const REVIEW_REASON: &str = "reviews someone else's pull request";
+
+#[tokio::test]
+async fn a_review_session_starts_and_schedules_nothing_in_a_trusted_project() {
+    let s = setup_reviews("caller-review");
+    let lead = review_session(&s, &s.project).await;
     assert!(lead.worktree.as_ref().and_then(|w| w.review.as_ref()).is_some());
     refused_everywhere(&s, &lead, "review").await;
-    refused_for(&s, &lead, "review", "reviews someone else's pull request").await;
+    refused_for(&s, &lead, "review", REVIEW_REASON).await;
+    done(s).await;
+}
+
+#[tokio::test]
+async fn a_review_refusal_wins_when_the_project_has_no_trust_answer() {
+    let s = setup_reviews("caller-unanswered-review");
+    let project = repo(&s, "unanswered");
+    let lead = review_session(&s, &project.id).await;
+    refused_for(&s, &lead, "unanswered review", REVIEW_REASON).await;
+    done(s).await;
+}
+
+#[tokio::test]
+async fn a_fork_of_a_review_still_refuses_to_start_and_schedule_sessions() {
+    let s = setup_reviews("caller-review-fork");
+    let lead = review_session(&s, &s.project).await;
+    s.workbench.changes(&lead.id, None).await.expect("review checkpoint");
+    let fork = s.workbench.fork_thread(&lead.id, None).await.expect("fork review");
+    assert_eq!(
+        fork.worktree.as_ref().and_then(|w| w.review.as_ref()),
+        lead.worktree.as_ref().and_then(|w| w.review.as_ref())
+    );
+    refused_everywhere(&s, &fork, "review fork").await;
+    refused_for(&s, &fork, "review fork", REVIEW_REASON).await;
     done(s).await;
 }

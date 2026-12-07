@@ -308,9 +308,9 @@ impl Workbench {
     /// [`ChildTransport::Gateway`], Gateway starts a cloud session with the parent as its `startedBy`, and this
     /// computer keeps its row. Its id is Gateway's (`cs_…`).
     ///
-    /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `project_untrusted`,
-    /// `plan_mode`), bad input (`bad_input`), a host with no cloud sessions or a parent with no Nexus session yet
-    /// (`failed`). Gateway refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
+    /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `project_not_open`,
+    /// `project_untrusted`, `plan_mode`) or bad input (`bad_input`).
+    /// It also fails (`failed`) without a cloud host or a Nexus session for the parent. Gateway refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
     pub async fn start_child_on(
         &self,
         parent_id: &str,

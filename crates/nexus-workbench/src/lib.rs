@@ -3536,6 +3536,11 @@ impl Workbench {
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
         let repo = PathBuf::from(&project.path);
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
+        let review = source
+            .summary
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
         let worktree = tokio::task::spawn_blocking(move || {
             let base = base
@@ -3555,7 +3560,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
-                review: None,
+                review,
             })
         })
         .await

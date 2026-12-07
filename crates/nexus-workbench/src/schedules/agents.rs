@@ -39,7 +39,7 @@ impl Workbench {
     /// agent's default model, the nearest effort it has under the caller's ([`effort_across`]), and its own sign-in
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
     /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
-    /// [`Self::caller_trusted`] can refuse the caller with `project_untrusted`.
+    /// [`Self::caller_trusted`] can refuse the caller with `project_not_open` or `project_untrusted`.
     /// The schedule starts off. It runs once the person turns it on in Settings.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
         let record = self.schedule_caller(caller)?;

@@ -13,32 +13,40 @@ use crate::store::ThreadRecord;
 
 const GONE: &str = "This session's project is no longer open in Nexus. \
                     This session can't start or schedule other sessions. \
-                    Open the project again or start a session from Nexus.";
+                    Open the project again in Nexus.";
 
 const NOT_ANSWERED: &str = "This project needs a trust decision. \
                             This session can't start or schedule other sessions. \
-                            To trust the project, right-click it in the Nexus sidebar and choose Trust project.";
+                            To trust the project, right-click the project in the Nexus sidebar and choose Trust project.";
 
-const NOT_TRUSTED: &str = "The person chose Don't trust for this project. \
+const NOT_TRUSTED: &str = "You chose Don't trust for this project. \
                            This session can't start or schedule other sessions. \
-                           Start a session from Nexus or choose Trust project in the project's sidebar menu.";
+                           Start a session from Nexus. \
+                           To trust the project, right-click the project in the Nexus sidebar and choose Trust project.";
+
+const TRUST_UNREADABLE: &str = "Nexus could not read this project's trust answer. \
+                               This session can't start or schedule other sessions. Try again.";
 
 const REVIEW: &str = "This session reviews someone else's pull request. \
                       This session can't start or schedule other sessions. Start a session from Nexus.";
 
 impl Workbench {
-    /// Checks whether the caller may start or schedule sessions. An unreadable trust answer counts as unanswered.
+    /// Checks whether the caller may start or schedule sessions based on project trust and review status.
     pub(crate) fn caller_trusted(&self, caller: &ThreadRecord) -> Result<(), OrchError> {
         let Some(project) = self.store().project(&caller.summary.project_id)? else {
-            return refuse(OrchCode::ProjectUntrusted, GONE);
+            return refuse(OrchCode::ProjectNotOpen, GONE);
         };
         if self.worktree_of(caller).is_some_and(|w| w.review.is_some()) {
             return refuse(OrchCode::ProjectUntrusted, REVIEW);
         }
-        match self.store().claude_trust(&project.id).unwrap_or(None) {
-            Some(true) => Ok(()),
-            Some(false) => refuse(OrchCode::ProjectUntrusted, NOT_TRUSTED),
-            None => refuse(OrchCode::ProjectUntrusted, NOT_ANSWERED),
+        match self.store().claude_trust(&project.id) {
+            Ok(Some(true)) => Ok(()),
+            Ok(Some(false)) => refuse(OrchCode::ProjectUntrusted, NOT_TRUSTED),
+            Ok(None) => refuse(OrchCode::ProjectUntrusted, NOT_ANSWERED),
+            Err(error) => {
+                eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
+                refuse(OrchCode::ProjectUntrusted, TRUST_UNREADABLE)
+            }
         }
     }
 }
