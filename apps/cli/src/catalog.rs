@@ -1842,6 +1842,23 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions name --clear", "Remove the session's name"),
     (
+        "sessions start --cloud",
+        "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop",
+    ),
+    (
+        "sessions start --repo",
+        "With --cloud: the GitHub repository its machine clones, owner/name; default: none",
+    ),
+    ("sessions start --title", "With --cloud: the session's title"),
+    (
+        "sessions start --idempotency-key",
+        "With --cloud: names the session, so the same start again answers the same session; default: a new key",
+    ),
+    (
+        "sessions start --wait",
+        "With --cloud: wait until the session runs, stops or fails (exit 1 when it fails)",
+    ),
+    (
         "codex --team",
         "The team this session's spend goes to (also NEXUS_TEAM)",
     ),
@@ -3029,10 +3046,11 @@ pub fn command_catalog(version: &str) -> Value {
         ..lit(
             "sessions",
             "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
-            "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
+            "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
             &[
                 "nexus sessions list",
                 "nexus sessions start --project . \"Find why the tests are slow\"",
+                "nexus sessions start --cloud --repo acme/web --agent claude \"Find why the tests are slow\" --wait",
                 "nexus sessions send <id> \"Now fix it\"",
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",

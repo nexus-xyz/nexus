@@ -54,6 +54,8 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "read-only",
     "no-web",
     "skip-export",
+    "cloud",
+    "wait",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]
