@@ -2386,6 +2386,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn tool_path(&self) -> String {
+        agent_env().remove("PATH").unwrap_or_default()
+    }
+
     fn allows_live_plan_usage(&self) -> bool {
         true
     }

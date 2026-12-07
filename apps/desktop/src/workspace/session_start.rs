@@ -153,11 +153,7 @@ impl Workspace {
                 choice.payer().map(|payer| format!(" on {payer}")).unwrap_or_default(),
                 choice.model.as_deref().unwrap_or("Default model")
             )))
-            .child(
-                div()
-                    .text_color(palette.muted)
-                    .child(format!("New worktree in {}", choice.workspace)),
-            )
+            .child(div().text_color(palette.muted).child(choice.place()))
             .child(
                 answer_button("start-details", "Task details", false, !sending, palette).on_click(cx.listener(
                     |this, _, _, cx| {

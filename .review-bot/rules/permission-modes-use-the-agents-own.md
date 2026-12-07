@@ -29,8 +29,9 @@ Report once when the agent cannot confirm the mode.
 - Claude Code uses [`permission_mode`](../../crates/nexus-workbench/src/harness/claude.rs).
 - Codex uses [`policy`, `reviewer`, `sandbox_policy` and `collaboration_mode`](../../crates/nexus-workbench/src/harness/codex.rs).
 - Antigravity uses [`tool_permission`, `sandboxed`, `mode_id` and `acp_mode_id`](../../crates/nexus-workbench/src/harness/antigravity.rs).
-  Antigravity applies its own permission mode to `nexus_app`.
-  Sandboxed runs keep their native shell and receive only `report_to_parent` when they have a parent.
+  Antigravity applies its own permission mode to `run_command` and the `nexus_app` subsession tools.
+  Terminal tools are unavailable in every mode.
+  Sandboxed runs receive only `report_to_parent` when they have a parent.
 - The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
 - Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
 - Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) for its MCP tools.

@@ -118,7 +118,7 @@ Every fix lands with a test that fails before the change.
 
 | Variable | Effect | Where it is read |
 | --- | --- | --- |
-| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `apps/desktop/src/logging.rs` |
+| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `apps/desktop/src/services/logging.rs` |
 | `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `apps/desktop/src/services/watchdog.rs` |
 | `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `apps/desktop/src/services/config.rs`, `crates/nexus-client/src/config.rs` |
 | `NEXUS_CONFIG` | Another path for the config file of `nexus-client`. The default is `~/.nexus/factory/config.json`. | `crates/nexus-client/src/config.rs` |

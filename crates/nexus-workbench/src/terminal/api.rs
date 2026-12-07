@@ -44,20 +44,6 @@ impl Workbench {
         result
     }
 
-    fn check_terminal_launch(&self, thread: &str, mode: PermissionMode) -> Result<(), String> {
-        use crate::harness::antigravity::ToolStatus;
-
-        match self.live(thread).and_then(|live| self.antigravity_tool_status(&live, mode)) {
-            Some(ToolStatus::Sandboxed) => {
-                Err("terminal_sandboxed: This run uses the agent's sandboxed shell.".into())
-            }
-            Some(ToolStatus::RestartRequired) => {
-                Err("terminal_restart_required: Send a message after this turn to restart the agent with its current settings.".into())
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
     /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too.
     async fn terminal_marks_commits(&self, scope: &str) -> bool {
@@ -93,9 +79,6 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
-        if !human {
-            self.check_terminal_launch(thread, mode)?;
-        }
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -189,10 +172,10 @@ impl Workbench {
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
-                if !human {
-                    self.check_terminal_launch(thread, self.record(thread)?.summary.permission_mode)?;
-                }
-                process::start(&entry, human, &self.config().shell, None, marked)?;
+                self.settle_failed_start(
+                    thread,
+                    process::start(&entry, human, &self.config().shell, None, marked),
+                )?;
             }
             return Ok(json!(entry.view(human)));
         }
@@ -291,7 +274,10 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
-            process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked)?;
+            self.settle_failed_start(
+                thread,
+                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+            )?;
             return Ok(json!(entry.info()));
         }
         let mut state = entry.state();
@@ -374,6 +360,8 @@ impl Workbench {
                     "stop" => {
                         drop(state);
                         entry.stop();
+                        // A staged command stops at once, without an exit: no notice will come for it.
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     "take" => state.info.owner = "user".into(),
@@ -399,6 +387,7 @@ impl Workbench {
                         state.info.closed = true;
                         drop(state);
                         entry.stop();
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     _ => return Err("terminal_invalid_state".into()),
@@ -407,11 +396,25 @@ impl Workbench {
             _ => return Err("terminal_invalid_operation".into()),
         }
         entry.persist(&state, op)?;
-        Ok(json!(if human {
+        let view = json!(if human {
             state.info.clone()
         } else {
             state.info.for_agent()
-        }))
+        });
+        drop(state);
+        if op == "decline" {
+            // A declined command never exits, so no notice will come for it.
+            self.watch_settled(thread);
+        }
+        Ok(view)
+    }
+
+    /// A command that failed to start never exits, so no notice will come for it.
+    fn settle_failed_start<T, E>(&self, thread: &str, started: Result<T, E>) -> Result<T, E> {
+        if started.is_err() {
+            self.watch_settled(thread);
+        }
+        started
     }
 }
 

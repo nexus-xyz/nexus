@@ -173,7 +173,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
-It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
+It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/services/attachments.rs`).
 It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
@@ -334,17 +334,18 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 
 ### Updates
 
-The app updates through `nexus-desktop-updates` (`src/updates.rs`). It reads a channel's `latest.json`, picks its
+The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
 package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_64-exe`, `linux-x86_64-tarball`),
 and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexus employees) and beta
-(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
-signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
-install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
-key is broken sends you to that page too, not to the stable download page.
+(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). Settings › App's Update channel picks Stable or
+Beta, and a beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release. Each feed is
+checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than it. Nexus
+employees follow the internal channel and get no choice. A version without the choice refuses a beta: install a beta by
+hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
+sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
 - Windows: the installer runs silently with `/UPDATE` after the app quits, then starts the new version.
@@ -377,9 +378,9 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.
-- `src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
+- `src/services/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
-- `src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
+- `src/services/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
 - `src/workspace/mod.rs`: the window's state, what changes it, the title bar and the sign-in.
   - `sidebar.rs`: New chat, search, the sessions by day and the account.
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
@@ -407,8 +408,8 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   rules are `nexus_pull_requests::pull_page`.
 - `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
-- `src/model.rs`: the sessions and messages, read from Gateway's JSON.
-- `src/palette.rs`: the Brand v5 colors.
+- `src/services/model.rs`: the sessions and messages, read from Gateway's JSON.
+- `src/ui/palette.rs`: the Brand v5 colors.
 
 ## Decisions
 
@@ -448,7 +449,7 @@ These choices describe the current implementation and its remaining tradeoffs.
 
 - **Our own workbench host for Code sessions, not `nexus-host`.** `nexus-host` needs Unix sockets and does not
   build on Windows. `code_run.rs` ports its launch: the agent starts through Gateway with the keychain's token.
-  It gets the shared MCP servers and the built-in Nexus server (`src/mcp.rs`, this binary with `--mcp`).
+  It gets the shared MCP servers and the built-in Nexus server (`src/services/mcp.rs`, this binary with `--mcp`).
   It starts on the plan account named in the shared desktop settings.
   The native MCP editor updates those servers and their saved credentials for the next agent start.
 - **New-session choices are remembered here, not shared.** They go in this build's own settings file, per

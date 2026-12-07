@@ -1277,6 +1277,10 @@ mod sidebar_tests;
 mod project_tests;
 
 #[cfg(test)]
+#[path = "onboarding_first_run_tests.rs"]
+mod first_run_tests;
+
+#[cfg(test)]
 mod corner_tests {
     use super::outer_corners;
 
