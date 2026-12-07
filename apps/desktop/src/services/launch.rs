@@ -97,7 +97,7 @@ mod tests {
         let _before = fonts.all_font_names();
         fonts
             .add_fonts(vec![std::borrow::Cow::Borrowed(
-                include_bytes!("../assets/fonts/GeistMono-Regular.ttf").as_slice(),
+                include_bytes!("../../assets/fonts/GeistMono-Regular.ttf").as_slice(),
             )])
             .expect("register the bundled font after the system query");
         let names = fonts.all_font_names();

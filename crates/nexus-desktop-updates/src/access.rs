@@ -112,18 +112,20 @@ pub(crate) async fn authorize_with(
     Ok(header)
 }
 
-/// Public updates remain available when no eligible app account is signed in. Internal builds stay internal.
+/// Public updates remain available when no eligible app account is signed in: the channel the person chose
+/// (`chosen`), stable unless they chose the beta. Internal builds stay internal.
 pub async fn update_channel(
     gateway: &str,
     token: Option<&str>,
     installed: &str,
+    chosen: Option<crate::ChannelChoice>,
 ) -> Result<(Channel, Option<HeaderValue>), Failure> {
-    if let Some(channel) = Channel::fixed(installed) {
+    if let Some(channel) = Channel::fixed(installed, chosen) {
         return Ok((channel, None));
     }
     match authorize(gateway, token).await {
         Ok(header) => Ok((Channel::Internal, Some(header))),
-        Err(error) => Ok((crate::unverified_channel(installed, error)?, None)),
+        Err(error) => Ok((crate::unverified_channel(installed, chosen, error)?, None)),
     }
 }
 

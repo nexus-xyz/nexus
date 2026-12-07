@@ -24,6 +24,7 @@ use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 pub use nexus_desktop_core::agent::{Message, Problem};
 use nexus_desktop_core::agent_cards::{self as cards, Intro};
 use nexus_desktop_core::agent_composer as composer;
+use nexus_desktop_core::agent_runs_on as runs_on;
 use serde_json::Value;
 
 /// A call the pane makes.
@@ -177,6 +178,12 @@ pub enum Call {
     },
     /// `GET /agent/context`: what `@` may pick.
     Context,
+    /// `GET /agent/runs-on`: where the Assistant runs and what the organization's limit leaves.
+    RunsOn,
+    /// `PUT /agent/runs-on` with a place, from [`Call::save_runs_on`].
+    SaveRunsOn {
+        body: String,
+    },
 }
 
 /// The native views' calls. Each checks its id and body with the core's rules and
@@ -358,6 +365,13 @@ impl Call {
     pub fn save_model(model: &str) -> Option<Call> {
         composer::model_body(model).map(|body| Call::SaveModel { body })
     }
+
+    /// Save where the Assistant runs.
+    pub fn save_runs_on(place: runs_on::Place) -> Call {
+        Call::SaveRunsOn {
+            body: runs_on::runs_on_body(place),
+        }
+    }
 }
 
 impl Call {
@@ -420,6 +434,8 @@ impl Call {
             Call::Model => (Method::GET, composer::MODEL_PATH.into(), None),
             Call::SaveModel { body } => (Method::PUT, composer::MODEL_PATH.into(), Some(body.clone())),
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
+            Call::RunsOn => (Method::GET, runs_on::RUNS_ON_PATH.into(), None),
+            Call::SaveRunsOn { body } => (Method::PUT, runs_on::RUNS_ON_PATH.into(), Some(body.clone())),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
             Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
             Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),

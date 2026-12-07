@@ -1,12 +1,14 @@
 //! One updater per process. The host supplies time and a feed; neither windows nor tests own a timer.
 //! Nexus for desktop uses it, on one feed per channel: `desktop/<channel>/latest.json` on downloads.nexus.inc, and
-//! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. The GPUI
+//! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. The person picks stable or
+//! the beta ([`ChannelChoice`]); Nexus staff follow the internal channel. The GPUI
 //! build reads its package under `platforms["<os>-<arch>-<format>"]` ([`manifest::package_target`]). Older Nexus
 //! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a GPUI
 //! package.
 #[cfg(feature = "net")]
 pub mod access;
 pub mod cache;
+mod choice;
 #[cfg(feature = "net")]
 pub mod held_access;
 #[cfg(feature = "net")]
@@ -15,6 +17,7 @@ pub mod manifest;
 pub mod notice;
 pub mod verify;
 
+pub use choice::{ChannelChoice, Keys};
 use semver::Version;
 use serde::Serialize;
 
@@ -73,8 +76,8 @@ pub enum Channel {
     Stable,
     Internal,
     /// The open-source repository's signed beta, `<x.y.z>-beta.<N>`. It is signed with that repository's updater key.
-    /// A beta build also reads the stable feed ([`Channel::feeds`]), checked with the stable key. Stable and internal
-    /// builds never read the beta feed.
+    /// The beta channel also reads the stable feed ([`Channel::feeds`]), checked with the stable key. A stable build
+    /// reads the beta feed only when its person chose the beta ([`ChannelChoice`]), and checks it with the beta key.
     Beta,
 }
 
@@ -99,15 +102,16 @@ impl Channel {
         }
     }
 
-    /// The channel a build checks without asking Gateway: beta builds stay on beta. Other builds ask Gateway whether
-    /// the person may read the internal channel.
-    pub fn fixed(installed: &str) -> Option<Self> {
-        Self::of(installed).filter(|channel| *channel == Self::Beta)
+    /// The channel a build checks without asking Gateway: a beta build follows its person's choice, the beta unless
+    /// they chose stable. Other builds ask Gateway whether the person may read the internal channel.
+    pub fn fixed(installed: &str, chosen: Option<ChannelChoice>) -> Option<Self> {
+        (Self::of(installed) == Some(Self::Beta)).then(|| ChannelChoice::of(chosen, installed).channel())
     }
 
     /// The feeds this channel reads, its own first. Internal and beta also read stable and take the newer release, so
     /// no channel leaves its people behind stable. Back on stable, a newer internal or beta build stays until a stable
-    /// version passes it: no feed ever offers an older version ([`fetch_newest`]).
+    /// version passes it: no feed ever offers an older version ([`fetch_newest`]). A build of any channel reads the
+    /// beta channel's feeds once its person chooses the beta ([`ChannelChoice`]).
     pub fn feeds(self) -> &'static [Channel] {
         match self {
             Self::Stable => &[Self::Stable],
@@ -266,16 +270,20 @@ fn report_failure(code: &'static str) {
     }
 }
 
-/// Without a verified employee session, a public build checks the stable feed and a beta build its beta feed. An
-/// internal build reports the account failure instead: moving it to the stable feed would hide why its internal updates
-/// stopped.
-pub fn unverified_channel(installed: &str, failure: Failure) -> Result<Channel, Failure> {
-    if let Some(channel) = Channel::fixed(installed) {
+/// Without a verified employee session, a public build checks the channel its person chose ([`ChannelChoice::of`]):
+/// stable unless they chose the beta. An internal build reports the account failure instead: moving it to the stable
+/// feed would hide why its internal updates stopped.
+pub fn unverified_channel(
+    installed: &str,
+    chosen: Option<ChannelChoice>,
+    failure: Failure,
+) -> Result<Channel, Failure> {
+    if let Some(channel) = Channel::fixed(installed, chosen) {
         return Ok(channel);
     }
     let account = matches!(failure.code, "employee_sign_in_required" | "employee_access_required");
     if account && Channel::of(installed) != Some(Channel::Internal) {
-        Ok(Channel::Stable)
+        Ok(ChannelChoice::of(chosen, installed).channel())
     } else {
         Err(failure)
     }
@@ -414,7 +422,7 @@ impl Coordinator {
         self.snapshot.revision += 1;
     }
 
-    /// Sign-out or an account change removes an old offer and permits an immediate new check.
+    /// Sign-out, an account change or a new update channel removes an old offer and permits an immediate new check.
     pub fn session_changed(&mut self, now: u64) {
         let generation = self.generation + 1;
         let revision = self.snapshot.revision + 1;

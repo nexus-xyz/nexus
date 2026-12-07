@@ -23,7 +23,7 @@ pub const NEW_WINDOW_ARG: &str = "--new-window";
 /// The most links one launch hands over.
 const MAX_WAITING: usize = 8;
 
-/// What a later launch's arguments (`single_instance.rs`) bring: a new window for [`NEW_WINDOW_ARG`], then its links
+/// What a later launch's arguments (`services/single_instance.rs`) bring: a new window for [`NEW_WINDOW_ARG`], then its links
 /// (which open in that window), or a plain Show.
 pub fn arrivals(args: &[String]) -> Vec<Arrival> {
     let new_window = args.iter().any(|arg| arg == NEW_WINDOW_ARG);

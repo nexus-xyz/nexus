@@ -548,6 +548,51 @@ _version: 2
 "Open · {name}":
   es: "Abrir · {name}"
   pt-BR: "Abrir · {name}"
+"Open":
+  es: "Abrir"
+  pt-BR: "Abrir"
+"Show in folder":
+  es: "Mostrar en la carpeta"
+  pt-BR: "Mostrar na pasta"
+"Copy path":
+  es: "Copiar ruta"
+  pt-BR: "Copiar caminho"
+"Images, CSV, JSON, text and Excel files":
+  es: "Imágenes y archivos CSV, JSON, de texto y de Excel"
+  pt-BR: "Imagens e arquivos CSV, JSON, de texto e do Excel"
+"Up to {count} files · {size} each":
+  es: "Hasta {count} archivos · {size} cada uno"
+  pt-BR: "Até {count} arquivos · {size} cada"
+"Uploading":
+  es: "Subiendo"
+  pt-BR: "Enviando"
+"Word":
+  es: "Word"
+  pt-BR: "Word"
+"Spreadsheet":
+  es: "Hoja de cálculo"
+  pt-BR: "Planilha"
+"Slides":
+  es: "Diapositivas"
+  pt-BR: "Slides"
+"Text":
+  es: "Texto"
+  pt-BR: "Texto"
+"Data":
+  es: "Datos"
+  pt-BR: "Dados"
+"Video":
+  es: "Video"
+  pt-BR: "Vídeo"
+"Audio":
+  es: "Audio"
+  pt-BR: "Áudio"
+"Code":
+  es: "Código"
+  pt-BR: "Código"
+"File":
+  es: "Archivo"
+  pt-BR: "Arquivo"
 "The account changed before this message was sent. Your draft was kept.":
   es: "La cuenta cambió antes de enviar este mensaje. Se conservó tu borrador."
   pt-BR: "A conta mudou antes de enviar esta mensagem. Seu rascunho foi mantido."

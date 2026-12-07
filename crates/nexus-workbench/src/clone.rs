@@ -2143,7 +2143,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap_or_default();
         track_all_branches(&dest, &path).unwrap_or_else(|e| panic!("{e}"));
         let wt = root.join("wt");
-        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path).unwrap_or_else(|e| panic!("{e}"));
+        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path, None).unwrap_or_else(|e| panic!("{e}"));
         let shallow = git::git(&dest, &["rev-parse", "--is-shallow-repository"]).unwrap_or_default();
         assert_eq!(shallow, "false", "the history was completed before the worktree");
         assert!(git::merge_base(&wt, "origin/main", "HEAD").is_ok());
