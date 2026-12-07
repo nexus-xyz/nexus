@@ -257,12 +257,18 @@ async fn a_gateway_without_the_queue_route_is_read_again_only_every_five_minutes
 
     assert_eq!(pass(refused(405, Some("method_not_allowed"))).await, Pass::NotOffered);
     assert_eq!(pass(refused(404, Some("not_found"))).await, Pass::NotOffered);
-    assert_eq!(Pass::NotOffered.wait(), std::time::Duration::from_secs(300));
+    assert_eq!(Pass::NotOffered.wait(false), std::time::Duration::from_secs(300));
+    assert_eq!(Pass::NotOffered.wait(true), std::time::Duration::from_secs(300));
     assert_eq!(
         pass(refused(404, Some("computer_not_found"))).await,
         Pass::Offered,
         "a computer Gateway does not know is not a missing route"
     );
     assert_eq!(pass(refused(503, None)).await, Pass::Offered, "an outage polls on");
-    assert_eq!(Pass::Offered.wait(), std::time::Duration::from_secs(10));
+    assert_eq!(Pass::Offered.wait(false), std::time::Duration::from_secs(10));
+    assert_eq!(
+        Pass::Offered.wait(true),
+        std::time::Duration::from_secs(15),
+        "the live stream wakes each pass, so the poll only backs it up"
+    );
 }

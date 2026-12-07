@@ -1,6 +1,6 @@
 //! Where the app keeps its shared files: the data folder for the identifier `xyz.nexus.desktop`, which an older
 //! Nexus install also uses, so both show the same Code sessions. Its `settings.json` is read and written in
-//! `desktop_settings.rs`.
+//! `services/desktop_settings.rs`.
 
 use std::path::PathBuf;
 
@@ -82,7 +82,7 @@ pub fn cache_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join("nexus-desktop-gpui")
 }
 
-/// This build's own settings, apart from the Nexus app's `settings.json` (`desktop_settings.rs`).
+/// This build's own settings, apart from the Nexus app's `settings.json` (`services/desktop_settings.rs`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppSettings {
     /// `system`, `light` or `dark`.
@@ -159,6 +159,18 @@ pub fn automatic_updates() -> bool {
 pub fn save_automatic_updates(enabled: bool) -> Result<(), String> {
     try_update_app_settings(|stored| {
         stored.insert("automaticUpdates".into(), Value::Bool(enabled));
+    })
+}
+
+/// The update channel the person chose in Settings › App (`updates.rs`), None when they never chose one.
+pub fn update_channel() -> Option<nexus_desktop_updates::ChannelChoice> {
+    stored_setting("updateChannel")
+        .and_then(|value| value.as_str().and_then(nexus_desktop_updates::ChannelChoice::parse))
+}
+
+pub fn save_update_channel(choice: nexus_desktop_updates::ChannelChoice) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("updateChannel".into(), Value::String(choice.name().into()));
     })
 }
 
@@ -600,8 +612,8 @@ pub fn save_reduce_motion(on: bool) -> Result<(), String> {
     })
 }
 
-/// Settings › Appearance's "Assistant sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
-/// replies (`sounds.rs`). On by default; off keeps `false`.
+/// Settings › Appearance's "Nexus sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
+/// replies (`services/sounds.rs`). On by default; off keeps `false`.
 pub fn assistant_sounds() -> bool {
     stored_setting("assistantSounds")
         .and_then(|value| value.as_bool())
@@ -834,6 +846,24 @@ mod tests {
         })
         .unwrap();
         assert!(read().get("signedOutGateway").is_none());
+    }
+
+    /// The update channel is kept by name beside the other settings. Text this version does not know is no choice.
+    #[test]
+    fn the_update_channel_is_kept_by_name() {
+        use nexus_desktop_updates::ChannelChoice;
+        let _settings = super::IsolatedAppSettings::new();
+        assert_eq!(super::update_channel(), None);
+        for choice in [ChannelChoice::Beta, ChannelChoice::Stable] {
+            super::save_update_channel(choice).expect("saved");
+            assert_eq!(super::update_channel(), Some(choice));
+        }
+        let file = super::app_settings_file().expect("settings file");
+        update_settings_at(&file, |settings| {
+            settings.insert("updateChannel".into(), json!("nightly"));
+        })
+        .unwrap();
+        assert_eq!(super::update_channel(), None);
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.

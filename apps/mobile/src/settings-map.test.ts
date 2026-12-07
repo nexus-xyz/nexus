@@ -11,7 +11,7 @@ const MEMBER = ["org.read", "members.read", "referrals.read", "spend.read_own", 
 describe("settingsFor, organized as the desktop's", () => {
   it("shows You, then the organization, then the app, in the desktop's order", () => {
     expect(rows(settingsFor({ personal: false, permissions: OWNER }))).toEqual([
-      ["you", ["Organizations", "Profile", "Preferences", "Assistant", "Agents and plans", "API keys", "Connections", "Privacy", "Referrals"]],
+      ["you", ["Organizations", "Profile", "Preferences", "Nexus", "Agents and plans", "API keys", "Connections", "Privacy", "Referrals"]],
       ["org", ["General", "People", "Model access", "Usage", "Billing", "Repositories", "Skills", "Audit log"]],
       ["app", ["Archived sessions", "Docs", "Send feedback", "About"]],
     ]);
@@ -98,10 +98,10 @@ describe("findSettings", () => {
     expect(findSettings("switch org", parts, "Acme")).toEqual([expect.objectContaining({ label: "Organizations", href: "/accounts" })]);
   });
 
-  it("finds Account › Assistant by its sections, and leaves it out of a build without the agent API", () => {
-    expect(findSettings("always allow", parts, "Acme")).toEqual([expect.objectContaining({ label: "Assistant", href: "/assistant-settings", where: "You" })]);
+  it("finds Account › Nexus by its sections, and leaves it out of a build without the agent API", () => {
+    expect(findSettings("always allow", parts, "Acme")).toEqual([expect.objectContaining({ label: "Nexus", href: "/assistant-settings", where: "You" })]);
     const without = settingsFor({ personal: false, hidden: ["/assistant-settings"], permissions: OWNER });
-    expect(rows(without)[0]?.[1]).not.toContain("Assistant");
+    expect(rows(without)[0]?.[1]).not.toContain("Nexus");
   });
 
   it("needs every word, and finds nothing for an empty query", () => {

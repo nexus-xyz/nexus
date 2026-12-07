@@ -1,7 +1,7 @@
 //! The person's own settings that live on Gateway, read from its JSON: notification channels
 //! (`GET /v1/notifications/settings`), the monthly usage report's switch (`GET /v1/notifications/settings/month-report`)
 //! and API keys (`GET /v1/auth/tokens`). Settings of this computer (the theme) are in
-//! `paths.rs`.
+//! `services/paths.rs`.
 
 use serde_json::Value;
 

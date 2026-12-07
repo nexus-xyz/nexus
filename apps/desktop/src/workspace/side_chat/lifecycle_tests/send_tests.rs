@@ -253,6 +253,56 @@ fn rewind_and_edit_act_on_a_sent_side_message(cx: &mut TestAppContext) {
     });
 }
 
+/// The editor holds the message's images as its own chips: one removed there does not go with the rewrite, and the
+/// composer's draft is left alone.
+#[gpui_kit::test]
+fn an_edit_sends_the_images_left_in_the_editor(cx: &mut TestAppContext) {
+    use crate::code::Block;
+    use nexus_workbench::event::Image;
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    let image = |name: &str| Image {
+        media_type: "image/png".into(),
+        data: "YWJj".into(),
+        name: Some(name.into()),
+    };
+    chat.update_in(cx, |chat, window, cx| {
+        chat.blocks = vec![Block::User {
+            seq: 5,
+            at: 110,
+            text: "old question".into(),
+            from: None,
+            rewound: false,
+            images: 2,
+            image_data: vec![image("first.png"), image("second.png")],
+        }];
+        chat.start_edit(5, window, cx);
+        let editing = chat.editing.as_mut().unwrap();
+        assert_eq!(
+            editing.attachments.count(),
+            2,
+            "the message's images are the editor's chips"
+        );
+        let first = editing.attachments.draft.images[0].id;
+        editing.attachments.draft.remove(first);
+        chat.send_edit(window, cx);
+    });
+    cx.run_until_parked();
+    rpc.take("wb_rewind_message").answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    let send = rpc.take("wb_send");
+    assert_eq!(send.args["text"], "old question");
+    let images = send.args["images"].as_array().cloned().unwrap_or_default();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0]["name"], "second.png");
+    send.answer.send(Ok(json!(true))).unwrap();
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.editing.is_none());
+        assert!(chat.draft.is_empty(), "the composer's draft is left alone");
+    });
+}
+
 /// A side chat whose agent is replying, with an editor open on its sent message 5 holding `text`, and Send pressed.
 fn edit_while_running(chat: &Entity<SideChat>, cx: &mut VisualTestContext, text: &str) {
     use crate::code::Block;

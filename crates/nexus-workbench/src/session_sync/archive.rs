@@ -1,13 +1,32 @@
 //! One archive on every device. A synced session archived on this computer is archived in Gateway, so the web app and
 //! the person's other devices leave it out. One archived elsewhere (the web app, Nexus, another computer) is archived
 //! here. The last archive both sides agreed on says which side changed since.
+//!
+//! One delete on every device too. Gateway leaves a deleted session out of its list, and keeps its deletion (410
+//! `thread_deleted`). A session it does not list is asked about, a few each comparison, and deleted here when Gateway
+//! kept its deletion. A session it never had (404) stays: its first upload may not have landed yet. Work only its
+//! worktree holds does not stop the delete, and is not lost either: its uncommitted changes are first committed to its
+//! branch, which the delete keeps. Gateway, not a trusted device, says the session was deleted, so nothing it says
+//! removes work. A change the commit cannot take keeps the session until the next comparison.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{ThreadPatch, Workbench};
 
 /// How often this computer compares archives with Gateway.
 pub(super) const ARCHIVE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many unlisted sessions one comparison asks Gateway about, one request each. The rest wait for the next one.
+pub(super) const DELETION_PROBES: usize = 8;
+
+/// Why a delete refused that a delete from another device overrides: work only this computer's worktree holds.
+fn kept_work(reason: &str) -> bool {
+    reason == crate::git::WORKTREE_UNCOMMITTED || reason == crate::git::WORKTREE_UNPUSHED
+}
+
+/// The commit that keeps a worktree's uncommitted changes on its branch when its session is deleted elsewhere.
+pub(super) const SAVED: &str = "Uncommitted changes, kept when this session was deleted on another device";
 
 /// One synced session, as [`crate::store::Store::sync_archives`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,9 +89,11 @@ impl Workbench {
             return 0;
         };
         let mut changed = 0;
+        let mut unlisted = Vec::new();
         for row in rows {
-            // A session Gateway does not list (deleted there, or past the pages read) is left alone.
+            // A session Gateway does not list was deleted there, or is past the pages read: Gateway says which, below.
             let Some(&there) = there.get(&row.sync_id) else {
+                unlisted.push(row);
                 continue;
             };
             let (value, done) = match step(row.here, there, row.agreed) {
@@ -99,7 +120,64 @@ impl Workbench {
             let _ = self.store().sync_archive_agreed(&row.local, value);
             changed += usize::from(done);
         }
+        changed + self.pull_deletions(backend.as_ref(), unlisted).await
+    }
+
+    /// Deletes here the unlisted sessions that Gateway says the person deleted elsewhere. A running session waits until
+    /// it stops, as an archive does. Returns how many changed here.
+    async fn pull_deletions(&self, backend: &dyn super::Backend, unlisted: Vec<Row>) -> usize {
+        let mut changed = 0;
+        let unlisted = unlisted.into_iter().filter(|row| !self.is_live(&row.local));
+        for row in unlisted.take(DELETION_PROBES) {
+            if !matches!(backend.deleted(&row.sync_id).await, Ok(true)) {
+                continue;
+            }
+            let deleted = match self.delete_thread(&row.local).await {
+                Ok(_) => true,
+                // Saved to the branch first, which a delete that discards keeps: no work is lost.
+                Err(reason) if kept_work(&reason) => {
+                    self.save_worktree(&row.local).await
+                        && self.delete_thread_with_options(&row.local, true).await.is_ok()
+                }
+                // Anything else (an agent that would not stop): the next comparison tries again.
+                Err(_) => false,
+            };
+            if deleted {
+                self.forget_attachments(&row.local);
+                changed += 1;
+            }
+        }
         changed
+    }
+
+    /// Commits every change in the session's worktree to its branch, as the person's git identity. False when a change
+    /// is left over (a hook refused, git has no name or email, a submodule's own changes): the session then stays.
+    // ponytail: a submodule's unpushed commits are not checked; they go with the worktree, as on a confirmed delete.
+    async fn save_worktree(&self, thread: &str) -> bool {
+        let worktree = self.record(thread).ok().and_then(|record| record.summary.worktree);
+        let Some(dir) = worktree
+            .filter(|worktree| !worktree.removed)
+            .map(|worktree| PathBuf::from(worktree.path))
+        else {
+            return true;
+        };
+        tokio::task::spawn_blocking(move || {
+            if !crate::git::is_worktree(&dir) {
+                return true;
+            }
+            crate::git::commit_all(&dir, SAVED, false).is_ok()
+                && crate::git::git(&dir, &["status", "--porcelain", "--ignore-submodules=none"])
+                    .is_ok_and(|status| status.is_empty())
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// The attached files of a session deleted here; a file that will not go stays, as on any delete.
+    fn forget_attachments(&self, thread: &str) {
+        if let Some(root) = self.attachments_root() {
+            let _ = crate::attachments::remove(&root, thread);
+        }
     }
 }
 

@@ -212,7 +212,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         ListEmptyComponent={<Text style={[styles.note, { color: theme.tertiary }]}>Nothing to show yet. It appears here as the session runs.</Text>}
         keyboardShouldPersistTaps="handled"
       />
-      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} reader={ready.reader} events={timeline.events} running={running}
+      {ready ? <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} reader={ready.reader} events={timeline.events} running={running}
         unlocked={view.keyHeld === true} checkingKey={view.keyHeld === undefined} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} /> : null}
       {settings}
     </ScreenKeyboardAvoidingView>

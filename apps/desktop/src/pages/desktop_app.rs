@@ -6,7 +6,9 @@
 //! Keep agents running applies at the next start in both apps, or at Restart now (`service.rs`). Open the browser when
 //! the agent starts a server applies at once in both apps (`side::browser::auto_preview`). Updates show here as
 //! in the Nexus app's
-//! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update.
+//! Desktop updates (`crate::updates`): the version, channel, state, Check for updates and Restart to update. Below
+//! them, the update channel: a menu of Stable and Beta (`updates::set_channel`). Nexus staff follow the internal
+//! channel and get no choice.
 //!
 //! It also holds what the other "This computer" pages share: a read or write off the UI thread, and the line that
 //! says why they are read-only.
@@ -19,10 +21,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::prefs::Slot;
 use nexus_desktop_core::settings::Settings;
-use nexus_desktop_updates::Phase;
+use nexus_desktop_updates::{ChannelChoice, Phase};
 
 use super::{DeviceCtx, palette, row, ui};
 use crate::palette::Palette;
+use crate::workspace::MenuTrigger as _;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -51,6 +54,7 @@ fn page(ctx: DeviceCtx, panel: bool, cx: &mut App) -> Entity<DesktopAppPage> {
             service_error: None,
             recording: None,
             listening: Slot::Panel,
+            channel_menu: false,
         };
         page.load(cx);
         page.watch_updates(cx);
@@ -208,6 +212,8 @@ struct DesktopAppPage {
     recording: Option<Subscription>,
     /// Which shortcut the keys are for.
     listening: Slot,
+    /// The update channel's menu is open.
+    channel_menu: bool,
 }
 
 impl Drop for DesktopAppPage {
@@ -398,10 +404,62 @@ impl DesktopAppPage {
                 ),
                 palette,
             ))
+            .children(
+                self.update_channel(palette, cx)
+                    .map(|(lines, control)| ui::setting("Update channel", lines, control, palette)),
+            )
             .child(ui::note(
                 "You choose when to restart. Nexus won't interrupt running agents without confirmation.",
                 palette,
             ))
+    }
+
+    /// The update channel as a menu of Stable and Beta, and the lines that say when the choice applies, what the beta
+    /// trades, and when a beta build moves to stable. None where the choice does not apply
+    /// (`updates::channel_choice`).
+    fn update_channel(&self, palette: Palette, cx: &mut Context<Self>) -> Option<(String, AnyElement)> {
+        let picked = crate::updates::channel_choice()?;
+        let installed = self.updates.as_ref()?.installed_version.clone();
+        let open = self.channel_menu;
+        let button = row::select_button("app-update-channel", "", picked.label(), open, palette).menu_trigger(
+            open,
+            cx,
+            |this: &Self| this.channel_menu,
+            |this, _, cx| {
+                this.channel_menu = !this.channel_menu;
+                cx.notify();
+            },
+        );
+        let items = [ChannelChoice::Stable, ChannelChoice::Beta].map(|choice| {
+            let id = SharedString::from(format!("app-update-channel-{}", choice.name()));
+            row::menu_item(id, choice.label(), picked == choice, 0, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.channel_menu = false;
+                    if picked != choice {
+                        off_thread(
+                            cx,
+                            move || crate::updates::set_channel(choice),
+                            |this, result, _| {
+                                this.update_error = result.err().map(Into::into);
+                            },
+                        );
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        let control = div().relative().child(button).when(open, |anchor| {
+            anchor.child(row::popover(
+                v_flex()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.channel_menu = false;
+                        cx.notify();
+                    }))
+                    .children(items),
+                palette,
+            ))
+        });
+        Some((picked.lines(&installed).join("\n"), control.into_any_element()))
     }
 
     /// The page's first card: this build, its version and its updates in one row.
@@ -428,36 +486,44 @@ impl DesktopAppPage {
             Some(parts) => (parts.status, Some(parts.controls), parts.error),
             None => (None, None, None),
         };
+        let channel = self.update_channel(palette, cx).map(|(lines, control)| {
+            v_flex()
+                .child(ui::card_rule(palette))
+                .child(ui::setting_row("Update channel", lines, control, palette))
+        });
         v_flex()
             .child(
-                ui::card_frame(palette).mt(px(20.)).child(
-                    ui::card_row()
-                        .min_h(px(64.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(40.))
-                                .rounded(px(10.))
-                                .bg(palette.primary)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.primary_foreground)
-                                .child("N"),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(2.))
-                                .child(name)
-                                .child(ui::setting_detail(detail, palette)),
-                        )
-                        .children(status.map(|(text, dot)| ui::status(text, dot, palette)))
-                        .children(controls),
-                ),
+                ui::card_frame(palette)
+                    .mt(px(20.))
+                    .child(
+                        ui::card_row()
+                            .min_h(px(64.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(40.))
+                                    .rounded(px(10.))
+                                    .bg(palette.primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.primary_foreground)
+                                    .child("N"),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(name)
+                                    .child(ui::setting_detail(detail, palette)),
+                            )
+                            .children(status.map(|(text, dot)| ui::status(text, dot, palette)))
+                            .children(controls),
+                    )
+                    .children(channel),
             )
             .children(error.map(|error| ui::error_line(error, palette).mt(px(8.))))
     }
@@ -913,7 +979,7 @@ impl Render for DesktopAppPage {
                             "chat-bar",
                             ui::setting_row(
                                 "Chat bar (⌥Space)",
-                                "The shortcut opens a small bar over any app to ask the Assistant. Off, it opens the Ask Nexus panel.",
+                                "The shortcut opens a small bar over any app to ask Nexus. Off, it opens the Ask Nexus panel.",
                                 self.choice_switch("app-chat-bar", Choice::ChatBar, palette, cx),
                                 palette,
                             ),

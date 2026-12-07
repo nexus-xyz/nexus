@@ -56,7 +56,7 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
-    /// The sections, then the session's own project, then New section (board M1).
+    /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
 }
 
@@ -334,7 +334,16 @@ impl Workspace {
                 .into_any_element()
         };
         let agent_name = crew || session.handoff_from.is_some();
-        let pull = pull_icon_of(&session.id, palette);
+        // The checks dot cuts out of the row's own fill.
+        let ground = if picked {
+            super::sidebar_select::picked_fill(palette)
+        } else if selected {
+            palette.selected
+        } else {
+            palette.sidebar
+        };
+        let pull = pull_icon_of(&session.id, ground, cx.reduce_motion(), palette);
+        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
         let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
         let meta = h_flex()
@@ -342,12 +351,19 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap(px(6.))
+            // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
+                let name = crate::agents::ui(session.agent).short_name();
                 meta.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(crate::agents::ui(session.agent).short_name()),
+                        .id(SharedString::from(format!("session-agent-{}", session.id)))
+                        .flex_none()
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .child(super::model_menu::maker_mark(
+                            super::new_code::agent_maker(session.agent),
+                            12.,
+                            palette,
+                        )),
                 )
             })
             .children(pull)
@@ -383,6 +399,8 @@ impl Workspace {
             None,
             palette,
         )
+        // A merged or closed pull request's row recedes to the faint tone; hover still brings it up.
+        .when(ended && !selected && !picked, |row| row.text_color(palette.faint))
         .on_hover({
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_session_row(&id, *hovered, cx))
@@ -649,8 +667,17 @@ impl Workspace {
     }
 
     pub(super) fn set_menu_page(&mut self, page: MenuPage, cx: &mut Context<Self>) {
-        if let Some(menu) = self.overlay.session_menu_mut() {
-            menu.page = page;
+        let Some(menu) = self.overlay.session_menu_mut() else {
+            cx.notify();
+            return;
+        };
+        menu.page = page;
+        // Move to section opens on the session's section, however far down a long list it is.
+        if page == MenuPage::MoveToSection {
+            let id = menu.id.clone();
+            let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
+            let sections = self.groups.groups.sections();
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current.as_deref());
         }
         cx.notify();
     }
@@ -1228,47 +1255,66 @@ impl Workspace {
                         this.set_menu_page(MenuPage::Main, cx);
                     }),
                 ));
+                use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
                 let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
-                let check = |on: bool| on.then(|| glyph(Lucide::Check, palette.foreground).size(px(14.)));
-                for section in self.groups.groups.sections() {
-                    let (id, to) = (id.clone(), section.id.clone());
-                    body = body.child(
-                        item(&format!("section-{to}"), None, section.name.clone().into())
-                            .children(check(current.as_deref() == Some(to.as_str())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.move_to_section(&id, Some(to.clone()), cx);
-                            })),
-                    );
-                }
-                // Its own project, where it goes back to when it is in no section.
+                // Its own project first, where it goes back to when it is in no section, as its note says.
                 let project = self
                     .projects
                     .iter()
                     .find(|project| project.id == session.project_id)
                     .map(|project| project.name.clone())
                     .unwrap_or_default();
-                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
-                body = body
-                    .child(
-                        item("section-project", None, project.into())
-                            .children(check(current.is_none()))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.move_to_section(&id, None, cx);
-                                }
-                            })),
+                let move_to = |to: Option<String>| {
+                    let id = id.clone();
+                    cx.listener(move |this: &mut Workspace, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.move_to_section(&id, to.clone(), cx);
+                    })
+                };
+                body = body.child(
+                    project_row(
+                        format!("session-section-project-{id}"),
+                        project.into(),
+                        current.is_none(),
+                        palette,
                     )
-                    .child(sep())
-                    .child(item("section-new", None, tr("New section")).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.new_section(Some(id.clone()), window, cx);
-                        }
-                    })));
+                    .on_click(move_to(None)),
+                );
+                // Then the sections, in a list that scrolls once it is long, between the project and New section.
+                let sections: Vec<_> = self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .map(|section| {
+                        let to = section.id.clone();
+                        section_row(
+                            format!("session-section-{to}-{id}"),
+                            section.name.clone().into(),
+                            current.as_deref() == Some(to.as_str()),
+                            palette,
+                        )
+                        .on_click(move_to(Some(to)))
+                    })
+                    .collect();
+                if !sections.is_empty() {
+                    body = body.child(separator(palette)).child(section_list(
+                        format!("session-section-list-{id}"),
+                        sections,
+                        &self.groups.section_scroll,
+                    ));
+                }
+                body = body.child(separator(palette)).child(
+                    new_section_row(format!("session-section-new-{id}"), tr("New section"), palette).on_click(
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.new_section(Some(id.clone()), window, cx);
+                            }
+                        }),
+                    ),
+                );
             }
             MenuPage::KeepAwake => {
                 body = body.child(
@@ -1556,18 +1602,114 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): one 14px icon in the rows' icon tone, its
-/// shape the pull request's state (draft, open, merged, closed) from the watch's last read. The row's card
-/// ([`pull_card`]) says the state, the number and any other pull requests in words. None before the watch read one.
-fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
+/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
+/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
+/// None before the watch read one. `ground` is the row's fill: the running checks dot is filled with it.
+fn pull_icon_of(thread_id: &str, ground: Hsla, reduce_motion: bool, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.clone()?;
-    // Approved keeps the pull request's own icon: a check at a row's end would read as a state.
-    let icon = match nexus_pull_requests::badge::Badge::of(&pull) {
-        nexus_pull_requests::badge::Badge::Approved => Lucide::GitPullRequest,
+    let pull = watch.status.as_ref()?;
+    Some(pull_mark(
+        SharedString::from(format!("session-pull-{thread_id}")),
+        pull,
+        14.,
+        ground,
+        reduce_motion,
+        palette,
+    ))
+}
+
+/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
+fn pull_ended(thread_id: &str) -> bool {
+    use nexus_pull_requests::badge::Badge;
+    crate::pr_watch::known(thread_id)
+        .and_then(|watch| watch.status)
+        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+}
+
+/// What a pull request's checks put on its mark: a ring while they run, a solid red dot when one failed or the
+/// branch conflicts with its base. Nothing when they pass, when there are none, or once it is merged or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChecksDot {
+    Running,
+    Failing,
+}
+
+pub(crate) fn checks_dot(pull: &nexus_pull_requests::pull_request::PullRequestStatus) -> Option<ChecksDot> {
+    if pull.state != "OPEN" {
+        return None;
+    }
+    let tally = nexus_pull_requests::chip::tally(pull);
+    if tally.failed > 0 || pull.mergeable == "CONFLICTING" {
+        Some(ChecksDot::Failing)
+    } else if tally.running > 0 {
+        Some(ChecksDot::Running)
+    } else {
+        None
+    }
+}
+
+/// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
+/// state's hue ([`pull_color`]), and a [`ChecksDot`] that takes the place of the icon's head node (its bottom-right
+/// circle). The dot is centred on that node and a little larger, so it covers it whole and the stem runs into it: an
+/// offset dot left a sliver of the node beside it and read as two circles stacked. Approved keeps the pull request's
+/// own icon: a check would read as the row's state.
+pub(crate) fn pull_mark(
+    id: SharedString,
+    pull: &nexus_pull_requests::pull_request::PullRequestStatus,
+    size: f32,
+    ground: Hsla,
+    reduce_motion: bool,
+    palette: Palette,
+) -> AnyElement {
+    use nexus_pull_requests::badge::Badge;
+    let badge = Badge::of(pull);
+    let icon = match badge {
+        Badge::Approved => Lucide::GitPullRequest,
         badge => pull_icon(badge),
     };
-    Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
+    let dot = checks_dot(pull).map(|dot| {
+        // Lucide draws the head node at (18, 18) of 24 with radius 3 and a 2-unit stroke: 4.7px across at 14px. The
+        // dot is 6px there (5px at 12px), so it hides the node's stroke on every side.
+        let across = (size * 3. / 7.).round();
+        let centre = size * 18. / 24.;
+        let core = div()
+            .absolute()
+            .left(px(centre - across / 2.))
+            .top(px(centre - across / 2.))
+            .size(px(across))
+            .rounded_full();
+        match dot {
+            ChecksDot::Failing => core.bg(pull_color(Badge::Closed, palette)).into_any_element(),
+            // A grey ring filled with the ground. While checks run its ring breathes; the fill stays opaque so the
+            // node it covers never shows through.
+            ChecksDot::Running => {
+                let core = core.bg(ground).border(px(1.5)).border_color(palette.icon);
+                if reduce_motion {
+                    core.into_any_element()
+                } else {
+                    let rest = palette.icon;
+                    core.with_animation(
+                        SharedString::from(format!("{id}-checks")),
+                        Animation::new(std::time::Duration::from_millis(3200))
+                            .repeat()
+                            .with_max_fps(motion::LOOP_FPS),
+                        move |core, delta| {
+                            core.border_color(rest.opacity(0.35 + 0.65 * (delta * std::f32::consts::PI).cos().abs()))
+                        },
+                    )
+                    .into_any_element()
+                }
+            }
+        }
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(glyph(icon, pull_color(badge, palette)).size(px(size)))
+        .children(dot)
+        .into_any_element()
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
@@ -1599,7 +1741,57 @@ pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Pale
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, delete_title};
+    use super::{ChecksDot, DELETE_BODY, checks_dot, delete_title};
+    use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
+
+    fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {
+        PullRequestStatus {
+            number: 42,
+            title: "Sample".into(),
+            url: "https://github.com/example/repo/pull/42".into(),
+            draft: false,
+            state: state.into(),
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(ix, state)| Check {
+                    name: format!("check-{ix}"),
+                    state: (*state).into(),
+                    url: None,
+                })
+                .collect(),
+            review_decision: None,
+            reviews: vec![],
+            mergeable: mergeable.into(),
+            host: nexus_workbench::source_host::Host::GitHub,
+            head_branch: String::new(),
+            base_branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn the_checks_dot_shows_running_or_failing_checks_on_open_pull_requests_only() {
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &[])), None);
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &["success", "skipped"])), None);
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["success", "pending"])),
+            Some(ChecksDot::Running)
+        );
+        // A failure wins over checks still running.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["pending", "failure"])),
+            Some(ChecksDot::Failing)
+        );
+        // A conflict with the base fails it too, checks or not.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "CONFLICTING", &["success"])),
+            Some(ChecksDot::Failing)
+        );
+        // Merged or closed: the checks no longer matter.
+        assert_eq!(checks_dot(&pull("MERGED", "MERGEABLE", &["failure"])), None);
+        assert_eq!(checks_dot(&pull("CLOSED", "CONFLICTING", &["pending"])), None);
+    }
 
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {

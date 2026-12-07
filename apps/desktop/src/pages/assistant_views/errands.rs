@@ -1375,7 +1375,7 @@ impl ErrandsPage {
                     .child(Textarea::new(&field.state).appearance(false)),
             )
             .child(quiet(
-                "It shares the Assistant’s memory, accounts and grants. It gets its own thread and its own approvals.",
+                "It shares Nexus’s memory, accounts and grants. It gets its own thread and its own approvals.",
                 palette,
             ))
             .child(

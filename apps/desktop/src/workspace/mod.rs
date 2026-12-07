@@ -53,6 +53,7 @@ mod gateway_groups;
 mod gateway_rows;
 mod ide;
 mod kept_chats;
+pub(crate) mod key_bindings;
 mod launch_motion;
 mod live_chat;
 #[cfg(test)]
@@ -73,8 +74,10 @@ mod permission_queue;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
+pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
+pub(crate) mod project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
@@ -125,8 +128,10 @@ mod agent_switch;
 mod base_pick;
 mod code_picker;
 pub(crate) use code_picker::takes_auto;
+mod attached_files;
 mod docs_view;
 mod feedback_dialog;
+mod file_card;
 mod file_chips;
 mod file_open;
 mod file_peek;
@@ -158,6 +163,7 @@ mod menu_side;
 mod message_actions;
 mod message_editor;
 pub(crate) mod message_text;
+mod message_versions;
 mod mic;
 mod mic_actions;
 mod mic_view;
@@ -205,6 +211,7 @@ mod pay_bar;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
+mod project_delete;
 mod project_files;
 mod project_list;
 mod project_match;
@@ -370,7 +377,7 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
+    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
@@ -2422,11 +2429,7 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        let servers = self.servers.clone();
-        self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar_machines::settle_retries(&mut sidebar.server_retries, &servers);
-            cx.notify();
-        });
+        self.sidebar.edit(cx, |_, cx| cx.notify());
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);
@@ -2541,6 +2544,8 @@ impl Workspace {
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
                 this.projects = projects;
+                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
+                this.claim_section_starts();
                 // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);
@@ -3186,7 +3191,7 @@ impl Workspace {
         self.chat_list.minimap = Default::default();
         self.open_chat.clear_entries();
         self.chat_edits.rewind = None;
-        self.chat_edits.rewind_edit = false;
+        self.chat_edits.rewind_edit = Default::default();
         self.chat_edits.edit_sent = None;
         self.chat_open.loading = false;
         self.notice = None;
@@ -4454,6 +4459,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_side_tool_4))
             .on_action(cx.listener(Self::on_side_tool_5))
             .on_action(cx.listener(Self::on_side_tool_6))
+            .on_action(cx.listener(Self::on_side_tool_7))
             .map(|root| self.session_key_actions(root, cx))
             .on_key_down(cx.listener(Self::on_command_key))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {

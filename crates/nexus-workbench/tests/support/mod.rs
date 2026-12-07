@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod cross;
+pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -84,11 +85,7 @@ impl Host for TestHost {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
-        self.choice_identity
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .or_else(|| Some("test-person".into()))
+        self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
@@ -302,6 +299,7 @@ fn build(
     }
     let host = Arc::new(TestHost {
         memory,
+        choice_identity: Mutex::new(Some("test-person".into())),
         ..TestHost::default()
     });
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));

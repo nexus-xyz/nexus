@@ -4,6 +4,8 @@ import { b64u, sign } from "@nexus/kit/e2e";
 import { fixtureDevice, fixtureDeviceKey, FIXTURE } from "@nexus/kit/synced-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openObject, sealObject } from "../../../packages/kit/src/computer-protocol";
+import { LinkError } from "@nexus/kit/link/device-link";
+import type { ComputerLinks } from "./computer-links";
 import { computerSession, ComputerSession, requestedSettings, type ComputerSaved } from "./computer-session";
 
 const scope = { gateway: "https://gateway.test", tenantId: "tenant", personId: "person" };
@@ -18,19 +20,24 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   let receiptReads = 0;
   const posts: ComputerRequestEnvelope[] = [];
+  /** Every Gateway path read or written, in order. */
+  const reads: string[] = [];
   const operations: ComputerOperation[] = [];
   const order: string[] = [];
   let release: (() => void) | undefined;
   let awake = !asleep;
+  /** The generation the computer's presence on Gateway carries: a restart publishes a new one. */
+  const presenceGeneration = { value: 1 };
   let network = true;
   let synced = false;
   let syncReads = 0;
   const core = createCoreClient({ baseUrl: scope.gateway, apiKey: "test", fetch: async (input, init) => {
     if (!network) throw new TypeError("Gateway connection lost");
     const path = new URL(String(input)).pathname;
+    reads.push(path);
     if (path === "/v1/devices") return json({ devices: [fixtureDevice()] });
     if (path === "/v1/computers") {
-      const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: 1, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
+      const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: presenceGeneration.value, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
       return json({ computers: [{ ...unsigned, signature: b64u(await sign(holder, computerPresenceMessage(unsigned))) }], serverTime: Date.now() });
     }
     if (path.endsWith("/requests") && init?.method === "POST") {
@@ -71,7 +78,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
   const options = { core, scope, computerId, threadId, sender: { deviceId: FIXTURE.deviceId, holder }, journal };
   const session = new ComputerSession(options);
   await session.restore();
-  return { session, options, posts, operations, order, disconnect: () => { network = false; }, reconnect: () => { network = true; }, sleep: () => { awake = false; }, wake: () => { awake = true; }, saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads, reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; }, delayedReady: () => release !== undefined, claim: () => { if (receipt) receipt = { ...receipt, state: "claimed" }; }, release: () => release?.(),
+  return { session, options, posts, reads, presenceGeneration, operations, order, disconnect: () => { network = false; }, reconnect: () => { network = true; }, sleep: () => { awake = false; }, wake: () => { awake = true; }, saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads, reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; }, delayedReady: () => release !== undefined, claim: () => { if (receipt) receipt = { ...receipt, state: "claimed" }; }, release: () => release?.(),
     streaming: () => stream !== undefined, receiptReads: () => receiptReads,
     // Several states arrive in one chunk, as close announcements can.
     announce: (...states: ComputerRequest["state"][]) => stream?.enqueue(new TextEncoder().encode(states.map((state) => `event: request\ndata: ${JSON.stringify({ computerId, id: receipt?.envelope.id, state })}\n\n`).join(""))) };
@@ -689,5 +696,164 @@ describe("handoff to another paired agent", () => {
     });
     expect(run.session.snapshot().draft).toBe("The source draft remains private");
     expect(run.session.snapshot().created?.threadId).toBe("0192f3a4-0000-7000-8000-000000000004");
+  });
+});
+
+describe("over a live device link", () => {
+  function fakeLinks(reply: (payload: Record<string, unknown>) => unknown) {
+    const listeners = new Set<() => void>();
+    const requests: Record<string, unknown>[] = [];
+    let live = true;
+    const links = {
+      live: () => live,
+      online: () => live,
+      hello: () => undefined,
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      request: async (_computerId: string, payload: Record<string, unknown>) => { requests.push(payload); return reply(payload); },
+    } as unknown as ComputerLinks;
+    return { links, requests, drop: () => { live = false; for (const listener of listeners) listener(); } };
+  }
+
+  it("asks the computer on the link, posts nothing to the mailbox, and polls nothing while it is live", async () => {
+    // The computer's presence is old (it no longer publishes it as a heartbeat), and the link says it is online.
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId, asleep: true });
+    const fake = fakeLinks((payload) => ({ version: 1, kind: "computerReply", computerId, requestId: payload.id, runnerDeviceId: FIXTURE.deviceId, recipientDeviceId: FIXTURE.deviceId, result: { kind: "sessionSettings", session: sessionSettings } }));
+    const session = new ComputerSession({ ...run.options, links: fake.links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toEqual(sessionSettings));
+    expect(fake.requests[0]).toMatchObject({ kind: "computerRequest", computerId, operation: { kind: "describeSession", threadId: FIXTURE.threadId } });
+    expect(run.posts).toEqual([]);
+    const before = run.reads.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(run.reads.slice(before)).toEqual([]);
+    // Without the link, it is the mailbox's offline computer again: its presence is old.
+    fake.drop();
+    await vi.waitFor(() => { const computer = session.snapshot().computers[0]; expect(computer && session.reach(computer)).toBe("offline"); });
+    session.setActive(false);
+  });
+
+  it("waits for the link of a computer Gateway lists as connected, instead of the mailbox that would refuse it", async () => {
+    // Listed as connected, its presence old, and no link up yet.
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId, asleep: true });
+    const fake = fakeLinks((payload) => ({ version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "sessionSettings", session: sessionSettings } }));
+    let live = false;
+    let opens = true;
+    const listeners = new Set<() => void>();
+    const links = Object.assign(Object.create(null) as object, fake.links, {
+      live: () => live,
+      online: () => true,
+      listed: () => true,
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      ready: vi.fn(async () => { live = opens; return opens; }),
+    }) as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    await session.describe();
+    expect(session.snapshot().settings).toEqual(sessionSettings);
+    expect(fake.requests).toHaveLength(1);
+    expect(run.posts).toEqual([]);
+
+    // The link cannot open: the computer is not reachable from here, and the phone says so instead of posting.
+    live = false;
+    opens = false;
+    await session.describe();
+    expect(session.snapshot().error).toMatch(/couldn't connect to it/);
+    expect(fake.requests).toHaveLength(1);
+    expect(run.posts).toEqual([]);
+  });
+
+  it("reads the computer's presence again after a restart, even when the link is back before the new presence", async () => {
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId, asleep: true });
+    // What the computer runs as now: a restart gives it a new generation, and it refuses requests for the old one.
+    let running = 1;
+    let live = true;
+    const listeners = new Set<() => void>();
+    const requests: Record<string, unknown>[] = [];
+    const links = {
+      live: () => live,
+      online: () => live,
+      listed: () => true,
+      hello: () => (live ? { generation: running } : undefined),
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      ready: async () => live,
+      request: async (_computerId: string, payload: Record<string, unknown>) => {
+        requests.push(payload);
+        const result = payload.generation === running ? { kind: "sessionSettings", session: sessionSettings } : { kind: "refused", code: "generation_changed", message: "This computer changed. Refresh and try again." };
+        return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+      },
+    } as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toEqual(sessionSettings));
+    // With the link up and nothing changed, a request reads no presence.
+    const computersRead = () => run.reads.filter((path) => path === "/v1/computers").length;
+    const before = computersRead();
+    await session.describe();
+    expect(computersRead()).toBe(before);
+
+    // The computer restarts: its link drops and comes back before its new presence lands on Gateway.
+    running = 2;
+    live = false;
+    for (const listener of listeners) listener();
+    live = true;
+    for (const listener of listeners) listener();
+    // The link going live reads the presence once (still the old one on Gateway).
+    await vi.waitFor(() => expect(computersRead()).toBe(before + 1));
+    // The hello names generation 2 while the held presence is 1: each request reads the presence first, so the one
+    // after the new presence lands goes through.
+    await session.describe();
+    expect(session.snapshot().error).toMatch(/changed/);
+    run.presenceGeneration.value = 2;
+    await session.describe();
+    expect(session.snapshot().error).toBeUndefined();
+    expect(requests.at(-1)).toMatchObject({ generation: 2 });
+    expect(run.posts).toEqual([]);
+    session.setActive(false);
+  });
+
+  it("keeps the id of a change the link cut off, so a retry cannot run it twice", async () => {
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId });
+    const ids: string[] = [];
+    let cut = true;
+    const fake = fakeLinks((payload) => {
+      ids.push(String(payload.id));
+      if ((payload.operation as { kind: string }).kind === "compactSession" && cut) throw new LinkError("closed");
+      if ((payload.operation as { kind: string }).kind === "compactSession") return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "compacted", threadId: FIXTURE.threadId } };
+      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "sessionSettings", session: sessionSettings } };
+    });
+    const session = new ComputerSession({ ...run.options, links: fake.links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toBeDefined());
+    await session.compact();
+    expect(session.snapshot().notice).toMatch(/may already have run/);
+    cut = false;
+    await session.compact();
+    expect(session.snapshot().notice).toBe("The computer accepted compaction.");
+    expect(ids.at(-1)).toBe(ids.at(-2));
+    // Answered: the next compaction is a new request.
+    await session.compact();
+    expect(ids.at(-1)).not.toBe(ids.at(-2));
+    session.setActive(false);
+  });
+
+  it("leaves a change uncertain when the link drops before the answer", async () => {
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId });
+    let calls = 0;
+    const fake = fakeLinks((payload) => {
+      if (++calls === 1) return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "sessionSettings", session: sessionSettings } };
+      throw new LinkError("closed");
+    });
+    const session = new ComputerSession({ ...run.options, links: fake.links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toBeDefined());
+    await session.compact();
+    expect(session.snapshot().notice).toMatch(/may already have run/);
+    expect(session.snapshot().pending).toBeUndefined();
+    expect(run.posts).toEqual([]);
+    session.setActive(false);
   });
 });

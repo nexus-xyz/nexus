@@ -499,6 +499,7 @@ pub fn add_review_worktree(
     number: u64,
     base: &str,
     tool_path: &str,
+    commit: Option<&str>,
 ) -> Result<(), String> {
     let host = Host::of_repo(repo);
     check_ref_arg("branch name", branch)?;
@@ -528,15 +529,23 @@ pub fn add_review_worktree(
             format!("refs/remotes/origin/mr/{number}"),
         ),
     };
-    git_timed(
-        repo,
-        &["fetch", "--quiet", "--", "origin", &format!("+{source}:{tracking}")],
-        FETCH_TIMEOUT,
-    )
-    .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
-    let head = git(repo, &["rev-parse", &tracking])?;
-    // Offline or a base that is gone: the copy of it already here, if any, is enough for the diff.
-    let _ = git_timed(repo, &["fetch", "--quiet", "--", "origin", base], FETCH_TIMEOUT);
+    let head = if let Some(commit) = commit {
+        // A review child checks out the commit its parent reviews, with no new fetch: the author may have pushed since.
+        check_ref_arg("commit", commit)?;
+        git(repo, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
+            .map_err(|_| format!("The reviewed commit {commit} is no longer in this repository."))?
+    } else {
+        git_timed(
+            repo,
+            &["fetch", "--quiet", "--", "origin", &format!("+{source}:{tracking}")],
+            FETCH_TIMEOUT,
+        )
+        .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
+        let head = git(repo, &["rev-parse", &tracking])?;
+        // Offline or a base that is gone: the copy of it already here, if any, is enough for the diff.
+        let _ = git_timed(repo, &["fetch", "--quiet", "--", "origin", base], FETCH_TIMEOUT);
+        head
+    };
     crate::clone::complete_history(repo, tool_path, FETCH_TIMEOUT)?;
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -2532,7 +2541,7 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(error.contains("starts with -"), "{error}");
-        let error = add_review_worktree(&repo, &root.join("wt"), "review/pr-1", 1, "--upload-pack=x", "")
+        let error = add_review_worktree(&repo, &root.join("wt"), "review/pr-1", 1, "--upload-pack=x", "", None)
             .err()
             .unwrap_or_default();
         assert!(error.contains("starts with -"), "{error}");
@@ -2721,7 +2730,7 @@ mod tests {
         run(&repo, &["branch", "--quiet", "-D", "theirs"]);
 
         let dir = root.join("reviews/repo/pr-7");
-        add_review_worktree(&repo, &dir, "review/pr-7", 7, "main", "").unwrap_or_else(|e| panic!("{e}"));
+        add_review_worktree(&repo, &dir, "review/pr-7", 7, "main", "", None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(branch(&dir).as_deref(), Some("review/pr-7"));
         assert_eq!(run(&dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(run(&repo, &["config", "branch.review/pr-7.gh-merge-base"]), "main");
@@ -2730,12 +2739,20 @@ mod tests {
         // The pull request's own commit is not "unpushed": the review worktree can be removed again.
         remove_worktree(&repo, &dir).unwrap_or_else(|e| panic!("{e}"));
         assert!(!dir.exists());
-        add_review_worktree(&repo, &dir, "review/pr-7-again", 7, "main", "").unwrap_or_else(|e| panic!("{e}"));
+        add_review_worktree(&repo, &dir, "review/pr-7-again", 7, "main", "", None).unwrap_or_else(|e| panic!("{e}"));
         assert!(
-            add_review_worktree(&repo, &root.join("reviews/repo/pr-8"), "review/pr-8", 8, "main", "")
-                .err()
-                .unwrap_or_default()
-                .contains("#8")
+            add_review_worktree(
+                &repo,
+                &root.join("reviews/repo/pr-8"),
+                "review/pr-8",
+                8,
+                "main",
+                "",
+                None
+            )
+            .err()
+            .unwrap_or_default()
+            .contains("#8")
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2779,14 +2796,22 @@ mod tests {
         run(&repo, &["branch", "--quiet", "-D", "theirs"]);
 
         let dir = root.join("reviews/repo/pr-7");
-        add_review_worktree(&repo, &dir, "review/pr-7", 7, "main", "").unwrap_or_else(|e| panic!("{e}"));
+        add_review_worktree(&repo, &dir, "review/pr-7", 7, "main", "", None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(run(&dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(run(&repo, &["rev-parse", "refs/remotes/origin/mr/7"]), head);
         assert_eq!(run(&repo, &["config", "branch.review/pr-7.gh-merge-base"]), "main");
         remove_worktree(&repo, &dir).unwrap_or_else(|e| panic!("{e}"));
-        let error = add_review_worktree(&repo, &root.join("reviews/repo/pr-8"), "review/pr-8", 8, "main", "")
-            .err()
-            .unwrap_or_default();
+        let error = add_review_worktree(
+            &repo,
+            &root.join("reviews/repo/pr-8"),
+            "review/pr-8",
+            8,
+            "main",
+            "",
+            None,
+        )
+        .err()
+        .unwrap_or_default();
         assert!(error.starts_with("Could not fetch merge request !8"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }

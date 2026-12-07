@@ -19,6 +19,7 @@ vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void | (() => voi
 vi.mock("./device-key", () => ({ createDeviceKey: vi.fn(), forgetDeviceKey: vi.fn(), loadDeviceKey: vi.fn() }));
 vi.mock("./gateway-device", () => ({ ensureGatewayDevice: vi.fn(), needsGatewayRegistration: () => false }));
 vi.mock("./command-feed", () => ({ commandFeed: () => ({ open: () => () => undefined, publish: vi.fn() }) }));
+vi.mock("./use-computer-links", () => ({ useComputerLink: () => ({ status: "idle" }), useComputerLinks: () => undefined, useLinksVersion: () => 0, computerLinks: () => undefined }));
 vi.mock("@nexus/kit/synced-follow", () => ({ followThread: () => new Promise(() => undefined) }));
 vi.mock("@nexus/kit/synced-sessions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@nexus/kit/synced-sessions")>();

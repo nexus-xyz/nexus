@@ -181,7 +181,8 @@ impl Backend for Inbox {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
     }
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
+    fn control_watch(&self, wakes: nexus_workbench::session_sync::Wakes) -> BoxFuture<'_, Result<()>> {
+        let wake = wakes.commands;
         self.stream_opens.fetch_add(1, Ordering::SeqCst);
         if self.no_stream.load(Ordering::SeqCst) {
             return Box::pin(async { Err("no live command stream".into()) });

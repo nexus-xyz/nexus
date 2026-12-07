@@ -1,7 +1,8 @@
 //! What CEF calls back into, in the web host process (`host.rs`): the app (command-line switches and the message
 //! pump), and per page the client with its render handler (frames, popups and drags), display handler (title, address, cursor,
 //! console), life-span handler (popups, close), request handler (a renderer crash, a session browser's address
-//! rule, a document's single address, and a challenge page's handoff), download handler (a session browser or a document downloads nothing), load handler (loading, back and forward) and
+//! rule, a document's single address, and a challenge page's handoff), download handler (a session browser or a document downloads nothing), load handler (loading, back and forward),
+//! keyboard handler (a Mac's Edit menu keys) and
 //! DevTools observer (CDP replies). Each reports to the app as a protocol [`Event`]. CEF calls these on its UI thread,
 //! which with the external message pump is the host's main thread.
 
@@ -540,6 +541,43 @@ wrap_dev_tools_message_observer! {
     }
 }
 
+#[cfg(target_os = "macos")]
+wrap_keyboard_handler! {
+    pub(super) struct EditMenu {}
+
+    impl KeyboardHandler {
+        /// A Mac's Edit menu for the page: Cmd+C, Cmd+V and the rest, when the page left the key alone
+        /// (`mac_keys::edit`). Chromium on macOS leaves these keys to the browser's menu, and this process has none.
+        fn on_key_event(
+            &self,
+            browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: *mut u8,
+        ) -> ::std::os::raw::c_int {
+            use super::mac_keys::{Edit, edit};
+            let (Some(browser), Some(event)) = (browser, event) else {
+                return 0;
+            };
+            let down = [KeyEventType::RAWKEYDOWN, KeyEventType::KEYDOWN].contains(&event.type_);
+            let Some(command) = edit(event.modifiers, event.windows_key_code).filter(|_| down) else {
+                return 0;
+            };
+            let Some(frame) = browser.focused_frame() else {
+                return 0;
+            };
+            match command {
+                Edit::Undo => frame.undo(),
+                Edit::Redo => frame.redo(),
+                Edit::Cut => frame.cut(),
+                Edit::Copy => frame.copy(),
+                Edit::Paste => frame.paste(),
+                Edit::SelectAll => frame.select_all(),
+            }
+            1
+        }
+    }
+}
+
 wrap_client! {
     pub(super) struct PageClient {
         render: RenderHandler,
@@ -548,11 +586,16 @@ wrap_client! {
         request: RequestHandler,
         load: LoadHandler,
         download: Option<DownloadHandler>,
+        keyboard: Option<KeyboardHandler>,
     }
 
     impl Client {
         fn download_handler(&self) -> Option<DownloadHandler> {
             self.download.clone()
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            self.keyboard.clone()
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
@@ -642,7 +685,19 @@ fn page_client(id: u32, state: &StateRef, popup: bool, adopt: bool) -> Client {
         ),
         Load::new(id),
         (session.is_some() || document).then(Download::new),
+        edit_menu(),
     )
+}
+
+/// The Mac's Edit menu keys for a page; other systems' Chromium runs Ctrl+C and the rest itself.
+#[cfg(target_os = "macos")]
+fn edit_menu() -> Option<KeyboardHandler> {
+    Some(EditMenu::new())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn edit_menu() -> Option<KeyboardHandler> {
+    None
 }
 
 /// The observer that sends page `id`'s DevTools messages to the app.

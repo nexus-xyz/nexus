@@ -4,7 +4,7 @@
 name = "nexus-desktop-gpui"
 version = "0.12.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 description = "Nexus Desktop on GPUI, over nexus-client and the shared desktop core."
@@ -28,14 +28,14 @@ nexus-credentials.workspace = true
 # OS idle-sleep and display inhibitors, held on one worker thread (Windows uses thread-local execution state).
 keepawake = "=0.6.1"
 keyring = "=4.2.0"
-# `mcp`: the built-in Nexus MCP server Code sessions get (`src/mcp.rs`).
+# `mcp`: the built-in Nexus MCP server Code sessions get (`src/services/mcp.rs`).
 nexus-client = { path = "../../crates/nexus-client", features = ["mcp"] }
 # The Code sessions' store and events.
 nexus-agent-memory = { path = "../../crates/nexus-agent-memory" }
 nexus-providers = { path = "../../crates/nexus-providers" }
 nexus-workbench = { path = "../../crates/nexus-workbench", features = ["cursor", "opencode"] }
 # The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
-# crash capture (`src/crash.rs`) and the notification rules (`src/notify.rs`).
+# crash capture (`src/services/crash.rs`) and the notification rules (`src/notify.rs`).
 nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
@@ -48,7 +48,7 @@ nexus-desktop-record = { path = "../../crates/nexus-desktop-record" }
 nexus-pull-requests = { path = "../../crates/nexus-pull-requests" }
 # The resource log and report (`src/services/resources.rs`).
 nexus-resources = { path = "../../crates/nexus-resources" }
-# Updates (`src/updates.rs`): the coordinator, feed format, signature check and employee check, on the app's own
+# Updates (`src/services/updates.rs`): the coordinator, feed format, signature check and employee check, on the app's own
 # feed. `net` adds the HTTP side.
 nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features = ["net"] }
 # The background service's relay (`src/service.rs`, `engine`), and servers (`src/machines.rs`): install,
@@ -67,7 +67,7 @@ tree-sitter-swift = "=0.7.4"
 tree-sitter-c-sharp = "=0.23.5"
 similar = "=2.7.0"
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
 serde = { version = "1", features = ["derive"] }
 # `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
@@ -100,12 +100,12 @@ cef = { version = "=156.3.0", default-features = false }
 # The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
 dirs = "=6.0.0"
 # A page's frame as a GPUI image: GPUI's own versions. The codecs prepare attached images as the Nexus app's composer
-# does (`src/attachments.rs`): read, drawn smaller, written again. PNG also draws the tray icon (`src/tray.rs`).
+# does (`src/services/attachments.rs`): read, drawn smaller, written again. PNG also draws the tray icon (`src/tray.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The Files tool's PDF preview (`side/pdf.rs`): a pure-Rust rasterizer on the CPU, Apache-2.0 OR MIT, with no system
 # library to ship on any platform.
 hayro = "=0.9.0"
-# Attachments (`src/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
+# Attachments (`src/services/attachments.rs`): their bytes in base64, a large file's SHA-256 and its upload id, as
 # nexus-workbench takes them. nexus-workbench's pins.
 base64 = "=0.22.1"
 sha2 = "=0.11.1"
@@ -116,7 +116,7 @@ memmap2 = "=0.9.12"
 # GPUI's HTTP client (`src/services/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 anyhow = "=1.0.104"
-# The app's log lines (`src/logging.rs`): the facade GPUI and most crates under it already log through, at the
+# The app's log lines (`src/services/logging.rs`): the facade GPUI and most crates under it already log through, at the
 # lockfile's version. The small logger is the app's own, so no new crate comes with it.
 log = { version = "=0.4.35", features = ["std"] }
 # A crash report's text, redacted before it leaves the computer (`src/services/redact.rs`): the Gateway's pin.
@@ -128,14 +128,14 @@ unicode-normalization = "=0.1.26"
 markdown = "=1.0.0"
 # Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.
 url = "=2.5.9"
-# Guest chat's Turnstile token, read from the challenge page's handoff address (`src/guest.rs`).
+# Guest chat's Turnstile token, read from the challenge page's handoff address (`src/services/guest.rs`).
 percent-encoding = "=2.3.2"
 # The Code session's Terminal tab (`src/side/terminal.rs`): the person's shell in a pseudo-terminal, its output parsed into a grid by Alacritty's terminal core (as Zed's
 # terminal), drawn by GPUI.
 portable-pty = "=0.9.0"
 alacritty_terminal = "=0.26.0"
 
-# One running copy per person (`src/single_instance.rs`): a second launch
+# One running copy per person (`src/services/single_instance.rs`): a second launch
 # hands its arguments over a local socket (a Unix socket, or a named pipe on Windows) and exits.
 interprocess = "2.4"
 
@@ -203,7 +203,7 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features
 # The X11 crate GPUI's Linux layer already uses, and the window handle that names the panel's X11 window.
 x11rb = "0.13"
 raw-window-handle = "0.6"
-# Dictation from a chosen microphone (`src/dictation.rs`): PipeWire's ALSA device opened with the source's name. The
+# Dictation from a chosen microphone (`src/services/dictation.rs`): PipeWire's ALSA device opened with the source's name. The
 # ALSA crate cpal already uses on Linux.
 alsa = "0.9"
 

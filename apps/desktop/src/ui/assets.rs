@@ -236,19 +236,27 @@ impl AssetSource for Assets {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
         }
         if path == PANEL_GRIP {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/panel/grip.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/panel/grip.svg"))));
         }
         if path == STOP_ARC {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/composer/stop-arc.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/composer/stop-arc.svg"
+            ))));
         }
         if path == ORBIT_RING {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/sidebar/orbit-ring.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/sidebar/orbit-ring.svg"
+            ))));
         }
         if path == ORBIT_DOT {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/sidebar/orbit-dot.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/sidebar/orbit-dot.svg"
+            ))));
         }
         if path == WAKE_HANDS {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/sidebar/wake-hands.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/sidebar/wake-hands.svg"
+            ))));
         }
         if let Some(index) = path
             .strip_prefix(MARK_LAYER)

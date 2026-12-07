@@ -328,7 +328,7 @@ impl Workspace {
                 .flex_wrap()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .child(format!("Agent requests browser access · {}", request.url))
+                .child(format!("Agent wants the browser back · {}", request.url))
                 .child(
                     crate::side::chip("workbench-browser-allow", "Allow", false, palette).on_click(cx.listener(
                         move |_, _, _, cx| {

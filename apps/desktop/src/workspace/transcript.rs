@@ -65,22 +65,32 @@ impl ChatList {
     /// session opened or a question sent goes to the end, wherever the reader was.
     #[cfg(test)]
     fn sync(&mut self, entries: &[Entry], opening: bool, notice: &Option<SharedString>) {
-        self.sync_open(entries, None, opening, notice);
+        self.sync_open(entries, None, &[], opening, notice);
     }
 
     /// [`ChatList::sync`], with `open`: the entry Rewind's confirmation or the editor is open on, and a hash of what
-    /// it shows, which changes that entry's height too.
+    /// it shows, which changes that entry's height too. `versions`: each entry's place among an edited question's
+    /// versions (`message_versions.rs`), which can hide it or add the switcher's note.
     fn sync_open(
         &mut self,
         entries: &[Entry],
         open: Option<(usize, u64)>,
+        versions: &[super::message_versions::Row],
         opening: bool,
         notice: &Option<SharedString>,
     ) {
         let shape: Vec<(usize, u64)> = entries
             .iter()
-            .map(|entry| {
-                let key = entry.height_key();
+            .enumerate()
+            .map(|(ix, entry)| {
+                let key = match versions.get(ix) {
+                    Some(version) if *version != Default::default() => {
+                        let mut hasher = DefaultHasher::new();
+                        (entry.height_key(), version).hash(&mut hasher);
+                        hasher.finish()
+                    }
+                    _ => entry.height_key(),
+                };
                 match open {
                     Some((id, shown)) if id == entry.id => (entry.id, key ^ shown.rotate_left(1)),
                     _ => (entry.id, key),
@@ -329,11 +339,22 @@ impl Workspace {
                 .editor
                 .as_ref()
                 .map(|(input, _)| input.read(cx).value().lines().count());
-            (lines, open.busy, &open.error).hash(&mut hasher);
+            // The editor's chips and attach problem change its height too.
+            let attachments = open
+                .attachments
+                .as_ref()
+                .map(|held| (held.count(), held.problem.is_some()));
+            (lines, attachments, open.busy, &open.error).hash(&mut hasher);
             (open.entry, hasher.finish())
         });
-        self.chat_list
-            .sync_open(self.open_chat.entries(), open, self.chat_open.loading, &self.notice);
+        self.relayout_chat_versions();
+        self.chat_list.sync_open(
+            self.open_chat.entries(),
+            open,
+            self.chat_edits.versions.rows(),
+            self.chat_open.loading,
+            &self.notice,
+        );
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
@@ -435,6 +456,8 @@ impl Workspace {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
         let item = match self.open_chat.entries().get(ix) {
+            // An entry of an edited question's version not shown takes no room (`message_versions.rs`).
+            Some(_) if self.chat_edits.versions.row(ix).hidden => return div().w_full().into_any_element(),
             Some(entry) => {
                 let last = ix + 1 == self.open_chat.entries().len();
                 // While a message is edited, what Send would replace dims under the editor's line.
@@ -444,7 +467,7 @@ impl Workspace {
                     .when(replaced, |column| {
                         column.opacity(super::message_editor::REPLACED_OPACITY)
                     })
-                    .child(self.render_entry(entry, last, palette, cx))
+                    .child(self.render_entry(entry, last, self.chat_edits.versions.row(ix), palette, cx))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -676,7 +699,14 @@ impl Workspace {
             })
     }
 
-    fn render_entry(&self, entry: &Entry, last: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry(
+        &self,
+        entry: &Entry,
+        last: bool,
+        version: super::message_versions::Row,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let group: SharedString = format!("entry-{}", entry.id).into();
         let copied = self.copied == Some(entry.id);
         let copy = {
@@ -731,15 +761,21 @@ impl Workspace {
                 let prompt_actions = self.render_prompt_actions(entry, palette, cx);
                 let confirm = self.render_rewind_confirm(entry, palette, cx);
                 let editor = self.render_prompt_editor(entry, palette, cx);
+                // An edited question's ‹ 2 / 2 › shows at all times, before its actions; an earlier one's note under it.
+                let (switcher, earlier_note) = self.render_chat_versions(entry, version, palette, cx);
                 let column = v_flex().group(group.clone()).w_full().items_end().gap(px(4.));
                 // While the message is edited, its actions step aside: the editor's own row is the only one.
                 match editor {
                     Some(editor) => column.child(editor),
-                    None => self
-                        .render_sent_question(column, entry, palette, cx)
-                        .child(actions(confirming).children(prompt_actions).child(copy)),
+                    None => self.render_sent_question(column, entry, palette, cx).child(
+                        h_flex()
+                            .items_center()
+                            .children(switcher)
+                            .child(actions(confirming).children(prompt_actions).child(copy)),
+                    ),
                 }
                 .children(confirm)
+                .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
                 .into_any_element()
             }
             Role::Assistant => {
@@ -883,8 +919,9 @@ impl Workspace {
                     .into_any_element()
             }
         };
-        // A message a rewind took back stays, faded (`.chat-message-rewound`).
-        let element = if entry.stored.rewound {
+        // A message a rewind took back stays, faded (`.chat-message-rewound`). An earlier version being read shows as it
+        // was sent, and what answered it stays faded.
+        let element = if entry.stored.rewound && !version.earlier {
             div()
                 .w_full()
                 .opacity(super::chat_rewind::REWOUND_OPACITY)

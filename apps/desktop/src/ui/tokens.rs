@@ -1,5 +1,5 @@
 //! The shared sizes of the 2026-11 revamp (the shell spec's global scale), one name per value, so every screen draws
-//! the same corners, heads and menus. Colors live in `palette.rs`.
+//! the same corners, heads and menus. Colors live in `ui/palette.rs`.
 //!
 //! Areas move onto these as they are redrawn; a value not named here is not on the scale.
 

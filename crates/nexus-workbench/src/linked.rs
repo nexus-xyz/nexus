@@ -31,7 +31,20 @@ use crate::event::{
 use crate::harness::{effort_under, harness};
 use crate::store::ThreadRecord;
 use crate::{NewWorktree, ThreadPatch, UpdateActivity, Workbench, git, now_ms, short_id, title_of};
+use caller_trust::CallerTrust;
 pub use halts::Halt;
+
+pub(crate) struct ChildCheckout {
+    pub(crate) project: Project,
+    worktree: NewWorktree,
+}
+
+impl ChildCheckout {
+    /// The pull request the child's worktree checks out, for a review child.
+    pub(crate) fn review_number(&self) -> Option<u64> {
+        self.worktree.review.as_ref().map(|review| review.number)
+    }
+}
 
 /// `ThreadSummary::spawned_by` for a session its parent's agent started (`start_session`).
 pub const SPAWNED_BY_AGENT: &str = "agent";
@@ -278,6 +291,11 @@ pub struct StartChild {
     pub project: Option<String>,
 }
 
+pub(crate) enum ChildAdmission<'a> {
+    Preview,
+    Start { approved_project: Option<&'a str> },
+}
+
 /// The session a new one is linked to: its parent, who started it (`agent` or `crew`), and its group: the crew's
 /// request, or the parent's turn that started it.
 #[derive(Debug, Clone, PartialEq)]
@@ -404,16 +422,21 @@ impl Workbench {
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
-        {
+        let limit_changed = {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
+            let changed = config.watch_notice_limit != subsessions.watch_notice_limit;
             config.cross_agent_off = subsessions.cross_agent_off;
             config.cross_project_on = subsessions.cross_project_on;
             config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
             config.watch_notice_limit = subsessions.watch_notice_limit;
-        }
+            changed
+        };
         self.set_orchestration_limits(subsessions.limits);
+        if limit_changed {
+            self.watch_limit_changed();
+        }
     }
 
     /// Applies this computer's subsession limits at once, to the trees at work too. A spend trip ends when the cap is
@@ -491,12 +514,17 @@ impl Workbench {
     }
 
     /// Starts a linked session of `parent_id` (`start_session`): its row is saved and returned at once, with no
-    /// worktree; a task then makes its worktree from the default branch and sends it `child.prompt` from the parent.
+    /// worktree. A task checks out the parent's pull request for a review child or the default branch otherwise.
+    /// It sends the child's prompt from the parent.
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
-    /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
-    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// A parent that reviews a pull request ([`CallerTrust::ReviewContained`]) starts only local children in its own
+    /// project, each in a review worktree of the same pull request at the commit the parent
+    /// reviews (`project_untrusted` otherwise).
+    ///
+    /// Refused: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
+    /// (`off`), blocked by [`Self::caller_trusted`] (`project_not_open` or `project_untrusted`), or in Plan only (`plan_mode`);
+    /// a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
     /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
     /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
@@ -516,6 +544,15 @@ impl Workbench {
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
+        self.start_child_with_project(parent_id, child, None).await
+    }
+
+    pub(crate) async fn start_child_with_project(
+        &self,
+        parent_id: &str,
+        child: StartChild,
+        approved_project: Option<&str>,
+    ) -> Result<ThreadSummary, OrchError> {
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -549,17 +586,20 @@ impl Workbench {
             if existing.summary.parent_thread_id.as_deref() != Some(parent_id) {
                 return refuse(OrchCode::BadInput, "That key already names another session.");
             }
+            self.caller_trusted(&parent)?
+                .check_target(self, child.project.as_deref())?;
             return Ok(existing.summary);
         }
         let prompt = child.prompt.clone();
         let group_id = self.turn_under_way(parent_id);
-        let (record, project) = self.admit_child(&parent, child, id, group_id, &limits, true)?;
+        let admission = ChildAdmission::Start { approved_project };
+        let (record, checkout) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
         let summary = record.summary.clone();
         let from = Sender::Session {
             thread_id: parent.summary.id.clone(),
             title: parent.summary.title.clone(),
         };
-        self.launch_child(record, project, prompt, Some(from), vec![]);
+        self.launch_child(record, checkout, prompt, Some(from), vec![]);
         Ok(summary)
     }
 
@@ -568,7 +608,7 @@ impl Workbench {
     fn launch_child(
         &self,
         record: ThreadRecord,
-        project: Project,
+        checkout: ChildCheckout,
         prompt: String,
         from: Option<Sender>,
         images: Vec<crate::event::Image>,
@@ -581,7 +621,7 @@ impl Workbench {
         }
         let this = self.clone();
         let id = record.summary.id;
-        tokio::spawn(async move { this.set_up_child(id, native_id, project, prompt, from, images).await });
+        tokio::spawn(async move { this.set_up_child(id, native_id, checkout, prompt, from, images).await });
     }
 
     /// The id of the turn under way in session `thread_id`'s live run: the group of the children its agent starts in
@@ -595,8 +635,8 @@ impl Workbench {
 
     /// `start_child`'s checks and its row, under the trees' lock: two starts at once count each other, and a Stop or a
     /// Delete above the parent, which writes its halts under that lock ([`halts`]), either finds the child below or
-    /// halted it first. `group_id` is the parent's turn under way ([`Workbench::turn_under_way`]); `persist` false (a
-    /// session choice's preview) saves no row and counts no start.
+    /// halted it first. `group_id` is the parent's turn under way ([`Workbench::turn_under_way`]).
+    /// A preview saves no row and counts no start.
     pub(crate) fn admit_child(
         &self,
         parent: &ThreadRecord,
@@ -604,20 +644,19 @@ impl Workbench {
         id: Option<String>,
         group_id: Option<String>,
         limits: &Limits,
-        persist: bool,
-    ) -> Result<(ThreadRecord, Project), OrchError> {
+        admission: ChildAdmission<'_>,
+    ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
         let mut trees = self.trees();
         let link = Link {
             thread_id: parent.summary.id.clone(),
             spawned_by: SPAWNED_BY_AGENT.into(),
             group_id,
         };
-        self.admit_in(&mut trees, parent, child, id, limits, link, persist)
+        self.admit_in(&mut trees, parent, child, id, limits, link, admission)
     }
 
     /// [`Workbench::admit_child`] under a lock of the trees already held, for a child `link` names: its parent's
-    /// agent's, or one of the person's crew ([`crew`]), which may run either agent on the person's plan. With
-    /// `persist` false (a session choice's preview), the row is neither saved nor counted as a start.
+    /// agent's, or one of the person's crew ([`crew`]), which may run either agent on the person's plan.
     #[allow(clippy::too_many_arguments)]
     fn admit_in(
         &self,
@@ -627,8 +666,8 @@ impl Workbench {
         id: Option<String>,
         limits: &Limits,
         link: Link,
-        persist: bool,
-    ) -> Result<(ThreadRecord, Project), OrchError> {
+        admission: ChildAdmission<'_>,
+    ) -> Result<(ThreadRecord, ChildCheckout), OrchError> {
         let p = &parent.summary;
         if !p.orchestration {
             return refuse(
@@ -636,7 +675,8 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
-        self.caller_trusted(parent)?;
+        let trust = self.caller_trusted(parent)?;
+        trust.check_target(self, child.project.as_deref())?;
         // The parent and every session above it, nearest first: a child runs under all of them.
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
@@ -735,7 +775,24 @@ impl Workbench {
         let root_project = chain
             .last()
             .map_or(p.project_id.as_str(), |root| root.summary.project_id.as_str());
-        let place = self.child_project(p, child.project.as_deref(), root_project)?;
+        let approved_project = match admission {
+            ChildAdmission::Preview => None,
+            ChildAdmission::Start { approved_project } => approved_project,
+        };
+        let (place, worktree) = match trust {
+            CallerTrust::Free => (
+                self.child_project(p, child.project.as_deref(), approved_project, root_project)?,
+                NewWorktree::default(),
+            ),
+            // A review child stays in its parent's project: no other project, approved or not.
+            CallerTrust::ReviewContained { review, .. } => (
+                self.child_project(p, None, None, root_project)?,
+                NewWorktree {
+                    review: Some(review),
+                    ..Default::default()
+                },
+            ),
+        };
         // Another project's default mode is a ceiling too: the agent picked the project, not the person.
         let ceiling = place.mode.map_or(parent_mode, |mode| parent_mode.lower(mode));
         let mode = child.permission_mode.unwrap_or(ceiling).lower(ceiling);
@@ -761,7 +818,15 @@ impl Workbench {
                 "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
             );
         }
-        if self.config().worktrees.is_none() {
+        let config = self.config();
+        if worktree.review.is_some() {
+            if config.reviews.is_none() {
+                return refuse(
+                    OrchCode::WorktreesUnavailable,
+                    "Review worktrees aren't available here.",
+                );
+            }
+        } else if config.worktrees.is_none() {
             return refuse(
                 OrchCode::WorktreesUnavailable,
                 "Linked sessions need worktrees, and they aren't available here.",
@@ -842,12 +907,12 @@ impl Workbench {
             delivered_seq: 0,
             halt: None,
         };
-        if persist {
+        if matches!(admission, ChildAdmission::Start { .. }) {
             self.store().insert_thread(&record)?;
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());
             trees.entry(root).or_default().starts += 1;
         }
-        Ok((record, project))
+        Ok((record, ChildCheckout { project, worktree }))
     }
 
     /// The child's worktree, its setup script, then its first prompt from `from` (None: the person's). Any failure before its agent
@@ -859,19 +924,18 @@ impl Workbench {
         &self,
         id: String,
         native_id: String,
-        project: Project,
+        checkout: ChildCheckout,
         prompt: String,
         from: Option<Sender>,
         images: Vec<crate::event::Image>,
     ) {
+        let ChildCheckout { project, worktree } = checkout;
         let made = async {
             let _update_activity = UpdateActivity::begin(self)?;
             if let Some(reason) = self.start_gone(&id, &project)? {
                 return Err(reason);
             }
-            let worktree = self
-                .make_worktree(&project, &id, &prompt, NewWorktree::default())
-                .await?;
+            let worktree = self.make_worktree(&project, &id, &prompt, worktree).await?;
             let mut ours = false;
             let mut ended = false;
             let saved = self.change(&id, |record| {

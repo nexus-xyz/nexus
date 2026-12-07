@@ -246,7 +246,7 @@ impl ThisComputer {
         );
         let assistant = notify_switch(
             "notify-assistant",
-            "Assistant",
+            "Nexus",
             "An answer or an approval waits. Never the answer's words.",
             notify_rules::assistant_on(settings),
             locked,
