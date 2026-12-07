@@ -242,6 +242,7 @@ fn start(session_id: &str) -> CloudStart {
         waiting: Waiting::default(),
         cloning: Default::default(),
         project: None,
+        memory: None,
     }
 }
 
@@ -1246,4 +1247,48 @@ fn the_cloning_line_names_each_repository_at_its_base() {
     }))
     .unwrap_or_else(|e| panic!("{e}"));
     assert!(older.repos.is_empty());
+}
+
+/// The read-only copy of this computer's notes reaches the machine before the session takes its first message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_notes_copy_reaches_the_machine_before_the_session() {
+    let dir = Scratch::new("memory");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let copy: nexus_agent_memory::CloudNotes = serde_json::from_value(serde_json::json!({
+        "notes": [{
+            "id": "6f1c1a52-6d8e-4a8e-9c0a-2b7f5d1e3a10",
+            "scope": "shared",
+            "source": { "kind": "person" },
+            "created_at": 1,
+            "text": "Run the tests with just test",
+        }],
+        "leftOut": 0,
+    }))
+    .expect("a copy");
+    let mut with = start(SESSION_1);
+    with.memory = Some(copy.clone());
+    let made = start_session(&machines, &cloud, &settings, &with).await;
+    assert_eq!(made.as_deref(), Ok(SESSION_1));
+    let host = host.host.lock().expect("the host");
+    assert_eq!(host.memory.len(), 1);
+    assert_eq!(host.memory[0].0, serde_json::json!(copy));
+    assert_eq!(host.memory[0].1, 0, "the copy comes before the session");
+    assert_eq!(host.threads.len(), 1);
+}
+
+/// A start with no copy (shared memory or the project's Memory off) sends none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_with_no_copy_sends_none() {
+    let dir = Scratch::new("no-memory");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+    let made = start_session(&machines, &cloud, &settings, &start(SESSION_2)).await;
+    assert_eq!(made.as_deref(), Ok(SESSION_2));
+    let host = host.host.lock().expect("the host");
+    assert!(host.memory.is_empty(), "no copy, no call");
+    assert_eq!(host.threads.len(), 1);
 }

@@ -17,6 +17,12 @@ use serde::{Deserialize, Serialize};
 /// The host call's name.
 pub const CALL: &str = "host_provision";
 
+/// `host_memory`: a new cloud session's read-only copy of the person's notes (`nexus_agent_memory::CloudNotes`,
+/// `{ "notes", "leftOut" }`). The app sends it once the machine is connected, before the session takes its first
+/// message, and only while shared memory and the project's Memory are on. The host keeps it in its folder; an empty
+/// copy removes it. The call is idempotent.
+pub const MEMORY_CALL: &str = "host_memory";
+
 /// The first line of the app's block in an agent's instructions file. The rest of the file is the person's.
 pub const BLOCK_BEGIN: &str =
     "<!-- nexus-cloud:begin. Written by the Nexus app on every connect: changes inside this block are replaced. -->";

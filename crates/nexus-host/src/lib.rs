@@ -212,7 +212,13 @@ pub async fn serve_as(
         attachments: Some(paths.attachments()),
         instructions: Some(paths.dir.join("instructions")),
         transcripts: Some(paths.dir.join("transcripts")),
-        memory: local.as_ref().and_then(|_| nexus_agent_memory::Store::local().ok()),
+        // The app's service reads the person's store. A cloud machine reads the read-only copy the app sends with a new
+        // session (`host_memory`), if any. A server has none.
+        memory: match (&local, &cloud_file) {
+            (Some(_), _) => nexus_agent_memory::Store::local().ok(),
+            (None, Some(_)) => Some(nexus_agent_memory::Store::new(paths.memory_copy())),
+            (None, None) => None,
+        },
         // The app's service serves its schedules' webhooks, as the app does with the service off. A server has none.
         trigger_port: local
             .as_ref()
@@ -367,7 +373,10 @@ pub async fn serve_as(
         && cloud::CloudFile::load(&paths.cloud()).is_some()
         && let Ok(program) = std::env::current_exe()
     {
-        host.set_cloud_tools(program);
+        host.set_cloud_tools(cloud_tools::CloudHost {
+            program,
+            memory_copy: paths.memory_copy(),
+        });
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.

@@ -695,6 +695,24 @@ pub fn with_shared_memory(
     }
 }
 
+/// A cloud session's memory tools on the read-only copy at `root` (`nexus_agent_memory::Store::install_copy`): they
+/// read it at each call, so a copy the app sends after the agent starts still reaches it.
+pub fn with_memory_copy(server: &mut McpServer, values: &mut Values, agent: SessionAgent, session: &str, root: &Path) {
+    use nexus_agent_memory::tools::{AGENT_ENV, COPY_ENV, ROOT_ENV, SESSION_ENV};
+    let Some(root) = root.to_str() else {
+        return;
+    };
+    // Codex forwards only the configured names to stdio servers.
+    server
+        .secrets
+        .extend([AGENT_ENV.into(), SESSION_ENV.into(), ROOT_ENV.into(), COPY_ENV.into()]);
+    let own = values.entry(server.name.clone()).or_default();
+    own.insert(AGENT_ENV.into(), agent.as_str().into());
+    own.insert(SESSION_ENV.into(), session.into());
+    own.insert(ROOT_ENV.into(), root.into());
+    own.insert(COPY_ENV.into(), "1".into());
+}
+
 fn add_memory_env(
     server: &mut McpServer,
     values: &mut Values,

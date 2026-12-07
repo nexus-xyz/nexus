@@ -5292,12 +5292,11 @@ impl Workbench {
         let config = self.config();
         let memory = match (agent_harness.instructions(), &config.memory) {
             (harness::Instructions::All { .. }, Some(store)) => {
-                let guidance = agent_harness.app_tools().offered().then(|| {
-                    nexus_agent_memory::tools::launch_guidance(
-                        mcp_servers::BUILTIN,
-                        record.summary.agent == SessionAgent::Claude,
-                    )
-                });
+                // On a cloud machine the store is a read-only copy, and the guidance says so.
+                let guidance = agent_harness
+                    .app_tools()
+                    .offered()
+                    .then(|| store.launch_guidance(mcp_servers::BUILTIN, record.summary.agent == SessionAgent::Claude));
                 match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
                     Ok(memory) if !memory.is_empty() => Some(memory),
                     Ok(_) => None,
