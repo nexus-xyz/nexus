@@ -1359,6 +1359,15 @@ mod tests {
         assert_eq!(GithubAuth::new(""), None);
     }
 
+    #[test]
+    fn a_newer_installation_token_is_accepted() {
+        let newer = format!("ghs_{}.{}-{}", "a".repeat(200), "b".repeat(120), "c".repeat(60));
+        assert!(GithubAuth::new(&newer).is_some());
+        assert_eq!(GithubAuth::new(&"a".repeat(513)), None);
+        assert_eq!(GithubAuth::new("ghs_a'b"), None);
+        assert_eq!(GithubAuth::new("ghs_a:b"), None);
+    }
+
     /// Writes an executable `.agents/resume` saying `body` in `repo`.
     #[cfg(unix)]
     fn resume_script(repo: &Path, body: &str) {
