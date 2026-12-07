@@ -64,7 +64,7 @@ const MODE: Mode = Mode::Install;
 struct Updates {
     automatic: AtomicBool,
     /// A check was asked for before the workspace said which session it is for (a refusal of this version at launch,
-    /// `revoked.rs`): the first [`session`] runs it as a manual check, so it runs with automatic updates off too.
+    /// `services/revoked.rs`): the first [`session`] runs it as a manual check, so it runs with automatic updates off too.
     asked: AtomicBool,
     coordinator: Mutex<Coordinator>,
     /// The ready release's verified bytes.

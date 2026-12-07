@@ -222,7 +222,7 @@ mod tests {
     /// only here), and the next "start" takes the crash once.
     #[test]
     fn a_panic_is_kept_for_the_next_start() {
-        const NAME: &str = "crash::tests::a_panic_is_kept_for_the_next_start";
+        const NAME: &str = "services::crash::tests::a_panic_is_kept_for_the_next_start";
         if let Some(dir) = std::env::var_os("NEXUS_GPUI_TEST_PANIC") {
             nexus_desktop_core::app::set_version("9.9.9");
             nexus_desktop_core::crash::install(std::path::Path::new(&dir));
@@ -241,11 +241,13 @@ mod tests {
         let seen = nexus_desktop_core::crash::take(&dir).expect("the panic was kept");
         assert_eq!(seen.message, "forced for the crash report test");
         assert_eq!(seen.app_version, "9.9.9");
-        // The path is relative to the workspace root: `src/crash.rs` here, `apps/desktop/src/crash.rs` in the
+        // The path is relative to the workspace root: `src/services/crash.rs` here, `apps/desktop/src/services/crash.rs` in the
         // open-source workspace, with `\` between the parts on Windows.
         let place = seen.location.as_deref().map(|place| place.replace('\\', "/"));
         assert!(
-            place.is_some_and(|place| place.starts_with("src/crash.rs:") || place.contains("/src/crash.rs:")),
+            place.is_some_and(
+                |place| place.starts_with("src/services/crash.rs:") || place.contains("/src/services/crash.rs:")
+            ),
             "{:?}",
             seen.location
         );

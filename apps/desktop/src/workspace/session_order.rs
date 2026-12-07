@@ -1,5 +1,5 @@
 //! The order of a project's sessions in the sidebar once the person dragged them. The store lists them
-//! pinned first, then by their latest activity. A drag keeps the project's whole order (`project_groups.rs`). A session
+//! pinned first, then by their latest activity. A drag keeps the project's whole order (`workspace/project_groups.rs`). A session
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 

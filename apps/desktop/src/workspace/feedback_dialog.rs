@@ -1,7 +1,8 @@
 //! The feedback dialog, as Nexus UI's (`FeedbackProvider` in `components/nexus-ui/feedback.tsx`), over the window. The
 //! tray's Send Feedback… and Help › Send Feedback… (macOS) open it (`windows.rs`). Bug, Idea or Other, a message of
 //! up to 4,000 characters, Cancel and Send; Ctrl+Enter (⌘↩ on macOS) sends from the text box. What the person typed
-//! stays when the dialog closes or the send fails, and clears once it went. The words and the body are `feedback.rs`'s.
+//! stays when the dialog closes or the send fails, and clears once it went. The words and the body are
+//! `services/feedback.rs`'s.
 //!
 //! The dialog is its own view (`FeedbackDialog`), held by `Overlay::Feedback` with the window's hold on what it says
 //! (`FeedbackOpen`), so closing the overlay drops both. It owns the form's state and tells the window with a
