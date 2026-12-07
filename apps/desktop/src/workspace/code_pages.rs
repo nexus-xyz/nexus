@@ -61,9 +61,9 @@ impl Workspace {
     /// Show page `id` at its latest version in the side pane's Artifacts tab, as a card's Open does. `auto`: the app
     /// opens it on its own as the agent writes it, not the person.
     pub(super) fn open_code_page(&mut self, id: &str, auto: bool, cx: &mut Context<Self>) {
-        let Some(account_gateway) = self.account_gateway() else {
+        if self.account_gateway().is_none() {
             return;
-        };
+        }
         if auto {
             if let Some(session) = self.navigation_id() {
                 let revision = self.navigation(&session).revision;
@@ -73,14 +73,19 @@ impl Workspace {
             self.reveal_manual_workbench();
             self.side.pending_pages.remove(id);
         }
+        self.load_code_page(id, auto, cx);
+    }
 
-        let path = match self.account.as_ref().map(|account| account.org.clone()) {
-            Some(org) => format!("/app/{org}/pages/{id}"),
-            None => format!("/app?next=/pages/{id}"),
+    /// Load page `id` at its latest version into the Artifacts tab, with no change to the Workbench's mode. `auto`: the
+    /// app loads it, not the person.
+    fn load_code_page(&mut self, id: &str, auto: bool, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
         };
+        let path = self.page_path(id, cx);
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
+        self.code_state.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
         self.page_opening = Some((id.to_string(), LATEST));
         self.page_opening_auto = auto;
         account_gateway.frame_page(id.to_string(), path);
@@ -99,12 +104,13 @@ impl Workspace {
     fn code_page_loaded(&self, id: &str) -> bool {
         self.page_block_loaded(&(id.to_string(), LATEST))
             && self
+                .code_state
                 .code_page_seen
                 .as_ref()
                 .is_some_and(|(seen, at)| seen == id && *at >= self.newest_page_write(id))
     }
 
-    /// A page's card in a Code session, block `ix`: its title, and Open.
+    /// A page's card in a Code session, block `ix`: its title, then Open and Share (`page_card.rs`).
     pub(super) fn render_code_page(
         &self,
         ix: usize,
@@ -118,14 +124,22 @@ impl Workspace {
         let opening = self.page_opening.as_ref() == Some(&key);
         let title = SharedString::from(title.unwrap_or("Nexus page").to_string());
         let id = page_id.to_string();
-        Self::page_card(
-            ("code-page-open", ix),
-            Lucide::AppWindow,
-            (title, NOTE.into()),
-            (open, opening),
+        let card = super::page_card::PageCard {
+            id: ("code-page-open", ix).into(),
+            page_id: page_id.to_string(),
+            icon: Lucide::AppWindow,
+            title,
+            note: NOTE.into(),
+            open,
+            opening,
+        };
+        let on_open = cx.listener(move |this, _, window, cx| this.open_code_card(&id, window, cx));
+        self.page_card(
+            card,
             palette,
             |hovered, _, cx| crate::web::warm_on_hover(*hovered, cx),
-            cx.listener(move |this, _, window, cx| this.open_code_card(&id, window, cx)),
+            on_open,
+            cx,
         )
     }
 
@@ -139,16 +153,27 @@ impl Workspace {
     }
 
     /// Open the page the open Code session just wrote, if [`AutoPage`] says so. Called after each read.
-    pub(super) fn auto_open_code_page(&mut self, cx: &mut Context<Self>) {
+    /// True when it offered a page to the Workbench.
+    pub(super) fn auto_open_code_page(&mut self, cx: &mut Context<Self>) -> bool {
         let View::Code(view) = &mut self.view else {
-            return;
+            return false;
         };
         if !view.loaded {
-            return;
+            return false;
         }
-        if let Some(id) = view.auto_page.observe(&view.blocks, view.last_seq) {
-            self.offer_workbench(super::side_pane::navigation::Target::Page(id), true, cx);
+        let Some(id) = view.auto_page.observe(&view.blocks, view.last_seq) else {
+            return false;
+        };
+        // The Artifacts tab holds this page: its new version loads in place, in Manual and in an unfocused window too.
+        // A click or a scroll in a design canvas makes the Workbench Manual, and the person still watches that page.
+        // Loading its next version changes what they look at, and moves nothing.
+        if self.page_block_loaded(&(id.clone(), LATEST)) {
+            self.side.pending_pages.remove(&id);
+            self.load_code_page(&id, true, cx);
+            return true;
         }
+        self.offer_workbench(super::side_pane::navigation::Target::Page(id), true, cx);
+        true
     }
 }
 
@@ -228,6 +253,67 @@ mod tests {
                 workspace.page_opening,
                 Some(("pag_1".to_string(), LATEST)),
                 "version 2 loads"
+            );
+        });
+    }
+
+    /// The agent writes the next version of the page on screen while the Workbench is Manual: the person opened the
+    /// page from its card, or clicked in its canvas. The new version loads in place, and the mode stays Manual.
+    #[gpui_kit::test]
+    fn a_new_version_of_the_page_on_screen_loads_in_manual(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::code_view::CodeView;
+        use super::super::{View, Workspace, machine_source::MachineSource};
+
+        cx.update(gpui_kit::init);
+        let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+        let (_send, events) = futures::channel::mpsc::unbounded();
+        let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+        let gateway: std::sync::Arc<dyn crate::backend::Backend> = std::sync::Arc::new(gateway);
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::with_machine_source(gateway, events, arrivals, false, MachineSource::isolated(), window, cx)
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.auth = crate::workspace::Auth::SignedIn;
+            let mut view = CodeView::new("session".into(), window, cx);
+            view.blocks = vec![page("pag_1", 1, 3)];
+            view.last_seq = 3;
+            view.loaded = true;
+            workspace.view = View::Code(view);
+            // The first read is the baseline: version 1 was written before the session opened here.
+            assert!(!workspace.auto_open_code_page(cx));
+
+            // The person opens version 1 from its card, which makes the Workbench Manual, and its frame arrives.
+            workspace.open_code_card("pag_1", window, cx);
+            assert!(
+                workspace.navigation("session").manual,
+                "opening a card is the person's choice"
+            );
+            let chat = crate::gateway::ChatText {
+                title: "Page".into(),
+                markdown: "# Page".into(),
+                path: "/pages/pag_1".into(),
+            };
+            workspace.page_opening = None;
+            workspace.open_chat_text(chat, cx);
+            workspace.page.as_mut().expect("the page").block = Some(("pag_1".to_string(), LATEST));
+
+            // The agent writes version 2.
+            let View::Code(view) = &mut workspace.view else {
+                unreachable!()
+            };
+            view.blocks.push(page("pag_1", 2, 9));
+            view.last_seq = 9;
+            assert!(workspace.auto_open_code_page(cx));
+            assert_eq!(
+                workspace.page_opening,
+                Some(("pag_1".to_string(), LATEST)),
+                "version 2 loads in place"
+            );
+            assert!(workspace.page_opening_auto, "the app loads it, not the person");
+            assert!(workspace.navigation("session").manual, "the Workbench stays Manual");
+            assert!(
+                workspace.accepts_automatic_page("/app/acme/pages/pag_1", false),
+                "its frame shows, in an unfocused window too"
             );
         });
     }

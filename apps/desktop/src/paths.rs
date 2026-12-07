@@ -14,6 +14,15 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `path` as a person reads it: under their home folder it starts with `~`.
+pub(crate) fn shown(path: &std::path::Path) -> String {
+    match home().and_then(|home| path.strip_prefix(&home).ok().map(|rest| rest.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
@@ -82,6 +91,10 @@ pub struct AppSettings {
 
 /// Where this build keeps its own settings: `nexus-desktop-gpui/settings.json` in the config folder.
 pub(crate) fn app_settings_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(file) = TEST_APP_SETTINGS.with_borrow(|dir| dir.as_ref().map(|dir| dir.path().join("settings.json"))) {
+        return Some(file);
+    }
     let base = person_dir("config", || {
         if cfg!(target_os = "macos") {
             home().map(|home| home.join("Library/Application Support"))
@@ -92,6 +105,33 @@ pub(crate) fn app_settings_file() -> Option<PathBuf> {
         }
     });
     base.map(|base| base.join("nexus-desktop-gpui").join("settings.json"))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_APP_SETTINGS: std::cell::RefCell<Option<tempfile::TempDir>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+/// Keep app settings in a temporary directory for the current test thread.
+pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(test)]
+impl IsolatedAppSettings {
+    pub(crate) fn new() -> Self {
+        TEST_APP_SETTINGS.with_borrow_mut(|dir| {
+            assert!(dir.is_none());
+            *dir = Some(tempfile::tempdir().expect("test app settings directory"));
+        });
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for IsolatedAppSettings {
+    fn drop(&mut self) {
+        TEST_APP_SETTINGS.with_borrow_mut(|dir| *dir = None);
+    }
 }
 
 /// Where this build keeps its prompt stash (`workspace/stash.rs`), beside its settings. The Nexus app keeps its own in
@@ -321,16 +361,76 @@ pub fn save_last_appearance_dark(dark: bool) {
     });
 }
 
-/// Whether the sidebar's Recent group is folded to its newest sessions (`recentFolded`). Open by default.
-pub fn recent_folded() -> bool {
-    stored_setting("recentFolded")
-        .and_then(|folded| folded.as_bool())
+/// Whether a page comment of the page's owner goes to Nexus too (`sendCommentsToNexus`): the comment composer's Send to
+/// Nexus check, as the person last left it. Checked until they uncheck it.
+pub fn send_comments_to_nexus() -> bool {
+    stored_setting("sendCommentsToNexus")
+        .and_then(|send| send.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_send_comments_to_nexus(send: bool) {
+    update_app_settings(|stored| {
+        stored.insert("sendCommentsToNexus".into(), Value::Bool(send));
+    });
+}
+
+/// The most pages whose comment mode or seen comments the settings keep; past that, some are forgotten (the mode's
+/// oldest first).
+const COMMENT_PAGES_KEPT: usize = 200;
+
+/// Whether comment mode is on for page `page_id` (`commentModePages`): as the person last left it on that page.
+pub fn comment_mode(page_id: &str) -> bool {
+    stored_setting("commentModePages")
+        .and_then(|pages| {
+            pages
+                .as_array()
+                .map(|pages| pages.iter().any(|page| page.as_str() == Some(page_id)))
+        })
         .unwrap_or(false)
 }
 
-pub fn save_recent_folded(folded: bool) {
+pub fn save_comment_mode(page_id: &str, on: bool) {
     update_app_settings(|stored| {
-        stored.insert("recentFolded".into(), Value::Bool(folded));
+        let mut pages: Vec<Value> = stored
+            .get("commentModePages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        pages.retain(|page| page.as_str() != Some(page_id));
+        if on {
+            pages.push(Value::from(page_id));
+        }
+        let extra = pages.len().saturating_sub(COMMENT_PAGES_KEPT);
+        pages.drain(..extra);
+        stored.insert("commentModePages".into(), Value::Array(pages));
+    });
+}
+
+/// When the person last saw page `page_id`'s comments (`commentsSeen`): the newest comment's `createdAt` then.
+pub fn comments_seen(page_id: &str) -> Option<String> {
+    stored_setting("commentsSeen")?
+        .get(page_id)?
+        .as_str()
+        .map(str::to_string)
+}
+
+pub fn save_comments_seen(page_id: &str, at: &str) {
+    update_app_settings(|stored| {
+        let mut seen = stored
+            .get("commentsSeen")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        seen.remove(page_id);
+        seen.insert(page_id.into(), Value::from(at));
+        while seen.len() > COMMENT_PAGES_KEPT {
+            let Some(oldest) = seen.keys().next().cloned() else {
+                break;
+            };
+            seen.remove(&oldest);
+        }
+        stored.insert("commentsSeen".into(), Value::Object(seen));
     });
 }
 
@@ -500,7 +600,7 @@ pub fn save_reduce_motion(on: bool) -> Result<(), String> {
     })
 }
 
-/// Settings › Appearance's "Assistant sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
+/// Settings › Appearance's "Nexus sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
 /// replies (`sounds.rs`). On by default; off keeps `false`.
 pub fn assistant_sounds() -> bool {
     stored_setting("assistantSounds")
@@ -702,7 +802,7 @@ fn update_settings_at(
         nexus_desktop_core::atomic_file::write_atomic(file, &serde_json::to_vec_pretty(&Value::Object(stored))?)
     })();
     written.map_err(|error| {
-        eprintln!("nexus-desktop-gpui: settings not saved to {}: {error}", file.display());
+        log::warn!("settings not saved to {}: {error}", file.display());
         format!("Couldn't save it: {error}.")
     })
 }

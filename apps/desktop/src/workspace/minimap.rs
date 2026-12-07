@@ -15,6 +15,7 @@
 //! message. The rail reads the list as it was last laid out; a canvas after the list asks for one more frame when that
 //! changed, so the rail never lags a frame behind a scroll or a resize.
 
+use crate::workspace::glass::FloatingGround;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -430,7 +431,8 @@ impl Workspace {
     /// The rail beside the open chat: one row per message.
     pub(super) fn render_chat_minimap(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self
-            .entries
+            .open_chat
+            .entries()
             .iter()
             .enumerate()
             .map(|(item, entry)| Row {
@@ -442,7 +444,7 @@ impl Workspace {
             id: "chat-minimap",
             list: self.chat_list.list.clone(),
             rows,
-            end: self.entries.len(),
+            end: self.open_chat.entries().len(),
             column: self.column_width(),
             state: &self.chat_list.minimap,
             slot: chat_minimap,
@@ -450,7 +452,7 @@ impl Workspace {
         self.render_minimap(
             map,
             &|row| {
-                let entry = &self.entries[row];
+                let entry = &self.open_chat.entries()[row];
                 let text = match entry.role {
                     Role::User => first_line(&entry.text, PREVIEW),
                     Role::Assistant => first_line(&entry.streamed, PREVIEW),
@@ -874,7 +876,7 @@ fn render_rail(
                     .max_w(px(320.))
                     .px(px(10.))
                     .rounded(px(12.))
-                    .bg(palette.menu)
+                    .floating_ground(12.0, palette.menu, false, &palette)
                     .shadow(palette.pop_shadow(palette.pop_ring()))
                     .text_size(px(13.))
                     .line_height(px(18.))

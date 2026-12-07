@@ -106,7 +106,7 @@ pub fn locate(root: &Path, path: &str, touched: &[String], list: impl Fn(&Path) 
     let tail = format!("/{path}");
     let touched_file = touched
         .iter()
-        .find(|file| file.ends_with(&tail) && Path::new(file).is_file())
+        .find(|file| slashed(file).ends_with(&tail) && Path::new(file).is_file())
         .map(|file| (from_root(root, file), file));
     // The newest copy the agent touched is outside `root`: that copy, even when `root` has one too.
     if let Some((file, absolute)) = &touched_file
@@ -135,6 +135,16 @@ pub fn locate(root: &Path, path: &str, touched: &[String], list: impl Fn(&Path) 
     });
     let first = found.next()?;
     found.next().is_none().then(|| first.to_string_lossy().into_owned())
+}
+
+/// `file` with `/` between its parts. A Windows tool call names `C:\repo\src\a.rs`: its `\` count as `/` there, so
+/// the tail matches on every system. A `\` in a Unix file name stays one.
+fn slashed(file: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        file.replace('\\', "/").into()
+    } else {
+        file.into()
+    }
 }
 
 /// `file`, an absolute path, as a path from `root` when it is in it; else as it is.
@@ -174,17 +184,12 @@ pub fn chip_label(reference: &FileReference) -> String {
     }
 }
 
-/// The lines a chip's preview shows: from two lines above `line` (from 1), [`PEEK_LINES`] in all; the
-/// file's first lines without one. Answers the first shown line's number and the lines, each cut to [`PEEK_WIDTH`]
-/// characters. A line past the end shows the file's last lines.
+/// The lines a chip's preview holds: every line of the file, each cut to [`PEEK_WIDTH`] characters, which the
+/// preview scrolls through. Answers them with the line (from 1) the preview opens at: two lines above `line`, or the
+/// file's first line without one. A line near or past the end opens at the file's last [`PEEK_LINES`] lines.
 pub fn peek_lines(text: &str, line: Option<u32>) -> (u32, Vec<String>) {
-    let all: Vec<&str> = text.lines().collect();
-    let wanted = line.map_or(1, |line| line.saturating_sub(2).max(1)) as usize;
-    let first = wanted.min(all.len().saturating_sub(PEEK_LINES - 1).max(1));
-    let shown = all
-        .iter()
-        .skip(first - 1)
-        .take(PEEK_LINES)
+    let all: Vec<String> = text
+        .lines()
         .map(|line| {
             let line = line.replace('\t', "    ");
             match line.char_indices().nth(PEEK_WIDTH) {
@@ -193,13 +198,16 @@ pub fn peek_lines(text: &str, line: Option<u32>) -> (u32, Vec<String>) {
             }
         })
         .collect();
-    (first as u32, shown)
+    let wanted = line.map_or(1, |line| line.saturating_sub(2).max(1)) as usize;
+    let top = wanted.min(all.len().saturating_sub(PEEK_LINES - 1).max(1));
+    (top as u32, all)
 }
 
-/// How many lines a chip's preview shows.
+/// How many lines a chip's preview shows at once.
 pub const PEEK_LINES: usize = 7;
-/// How many characters of a line it shows.
-pub const PEEK_WIDTH: usize = 72;
+/// How many characters of a line it holds. The preview scrolls sideways through them; the limit only bounds a
+/// minified file's one huge line.
+pub const PEEK_WIDTH: usize = 1000;
 
 /// `(?:^|/)[^/]+\.([a-z][a-z\d]{0,11})$`: the file name's extension, when it has a stem and the extension starts with
 /// a letter and is at most 12 letters and digits.

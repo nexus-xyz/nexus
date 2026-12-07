@@ -1,0 +1,50 @@
+[
+  {
+    "input": "https://GW.example:443/api",
+    "origin": "https://gw.example"
+  },
+  {
+    "input": "https://gw.example",
+    "origin": "https://gw.example"
+  },
+  {
+    "input": "https://gw.example/",
+    "origin": "https://gw.example"
+  },
+  {
+    "input": "http://gw.example:80/v1",
+    "origin": "http://gw.example"
+  },
+  {
+    "input": "https://gw.example:8443",
+    "origin": "https://gw.example:8443"
+  },
+  {
+    "input": "https://me:secret@gw.example/x",
+    "origin": "https://gw.example"
+  },
+  {
+    "input": "HTTPS://Gateway.Nexus.Example",
+    "origin": "https://gateway.nexus.example"
+  },
+  {
+    "input": "https://gw.example/v1/x?y=1#z",
+    "origin": "https://gw.example"
+  },
+  {
+    "input": "http://[::1]:8080/",
+    "origin": "http://[::1]:8080"
+  },
+  {
+    "input": "https://[2001:DB8::1]:443",
+    "origin": "https://[2001:db8::1]"
+  },
+  {
+    "input": "http://127.0.0.1:8080",
+    "origin": "http://127.0.0.1:8080"
+  },
+  {
+    "input": "http://localhost:80",
+    "origin": "http://localhost"
+  }
+]

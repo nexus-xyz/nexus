@@ -41,7 +41,7 @@ impl Workspace {
             .to_string();
         detach::revoke_stale(cx);
         let key = self
-            .files_key(&session)
+            .files_key(&session, cx)
             .ok_or("This local session source is not ready.")?;
         if detach::moving(&key, cx) {
             detach::focus(&key, cx);
@@ -49,7 +49,7 @@ impl Workspace {
         }
         // Focusing an already-qualified retained owner needs no replacement runner.
         // New ownership still requires concrete matching local Runs.
-        let origin = self.files_origin(&session, window.window_handle().window_id())?;
+        let origin = self.files_origin(&session, window.window_handle().window_id(), cx)?;
         let key = origin.key.clone();
         if self.side.files_key.as_ref() != Some(&key) {
             return Err("Open Files for this session's original local source first.".into());
@@ -90,7 +90,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<Files>> {
         let origin = detach::origin(owner, cx)?;
-        if self.files_key(&origin.key.session).as_ref() != Some(&origin.key) {
+        if self.files_key(&origin.key.session, cx).as_ref() != Some(&origin.key) {
             return None;
         }
         let state = detach::take_saved(owner, returning_only, cx)?;
@@ -111,14 +111,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Files>> {
+        // Only a returning owner restores (`take_saved`): without one, skip the source reads.
+        if !detach::returning(cx) {
+            return None;
+        }
         let owner = detach::owner(key, cx)?;
         self.restore_files_owner(owner, true, window, cx)
     }
     pub(super) fn sync_returned_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without a returning owner nothing can restore (`restore_returned_files`): skip the key's source reads.
+        if !detach::returning(cx) {
+            return;
+        }
         let Some(session) = self.selected_files_session().map(str::to_string) else {
             return;
         };
-        let Some(key) = self.files_key(&session) else { return };
+        let Some(key) = self.files_key(&session, cx) else {
+            return;
+        };
         if self.side.files_key.as_ref() == Some(&key) && self.side.files.is_some() {
             return;
         }
@@ -138,15 +148,15 @@ impl Workspace {
         }
         cx.notify();
     }
-    pub(super) fn selected_files_key(&self) -> Option<detach::Key> {
+    pub(super) fn selected_files_key(&self, cx: &App) -> Option<detach::Key> {
         self.selected_files_session()
-            .and_then(|session| self.files_key(session))
+            .and_then(|session| self.files_key(session, cx))
     }
-    pub(crate) fn files_matches_key(&self, key: &detach::Key) -> bool {
-        self.files_key(&key.session).as_ref() == Some(key)
+    pub(crate) fn files_matches_key(&self, key: &detach::Key, cx: &App) -> bool {
+        self.files_key(&key.session, cx).as_ref() == Some(key)
     }
     /// Pending tickets only choose an app window. They grant no access until the exact Account/reader arrives.
-    pub(crate) fn browser_return_target(&self, key: &super::super::browser_detach::Key) -> bool {
+    pub(crate) fn browser_return_target(&self, key: &super::super::browser_detach::Key, cx: &App) -> bool {
         if !self.navigation_allowed()
             || !key
                 .identity
@@ -154,7 +164,7 @@ impl Workspace {
         {
             return false;
         }
-        self.browser_matches_key(key)
+        self.browser_matches_key(key, cx)
             || self.browser_return.as_ref().is_some_and(|ticket| ticket.key == *key)
             || self.files_return.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
@@ -167,7 +177,7 @@ impl Workspace {
                     && ticket.key.session == key.session
             })
     }
-    pub(crate) fn files_return_target(&self, key: &detach::Key) -> bool {
+    pub(crate) fn files_return_target(&self, key: &detach::Key, cx: &App) -> bool {
         if !self.navigation_allowed()
             || !key
                 .identity
@@ -175,7 +185,7 @@ impl Workspace {
         {
             return false;
         }
-        self.files_matches_key(key)
+        self.files_matches_key(key, cx)
             || self.files_return.as_ref().is_some_and(|ticket| ticket.key == *key)
             || self.browser_return.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
@@ -210,9 +220,8 @@ impl Workspace {
         if self.code.as_ref().is_some_and(|code| code.is_local_session(session)) {
             let code = self.code.as_ref().ok_or("The local reader is unavailable.")?;
             let (data, _) = code.store_source();
-            let reader =
-                crate::code::CodeStore::open_reading_in(data, nexus_workbench::session_scope::SessionScope::Local)?
-                    .ok_or("The local reader is unavailable.")?;
+            let reader = crate::code::CodeStore::open_in(data, nexus_workbench::session_scope::SessionScope::Local)?
+                .ok_or("The local reader is unavailable.")?;
             let summary = reader.summary(session)?.ok_or("This local session is unavailable.")?;
             let folder = reader.folder(session)?;
             let original = folder.clone();
@@ -230,7 +239,9 @@ impl Workspace {
             self.side.files_error = None;
             return Ok(Some(files));
         }
-        let key = self.files_key(session).ok_or("This local Files source is not ready.")?;
+        let key = self
+            .files_key(session, cx)
+            .ok_or("This local Files source is not ready.")?;
         if let Some(files) = self.restore_returned_files(&key, window, cx) {
             return Ok(Some(files));
         }
@@ -238,7 +249,7 @@ impl Workspace {
             self.side.files_key = Some(key);
             return Ok(None);
         }
-        let (key, place, guard) = self.files_attached_source(session)?;
+        let (key, place, guard) = self.files_attached_source(session, cx)?;
         let files = cx.new(|cx| Files::new_guarded(place, guard, window, cx));
         self.side.files_key = Some(key);
         self.side.files_error = None;
@@ -249,7 +260,7 @@ impl Workspace {
             return;
         }
         let invalid = self.side.files_key.as_ref().is_some_and(|key| {
-            self.files_key(&key.session).as_ref() != Some(key)
+            self.files_key(&key.session, cx).as_ref() != Some(key)
                 || self
                     .side
                     .files
@@ -289,7 +300,7 @@ impl Workspace {
         let Some(session) = self.selected_files_session() else {
             return false;
         };
-        let Some(key) = self.files_key(session) else {
+        let Some(key) = self.files_key(session, cx) else {
             return false;
         };
         detach::revoke_stale(cx);
@@ -320,7 +331,7 @@ impl Workspace {
     pub(super) fn files_move_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let move_key = self
             .selected_files_session()
-            .and_then(|session| self.files_key(session))?;
+            .and_then(|session| self.files_key(session, cx))?;
         let files = self.side.files.as_ref()?;
         if !files.read(cx).is_current() {
             return None;
@@ -329,14 +340,14 @@ impl Workspace {
         Some(
             super::move_window_button("move-files-window", palette).on_click(cx.listener(
                 move |this, _, window, cx| {
-                    if !(this.files_matches_key(&move_key)
+                    if !(this.files_matches_key(&move_key, cx)
                         && this.selected_files_session() == Some(move_key.session.as_str())
                         && this.side.files.as_ref().map(Entity::entity_id) == Some(expected))
                     {
                         return;
                     }
                     if let Err(error) = this.detach_files(window, cx) {
-                        this.composer_note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },
@@ -347,7 +358,7 @@ impl Workspace {
     pub(super) fn render_files_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let key = self
             .selected_files_session()
-            .and_then(|session| self.files_key(session));
+            .and_then(|session| self.files_key(session, cx));
         let files = self.side.files.clone();
         let mut body = v_flex().size_full().min_h(px(0.));
         if let Some(error) = self.side.files_error.clone() {
@@ -374,7 +385,7 @@ impl Workspace {
                         crate::side::chip("show-session-files", "Show Files", false, palette).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if this.selected_files_session() == Some(focus.session.as_str())
-                                    && this.files_matches_key(&focus)
+                                    && this.files_matches_key(&focus, cx)
                                 {
                                     detach::focus(&focus, cx);
                                 }
@@ -386,7 +397,7 @@ impl Workspace {
                             .debug_selector(|| "restore-session-files".into())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.selected_files_session() != Some(returning.session.as_str())
-                                    || !this.files_matches_key(&returning)
+                                    || !this.files_matches_key(&returning, cx)
                                 {
                                     return;
                                 }

@@ -80,7 +80,7 @@ impl Workspace {
 
     /// Go to `place` now, or once the window is ready for it ([`Workspace::tray_ready`]).
     pub(crate) fn go_tray(&mut self, place: TrayPlace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tray_place_ready(&place) {
+        if self.tray_place_ready(&place, cx) {
             self.tray_go_now(place, window, cx);
         } else {
             self.tray_pending = Some(place);
@@ -90,7 +90,7 @@ impl Workspace {
     /// The sign-in or the account came back: the row kept for it goes now. Answers whether one went.
     pub(super) fn tray_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.tray_pending.take() {
-            Some(place) if self.tray_place_ready(&place) => {
+            Some(place) if self.tray_place_ready(&place, cx) => {
                 self.tray_go_now(place, window, cx);
                 true
             }
@@ -101,9 +101,12 @@ impl Workspace {
         }
     }
 
-    fn tray_place_ready(&self, place: &TrayPlace) -> bool {
+    fn tray_place_ready(&self, place: &TrayPlace, cx: &App) -> bool {
         (self.is_local() && !matches!(place, TrayPlace::Session(_)))
-            || place.ready(matches!(self.auth, Auth::SignedIn), self.account.is_some())
+            || place.ready(
+                matches!(self.auth, Auth::SignedIn),
+                self.org_scope.account(cx).is_some(),
+            )
     }
 
     fn tray_go_now(&mut self, place: TrayPlace, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +114,7 @@ impl Workspace {
         match place {
             TrayPlace::Session(session) => self.open(&session, window, cx),
             TrayPlace::NewChat if self.is_local() => self.start_new_session(window, cx),
-            TrayPlace::NewChat => self.new_chat(window, cx),
+            TrayPlace::NewChat => self.start_new_session(window, cx),
             TrayPlace::Settings => self.open_settings(computer, window, cx),
             TrayPlace::Updates => self.open_settings_field(computer, UPDATES_FIELD, window, cx),
         }
@@ -126,7 +129,7 @@ impl Workspace {
             .active;
         crate::tray::sync(
             cx,
-            MenuState::new(signed_in, &self.sessions)
+            MenuState::new(signed_in, self.chat_sessions.list())
                 .with_shortcut(shortcut)
                 .with_record(crate::record::available(), record_shortcut),
         );

@@ -6,8 +6,8 @@ use nexus_local_agents::launch::{Route, credential};
 use nexus_providers::{Credential, Funding, Health, InstanceId, ModelOffer, ProviderError, ProviderKind, Room};
 
 use super::{
-    HealthContext, LaunchContext, OfferContext, Prepared, Provider, RefusalContext, not_offered, open_gateway_session,
-    sign_in,
+    HealthContext, LaunchContext, OfferContext, Prepared, Provider, RefusalContext, agent_key, not_offered,
+    open_gateway_session, sign_in,
 };
 use crate::event::{SessionAgent, Via};
 
@@ -129,10 +129,17 @@ impl Provider for NexusCloudProvider {
     ) -> BoxFuture<'a, Result<Credential, ProviderError>> {
         Box::pin(async move {
             self.launches(agent)?;
-            let Prepared::Gateway { session_id, team, .. } = prepared else {
+            let Prepared::Gateway {
+                session_id,
+                team,
+                agent_token,
+                ..
+            } = prepared
+            else {
                 return Err(ProviderError::Refused("Nexus Gateway did not open the session.".into()));
             };
             let (core_url, key) = sign_in(cx.route.gateway(agent)?.client, agent)?;
+            let key = agent_key(agent_token, key);
             Ok(credential(Route::Gateway, core_url, key, session_id, team.as_deref()))
         })
     }

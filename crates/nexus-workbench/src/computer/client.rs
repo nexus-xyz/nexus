@@ -53,6 +53,18 @@ impl Api {
         )
         .await
     }
+    /// Remove from list: takes another, offline computer off the person's list. Its device stays trusted.
+    pub async fn computer_remove_from_list(&self, computer_id: String) -> Result<ListRemoval> {
+        let backend = self.desktop_computer_sender().await?;
+        self.computer_answer(
+            backend.as_ref(),
+            backend
+                .computer()
+                .ok_or("Computer transport unavailable.")?
+                .remove_from_list(computer_id),
+        )
+        .await
+    }
     pub async fn computer_request(
         &self,
         computer_id: String,
@@ -231,5 +243,33 @@ mod tests {
         assert!(desktop_control(true, DeviceTrust::Approvals));
         assert!(desktop_control(false, DeviceTrust::Gateway));
         assert!(desktop_control(true, DeviceTrust::Gateway));
+    }
+
+    #[test]
+    fn remove_from_list_reads_gateways_answers_as_the_phone_does() {
+        // 404 `computer_not_found`: gone already, which counts as removed.
+        assert_eq!(
+            ListRemoval::from_refusal(404, Some("computer_not_found")),
+            Some(ListRemoval::Removed)
+        );
+        assert_eq!(
+            ListRemoval::from_refusal(409, Some("computer_online")),
+            Some(ListRemoval::Online)
+        );
+        // An older Gateway with no such route.
+        for (status, code) in [(404, None), (404, Some("not_found")), (405, None), (501, None)] {
+            assert_eq!(
+                ListRemoval::from_refusal(status, code),
+                Some(ListRemoval::Unsupported),
+                "{status} {code:?}"
+            );
+        }
+        for (status, code) in [(409, Some("conflict")), (403, Some("forbidden")), (500, None)] {
+            assert_eq!(ListRemoval::from_refusal(status, code), None, "{status} {code:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(ListRemoval::Unsupported).expect("serialize"),
+            serde_json::json!("unsupported")
+        );
     }
 }

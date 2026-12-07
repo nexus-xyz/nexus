@@ -9,6 +9,7 @@
 //! - [`server`]: the hello, the requests and the pushed events. [`client`]: the same from the other end.
 //! - [`cloud`]: a cloud machine's heartbeat to Gateway, which decides when the machine sleeps.
 //! - [`cloud_history`]: a cloud machine's session history, sent to Gateway.
+//! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
@@ -21,27 +22,30 @@ pub mod app_relay;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
+pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod outputs;
 pub mod provision;
 pub mod relay;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
+pub mod setup_check;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_workbench::Config;
 use nexus_workbench::api::Api;
 /// The shell [`serve`] hands the workbench and the agents ([`nexus_workbench::process::Shell`]).
 pub use nexus_workbench::process::Shell;
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Workbench};
 use tokio::sync::watch;
 
 use crate::files::{Credentials, Lock, Paths};
@@ -178,9 +182,11 @@ pub async fn serve_as(
     let settings = subsession_settings(&mode, subsessions);
     let config = Config {
         orchestration: settings.limits,
+        watch_notice_limit: settings.watch_notice_limit,
         subsessions: settings.on,
         subsessions_first_start: settings.first_start,
         cross_agent_off: settings.cross_agent_off,
+        cross_project_on: settings.cross_project_on,
         // As the desktop app scopes its sessions: the Gateway and the organization (the one launches are checked against).
         scope: host.scope(),
         worktrees: Some(
@@ -209,6 +215,12 @@ pub async fn serve_as(
         // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
         // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
         terminal: cloud_file.is_none(),
+        // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
+        // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
+        control_records: local
+            .as_ref()
+            .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
+            .unwrap_or_default(),
         ..Config::default()
     };
     if let Some(cloud) = cloud_file {
@@ -221,15 +233,16 @@ pub async fn serve_as(
     let log = store.reader();
     // And for the native sessions' crew members: each runs in its lead's session ([`session_runner`]).
     let lineage = store.reader();
-    let workbench = Workbench::new(store, host.clone(), config)?;
-    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
-    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
-        workbench.set_hooks(source);
-    }
     let machine = Arc::new(HeadlessMachine {
         home: home.clone(),
         host: host.clone(),
     });
+    let api = Api::open(store, host.clone(), config, machine.clone())?;
+    let workbench = api.workbench().clone();
+    // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none.
+    if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
+        workbench.set_hooks(source);
+    }
     // The person's own shells, on a server or a cloud machine. The app's own service opens none: the app runs its own.
     let shells = local.is_none().then(|| {
         let machine = machine.clone();
@@ -242,16 +255,25 @@ pub async fn serve_as(
     let mut features = workbench.features();
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
+        features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
     }
     // A server runs native sessions (`/v1/sessions`) when Gateway starts them on it: it holds each one's runner lease,
     // as this machine. The app's own service runs none.
+    // On a cloud machine Nexus made (`cloud.json`, not a paired server), an agent outside a native session runs in the
+    // machine's own session.
     let runners = local.is_none().then(|| {
-        let machine_id = cloud::CloudFile::load(&paths.paired())
-            .or_else(|| cloud::CloudFile::load(&paths.cloud()))
+        let paired = cloud::CloudFile::load(&paths.paired());
+        let made = paired
+            .is_none()
+            .then(|| cloud::CloudFile::load(&paths.cloud()))
+            .flatten()
+            .map(|file| file.machine_id);
+        let machine_id = paired
             .map(|file| file.machine_id)
+            .or_else(|| made.clone())
             .unwrap_or_else(machine_name);
         let parent: session_runner::Parent = Arc::new(move |thread: &str| {
             lineage
@@ -260,16 +282,18 @@ pub async fn serve_as(
                 .flatten()
                 .and_then(|record| record.summary.parent_thread_id)
         });
-        let runners = Arc::new(
-            session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
-                .saved_in(paths.native_sessions())
-                .with_lineage(parent),
-        );
+        let mut runners = session_runner::SessionRunners::new(format!("nexus-host:{machine_id}"))
+            .saved_in(paths.native_sessions())
+            .with_lineage(parent);
+        if let Some(machine) = made {
+            runners = runners.on_cloud_machine(machine);
+        }
+        let runners = Arc::new(runners);
         host.set_session_runners(runners.clone());
         runners
     });
     let server = Arc::new(Server {
-        api: Api::new(workbench.clone(), machine.clone()),
+        api,
         hub: hub.clone(),
         token,
         info: HostInfo {
@@ -330,6 +354,14 @@ pub async fn serve_as(
         }
         None => None,
     };
+    // A cloud machine has no app attached: its agents get the Gateway tools alone, served by this binary
+    // (`cloud_tools`).
+    if local.is_none()
+        && cloud::CloudFile::load(&paths.cloud()).is_some()
+        && let Ok(program) = std::env::current_exe()
+    {
+        host.set_cloud_tools(program);
+    }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
     let (quit, mut stop) = {
@@ -418,6 +450,21 @@ pub async fn serve_as(
         })
     });
 
+    // A cloud machine tells Gateway when its agent first acts on a thread, to time the start. A server without
+    // `cloud.json` sends nothing; the app's own service never does.
+    if local.is_none() {
+        let sources = cloud::Sources {
+            cloud: paths.cloud(),
+            credentials: paths.credentials(),
+            memory_events: cloud::MEMORY_EVENTS.into(),
+            vmstat: cloud::VMSTAT.into(),
+        };
+        let runtime = tokio::runtime::Handle::current();
+        workbench.set_first_action(Arc::new(move |_thread: &str| {
+            runtime.spawn(cloud::first_action(sources.clone()));
+        }));
+    }
+
     // A cloud machine's own setup at boot: the repository `cloud.json` names, cloned with no app connected.
     // A server without `cloud.json` looks for one, as the line out does; the app's own service never sets up.
     let setup = local.is_none().then(|| {
@@ -435,6 +482,15 @@ pub async fn serve_as(
     let history = local
         .is_none()
         .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
+
+    // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
+    let outputs = local.is_none().then(|| {
+        tokio::spawn(outputs::begin(
+            paths.cloud(),
+            paths.credentials(),
+            paths.dir.join("outputs.json"),
+        ))
+    });
 
     // A cloud machine's line out to Gateway. A server without `cloud.json` looks for one every 2 seconds: the cloud provider may write
     // the file after the host starts, and the app waits only 30 seconds for the machine to come online.
@@ -490,6 +546,9 @@ pub async fn serve_as(
     }
     if let Some(history) = history {
         history.abort();
+    }
+    if let Some(outputs) = outputs {
+        outputs.abort();
     }
     if let Some(setup) = setup {
         setup.abort();
@@ -552,6 +611,7 @@ mod tests {
             nexus_workbench::Limits::default()
         );
         let set = nexus_workbench::Subsessions {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
             limits: nexus_workbench::Limits {
                 max_starts: Some(3),
                 ..Default::default()
@@ -559,5 +619,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(subsession_settings(&local, Some(set)), set);
+        assert_eq!(
+            subsession_settings(&Mode::Server, Some(set)).watch_notice_limit.cap(),
+            Some(10)
+        );
     }
 }

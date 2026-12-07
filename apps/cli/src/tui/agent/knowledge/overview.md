@@ -28,7 +28,7 @@ The phone app for iPhone and Android is not released yet.
 | --- | --- | --- |
 | You, the Nexus agent | Nexus's own coding agent. You work in a folder with tools, on any model the organization allows | `agent` |
 | {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents` |
-| The person's assistant | Nexus, under "Assistant" in the apps, `@nexus` in Slack. It answers as the person and keeps a memory | `assistant` |
+| The person's assistant | Nexus, the first row of the sidebar in the apps, `@nexus` in Slack. It answers as the person and keeps a memory | `assistant` |
 
 ## What is in it
 
@@ -45,6 +45,7 @@ The phone app for iPhone and Android is not released yet.
 | Routines and the inbox | `slack-and-inbox` |
 | The assistant's errands, and errands in projects | `errands` |
 | The desktop app and its Code sessions | `desktop` |
+| Code sessions from a script or another agent | `desktop-sessions` |
 | The terminal session and its keys | `session` |
 | Calling the API from code | `api` |
 | Error codes and their fixes | `errors` |

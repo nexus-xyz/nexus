@@ -19,6 +19,8 @@ pub struct Assets;
 
 /// Nexus's wordmark (Nexus UI's `public/brand/nexus-wordmark.svg`): "by NEXUS" under an organization's logo.
 pub const WORDMARK: &str = "brand/nexus-wordmark.svg";
+/// Whether `WORDMARK` is build.rs's generic ring, not the wordmark: the open-source tree leaves Nexus's marks out.
+pub const WORDMARK_HELD: bool = cfg!(nexus_wordmark_held);
 
 /// The app's icon (a dark tile and the white Nexus AI spiral), drawn in colour with `img`. Where the app shows Nexus's
 /// own logo as a picture (the app tile), it shows this.
@@ -38,6 +40,9 @@ pub const ORBIT_RING: &str = "sidebar/orbit-ring.svg";
 /// The dot that goes round that ring, at the top of the same 16px box, centred on the ring's line: the mark turns it
 /// as a sprite, so it moves between device pixels.
 pub const ORBIT_DOT: &str = "sidebar/orbit-dot.svg";
+/// A scheduled session's clock hands, in the same 16px box as [`ORBIT_RING`]: drawn in that ring, they make its
+/// still clock face (`sidebar_marks::wake_mark`).
+pub const WAKE_HANDS: &str = "sidebar/wake-hands.svg";
 
 /// Where the app mark's layers are, one SVG each, rim first (`mark_layer`): the breathing mark dims each on its own.
 const MARK_LAYER: &str = "brand/mark-layer-";
@@ -82,7 +87,7 @@ const MARKS: &[(&str, &[u8])] = &[
 /// landing path. Marks remain their owners' trademarks.
 const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
     ("Linear", "linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
-    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE01E5A)),
+    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE3066A)),
     ("GitHub", "github", held!("connectors/github.svg"), None),
     ("Notion", "notion", held!("connectors/notion.svg"), None),
     (
@@ -241,6 +246,9 @@ impl AssetSource for Assets {
         }
         if path == ORBIT_DOT {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/sidebar/orbit-dot.svg"))));
+        }
+        if path == WAKE_HANDS {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/sidebar/wake-hands.svg"))));
         }
         if let Some(index) = path
             .strip_prefix(MARK_LAYER)

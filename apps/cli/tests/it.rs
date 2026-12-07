@@ -4,6 +4,7 @@ mod account;
 mod agent_chat;
 mod agent_protocol;
 mod agent_share;
+mod agent_trust;
 mod agents;
 mod analytics;
 mod artifacts;
@@ -35,12 +36,14 @@ mod proxy_errors;
 mod recipes;
 mod review_status;
 mod routines;
+mod runner;
 mod service_accounts;
 #[cfg(unix)]
 mod session_sync_e2e;
 #[cfg(unix)]
 mod sessions;
 mod shared_memory;
+mod sign_in;
 mod skill_promotions;
 mod skills;
 mod slack;

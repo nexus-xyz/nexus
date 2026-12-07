@@ -1,0 +1,30 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share an idea and talk it over. A maintainer can turn a settled idea into an issue.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      options:
+        - Desktop app
+        - Command line (nexus)
+        - Phone app (iOS)
+        - Phone app (Android)
+        - Kit or crates
+        - Not sure
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What can you not do today, or what is hard?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: Describe the change. A sketch or example helps.
+    validations:
+      required: true

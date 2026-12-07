@@ -27,7 +27,7 @@ use nexus_client::e2e::{self, DEVICE_SECRET_LEN, DeviceKey};
 use nexus_workbench::session_sync::approver::{self, Approval, Approver};
 use nexus_workbench::session_sync::org_key::{self, OrgKeyState, copy};
 use nexus_workbench::session_sync::{
-    Backend, Batch, ContentKey, ContentPolicy, GatewayBackend, Identity, KeyStore, Policy,
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, GatewayBackend, Identity, KeyStore, Policy,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -547,16 +547,16 @@ impl Said {
 }
 
 /// `GatewayBackend` for a trusted device, stopped for good once the host sees the device is no longer trusted. Then
-/// `allow_local_cache` is false, so the engine makes no call and binds no new thread.
-struct Guarded {
-    inner: GatewayBackend,
+/// `allow_local_cache` is false, so the engine makes no call and binds no new thread. `B` is a stand-in only in tests.
+struct Guarded<B = GatewayBackend> {
+    inner: B,
     client: Client,
     me: Public,
     stopped: AtomicBool,
     said: Arc<Said>,
 }
 
-impl Guarded {
+impl<B: Backend> Guarded<B> {
     fn stop(&self, why: &str) {
         if !self.stopped.swap(true, Ordering::SeqCst) {
             self.said.say(why);
@@ -588,12 +588,21 @@ impl Guarded {
     }
 }
 
-impl Backend for Guarded {
+impl<B: Backend> Backend for Guarded<B> {
     fn computer(&self) -> Option<&dyn nexus_workbench::computer::Transport> {
         if self.stopped() { None } else { self.inner.computer() }
     }
     fn identity(&self) -> &Identity {
         self.inner.identity()
+    }
+
+    /// The wrapped backend's trust, so keys and Remote control follow one decision, as in the desktop.
+    fn device_trust(&self) -> DeviceTrust {
+        if self.stopped() {
+            DeviceTrust::Approvals
+        } else {
+            self.inner.device_trust()
+        }
     }
 
     fn allow_local_cache(&self) -> bool {
@@ -629,6 +638,18 @@ impl Backend for Guarded {
 
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.refuse().unwrap_or_else(|| self.inner.delete(thread))
+    }
+
+    fn holders_gained(&self) -> u64 {
+        self.inner.holders_gained()
+    }
+
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        if self.stopped() {
+            Vec::new()
+        } else {
+            self.inner.lacking_copies(threads)
+        }
     }
 }
 
@@ -1251,5 +1272,67 @@ mod tests {
         sync.said.say(REVOKED);
         assert_eq!(*lines.lock().expect("lock"), [PENDING, REVOKED]);
         assert!(sync.current().is_none());
+    }
+    /// A backend that only names a device trust.
+    struct Trusting {
+        identity: Identity,
+        trust: DeviceTrust,
+    }
+
+    impl Backend for Trusting {
+        fn identity(&self) -> &Identity {
+            &self.identity
+        }
+        fn allow_local_cache(&self) -> bool {
+            true
+        }
+        fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn head(&self, _: &str) -> BoxFuture<'_, Result<Option<u64>>> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn key(&self, _: &str, _: Option<u64>, _: ContentPolicy) -> BoxFuture<'_, Result<Arc<dyn ContentKey>>> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async { Err("unused".to_string()) })
+        }
+        fn device_trust(&self) -> DeviceTrust {
+            self.trust
+        }
+    }
+
+    #[test]
+    fn the_guarded_backend_follows_the_trust_of_the_backend_it_wraps() {
+        for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
+            let guarded = Guarded {
+                inner: Trusting {
+                    identity: Identity {
+                        scope: "gw|org".into(),
+                        user: "user_ada".into(),
+                    },
+                    trust,
+                },
+                client: Client::new(nexus_client::ClientOptions::new("http://127.0.0.1:9")),
+                me: Public::of(&DeviceKey::generate()),
+                stopped: AtomicBool::new(false),
+                said: Arc::new(Said {
+                    sink: Arc::new(|_: &str| {}),
+                    last: Mutex::new(None),
+                }),
+            };
+            // Remote control reads this answer: the trust the wrapped backend gives keys by.
+            assert_eq!(guarded.device_trust(), trust);
+            guarded.stop(REVOKED);
+            assert_eq!(
+                guarded.device_trust(),
+                DeviceTrust::Approvals,
+                "a stopped device follows nothing"
+            );
+        }
     }
 }

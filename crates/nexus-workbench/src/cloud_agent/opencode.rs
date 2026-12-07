@@ -2,6 +2,8 @@
 
 use nexus_agents::Opencode;
 
+use nexus_credentials::Kind;
+
 use super::{Check, CloudAgent, FirstRun, InstructionsFile};
 use crate::event::Via;
 
@@ -24,7 +26,7 @@ impl CloudAgent for Opencode {
         None
     }
 
-    fn token_var(&self) -> Option<&'static str> {
+    fn plan_sign_in(&self) -> Option<Kind> {
         None
     }
 

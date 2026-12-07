@@ -54,6 +54,8 @@ struct Call {
     version: ReadVersion,
     block_reads: bool,
     finished: Arc<AtomicBool>,
+    /// A write's own `Idempotency-Key`, kept by its caller across tries; None takes the client's fresh one.
+    key: Option<String>,
 }
 impl Call {
     fn invalidate(&self) {
@@ -111,12 +113,23 @@ impl Call {
             return self.failed("The signed-in account changed.");
         }
         let body = self.body.clone().unwrap_or_else(|| json!({}));
-        let answer = match self.verb {
-            Verb::Get => self.client.get(&self.path).await,
-            Verb::Post => self.client.post(&self.path, body).await,
-            Verb::Put => self.client.put(&self.path, body).await,
-            Verb::Patch => self.client.patch(&self.path, body).await,
-            Verb::Delete => self.client.delete(&self.path).await,
+        let answer = match (&self.key, self.verb) {
+            (_, Verb::Get) => self.client.get(&self.path).await,
+            (Some(key), verb) => {
+                let method = match verb {
+                    Verb::Post => nexus_client::Method::POST,
+                    Verb::Put => nexus_client::Method::PUT,
+                    Verb::Patch => nexus_client::Method::PATCH,
+                    _ => nexus_client::Method::DELETE,
+                };
+                let body = (verb != Verb::Delete).then_some(body);
+                let header = [("idempotency-key".to_string(), key.clone())];
+                self.client.call_with(method, &self.path, &header, body).await
+            }
+            (None, Verb::Post) => self.client.post(&self.path, body).await,
+            (None, Verb::Put) => self.client.put(&self.path, body).await,
+            (None, Verb::Patch) => self.client.patch(&self.path, body).await,
+            (None, Verb::Delete) => self.client.delete(&self.path).await,
         };
         if self.verb != Verb::Get {
             self.finish();
@@ -203,7 +216,7 @@ impl Gateway {
     }
 
     pub(super) fn read_version(&self, client: &Client, path: &str) -> ReadVersion {
-        let limit = if path.starts_with("/v1/chat/sessions/") { 5 } else { 3 };
+        let limit = if nexus_client::chat::is_in_session(path) { 5 } else { 3 };
         let family = path
             .split('?')
             .next()
@@ -228,7 +241,7 @@ impl Gateway {
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
         let version = self.read_version(&client, &path);
-        let block_reads = verb != Verb::Get && !path.starts_with("/v1/chat/");
+        let block_reads = verb != Verb::Get && !nexus_client::chat::is_chat(&path);
         let call = Call {
             client,
             verb,
@@ -241,6 +254,7 @@ impl Gateway {
             version,
             block_reads,
             finished: Arc::new(AtomicBool::new(false)),
+            key: None,
         };
         if verb != Verb::Get {
             call.begin();
@@ -249,7 +263,7 @@ impl Gateway {
     }
     /// Read a sidebar chat ahead with the credential captured before the task can wait.
     pub fn preload_session(&self, id: String) {
-        let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+        let path = nexus_client::chat::session(&id);
         let call = self.prepare(Verb::Get, path, None);
         self.inner.runtime.spawn(async move {
             let saved =
@@ -272,7 +286,19 @@ impl Gateway {
         path: String,
         body: Option<Value>,
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
-        let call = self.prepare(verb, path, body);
+        self.request_result_keyed(verb, path, body, None)
+    }
+
+    /// `request_result` for a write with its caller's own `Idempotency-Key` (`Gateway::write_keyed`).
+    pub(super) fn request_result_keyed(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: Option<String>,
+    ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
+        let mut call = self.prepare(verb, path, body);
+        call.key = key.filter(|_| verb != Verb::Get);
         let mut task = self.inner.runtime.spawn(call.clone().execute());
         let runtime = self.inner.runtime.clone();
         async move {
@@ -336,9 +362,9 @@ mod tests {
             .expect("runtime");
         let (gateway, _) = Gateway::at(runtime.handle().clone(), "http://127.0.0.1:9");
         gateway.set_token(Some("test-token".into()));
-        let version = gateway.read_version(&gateway.client(), "/v1/billing");
+        let version = gateway.read_version(&gateway.client(), nexus_client::billing::SUMMARY);
         let before = version.epoch.load(Ordering::SeqCst);
-        let answer = runtime.block_on(gateway.request_typed(Verb::Post, "/v1/billing/confirm-payment", None));
+        let answer = runtime.block_on(gateway.request_typed(Verb::Post, nexus_client::billing::CONFIRM_PAYMENT, None));
         assert!(answer.is_err(), "nothing listens there");
         // The write moved Billing's reads on, so a saved `/v1/billing` is not shown as current.
         assert!(version.epoch.load(Ordering::SeqCst) > before);

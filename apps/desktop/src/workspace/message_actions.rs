@@ -1,11 +1,13 @@
-//! Message actions fade in and out, then release their space beside the timestamp.
+//! A message's hover footer fades in and out as one: its time, the receipt's words, the model and cost line and its
+//! actions all follow one `Frame`, so no part shows or hides before the rest. The actions then release their space
+//! beside the timestamp.
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
 const ENTER: Duration = crate::motion::UI;
-const EXIT: Duration = Duration::from_millis(120); // --nx-dur-ui-exit
+const EXIT: Duration = crate::motion::UI_EXIT;
 
 #[derive(Default)]
 pub(super) struct Motion {
@@ -103,6 +105,29 @@ pub(super) fn render(seq: i64, actions: Div, count: usize, has_time: bool, frame
     .into_any_element()
 }
 
+/// How opaque a footer part is at `now`. With no frame the footer is hidden and settled.
+fn opacity_at(frame: Option<Frame>, now: Instant) -> f32 {
+    frame.map_or(0., |frame| frame.opacity(now))
+}
+
+/// A hover-only part of a message's footer (its time, the receipt's words, the model and cost line, a row of icons)
+/// fades with the footer's `frame`, so every part arrives and leaves with the actions. Hidden, it keeps its place.
+/// `name` tells the parts of one footer apart.
+pub(super) fn fade<E>(name: &'static str, part: E, frame: Option<Frame>) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    let style = |part: E, opacity: f32| part.opacity(opacity).when(opacity <= 0., |part| part.invisible());
+    match frame {
+        Some(frame) if frame.at.elapsed() < frame.duration() => part
+            .with_animation((name, frame.epoch), Animation::new(frame.duration()), move |part, _| {
+                style(part, frame.opacity(Instant::now()))
+            })
+            .into_any_element(),
+        _ => style(part, opacity_at(frame, Instant::now())).into_any_element(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +163,22 @@ mod tests {
         assert!(
             (motion.update(true, reenter, false).unwrap().opacity(reenter) - exiting.opacity(reenter)).abs() < 0.001
         );
+    }
+
+    #[test]
+    fn the_footer_fades_on_the_shared_motion_tokens() {
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        assert_eq!(opacity_at(motion.update(false, now, false), now), 0.);
+        let entering = motion.update(true, now, false).unwrap();
+        assert_eq!(entering.duration(), crate::motion::UI);
+        let midway = now + crate::motion::UI / 2;
+        let part = opacity_at(Some(entering), midway);
+        assert!(part > 0. && part < 1.);
+        let exiting = motion.update(false, now + crate::motion::UI, false).unwrap();
+        assert_eq!(exiting.duration(), crate::motion::UI_EXIT);
+        let gone = now + crate::motion::UI + crate::motion::UI_EXIT;
+        assert_eq!(opacity_at(motion.update(false, gone, false), gone), 0.);
     }
 
     #[test]

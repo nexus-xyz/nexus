@@ -37,7 +37,7 @@ impl Workspace {
     pub(crate) fn fixer(&self, cx: &mut Context<Self>) -> Fixer {
         let this = cx.entity().downgrade();
         Fixer::new(
-            self.account.as_ref().map(|account| account.org.clone()),
+            self.org_scope.account(cx).map(|account| account.org.clone()),
             move |key, fix, window, cx| match fix {
                 // The call site's own step may update the workspace: it runs outside this window's update.
                 Fix::Do { run, .. } => run(window, cx),
@@ -201,7 +201,7 @@ impl Workspace {
         };
         let request = gateway.request(
             Verb::Post,
-            "/v1/notifications/ask-owner".into(),
+            nexus_client::notifications::ASK_OWNER.into(),
             Some(json!({ "block": block.wire() })),
         );
         cx.spawn(async move |_, cx| {
@@ -224,7 +224,7 @@ impl Workspace {
 
     /// The account was read: its permissions now, and once per organization the owners and admins a line names.
     pub(super) fn read_setup_access(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = &self.account else {
+        let Some(account) = self.org_scope.account(cx).cloned() else {
             return;
         };
         let org = account.org.clone();
@@ -236,7 +236,7 @@ impl Workspace {
         let Some(gateway) = self.account_gateway() else {
             return;
         };
-        let request = gateway.query("/v1/orgs/members".into());
+        let request = gateway.query(nexus_client::account::MEMBERS.into());
         self.setup.members = Some(cx.spawn(async move |this, cx| {
             let answer = request.await;
             let updated = this.update(cx, |this, cx| {

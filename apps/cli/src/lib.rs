@@ -1,7 +1,6 @@
-//! The `nexus` CLI as one Rust binary (phase E of the rewrite; eng/factory/rs/README.md): a drop-in replacement for
-//! the TypeScript CLI (`@nexus/cli`, `services/frontend/core/interfaces/src`), command for command against the same
-//! `commands.json` catalog, with the same output, exit codes (0 success, 1 failure, 2 usage), config file and
-//! headers. It is a client of the Nexus API (HTTP only), not an SDK.
+//! The `nexus` CLI as one Rust binary: a drop-in replacement for the TypeScript CLI (`@nexus/cli`), command for command
+//! against the same `commands.json` catalog, with the same output, exit codes (0 success, 1 failure, 2 usage), config
+//! file and headers. It is a client of the Nexus API (HTTP only), not an SDK.
 //!
 //! Arguments are read with the TypeScript CLI's own grammar (`parseArgv`: `--name value`, `--name=value`, a fixed
 //! set of switches, everything else positional), not a derive parser: product commands (`nexus <product> <verb>
@@ -14,6 +13,7 @@ pub mod agent_capabilities;
 pub mod agent_chat;
 pub mod agent_routes;
 pub mod agent_share;
+pub mod agent_trust;
 pub mod agents;
 pub mod antigravity_usage;
 pub mod apps;
@@ -25,6 +25,8 @@ pub mod budgets;
 pub mod byo;
 pub mod catalog;
 pub mod chat;
+#[cfg(unix)]
+pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;
@@ -35,6 +37,7 @@ pub mod connections;
 pub mod design_systems;
 pub mod device_key;
 pub mod devices;
+pub mod devices_serve;
 pub mod error;
 pub mod exports;
 pub mod images;
@@ -59,11 +62,13 @@ pub mod provider_keys;
 pub mod recipes;
 pub mod recordings;
 pub mod routines;
+pub mod runner;
 pub mod safe_text;
 pub mod search;
 pub mod service_accounts;
 pub mod session_log;
 pub mod sessions;
+mod sessions_wait;
 mod shared_memory;
 pub mod skill_errors;
 pub mod skill_library;
@@ -74,6 +79,7 @@ pub mod spend;
 pub mod style;
 pub mod teams;
 pub mod text_diff;
+pub mod this_computer;
 pub mod tokens;
 mod tui;
 pub mod unanswered;

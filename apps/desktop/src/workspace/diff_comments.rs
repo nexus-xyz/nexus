@@ -13,24 +13,24 @@ use crate::palette::Palette;
 pub(super) const NEW_CODE_DRAFT: &str = "::new-code";
 
 impl Workspace {
-    fn diff_comment_scope(&self) -> Option<String> {
+    fn diff_comment_scope(&self, cx: &App) -> Option<String> {
         if self.editing_local_code() {
             Some(nexus_workbench::session_scope::SessionScope::local_text().into())
         } else {
-            serde_json::to_string(&(self.code_scope.as_ref()?, &self.account.as_ref()?.email)).ok()
+            serde_json::to_string(&(self.code_scope.as_ref()?, &self.org_scope.account(cx)?.email)).ok()
         }
     }
 
-    pub(super) fn load_diff_comments(&mut self) {
-        self.diff_comments = self
-            .diff_comment_scope()
+    pub(super) fn load_diff_comments(&mut self, cx: &App) {
+        self.code_state.diff_comments = self
+            .diff_comment_scope(cx)
             .map(|scope| crate::paths::diff_comment_drafts(&scope))
             .unwrap_or_default();
     }
 
-    pub(super) fn save_diff_comments(&self) {
-        if let Some(scope) = self.diff_comment_scope() {
-            crate::paths::save_diff_comment_drafts(&scope, &self.diff_comments);
+    pub(super) fn save_diff_comments(&self, cx: &App) {
+        if let Some(scope) = self.diff_comment_scope(cx) {
+            crate::paths::save_diff_comment_drafts(&scope, &self.code_state.diff_comments);
         }
     }
 
@@ -45,21 +45,21 @@ impl Workspace {
 
     pub(super) fn pending_diff_comments(&self) -> &[DiffComment] {
         self.diff_comment_key()
-            .and_then(|key| self.diff_comments.get(key))
+            .and_then(|key| self.code_state.diff_comments.get(key))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
-    pub(super) fn replace_diff_comments(&mut self, comments: Vec<DiffComment>) {
+    pub(super) fn replace_diff_comments(&mut self, comments: Vec<DiffComment>, cx: &App) {
         let Some(key) = self.diff_comment_key().map(str::to_string) else {
             return;
         };
         if comments.is_empty() {
-            self.diff_comments.remove(&key);
+            self.code_state.diff_comments.remove(&key);
         } else {
-            self.diff_comments.insert(key, comments);
+            self.code_state.diff_comments.insert(key, comments);
         }
-        self.save_diff_comments();
+        self.save_diff_comments(cx);
     }
 
     pub(super) fn render_diff_comments(&self, palette: Palette, cx: &Context<Self>) -> Option<AnyElement> {
@@ -90,13 +90,13 @@ impl Workspace {
                         .child(Icon::new(Lucide::X).size(px(12.)))
                         .tooltip(|window, cx| Tooltip::new("Remove comment").build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(comments) = this.diff_comments.get_mut(&thread) {
+                            if let Some(comments) = this.code_state.diff_comments.get_mut(&thread) {
                                 comments.retain(|comment| comment.id != id);
                                 if comments.is_empty() {
-                                    this.diff_comments.remove(&thread);
+                                    this.code_state.diff_comments.remove(&thread);
                                 }
                             }
-                            this.save_diff_comments();
+                            this.save_diff_comments(cx);
                             cx.notify();
                         })),
                 )

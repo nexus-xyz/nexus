@@ -3,7 +3,7 @@
 //!
 //! - The overview (`overview.rs`) lists every entry.
 //! - "+" lists every entry that is not a tab yet.
-//! - An empty Workbench (`empty.rs`) lists every entry, as a session's nothing-open state does.
+//! - An empty Workbench (`empty.rs`) lists every entry.
 //!
 //! A tool entry opens its tool, and starts it when it has nothing yet. Side chat opens the session's side chat, or
 //! starts one. New terminal adds a shell: it shows once a terminal is open, since before that the Terminal entry
@@ -114,7 +114,7 @@ impl Workspace {
     pub(super) fn entry_keys(entry: Entry) -> Option<String> {
         match entry {
             Entry::Tab(Tab::Tool(tool)) => crate::key_bindings::keystroke(tool.shortcut_id()),
-            Entry::Tab(Tab::SideChat) => None,
+            Entry::Tab(Tab::SideChat) => crate::key_bindings::keystroke("tool-side-chat"),
             Entry::NewTerminal => Some(shortcut_label::NEW_TERMINAL.into()),
         }
     }

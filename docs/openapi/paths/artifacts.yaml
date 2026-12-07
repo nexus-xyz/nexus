@@ -1247,8 +1247,11 @@
       - Artifacts and pages
     operationId: getPage
     summary: >-
-      One of your pages and its versions, newest first. Each version lists its title and size, not its content: read the
-      content with getPageSource.
+      A page and its versions, newest first. Each version lists its title and size. Read its content with
+      `getPageSource`.
+    description: >-
+      A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the
+      active share may read it. A pinned share returns only its pinned version.
     parameters:
       - name: id
         in: path
@@ -1256,7 +1259,10 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the
+          last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
     responses:
       "200":
         description: OK
@@ -1273,6 +1279,7 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: chat.use
+    x-nexus-untrusted-answer: true
 /v1/pages/{id}/boards/ask:
   post:
     tags:
@@ -1396,6 +1403,7 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: artifacts.read
+    x-nexus-untrusted-answer: true
   post:
     tags:
       - Artifacts and pages
@@ -1683,6 +1691,9 @@
       snapshot 20 MiB, an awareness update or a presence object 4 KiB. At most 1200 updates, snapshots and awareness
       posts a minute per person, and 1800 presence posts. Send it without an `Idempotency-Key`: a repeated update
       changes nothing.
+
+
+      Exempt: a page's shared draft. A key would store an answer per keystroke.
     parameters:
       - name: id
         in: path
@@ -1691,7 +1702,7 @@
           type: string
           pattern: ^[A-Za-z0-9_-]+$
         description: The page's id (`pag_…`)
-      - $ref: ../components/common.yaml#/parameters/IdempotencyKeyRequired
+      - $ref: ../components/common.yaml#/parameters/IdempotencyKey
     requestBody:
       required: true
       content:
@@ -1735,8 +1746,6 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
-      "428":
-        $ref: ../components/common.yaml#/responses/PreconditionRequired
       "429":
         $ref: ../components/common.yaml#/responses/RateLimited
       default:
@@ -1746,7 +1755,7 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: chat.use
-    x-idempotency: required
+    x-idempotency: optional
 /v1/pages/{id}/events:
   get:
     tags:
@@ -2581,9 +2590,10 @@
       - Artifacts and pages
     operationId: writePageVersion
     summary: >-
-      Write the next version of one of your pages, or of a page shared with you with edit access (a viewer gets 403
-      page_read_only). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest.
-      Audited as page.version_written.
+      Write the next version of a page you own or have edit access to (403 `page_read_only` without edit access). With
+      `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as
+      page.version_written.
+    description: To write by artifact id, you must own the page or have access through an active share with the `edit` role.
     parameters:
       - name: id
         in: path
@@ -2591,7 +2601,10 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the
+          last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - $ref: ../components/common.yaml#/parameters/IdempotencyKeyRequired
     requestBody:
       required: true
@@ -2623,7 +2636,11 @@
     tags:
       - Artifacts and pages
     operationId: getPageVersion
-    summary: One version of one of your pages, or of a page shared with you with edit access.
+    summary: >-
+      Metadata for one version of a page you own or can view. A read by artifact id uses the same view check as
+      `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a
+      view-only reader read metadata by page id. For a pinned share, `latest` resolves to the pinned version. A request
+      for any other version returns 404.
     parameters:
       - name: id
         in: path
@@ -2631,7 +2648,10 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the
+          last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - name: version
         in: path
         required: true
@@ -2753,7 +2773,12 @@
     operationId: getPageSource
     summary: >-
       A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with
-      writePageVersion. Use version `latest` for the newest. It is never rendered on the API's origin.
+      writePageVersion. It is never rendered on the API's origin.
+    description: >-
+      A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the
+      active share may read it. The same view check lets a view-only reader read source by page id. Use `latest` for the
+      newest version. For a pinned share, `latest` resolves to the pinned version. A request for any other version
+      returns 404.
     parameters:
       - name: id
         in: path
@@ -2761,7 +2786,10 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the
+          last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - name: version
         in: path
         required: true
@@ -2785,6 +2813,7 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: chat.use
+    x-nexus-untrusted-answer: true
 /v1/public/artifacts/{token}:
   get:
     tags:

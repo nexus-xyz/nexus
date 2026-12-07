@@ -1,0 +1,261 @@
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import type { RelayApproval } from "@nexus/kit/cloud-relay";
+import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
+import { CLOUD_OFF, cloudOff } from "./cloud-off";
+import { LIMIT_REACHED, shownError } from "./shown-error";
+
+export const NOT_IN_ORG = "This session isn't in this organization.";
+/** What the lists say when a read of the cloud sessions failed: the rows shown are the last ones read. */
+export const STALE = "Couldn’t refresh cloud sessions.";
+
+/**
+ * Gateway's message for a route it does not have: the router's fallback, and every sessions route while the sessions
+ * API is off. A missing session says "no such session", and a missing machine "no such cloud machine".
+ */
+const NO_ROUTE = "no such endpoint";
+
+/**
+ * Whether Gateway does not hold this one session or machine for the caller: a 404 on its own route that is not the
+ * missing-route 404. Gateway answers the same for another person's, another organization's and a deleted one.
+ */
+export function sessionMissing(error: unknown): boolean {
+  return error instanceof CoreError && error.status === 404 && error.message !== NO_ROUTE;
+}
+
+/**
+ * An error of a cloud call in the person's words. `about` is what the call read: `list` (the sessions list, a new
+ * session's choices), where a 404 means the routes are off; or `session` (one session, its machine or its history),
+ * where a 404 means it is not in this organization, unless the route itself is missing.
+ */
+export function cloudError(error: unknown, about: "list" | "session" = "list"): string {
+  if (error instanceof CoreError) {
+    if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required") return "Connect your GitHub account to show you can read this repository.";
+    if (error.code === "connection_expired") return "Reconnect your GitHub account, then try again.";
+    if (error.code === "account_required") return "Choose the GitHub account that can read this repository.";
+    if (error.code === "repo_setup_unavailable") return "The Nexus GitHub App cannot access this repository.";
+    if (error.code === "session_ended") return "This session ended. Start a new one to go on.";
+    // Gateway's words for these name Billing as the way to run more, which the phone may not (App Review 3.1.1).
+    if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
+    if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
+    if (error.code === "budget_exceeded") return LIMIT_REACHED;
+    if (about === "session" && sessionMissing(error)) return NOT_IN_ORG;
+    if (cloudOff(error)) return CLOUD_OFF;
+  }
+  // Any other words that send the person to pay become a fact (`shown-error.ts`).
+  return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";
+}
+
+/**
+ * A cloud session as the phone lists it, one row for each: a session Gateway started (`/v1/sessions`, `cs_…`), or a
+ * desktop session's cloud machine (`/v1/cloud/machines`, one machine for each desktop session). Both are the
+ * workbench thread `threadId` on the machine `machineId`, and that pair is what a push names.
+ */
+export interface CloudRow {
+  /** `cloud:<machine>` (a machine has one session), or `cloud:<cs_…>` before its machine is known. */
+  key: string;
+  /** A session Gateway started: its `cs_…`. Null for a desktop session's machine. */
+  sessionId: string | null;
+  machineId: string | null;
+  threadId: string | null;
+  title: string;
+  /** The project, as the desktop names it: the repository's name. Null when Gateway does not say. */
+  project: string | null;
+  updatedAt: string;
+  /** Its agent may be working: a session that starts or runs, or a machine that is up. */
+  live: boolean;
+  /** It ended in a failure: the session, or its machine. */
+  failed: boolean;
+  /** The machine sleeps, or is gone: no host answers until it wakes. */
+  asleep: boolean;
+  /** A subsession: the first session of its tree. Null for a root. */
+  rootId: string | null;
+}
+
+const MACHINE_DOWN: ReadonlySet<CloudMachine["state"]> = new Set(["sleeping", "stopping", "failed", "gone"]);
+
+/** `owner/name` (or a URL) as the desktop's project name: `name`. */
+export function projectOfRepo(repo: string | null | undefined): string | null {
+  const name = repo?.trim().replace(/\.git$/i, "").replace(/\/+$/, "").split(/[/:]/).pop()?.trim();
+  return name || null;
+}
+
+/**
+ * Gateway's sessions and machines as one list, newest first. A session's machine is listed once, as the session. A
+ * machine made before sessions (no `sessionId`) holds no session, so it is left out.
+ */
+export function cloudRows(sessions: readonly Session[], machines: readonly CloudMachine[]): CloudRow[] {
+  const rows: CloudRow[] = [];
+  const held = new Set<string>();
+  for (const session of sessions) {
+    // A desktop session's machine lease: no repository and no thread of its own. Its machine's row stands for it.
+    if (session.agent === "desktop") continue;
+    const machine = session.machine;
+    if (machine) held.add(machine.id);
+    const down = !!machine && MACHINE_DOWN.has(machine.state);
+    rows.push({
+      key: `cloud:${machine?.id ?? session.id}`,
+      sessionId: session.id,
+      machineId: machine?.id ?? null,
+      threadId: session.threadId,
+      title: cloudSessionTitle(session),
+      project: projectOfRepo(session.repo),
+      updatedAt: session.updatedAt,
+      live: (session.state === "running" || session.state === "starting") && !down,
+      failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
+      asleep: down,
+      rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
+    });
+  }
+  for (const machine of machines) {
+    if (held.has(machine.id) || !machine.sessionId) continue;
+    rows.push({
+      key: `cloud:${machine.id}`,
+      sessionId: null,
+      machineId: machine.id,
+      threadId: machine.sessionId,
+      title: machine.title?.trim() || machine.name || "Cloud session",
+      project: null,
+      updatedAt: machine.sleepingSince ?? machine.createdAt,
+      live: !MACHINE_DOWN.has(machine.state),
+      failed: machine.state === "failed",
+      asleep: MACHINE_DOWN.has(machine.state),
+      rootId: null,
+    });
+  }
+  return rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+/** A root cloud session and its subsessions, newest first. */
+export type CloudTree<T extends Pick<CloudRow, "sessionId" | "rootId">> = { row: T; children: T[] };
+
+/**
+ * `rows` as trees: each subsession under its root, in the rows' order. A subsession whose root is not in `rows` (a
+ * local agent session, or a root left out of the list) stays a tree of its own.
+ */
+export function cloudTrees<T extends Pick<CloudRow, "sessionId" | "rootId">>(rows: readonly T[]): CloudTree<T>[] {
+  const trees = rows.map((row): CloudTree<T> => ({ row, children: [] }));
+  const roots = new Map(trees.flatMap((tree) => !tree.row.rootId && tree.row.sessionId ? [[tree.row.sessionId, tree] as const] : []));
+  return trees.filter((tree) => {
+    const root = tree.row.rootId ? roots.get(tree.row.rootId) : undefined;
+    root?.children.push(tree.row);
+    return !root;
+  });
+}
+
+/** The latest event of a session's history, as far as its row cares. */
+export type LatestEvent = { kind: string; status?: string; at?: number };
+
+/** The latest event's kind and status from a stored body; undefined when it does not read. */
+export function latestOf(body: string | null | undefined, at?: number): LatestEvent | undefined {
+  if (!body) return undefined;
+  try {
+    const value = JSON.parse(body) as { kind?: unknown; status?: unknown };
+    if (typeof value?.kind !== "string") return undefined;
+    return { kind: value.kind, ...(typeof value.status === "string" ? { status: value.status } : {}), ...(at !== undefined ? { at } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A cloud row's mark, as a computer session's (`drawer-groups.ts` `RowState`): its latest event asks you something
+ * (an approval or a question), its agent works, it failed, or it rests. The row reads only that one event, as the
+ * computer sessions' list does.
+ */
+export function cloudRowState(row: Pick<CloudRow, "live" | "failed">, latest: LatestEvent | undefined): "working" | "needsYou" | "failed" | "idle" {
+  if (row.failed) return "failed";
+  if (!row.live) return "idle";
+  if (latest?.kind === "approval") return "needsYou";
+  if (latest?.kind === "turnEnd") return latest.status === "error" ? "failed" : "idle";
+  return "working";
+}
+
+/** Whether the agent is in a turn: its last `turnStart` has no `turnEnd` after it. */
+export function turnOpen(events: readonly { kind: string }[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const kind = events[i]!.kind;
+    if (kind === "turnEnd") return false;
+    if (kind === "turnStart") return true;
+  }
+  return false;
+}
+
+/**
+ * How the phone steers a cloud session. For a session Gateway started, a message and a plain Allow or Deny go through
+ * Gateway's own routes (`POST /v1/sessions/{id}/messages` and `/approvals`): Gateway wakes its machine and keeps the
+ * order of its inputs. Everything else goes to the machine's host over its stream, as the desktop sends it: a desktop
+ * session's input, Stop, and an answer Gateway's route does not take (Allow for the session, answers to questions).
+ */
+export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">, approval?: Pick<RelayApproval, "decision" | "answers">): "gateway" | "host" {
+  if (!row.sessionId || action === "stop") return "host";
+  if (action === "approve") return approval && approval.decision !== "allowSession" && !approval.answers ? "gateway" : "host";
+  return "gateway";
+}
+
+/** What the screen says after a message or an answer reached a sleeping session, until its host is online (P-153). */
+export const WAKING = "Waking. Your message waits.";
+
+/** Whether a session that was sent something while asleep still wakes: its host is not online, and its machine is not lost. */
+export function stillWaking(machine: Pick<CloudMachine, "state" | "hostOnline"> | null | undefined): boolean {
+  return !machine?.hostOnline && machine?.state !== "failed" && machine?.state !== "gone";
+}
+
+/** The status word of a session's header. */
+export function cloudStatusWord(row: Pick<CloudRow, "failed" | "asleep">, at: { asks: number; working: boolean; waking: boolean; stopped: boolean }): string {
+  if (row.failed) return "Failed";
+  if (at.asks) return "Needs you";
+  if (at.working) return "Working";
+  if (at.waking) return "Waking";
+  if (row.asleep) return "Asleep";
+  return at.stopped ? "Stopped" : "Idle";
+}
+
+/**
+ * Whether a cloud session rests: stopped or failed, or its machine asleep or gone. Nothing new comes until a message
+ * wakes it, so its screen reads it less often.
+ */
+export function cloudResting(session: Pick<Session, "state"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
+  if (machine && MACHINE_DOWN.has(machine.state)) return true;
+  return !!session && session.state !== "running" && session.state !== "starting";
+}
+
+/**
+ * Where the next read of a thread's history starts: after the last event held, when the held page is that thread's.
+ * Undefined: read its latest page.
+ */
+export function historyAfter(held: CloudHistoryEventPage | undefined, machineId: string, threadId: string): number | undefined {
+  if (!held?.enabled || held.machineId !== machineId || held.threadId !== threadId) return undefined;
+  return held.events.at(-1)?.seq;
+}
+
+/**
+ * The history a session's screen shows once `next` came: the held events and the new ones, one of each `seq`.
+ * `earlier` is a page before the held events ("Show earlier events"). A page of another thread, or one that leaves a
+ * gap after the held events, takes their place. A page with nothing new keeps the held one, so nothing renders again.
+ */
+export function nextHistory(held: CloudHistoryEventPage | undefined, next: CloudHistoryEventPage, earlier = false): CloudHistoryEventPage | undefined {
+  const sameThread = held?.machineId === next.machineId && held.threadId === next.threadId;
+  if (earlier && (!sameThread || !held.enabled)) return held;
+  if (!next.enabled || !sameThread || !held.events.length) return next;
+  if (next.firstSeq === null && !earlier) return next;
+  if (!next.events.length && next.firstSeq === held.firstSeq && next.lastSeq === held.lastSeq) return held;
+  const first = next.events[0]?.seq;
+  const last = held.events.at(-1)?.seq;
+  if (!earlier && first !== undefined && last !== undefined && first > last + 1) return next;
+  return {
+    ...(earlier ? held : next),
+    events: mergeCloudHistoryEvents(held.events, next.events).filter((event) => next.firstSeq === null || event.seq >= next.firstSeq),
+  };
+}
+
+/** A cloud row with its mark, read from its latest event. */
+export type CloudListRow = CloudRow & { state: ReturnType<typeof cloudRowState> };
+
+/** The route of a cloud session's screen: by its `cs_…`, or by its machine and thread. */
+export function cloudHref(row: Pick<CloudRow, "sessionId" | "machineId" | "threadId">, ask = false) {
+  const params: Record<string, string> = row.sessionId
+    ? { id: row.sessionId }
+    : { id: row.machineId ?? "", ...(row.threadId ? { thread: row.threadId } : {}) };
+  if (ask) params.ask = "1";
+  return { pathname: "/cloud-sessions/[id]" as const, params };
+}

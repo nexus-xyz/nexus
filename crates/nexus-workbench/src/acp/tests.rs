@@ -5,6 +5,10 @@ use crate::harness::{
 };
 use nexus_agents::Antigravity;
 
+mod antigravity_app;
+mod grok;
+mod levels;
+
 fn antigravity(start: &Start) -> Driver {
     Driver::new(start, ACP_PROFILE)
 }
@@ -48,6 +52,36 @@ fn methods(out: &[Out]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn grok_opens_only_with_the_personal_sign_in_and_its_optional_cached_token() {
+    for (ids, accept) in [
+        (Some(vec!["cached_token", "grok.com"]), true),
+        (Some(vec!["grok.com", "cached_token"]), true),
+        (Some(vec!["grok.com"]), true),
+        (Some(vec!["cached_token"]), false),
+        (Some(vec!["grok.com", "xai.api_key"]), false),
+        (Some(vec!["grok.com", "other"]), false),
+        (Some(vec![]), false),
+        (None, false),
+    ] {
+        let mut driver = nexus_agents::Grok.protocol(&start());
+        let id = sent(&driver.open())[0]["id"].clone();
+        let mut result = json!({"protocolVersion":1});
+        if let Some(ids) = &ids {
+            result["authMethods"] = json!(ids.iter().map(|id| json!({"id":id})).collect::<Vec<_>>());
+        }
+        let out = driver.read(&json!({"jsonrpc":"2.0","id":id,"result":result}).to_string());
+        if accept {
+            assert_eq!(methods(&out), ["session/new"], "{ids:?}");
+        } else {
+            assert!(
+                sent(&out).is_empty() && out.iter().any(|out| matches!(out, Out::Close)),
+                "{ids:?}"
+            );
+        }
+    }
+}
+
 /// Opens a conversation as agy 1.5.8 answers: its `initialize` and `session/new` answers.
 fn opened(acp: &mut Driver) -> Vec<Out> {
     let mut out = acp.open();
@@ -61,7 +95,7 @@ fn opened(acp: &mut Driver) -> Vec<Out> {
 }
 
 /// The servers the host launched with go in `session/new`, and again in `session/load`: agy starts a conversation's
-/// servers each time it opens it. A new conversation says once which remote servers agy cannot take.
+/// servers each time it opens it. A new conversation lists the servers that did not start.
 #[test]
 fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     let mcp = || SessionMcp {
@@ -71,7 +105,9 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
                 {"name": "NEXUS_MCP_APP_TOKEN", "value": "launch_tok"},
             ]}),
         ],
-        skipped: vec!["docs".into(), "jira".into()],
+        remote: vec!["docs".into(), "jira".into()],
+        left_out: vec!["local-db".into()],
+        ..SessionMcp::default()
     };
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()
@@ -90,7 +126,11 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     assert_eq!(new["params"]["mcpServers"], json!(mcp().servers));
     assert_eq!(
         notices(&out),
-        ["Antigravity takes only local MCP servers, so it can't use these servers from Settings: docs, jira."]
+        [
+            "Antigravity sessions in Nexus take only local MCP servers. Skipped: docs, jira. \
+             To use one, add it in Settings as a Local command.",
+            "These MCP servers did not start in this session: local-db. Start the session again to try them again."
+        ]
     );
 
     let mut resumed = antigravity(&Start {
@@ -112,31 +152,37 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
         .find(|message| message["method"] == "session/load")
         .expect("a load");
     assert_eq!(load["params"]["mcpServers"], json!(mcp().servers));
+    let loaded = resumed.read(&json!({"jsonrpc":"2.0","id":load["id"],"result":{"sessionId":SESSION}}).to_string());
+    assert!(notices(&loaded).is_empty());
 }
 
 /// agy names a session server's tool `mcp_<server>_<tool>`; the app reads `mcp__<server>__<tool>`, so page links and
 /// the tool rows see agy's calls as they see Claude Code's. A server name with an underscore keeps it.
 #[test]
 fn session_server_tools_take_the_apps_mcp_names() {
-    let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+    let mcp_tool_name = |name: &str| {
+        let normalize = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
+        let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+        normalize(&json!({"name":name}), &servers).map(|tool| tool.name)
+    };
     assert_eq!(
-        mcp_tool_name("mcp_nexus_createPage", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_createPage").as_deref(),
         Some("mcp__nexus__createPage")
     );
     assert_eq!(
-        mcp_tool_name("mcp_nexus_browser_browser_open", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_browser_browser_open").as_deref(),
         Some("mcp__nexus_browser__browser_open")
     );
     // Not a launched server's, or not an MCP tool: agy's own name stays.
-    assert_eq!(mcp_tool_name("mcp_linear_list_issues", &servers), None);
-    assert_eq!(mcp_tool_name("run_command", &servers), None);
-    assert_eq!(mcp_tool_name("mcp_nexus_", &servers), None);
+    assert_eq!(mcp_tool_name("mcp_linear_list_issues"), None);
+    assert_eq!(mcp_tool_name("run_command"), None);
+    assert_eq!(mcp_tool_name("mcp_nexus_"), None);
 
     // As agy 1.5.15 sends it (recorded 2026-11-23): `name`, kind `other`, and its own `toolSummary` in the input.
     let mut acp = antigravity(&start());
     acp.session_mcp(SessionMcp {
         servers: vec![json!({"name": "nexus"}), json!({"name": "nexus_browser"})],
-        skipped: Vec::new(),
+        ..SessionMcp::default()
     });
     opened(&mut acp);
     let call = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SESSION, "update": {
@@ -152,6 +198,46 @@ fn session_server_tools_take_the_apps_mcp_names() {
         })
         .collect();
     assert_eq!(names, ["mcp__nexus__createPage"]);
+}
+
+#[test]
+fn antigravity_keeps_the_mcp_name_and_arguments_for_read_and_edit_kinds() {
+    let mut acp = antigravity(&start());
+    acp.session_mcp(SessionMcp {
+        servers: vec![json!({"name":"nexus"})],
+        ..SessionMcp::default()
+    });
+    opened(&mut acp);
+    for kind in ["read", "edit"] {
+        let input = json!({"id":"pag_draft"});
+        let call = json!({
+            "toolCallId":kind,"kind":kind,"name":"mcp_nexus_getPage","title":"Read a page","rawInput":input,
+        });
+        let mut first = call.clone();
+        first["sessionUpdate"] = json!("tool_call");
+        let out = acp.read(
+            &json!({
+                "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":first},
+            })
+            .to_string(),
+        );
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Tool { name, input: args, .. })
+            if name == "mcp__nexus__getPage" && args == &input))
+        );
+        let out = acp.read(
+            &json!({
+                "jsonrpc":"2.0","id":kind,"method":"session/request_permission",
+                "params":{"sessionId":SESSION,"toolCall":call,"options":[]},
+            })
+            .to_string(),
+        );
+        assert!(out.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::Approval { tool, input: args, .. })
+            if tool == "mcp__nexus__getPage" && args == &input)
+        ));
+    }
 }
 
 /// Antigravity starts on the person's Google AI plan only, and never while agy is set to bill an API key.
@@ -242,9 +328,12 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
     let append = new["_meta"]["antigravity"]["systemPrompt"]["append"]
         .as_str()
         .unwrap_or_default();
-    assert_eq!(append, crate::harness::antigravity::instructions());
+    let base = crate::driver::session_tool_instructions();
+    let card_guidance = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
+    let agy_guidance = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
+    assert_eq!(append, base.replace(card_guidance, agy_guidance));
     // agy forwards no tool answer to the app: it prints the page's link, which the app shows as a card.
-    assert!(append.contains("`View it:`") && !append.contains("there is no viewer link to print"));
+    assert!(append.contains("`View it:`") && !append.contains("you need not print its link"));
     assert_ne!(append, crate::driver::session_tool_instructions());
     for missing in ["terminal_run", "structured user-input tool"] {
         assert!(!append.contains(missing), "agy is told about {missing}");
@@ -340,13 +429,15 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
                 input_tokens: 8646,
                 output_tokens: 111,
                 cache_read_tokens: 0,
-                cache_write_tokens: 0
+                cache_write_tokens: 0,
+                cache_writes: None,
             },
             &Usage {
                 input_tokens: 4677,
                 output_tokens: 452,
                 cache_read_tokens: 13419,
-                cache_write_tokens: 0
+                cache_write_tokens: 0,
+                cache_writes: None,
             },
         ]
     );
@@ -897,7 +988,7 @@ fn allow_picks_always_only_when_the_person_did() {
 
 /// The picker's row for `agy models`' `gemini-4-hydrogen-xhigh` is `gemini-4-hydrogen` at Extra high: the model and
 /// the level as agy's session names them, set as it opens, before the first turn. Nothing goes on agy's command
-/// line. The level goes once agy has taken the model: only Hydrogen offers xhigh, and agy answers out of order.
+/// line. The level goes once agy has taken the model because agy can answer out of order.
 #[test]
 fn picked_model_and_level_are_set_as_the_conversation_opens() {
     let mut acp = antigravity(&Start {
@@ -933,7 +1024,7 @@ fn picked_model_and_level_are_set_as_the_conversation_opens() {
     assert_eq!(set(&level[0]), (json!("thought_level"), json!("xhigh")));
     let taken = acp.read(&json!({ "jsonrpc": "2.0", "id": level[0]["id"], "result": {} }).to_string());
     assert_eq!(methods(&taken), ["session/prompt"]);
-    // Back to Default: agy's first model, and then the level a new conversation opened at.
+    // An empty model reply leaves the opening default available.
     let back = sent(&acp.say(Say::Model {
         request: "default".into(),
         model: None,
@@ -993,9 +1084,12 @@ fn settings_apply_as_the_conversation_opens_and_after() {
         &json!({ "jsonrpc": "2.0", "id": messages[3]["id"], "error": { "code": -32602, "message": "no such level" } })
             .to_string(),
     );
-    assert!(
-        matches!(&refused[..], [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text.contains("thinking level"))
-    );
+    let notice = "Antigravity did not take this session's thinking level: \
+                  Antigravity thinks at low, medium, high or extra high. This session uses its default.";
+    assert!(matches!(
+        &refused[..],
+        [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text == notice
+    ));
     assert_eq!(methods(&refused), ["session/prompt"]);
 
     // A model counts once agy takes it.
@@ -1023,16 +1117,18 @@ fn settings_apply_as_the_conversation_opens_and_after() {
             error: None
         }]
     );
-    // Extra high is agy's xhigh, which agy offers for the models it lists at it.
-    let asked = sent(&acp.say(Say::Effort {
-        request: "x".into(),
-        effort: Some(Effort::Xhigh),
-    }))
-    .pop()
-    .unwrap_or_default();
     assert_eq!(
-        (&asked["params"]["configId"], &asked["params"]["value"]),
-        (&json!("thought_level"), &json!("xhigh"))
+        acp.say(Say::Effort {
+            request: "xhigh".into(),
+            effort: Some(Effort::Xhigh),
+        }),
+        [Out::Ack {
+            request_id: "xhigh".into(),
+            error: Some(
+                "The current model does not offer xhigh. Select Default or one of these thinking levels: low, medium, high."
+                    .into()
+            ),
+        }]
     );
     assert!(matches!(
         &acp.say(Say::Effort {
@@ -1745,3 +1841,30 @@ fn full_access_on_a_conversation_left_in_agys_auto_is_set_to_accept_edits() {
 }
 
 mod cursor;
+mod opencode;
+
+/// OpenCode on Nexus's route asks for no sign-in of its own: a sign-in error on a `nexus/` model is Gateway's refusal,
+/// and its advice is not `opencode auth login`. A model of its own provider keeps the sign-in advice.
+#[test]
+fn opencode_says_a_gateway_refusal_is_not_its_own_sign_in() {
+    let profile = || crate::harness::opencode::ACP_PROFILE;
+    let mut driver = Driver::new(&start(), profile());
+    driver.model = Some("nexus/zai/glm-5.3".into());
+    let text = driver.sign_in("Authentication required");
+    assert!(
+        text.starts_with("Nexus refused OpenCode's call to zai/glm-5.3"),
+        "{text}"
+    );
+    assert!(!text.contains("opencode auth login"), "{text}");
+
+    let picked = Start {
+        model: Some("nexus/anthropic/claude-sonnet-5.5"),
+        ..start()
+    };
+    let text = Driver::new(&picked, profile()).sign_in("Authentication required");
+    assert!(text.contains("call to anthropic/claude-sonnet-5.5"), "{text}");
+
+    let mut own = Driver::new(&start(), profile());
+    own.model = Some("anthropic/claude-sonnet-5.5".into());
+    assert!(own.sign_in("Authentication required").contains("opencode auth login"));
+}

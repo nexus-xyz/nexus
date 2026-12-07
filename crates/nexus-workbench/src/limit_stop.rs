@@ -46,7 +46,7 @@ where
     let (Some(when), Some(today)) = (local(at), local(now)) else {
         return String::new();
     };
-    let time = when.format("%-I:%M %p");
+    let time = plan_time(&when);
     let days = (when.date_naive() - today.date_naive()).num_days();
     if days <= 0 {
         format!("today at {time}")
@@ -57,6 +57,14 @@ where
     } else {
         format!("{} at {time}", when.format("%b %-d"))
     }
+}
+
+/// A local time as shown in plan usage notes, such as "3:40 PM".
+pub fn plan_time<Tz: TimeZone>(at: &DateTime<Tz>) -> impl std::fmt::Display + '_
+where
+    Tz::Offset: std::fmt::Display,
+{
+    at.format("%-I:%M %p")
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-# The interface's translations (src/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
+# The interface's translations (src/ui/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
 # an entry gives every language in i18n::LANGUAGES but English. `every_text_in_tr_is_translated` fails on a missing one.
 # Spanish is Latin American (computadora, tú). Machine-drafted: a native speaker has not reviewed them yet.
 _version: 2
@@ -20,6 +20,18 @@ _version: 2
 "Language":
   es: "Idioma"
   pt-BR: "Idioma"
+"Search languages":
+  es: "Buscar idiomas"
+  pt-BR: "Buscar idiomas"
+"No language matches “{query}”.":
+  es: "Ningún idioma coincide con “{query}”."
+  pt-BR: "Nenhum idioma corresponde a “{query}”."
+"{language}, from your system":
+  es: "{language}, de tu sistema"
+  pt-BR: "{language}, do seu sistema"
+"Back to {language}":
+  es: "Volver a {language}"
+  pt-BR: "Voltar para {language}"
 "The language of menus, buttons and settings. Agents reply in the language you write in.":
   es: "El idioma de los menús, los botones y la configuración. Los agentes responden en el idioma en que escribes."
   pt-BR: "O idioma dos menus, botões e configurações. Os agentes respondem no idioma em que você escreve."
@@ -80,18 +92,21 @@ _version: 2
 "Reduce motion":
   es: "Reducir movimiento"
   pt-BR: "Reduzir movimento"
-"Assistant sounds":
-  es: "Sonidos del asistente"
-  pt-BR: "Sons do assistente"
+"Nexus sounds":
+  es: "Sonidos de Nexus"
+  pt-BR: "Sons do Nexus"
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
-"Assistant":
-  es: "Asistente"
-  pt-BR: "Assistente"
+"Nexus":
+  es: "Nexus"
+  pt-BR: "Nexus"
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
+"Search":
+  es: "Buscar"
+  pt-BR: "Pesquisar"
 "Inbox":
   es: "Bandeja de entrada"
   pt-BR: "Caixa de entrada"
@@ -104,12 +119,45 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
+"General":
+  es: "General"
+  pt-BR: "Geral"
+"Show {hidden} more":
+  es: "Mostrar {hidden} más"
+  pt-BR: "Mostrar mais {hidden}"
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"
+"Couldn't load your sessions. Try again":
+  es: "No se pudieron cargar tus sesiones. Reintentar"
+  pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
+"No sessions yet. + starts one here.":
+  es: "Todavía no hay sesiones. + abre una aquí."
+  pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"Move sessions here from their ⋯ menu, or drag them.":
+  es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
+  pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
+"New section":
+  es: "Nueva sección"
+  pt-BR: "Nova seção"
+"Move to section":
+  es: "Mover a sección"
+  pt-BR: "Mover para seção"
+"Move up":
+  es: "Subir"
+  pt-BR: "Mover para cima"
+"Move down":
+  es: "Bajar"
+  pt-BR: "Mover para baixo"
+"Delete section":
+  es: "Eliminar sección"
+  pt-BR: "Excluir seção"
+"Deleted {name}":
+  es: "Se eliminó {name}"
+  pt-BR: "{name} excluída"
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"
@@ -134,6 +182,9 @@ _version: 2
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
+"New session in {section}":
+  es: "Nueva sesión en {section}"
+  pt-BR: "Nova sessão em {section}"
 "Unpin project":
   es: "Desfijar proyecto"
   pt-BR: "Desafixar projeto"
@@ -143,12 +194,108 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Delete":
+  es: "Eliminar"
+  pt-BR: "Excluir"
+"Delete project":
+  es: "Eliminar proyecto"
+  pt-BR: "Excluir projeto"
+"Delete this project?":
+  es: "¿Eliminar este proyecto?"
+  pt-BR: "Excluir este projeto?"
+"It leaves your list. Its sessions move to Archived, and its folder stays on disk.":
+  es: "Sale de tu lista. Sus sesiones pasan a Archived y su carpeta se queda en el disco."
+  pt-BR: "Ele sai da sua lista. As sessões vão para Archived, e a pasta fica no disco."
+"Hide on this computer":
+  es: "Ocultar en esta computadora"
+  pt-BR: "Ocultar neste computador"
+"More":
+  es: "Más"
+  pt-BR: "Mais"
+"Show in the sidebar":
+  es: "Mostrar en la barra lateral"
+  pt-BR: "Mostrar na barra lateral"
+"Rename":
+  es: "Cambiar nombre"
+  pt-BR: "Renomear"
+"On this computer":
+  es: "En esta computadora"
+  pt-BR: "Neste computador"
+"local":
+  es: "local"
+  pt-BR: "local"
+"Couldn't load cloud sessions.":
+  es: "No se pudieron cargar las sesiones en la nube."
+  pt-BR: "Não foi possível carregar as sessões na nuvem."
+"New session in {project}, on this computer":
+  es: "Nueva sesión en {project}, en esta computadora"
+  pt-BR: "Nova sessão em {project}, neste computador"
+"New session in {project}, in the cloud":
+  es: "Nueva sesión en {project}, en la nube"
+  pt-BR: "Nova sessão em {project}, na nuvem"
+"Trust project":
+  es: "Confiar en el proyecto"
+  pt-BR: "Confiar no projeto"
+"Untrust project":
+  es: "Revocar confianza"
+  pt-BR: "Revogar confiança"
+"Saving…":
+  es: "Guardando…"
+  pt-BR: "Salvando…"
+"{place} did not answer: {error}.":
+  es: "{place} no respondió: {error}."
+  pt-BR: "{place} não respondeu: {error}."
+"Trusted {saved} of {total} copies.":
+  es: "Se marcaron como confiables {saved} de {total} copias."
+  pt-BR: "Foram marcadas como confiáveis {saved} de {total} cópias."
+"Untrusted {saved} of {total} copies.":
+  es: "Se revocó la confianza en {saved} de {total} copias."
+  pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
+"Memory":
+  es: "Memoria"
+  pt-BR: "Memória"
+"Shared":
+  es: "Compartida"
+  pt-BR: "Compartilhada"
+"This repository only":
+  es: "Solo este repositorio"
+  pt-BR: "Só este repositório"
+"This repo":
+  es: "Este repo"
+  pt-BR: "Este repo"
+"Mixed":
+  es: "Mixta"
+  pt-BR: "Mista"
+"Agents don't use shared memory.":
+  es: "Los agentes no usan la memoria compartida."
+  pt-BR: "Os agentes não usam a memória compartilhada."
+"Agents save and read only this repository's notes.":
+  es: "Los agentes guardan y leen solo las notas de este repositorio."
+  pt-BR: "Os agentes salvam e leem só as notas deste repositório."
+"Agents save and read notes across all your projects.":
+  es: "Los agentes guardan y leen notas de todos tus proyectos."
+  pt-BR: "Os agentes salvam e leem notas de todos os seus projetos."
+"Move existing notes in Settings › This computer › Shared memory.":
+  es: "Mueve las notas existentes en Configuración › Esta computadora › Memoria compartida."
+  pt-BR: "Mova as notas existentes em Configurações › Este computador › Memória compartilhada."
+"Memory did not change: {error}":
+  es: "La memoria no cambió: {error}"
+  pt-BR: "A memória não mudou: {error}"
+"This computer":
+  es: "Esta computadora"
+  pt-BR: "Este computador"
+"This Mac":
+  es: "Esta Mac"
+  pt-BR: "Este Mac"
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"
 "Docs":
   es: "Documentación"
   pt-BR: "Documentação"
+"Send feedback":
+  es: "Enviar comentarios"
+  pt-BR: "Enviar feedback"
 "System":
   es: "Sistema"
   pt-BR: "Sistema"
@@ -188,6 +335,27 @@ _version: 2
 "In background":
   es: "En segundo plano"
   pt-BR: "Em segundo plano"
+"Scheduled":
+  es: "Programada"
+  pt-BR: "Agendada"
+"Also scheduled":
+  es: "También programada"
+  pt-BR: "Também agendada"
+"Wakes at {time} · {left}":
+  es: "Se reanuda a las {time} · {left}"
+  pt-BR: "Retoma às {time} · {left}"
+"Wakes now":
+  es: "Se reanuda ahora"
+  pt-BR: "Retoma agora"
+"in {time}":
+  es: "en {time}"
+  pt-BR: "em {time}"
+"The agent set a wake-up":
+  es: "El agente programó una reanudación"
+  pt-BR: "O agente agendou uma retomada"
+"The agent goes on by itself then.":
+  es: "El agente seguirá solo a esa hora."
+  pt-BR: "O agente continua sozinho nesse horário."
 "Search sessions":
   es: "Buscar sesiones"
   pt-BR: "Buscar sessões"
@@ -227,6 +395,12 @@ _version: 2
 "Remove project (its chats go to Recent)":
   es: "Quitar proyecto (sus chats pasan a Recientes)"
   pt-BR: "Remover projeto (os chats vão para Recentes)"
+"Remove project":
+  es: "Quitar proyecto"
+  pt-BR: "Remover projeto"
+"Its chats go to Recent.":
+  es: "Sus chats pasan a Recientes."
+  pt-BR: "Os chats vão para Recentes."
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
@@ -254,12 +428,6 @@ _version: 2
 "Update":
   es: "Actualizar"
   pt-BR: "Atualizar"
-"Add a folder on {server} as a project":
-  es: "Agregar una carpeta de {server} como proyecto"
-  pt-BR: "Adicionar uma pasta de {server} como projeto"
-"New session on {server}":
-  es: "Nueva sesión en {server}"
-  pt-BR: "Nova sessão em {server}"
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
@@ -314,9 +482,15 @@ _version: 2
 "Drop files to attach them":
   es: "Suelta archivos para adjuntarlos"
   pt-BR: "Solte arquivos para anexá-los"
-"Enter sends into this turn · {keys} queues for after it":
-  es: "Enter envía en este turno · {keys} lo pone en cola para después"
-  pt-BR: "Enter envia neste turno · {keys} coloca na fila para depois"
+"Enter queues for after this turn · {now} sends now":
+  es: "Enter lo pone en cola para después de este turno · {now} lo envía ahora"
+  pt-BR: "Enter coloca na fila para depois deste turno · {now} envia agora"
+"Send now":
+  es: "Enviar ahora"
+  pt-BR: "Enviar agora"
+"Send now: the agent reads it at its next step ({keys})":
+  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
+  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"
@@ -404,12 +578,42 @@ _version: 2
 "Message from ":
   es: "Mensaje de "
   pt-BR: "Mensagem de "
+"Message from the lead":
+  es: "Mensaje del agente principal"
+  pt-BR: "Mensagem do agente principal"
+"Sent to the lead":
+  es: "Enviado al agente principal"
+  pt-BR: "Enviado ao agente principal"
+"Stop this agent":
+  es: "Detener este agente"
+  pt-BR: "Parar este agente"
+"The lead's model and effort":
+  es: "El modelo y el esfuerzo del agente principal"
+  pt-BR: "O modelo e o esforço do agente principal"
+"About {agent}":
+  es: "Sobre {agent}"
+  pt-BR: "Sobre {agent}"
 "Copied":
   es: "Copiado"
   pt-BR: "Copiado"
 "Copy agent message":
   es: "Copiar mensaje del agente"
   pt-BR: "Copiar mensagem do agente"
+"{count} lines":
+  es: "{count} líneas"
+  pt-BR: "{count} linhas"
+"Open session":
+  es: "Abrir sesión"
+  pt-BR: "Abrir sessão"
+"Completed":
+  es: "Completada"
+  pt-BR: "Concluída"
+"Failed":
+  es: "Falló"
+  pt-BR: "Falhou"
+"Stopped":
+  es: "Detenida"
+  pt-BR: "Parada"
 "Waiting for you":
   es: "Esperándote"
   pt-BR: "Esperando por você"
@@ -530,6 +734,9 @@ _version: 2
 "Queued · {count}":
   es: "En cola · {count}"
   pt-BR: "Na fila · {count}"
+"The queue waits while you edit. Save or Cancel lets it go on.":
+  es: "La cola espera mientras editas. Guardar o Cancelar la deja seguir."
+  pt-BR: "A fila espera enquanto você edita. Salvar ou Cancelar a deixa seguir."
 "Remove worktree":
   es: "Quitar worktree"
   pt-BR: "Remover worktree"

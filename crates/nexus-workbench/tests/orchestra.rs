@@ -4,6 +4,10 @@
 //! The stand-ins record what they were started with (`FAKE_LAUNCH_RECORD`); the requests here are written by hand, so
 //! each check meets exactly the bytes it is about.
 
+#[path = "orchestra/model_alias.rs"]
+mod model_alias;
+#[path = "orchestra/session_choice.rs"]
+mod session_choice;
 mod support;
 
 #[cfg(unix)]
@@ -221,7 +225,10 @@ fn setup_timed(name: &str, timing: Timing) -> Setup {
 /// A root with orchestration on running `prompt`, and the server its run was given. With `relay`, its turn is still
 /// under way; otherwise its first turn has ended and its agent waits for the next message.
 async fn lead_with(name: &str, timing: Timing, prompt: &str) -> Lead {
-    let s = setup_timed(name, timing);
+    lead_from(setup_timed(name, timing), prompt).await
+}
+
+async fn lead_from(s: Setup, prompt: &str) -> Lead {
     let id = if prompt.contains("relay") {
         root_at_work(&s, new_root(&s.project, prompt)).await.id
     } else {
@@ -630,24 +637,89 @@ async fn app_tool_instructions_and_claude_allowlist_match_discovery() {
     record_launches(&s);
 
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    assert_app_tools(&s, "orchestration on", true).await;
+    assert_app_tools(&s, "orchestration on", true, false).await;
 
     std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
     let child = start(&s, &lead.id, SessionAgent::Claude, "Child", "Check the release").await;
     assert!(thread(&s.workbench, &child.id).at_depth_limit);
-    assert_app_tools(&s, "at the depth limit", false).await;
+    assert_app_tools(&s, "at the depth limit", false, true).await;
 
     std::fs::remove_file(record(&s)).expect("clear the child's launch record");
     let mut standalone = new_root(&s.project, "Check the release");
     standalone.orchestration = false;
     root(&s, standalone).await;
-    assert_app_tools(&s, "orchestration off", false).await;
+    assert_app_tools(&s, "orchestration off", false, false).await;
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
+#[tokio::test]
+async fn a_codex_child_at_the_depth_limit_can_report_with_no_other_app_tools() {
+    let s = setup("report-only-codex", bounded());
+    record_launches(&s);
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
+    let child = start(&s, &lead.id, SessionAgent::Codex, "Child", "Check the build").await;
+    assert!(thread(&s.workbench, &child.id).at_depth_limit);
+    let launch = launched(&s, |l| endpoint(l).is_some()).await;
+    let at = endpoint(&launch).expect("report-only server in Codex config");
+    let response = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let listed = response["result"]["tools"].as_array().expect("tools");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "report_to_parent");
+    let response = rpc(&post(
+        &at,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "report_to_parent", "arguments": {"text": "Found a blocker"}}
+        }),
+    )
+    .await);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let response = rpc(&post(
+        &at,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "list_sessions", "arguments": {}}
+        }),
+    )
+    .await);
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    cross::done(s).await;
+}
+
+/// A subsession in another project gets the subsession tools as any child does, while depth allows.
+#[tokio::test]
+async fn a_cross_project_subsession_gets_the_subsession_tools() {
+    let s = setup_with("tool-cross-project", Limits::default(), true, |config| Config {
+        terminal: true,
+        ..config
+    });
+    record_launches(&s);
+    let repo = s.root.join("elsewhere");
+    std::fs::create_dir_all(&repo).expect("a folder");
+    git(&repo, &["init", "--quiet", "--initial-branch", "main"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let other = s.workbench.add_project(&repo).expect("a project");
+    s.workbench.set_claude_trust(&other.id, true).expect("trusted");
+
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    assert_app_tools(&s, "the lead", true, false).await;
+    std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
+    let start = nexus_workbench::StartChild {
+        title: Some("Child".into()),
+        project: Some(other.id.clone()),
+        ..child(SessionAgent::Claude, "Check the release")
+    };
+    let c = s.workbench.start_child(&lead.id, start).await.expect("started");
+    assert_app_tools(&s, "in another project", true, true).await;
+    assert!(thread(&s.workbench, &c.id).cross_project);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     let launch = launched(s, |l| endpoint(l).is_some()).await;
     let at = endpoint(&launch).expect("nexus_app MCP server");
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
@@ -655,6 +727,9 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
     let instructions = response["result"]["instructions"].as_str().expect("MCP instructions");
     assert!(instructions.contains("terminal_run"), "{case}");
     assert_eq!(instructions.contains("starting subsessions"), crew, "{case}");
+    assert_eq!(instructions.contains(
+        "When the person talks to you directly, your replies stay here. Call report_to_parent when your parent needs to know."
+    ), report, "{case}");
 
     let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
     let response = rpc(&post(&at, &list).await);
@@ -665,10 +740,15 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
         .map(|tool| tool["name"].as_str().expect("MCP tool name"))
         .collect();
     assert!(names.contains(&"terminal_run"), "{case}");
+    assert_eq!(names.contains(&"report_to_parent"), report, "{case}");
     for name in nexus_workbench::orchestra::tools::NAMES {
         assert_eq!(names.contains(&name), crew, "{case}: {name}");
     }
-    let mut expected: Vec<_> = names.iter().map(|name| format!("mcp__nexus_app__{name}")).collect();
+    let mut expected: Vec<_> = names
+        .iter()
+        .filter(|name| !nexus_workbench::orchestra::tools::ASKS.contains(name))
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
     let mut allowed: Vec<_> = launch
         .args
         .iter()
@@ -679,6 +759,18 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
     expected.sort_unstable();
     allowed.sort_unstable();
     assert_eq!(allowed, expected, "{case}");
+    if report {
+        let response = rpc(&post(
+            &at,
+            &json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "report_to_parent", "arguments": {"text": "Found a blocker"}}
+            }),
+        )
+        .await);
+        assert_eq!(response["result"]["isError"], false, "{case}: {response}");
+        assert_eq!(response["result"]["content"][0]["text"], r#"{"status":"queued"}"#);
+    }
 }
 
 #[tokio::test]
@@ -715,7 +807,11 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
-    assert_eq!(names, allowed_tools());
+    let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
+        .iter()
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
+    assert_eq!(names, all);
     let unknown = rpc(&post(at, &json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover"})).await);
     assert_eq!(unknown["error"]["code"], -32601);
     let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
@@ -727,6 +823,20 @@ async fn speaks_mcp_over_json_rpc() {
         serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap_or_default()).unwrap_or_default();
     assert_eq!(text["sessions"], json!([]));
     assert_eq!(text["limits"]["starts_left"], 8);
+    let projects = rpc(&post(at, &call(50, "list_projects", json!({"limit": 1}))).await);
+    assert_eq!(projects["result"]["isError"], false);
+    let text: Value = serde_json::from_str(projects["result"]["content"][0]["text"].as_str().expect("tool text"))
+        .expect("project JSON");
+    assert_eq!(text["total"], 1);
+    assert_eq!(text["projects"][0]["this_session"], true);
+    assert_eq!(text["projects"][0]["can_start"], true);
+    let defaults = rpc(&post(at, &call(51, "list_projects", Value::Null)).await);
+    assert_eq!(defaults["result"], projects["result"]);
+    let invalid = rpc(&post(at, &call(52, "list_projects", json!([]))).await);
+    assert_eq!(invalid["result"]["isError"], true);
+    let text: Value =
+        serde_json::from_str(invalid["result"]["content"][0]["text"].as_str().expect("tool text")).expect("error JSON");
+    assert_eq!(text["code"], "bad_input");
     let refused = rpc(&post(at, &call(6, "start_session", json!({"agent": "gemini", "prompt": "x"}))).await);
     assert_eq!(refused["result"]["isError"], true);
     let text: Value =
@@ -965,7 +1075,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Codex => {
                 let server = format!(
                     "mcp_servers.nexus_app={{url=\"{url}\",bearer_token_env_var=\"NEXUS_APP_MCP_TOKEN\",\
-                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}"
+                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",\
+                     tools={{schedule_session={{approval_mode=\"prompt\"}},cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 );
                 let at_server = launch.args.iter().position(|arg| *arg == server).unwrap_or_else(|| {
                     panic!("{:?}", launch.args);
@@ -977,6 +1088,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => unreachable!("not among the agents this test runs"),
             SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
         }
         assert_eq!(
@@ -986,13 +1099,12 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
                 "mcp__nexus_app__list_sessions",
+                "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
-                "mcp__nexus_app__schedule_session",
                 "mcp__nexus_app__list_schedules",
-                "mcp__nexus_app__cancel_schedule",
             ]
         );
         assert_eq!(at.token.len(), 64);
@@ -1094,6 +1206,8 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => unreachable!("not among the agents this test runs"),
         SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
     };
     assert!(
@@ -1234,12 +1348,16 @@ async fn pending_choice(lead: &Lead) -> nexus_workbench::session_choice::StartCh
     }
 }
 async fn open_start(lead: &Lead, key: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
+    open_call(&lead.at, &start_call(key)).await
+}
+
+async fn open_call(at: &Endpoint, call: &Value) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", at.port))
         .await
         .expect("valid test fixture");
-    let body = start_call(key).to_string();
+    let body = call.to_string();
     stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
+        .write_all(&raw("POST", &at.path, &good_head(at, body.len()), &body))
         .await
         .expect("valid test fixture");
     stream
@@ -1322,6 +1440,78 @@ async fn a_start_loads_the_price_catalog_before_it_admits_the_child() {
     ask(&lead);
     let _stream = open_start(&lead, "priced").await;
     assert_eq!(pending_choice(&lead).await.title, "Sample child");
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_start_in_another_project_uses_its_saved_choice() {
+    use nexus_workbench::session_choice::Preference;
+    let lead = lead("choice-cross-project").await;
+    let repo = lead.s.root.join("elsewhere");
+    std::fs::create_dir_all(&repo).expect("a folder");
+    git(&repo, &["init", "--quiet", "--initial-branch", "main"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let other = lead.s.workbench.add_project(&repo).expect("a project");
+    lead.s.workbench.set_claude_trust(&other.id, true).expect("trusted");
+    let wb = &lead.s.workbench;
+    wb.set_subsessions(nexus_workbench::linked::Subsessions {
+        first_start: Preference::New,
+        limits: bounded(),
+        ..Default::default()
+    });
+    wb.session_start_overrides(true).expect("clear the fixture's saved New");
+    let cross_start = |key| {
+        let mut call = start_call(key);
+        call["params"]["arguments"]["project"] = json!(other.id);
+        call
+    };
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project")).await)["choice"],
+        "new"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::Here)
+        .expect("save Here for the parent project");
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project-here")).await)["choice"],
+        "here"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::New)
+        .expect("save New only for the parent project");
+
+    let mut stream = open_call(&lead.at, &cross_start("cross-first")).await;
+    let choice = pending_choice(&lead).await;
+    assert_eq!(choice.workspace, other.path);
+    assert!(choice.cross_project);
+    assert!(choice.can_remember);
+    assert!(
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, true)
+            .expect_err("remembered Here is refused across projects")
+            .contains("only save Do it here")
+    );
+    assert_eq!(wb.session_start_overrides(false), Ok(1));
+    wb.answer_session_start(&lead.id, &choice.id, Preference::New, true)
+        .expect("remember New for the target project");
+    assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "new");
+    assert_eq!(wb.session_start_preference(&other.id), Ok(Preference::New));
+    assert_eq!(wb.session_start_preference(&lead.s.project), Ok(Preference::New));
+
+    let data = result_data(&post(&lead.at, &cross_start("cross-new")).await);
+    assert_eq!(data["choice"], "new", "{data}");
+    let started = data["session_id"].as_str().expect("started child id");
+    assert_eq!(thread(wb, started).project_id, other.id);
+    assert!(thread(wb, &lead.id).start_choices.is_empty());
+
+    for (key, preference) in [("cross-ask", Preference::Ask), ("cross-here", Preference::Here)] {
+        wb.set_session_start_preference(&other.id, preference)
+            .expect("save a choice for the target project");
+        let mut stream = open_call(&lead.at, &cross_start(key)).await;
+        let choice = pending_choice(&lead).await;
+        assert_eq!(choice.workspace, other.path);
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, false)
+            .expect("continue in the parent session");
+        assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+        assert_eq!(wb.session_start_preference(&other.id), Ok(preference));
+    }
     done(lead).await;
 }
 

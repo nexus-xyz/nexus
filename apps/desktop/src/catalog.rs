@@ -50,6 +50,7 @@ impl CatalogModel {
             maker,
             provider,
             supported,
+            // nosemgrep: rust-permissive-default -- display only: the Gateway applies the model policy to each request
             allowed: supported && model.get("allowed").and_then(Value::as_bool).unwrap_or(true),
             input: price("input"),
             output: price("output"),
@@ -177,40 +178,10 @@ pub fn parse_providers(page: &Value) -> Vec<CatalogProvider> {
         .unwrap_or_default()
 }
 
-/// A price per million tokens as the catalog writes it: `$3`, `$0.15`, `–` when there is none.
-pub fn usd(price: Option<f64>) -> String {
-    match price {
-        None => "–".into(),
-        Some(price) if price == 0. => "$0".into(),
-        Some(price) if price >= 10. || price.fract() == 0. => format!("${price:.0}"),
-        Some(price) if price >= 1. => format!("${price:.2}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into(),
-        Some(price) => format!("${price:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into(),
-    }
-}
-
-/// A context window in tokens: `200K`, `1M`, `–`.
-pub fn tokens(count: Option<u64>) -> String {
-    match count {
-        None => "–".into(),
-        // One decimal at most, and none when it is zero: 1,048,576 is "1M" beside a 1,000,000 "1M", not "1.0M".
-        Some(count) if count >= 1_000_000 => {
-            let millions = format!("{:.1}", count as f64 / 1_000_000.);
-            format!("{}M", millions.strip_suffix(".0").unwrap_or(&millions))
-        }
-        Some(count) if count >= 1_000 => format!("{}K", count / 1_000),
-        Some(count) => count.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::format::{context_window, usd_per_million};
     use serde_json::json;
 
     #[test]
@@ -222,18 +193,11 @@ mod tests {
         }))
         .expect("a model");
         assert!(model.supported && !model.allowed);
-        assert_eq!((usd(model.input), usd(model.output)), ("$5".into(), "$25".into()));
-        assert_eq!(tokens(model.context), "200K");
+        assert_eq!(
+            (usd_per_million(model.input), usd_per_million(model.output)),
+            ("$5".into(), "$25".into())
+        );
+        assert_eq!(context_window(model.context), "200K");
         assert_eq!(model.default_for, vec!["Claude Code".to_string()]);
-    }
-
-    #[test]
-    fn writes_small_prices_and_large_windows() {
-        assert_eq!(usd(Some(0.15)), "$0.15");
-        assert_eq!(usd(Some(1.25)), "$1.25");
-        assert_eq!(usd(None), "–");
-        assert_eq!(tokens(Some(1_000_000)), "1M");
-        assert_eq!(tokens(Some(1_048_576)), "1M");
-        assert_eq!(tokens(Some(1_100_000)), "1.1M");
     }
 }

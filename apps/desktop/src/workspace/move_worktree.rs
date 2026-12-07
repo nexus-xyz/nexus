@@ -21,10 +21,15 @@ impl Workspace {
                 match answer {
                     Ok(_) => {
                         this.refresh_code(cx);
-                        this.composer_note =
-                            Some("Moved to a new worktree. Your next message resumes the agent there.".into());
+                        this.composer.set_note(
+                            Some("Moved to a new worktree. Your next message resumes the agent there.".into()),
+                            cx,
+                        );
                     }
-                    Err(error) => this.composer_note = Some(format!("Couldn't move the session: {error}").into()),
+                    Err(error) => {
+                        this.composer
+                            .set_note(Some(format!("Couldn't move the session: {error}").into()), cx);
+                    }
                 }
                 cx.notify();
             });

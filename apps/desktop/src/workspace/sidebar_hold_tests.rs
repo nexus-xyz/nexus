@@ -257,6 +257,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             machine: None,
             added_at: 0,
             sessions: vec![session("a", 3), session("b", 2), session("c", 1)],
+            empty_workspace: false,
         }];
         cx.notify();
     });
@@ -266,7 +267,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 
 /// Draws again once every move is over.
 fn settle(cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(GLIDE * 2);
+    cx.executor().advance_clock(GLIDE * 3);
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
@@ -292,7 +293,9 @@ fn a_session_that_arrives_under_the_pointer_waits_until_the_pointer_leaves(cx: &
     let row = cx.debug_bounds(selector("a")).expect("a is drawn");
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.projects[0].sessions.insert(0, session("d", 4));
+        let mut d = session("d", 4);
+        d.acted_at = 4;
+        workspace.projects[0].sessions.insert(0, d);
         cx.notify();
     });
     settle(cx);

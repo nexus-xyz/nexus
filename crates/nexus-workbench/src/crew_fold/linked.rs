@@ -3,14 +3,16 @@ use super::*;
 use crate::event::{ThreadStatus, ThreadSummary};
 
 impl Crew {
-    /// Include descendants from this host and project. Cycles and unrelated sessions never enter the tree.
+    /// Include descendants from this host. A child joins when it is in its parent's project, or when it is a
+    /// cross-project subsession (`ThreadSummary::cross_project`), whose own subtree then follows the same rule. A link
+    /// to another project without that flag, a cycle and an unrelated session never enter the tree.
     pub fn with_linked_sessions(&self, root: Option<&ThreadSummary>, summaries: &[ThreadSummary]) -> Self {
         let Some(root) = root else {
             return self.clone();
         };
         let mut crew = self.clone();
         let mut children: HashMap<&str, Vec<&ThreadSummary>> = HashMap::new();
-        for summary in summaries.iter().filter(|summary| summary.project_id == root.project_id) {
+        for summary in summaries {
             if let Some(parent) = summary.parent_thread_id.as_deref() {
                 children.entry(parent).or_default().push(summary);
             }
@@ -19,78 +21,142 @@ impl Crew {
             children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         }
         let mut seen = std::collections::HashSet::from([root.id.as_str()]);
-        let mut pending = vec![(root.id.as_str(), self.lead().id.clone(), 0)];
+        let mut pending = vec![(root.id.as_str(), root.project_id.as_str(), self.lead().id.clone(), 0)];
         let mut at = 0;
         while at < pending.len() {
-            let (thread, parent_id, depth) = pending[at].clone();
+            let (thread, project, parent_id, depth) = pending[at].clone();
             at += 1;
             for child in children.get(thread).into_iter().flatten() {
-                if !seen.insert(child.id.as_str()) {
+                if (child.project_id != project && !child.cross_project) || !seen.insert(child.id.as_str()) {
                     continue;
                 }
                 let id = format!("session:{}", child.id);
-                let mut node = self.lead().clone();
-                node.id = id.clone();
-                node.kind = AgentKind::Linked;
-                node.task_id = None;
-                node.call_id = None;
+                let mut node = crew.linked_node(&id, &parent_id, depth + 1, linked_status(child.status));
                 node.provider = child.agent;
                 node.title = child.title.clone();
-                node.name = None;
-                node.role = Some("Subsession".into());
-                node.task_type = None;
                 node.model = child.model.clone();
-                node.status = match child.status {
-                    ThreadStatus::Idle => AgentStatus::Idle,
-                    ThreadStatus::Starting | ThreadStatus::Running => AgentStatus::Running,
-                    ThreadStatus::Approval => AgentStatus::Needs,
-                    ThreadStatus::Interrupted => AgentStatus::Stopped,
-                    ThreadStatus::Error => AgentStatus::Failed,
-                };
-                node.status_source = StatusSource::Reported;
-                node.reason = None;
-                node.backgrounded = Some(true);
                 node.started_at = child.created_at;
-                node.ended_at = None;
-                node.tool_count = 0;
-                node.steps = 0;
-                node.tokens = None;
                 node.context_tokens = child.context_tokens;
                 node.cost_usd = Some(child.cost_usd);
-                node.duration_ms = None;
-                node.last = None;
-                node.recent.clear();
-                node.summary = None;
-                node.needs.clear();
-                node.depth = depth + 1;
-                node.parent_id = Some(parent_id.clone());
-                node.children.clear();
-                node.run_id = None;
-                if node.status.is_live() {
-                    crew.counts.agents_running += 1;
-                }
-                if node.status == AgentStatus::Needs {
-                    crew.counts.needs += 1;
-                    crew.needs.push(id.clone());
-                }
-                if node.status == AgentStatus::Failed {
-                    crew.counts.failed += 1;
-                }
-                if node.status == AgentStatus::Stopped {
-                    crew.counts.stopped += 1;
-                }
-                crew.counts.total += 1;
-                if let Some(parent) = crew.names.get(&parent_id).copied() {
-                    crew.nodes[parent].children.push(id.clone());
-                }
-                crew.names.insert(id.clone(), crew.nodes.len());
-                crew.nodes.push(node);
-                pending.push((child.id.as_str(), id, depth + 1));
+                node.project = (child.project_id != root.project_id).then(|| child.project_id.clone());
+                crew.attach(node);
+                pending.push((child.id.as_str(), child.project_id.as_str(), id, depth + 1));
             }
         }
         crew
     }
+
+    /// Adds children that run on another machine (a cloud child) under the lead, one level in, oldest first. Each
+    /// id is a session id: its node is `session:<id>`, as a linked session's. An id already in the tree is left out.
+    pub fn with_outside_children(&self, children: &[OutsideChild]) -> Self {
+        let mut crew = self.clone();
+        let lead = self.lead().id.clone();
+        for child in children {
+            let id = format!("session:{}", child.id);
+            if crew.names.contains_key(&id) {
+                continue;
+            }
+            let mut node = crew.linked_node(&id, &lead, 1, child.status);
+            node.provider = child.agent;
+            node.title = child.title.clone();
+            node.model = child.model.clone();
+            node.started_at = child.started_at;
+            node.reason = child.asleep.then(|| ASLEEP.to_string());
+            crew.attach(node);
+        }
+        crew
+    }
+
+    /// A linked session's node with the lead's fields cleared: the caller fills what it knows.
+    fn linked_node(&self, id: &str, parent_id: &str, depth: u32, status: AgentStatus) -> AgentNode {
+        let mut node = self.lead().clone();
+        node.id = id.to_string();
+        node.kind = AgentKind::Linked;
+        node.task_id = None;
+        node.call_id = None;
+        node.name = None;
+        node.role = Some("Subsession".into());
+        node.task_type = None;
+        node.model = None;
+        node.status = status;
+        node.status_source = StatusSource::Reported;
+        node.reason = None;
+        node.backgrounded = Some(true);
+        node.ended_at = None;
+        node.tool_count = 0;
+        node.steps = 0;
+        node.tokens = None;
+        node.context_tokens = None;
+        node.cost_usd = None;
+        node.duration_ms = None;
+        node.last = None;
+        node.recent.clear();
+        node.summary = None;
+        node.needs.clear();
+        node.depth = depth;
+        node.parent_id = Some(parent_id.to_string());
+        node.children.clear();
+        node.run_id = None;
+        node.project = None;
+        node
+    }
+
+    /// Puts `node` under its parent and counts it.
+    fn attach(&mut self, node: AgentNode) {
+        let id = node.id.clone();
+        if node.status.is_live() {
+            self.counts.agents_running += 1;
+        }
+        match node.status {
+            AgentStatus::Needs => {
+                self.counts.needs += 1;
+                self.needs.push(id.clone());
+            }
+            AgentStatus::Failed => self.counts.failed += 1,
+            AgentStatus::Stopped => self.counts.stopped += 1,
+            _ => {}
+        }
+        self.counts.total += 1;
+        if let Some(parent) = node
+            .parent_id
+            .as_ref()
+            .and_then(|parent| self.names.get(parent))
+            .copied()
+        {
+            self.nodes[parent].children.push(id.clone());
+        }
+        self.names.insert(id, self.nodes.len());
+        self.nodes.push(node);
+    }
 }
+
+/// A child that runs on another machine, as the app knows it: a cloud child under a local session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideChild {
+    /// Its session id (`cs_…` before its machine was read).
+    pub id: String,
+    pub title: String,
+    pub agent: SessionAgent,
+    pub model: Option<String>,
+    pub status: AgentStatus,
+    pub started_at: i64,
+    /// Its machine sleeps: its node's reason is [`ASLEEP`].
+    pub asleep: bool,
+}
+
+/// A linked session's node status, from its session's.
+pub fn linked_status(status: ThreadStatus) -> AgentStatus {
+    match status {
+        ThreadStatus::Idle => AgentStatus::Idle,
+        ThreadStatus::Starting | ThreadStatus::Running => AgentStatus::Running,
+        ThreadStatus::Approval => AgentStatus::Needs,
+        ThreadStatus::Interrupted => AgentStatus::Stopped,
+        ThreadStatus::Error => AgentStatus::Failed,
+    }
+}
+
+/// The reason on an outside child's node while its machine sleeps.
+pub const ASLEEP: &str = "asleep";
 
 #[cfg(test)]
 mod tests {
@@ -120,6 +186,74 @@ mod tests {
         );
         assert!(crew.resolve("session:other").is_none());
         assert_eq!(base.counts.total, 0);
+    }
+    fn cross(id: &str, parent: &str, project: &str, status: &str) -> ThreadSummary {
+        ThreadSummary {
+            cross_project: true,
+            ..summary(id, Some(parent), project, status)
+        }
+    }
+    #[test]
+    fn a_cross_project_child_brings_its_subtree_and_unrelated_projects_stay_out() {
+        let root = summary("root", None, "p", "running");
+        let sessions = [
+            root.clone(),
+            cross("away", "root", "q", "running"),
+            summary("near", Some("away"), "q", "approval"),
+            cross("far", "near", "r", "idle"),
+            // A link to another project without the flag, its child, and a session of another project with no link.
+            summary("stray", Some("root"), "q", "running"),
+            summary("under-stray", Some("stray"), "q", "running"),
+            summary("unrelated", None, "q", "running"),
+        ];
+        let crew = fold_crew(&[], SessionAgent::Claude).with_linked_sessions(Some(&root), &sessions);
+        let node = |id: &str| crew.resolve(id).unwrap_or_else(|| panic!("{id} in the crew"));
+        assert_eq!(node("session:away").parent_id.as_deref(), Some(LEAD_ID));
+        assert_eq!(node("session:near").parent_id.as_deref(), Some("session:away"));
+        assert_eq!(node("session:far").parent_id.as_deref(), Some("session:near"));
+        assert_eq!(node("session:far").depth, 3);
+        let projects = ["session:away", "session:near", "session:far"].map(|id| node(id).project.clone());
+        assert_eq!(projects, [Some("q".into()), Some("q".into()), Some("r".into())]);
+        for id in ["session:stray", "session:under-stray", "session:unrelated"] {
+            assert!(crew.resolve(id).is_none(), "{id} stays out");
+        }
+        assert_eq!(
+            (crew.counts.total, crew.counts.agents_running, crew.counts.needs),
+            (3, 2, 1)
+        );
+    }
+    #[test]
+    fn an_outside_child_joins_under_the_lead_beside_a_local_one_and_says_when_it_sleeps() {
+        let root = summary("root", None, "p", "running");
+        let outside = |id: &str, asleep: bool| OutsideChild {
+            id: id.into(),
+            title: format!("{id} title"),
+            agent: SessionAgent::Codex,
+            model: None,
+            status: AgentStatus::Idle,
+            started_at: 5,
+            asleep,
+        };
+        let crew = fold_crew(&[], SessionAgent::Claude)
+            .with_linked_sessions(Some(&root), &[summary("local", Some("root"), "p", "running")])
+            .with_outside_children(&[outside("cs_1", true), outside("local", false)]);
+        let lead = crew.lead();
+        assert_eq!(lead.children, ["session:local", "session:cs_1"]);
+        let cloud = crew.resolve("session:cs_1").expect("the cloud child");
+        assert_eq!(
+            (cloud.kind, cloud.depth, cloud.parent_id.as_deref(), cloud.provider),
+            (AgentKind::Linked, 1, Some(LEAD_ID), SessionAgent::Codex)
+        );
+        assert_eq!(cloud.reason.as_deref(), Some(ASLEEP));
+        assert_eq!(crew.counts.total, 2, "a child already in the tree is not added twice");
+    }
+
+    #[test]
+    fn a_child_in_the_leads_project_names_no_project() {
+        let root = summary("root", None, "p", "running");
+        let crew = fold_crew(&[], SessionAgent::Claude)
+            .with_linked_sessions(Some(&root), &[summary("child", Some("root"), "p", "idle")]);
+        assert_eq!(crew.resolve("session:child").map(|n| n.project.clone()), Some(None));
     }
     #[test]
     fn cycles_do_not_duplicate_the_root_or_a_member() {

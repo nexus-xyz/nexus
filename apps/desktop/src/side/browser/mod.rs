@@ -25,6 +25,7 @@ pub mod tabs;
 pub(crate) use retention::RetainedBrowser;
 pub mod width;
 
+use crate::workspace::glass::FloatingGround;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -269,11 +270,16 @@ impl Browser {
         browser
     }
 
-    /// A Code session's browser on this computer or on a server: its agent may drive it, and it starts trusting the
-    /// agent with every tab until the person takes over, as in the Nexus app. Another browser (home, a project, a cloud
-    /// session) has no agent.
+    /// A Code session's browser on this computer or on a server: its agent may drive it. No tab trusts the agent yet,
+    /// so its first action on a tab asks the person. Another browser (home, a project, a cloud session) has no agent.
     pub fn allow_agent(&mut self) {
         self.agent_control = true;
+    }
+
+    /// An agent's browser where the person already answered "Always in this session".
+    #[cfg(test)]
+    pub(crate) fn fixture_trusted_agent(&mut self) {
+        self.allow_agent();
         self.tabs.control_all(true);
     }
 
@@ -521,7 +527,7 @@ impl Browser {
     }
 
     /// The agent's button in the toolbar, for a local Code session's browser: lit while the agent may use the browser.
-    /// Clicking it takes the browser back (every tab), or hands every tab to the agent again, as the session starts.
+    /// Clicking it takes the browser back (every tab), or hands every tab to the agent ("Trust all tabs").
     fn render_agent_toggle(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.agent_control {
             return None;
@@ -648,7 +654,7 @@ impl Browser {
             .pr(px(4.))
             .gap(px(6.))
             .rounded(px(16.))
-            .bg(palette.menu)
+            .floating_ground(16.0, palette.menu, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow_md()
@@ -1584,7 +1590,7 @@ impl Render for Browser {
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .bg(super::field_fill(palette))
                     .text_size(px(12.5))
                     // Ctrl+` goes to the terminal from this field as from every other. The key binding does it; this
@@ -1836,7 +1842,7 @@ fn empty(place: Option<&Place>, palette: Palette) -> Div {
                 .text_color(palette.foreground)
                 .child("Nothing open"),
         )
-        .child(div().text_size(px(12.5)).text_color(palette.muted).child(match place {
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(match place {
             Some(Place::Cloud(_)) => "Open a port with Preview under the session's Cloud button, or enter a URL above.",
             Some(Place::Server(_)) => "Type a dev server's address on the server, like localhost:3000, or start one.",
             _ => "Type a URL, or start a dev server and its page opens here.",
@@ -1886,6 +1892,8 @@ mod tests {
             assert!(!browser.aura_lit(cx));
             browser.allow_agent();
             assert!(browser.render_agent_toggle(palette, cx).is_some());
+            // The person trusts every tab ("Always in this session").
+            browser.tabs.control_all(true);
             // Allowed but idle: still no aura.
             assert!(!browser.aura_lit(cx));
             let epoch = browser.tabs.tabs[0].begin("browser_click").unwrap();

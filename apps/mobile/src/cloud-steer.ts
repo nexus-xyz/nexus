@@ -1,0 +1,121 @@
+import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
+import { openCloudRelay, relayApprove, relaySend, relayStop, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { steerRoute, type CloudRow } from "./cloud-sessions";
+
+type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
+export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
+
+/** How long the phone waits for a woken machine's host: 20 looks, 3 seconds apart. */
+const WAKE_LOOKS = 20;
+const WAKE_EVERY_MS = 3_000;
+
+/**
+ * Steers one cloud session from the phone: Send, an approval's answer and Stop (`steerRoute` says which way each
+ * goes). The stream to the machine's host opens on the first action and stays open for the next, until `close`. A
+ * machine that sleeps is woken first, and the phone waits for its host. No React Native, so vitest runs it.
+ */
+export class CloudSteer {
+  private relay: CloudRelay | undefined;
+  private opening: Promise<CloudRelay> | undefined;
+  private closed = false;
+  /** A message's key, kept while it may not have reached Gateway, so a retry of the same text is the same message. */
+  private sendKey: { text: string; key: string } | undefined;
+
+  constructor(
+    private readonly core: Core,
+    private readonly open: (url: string, headers: Record<string, string>) => RelaySocket,
+    private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ) {}
+
+  async send(target: SteerTarget, text: string, queued: boolean): Promise<void> {
+    if (steerRoute("send", target) === "gateway") {
+      if (this.sendKey?.text !== text) this.sendKey = { text, key: newIdempotencyKey() };
+      await this.core.sendCloudSessionMessage(target.sessionId!, { text }, this.sendKey.key);
+      this.sendKey = undefined;
+      return;
+    }
+    await relaySend(await this.host(target), thread(target), text, queued);
+  }
+
+  async approve(target: SteerTarget, approval: RelayApproval): Promise<void> {
+    if (steerRoute("approve", target, approval) === "gateway") {
+      const decision = approval.decision === "deny" ? "deny" : "allow";
+      await this.core.answerCloudSession(target.sessionId!, { requestId: approval.requestId, decision, message: approval.message });
+      return;
+    }
+    await relayApprove(await this.host(target), thread(target), approval);
+  }
+
+  /**
+   * The desktop's Stop: the turn ends and the session goes on with the next message. When no host can be reached, a
+   * session Gateway started is stopped through Gateway instead, which ends it. A host that was reached but answered
+   * with an error, or did not answer in time, ends nothing: the error is passed on.
+   */
+  async stop(target: SteerTarget): Promise<"interrupted" | "ended"> {
+    let relay: CloudRelay;
+    try {
+      relay = await this.host(target);
+    } catch (error) {
+      if (!target.sessionId) throw error;
+      await this.core.stopCloudSession(target.sessionId, newIdempotencyKey());
+      return "ended";
+    }
+    await relayStop(relay, thread(target));
+    return "interrupted";
+  }
+
+  /** Closes the stream; the next action opens it again. */
+  close(): void {
+    this.relay?.close();
+    this.relay = undefined;
+  }
+
+  /** The screen went: close the stream, and stop waiting for a machine to wake. */
+  dispose(): void {
+    this.closed = true;
+    this.close();
+  }
+
+  private host(target: SteerTarget): Promise<CloudRelay> {
+    if (this.relay?.open()) return Promise.resolve(this.relay);
+    this.opening ??= this.connect(target).finally(() => { this.opening = undefined; });
+    return this.opening;
+  }
+
+  private async connect(target: SteerTarget): Promise<CloudRelay> {
+    const machineId = target.machineId;
+    if (!machineId || !target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
+    try {
+      return await this.dial(machineId);
+    } catch (first) {
+      const machine = await this.core.cloudMachine(machineId);
+      if (machine.hostOnline) throw first;
+      if (machine.state === "failed" || machine.state === "gone") throw new Error("This session's machine is gone.");
+      if (machine.state === "sleeping" || machine.state === "stopping") await this.core.wakeCloudMachine(machineId, newIdempotencyKey());
+      for (let look = 0; look < WAKE_LOOKS && !this.closed; look++) {
+        await this.wait(WAKE_EVERY_MS);
+        const now = await this.core.cloudMachine(machineId);
+        if (now.hostOnline) return this.dial(machineId);
+        if (now.state === "failed" || now.state === "gone") throw new Error("This session's machine is gone.");
+      }
+      throw new Error("The session's machine didn't wake in time. Try again.");
+    }
+  }
+
+  private async dial(machineId: string): Promise<CloudRelay> {
+    const relay: CloudRelay = await openCloudRelay(this.core.cloudMachineConnect(machineId, this.open), {
+      onClose: () => { if (this.relay === relay) this.relay = undefined; },
+    });
+    if (this.closed) {
+      relay.close();
+      throw new Error("The session's screen closed.");
+    }
+    this.relay = relay;
+    return relay;
+  }
+}
+
+const thread = (target: SteerTarget) => {
+  if (!target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
+  return target.threadId;
+};

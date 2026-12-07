@@ -116,14 +116,14 @@ fn side_chat_pending_send_success_and_failure_survive_a_destroyed_window(cx: &mu
                 .update(cx, |input, cx| input.set_value("submitted A", window, cx))
         });
         cx.run_until_parked();
-        chat.update_in(cx, |chat, window, cx| chat.send(window, cx));
+        chat.update_in(cx, |chat, window, cx| chat.send(false, window, cx));
         cx.run_until_parked();
         let write = old.take("wb_send_files");
         assert_eq!(write.args["text"], "submitted A");
         let old_id = chat.entity_id();
         let saved = chat.update_in(cx, |chat, window, cx| {
             let saved = chat.retain(cx);
-            chat.send(window, cx);
+            chat.send(false, window, cx);
             window.remove_window();
             saved
         });
@@ -148,7 +148,7 @@ fn side_chat_pending_send_success_and_failure_survive_a_destroyed_window(cx: &mu
             .update(cx, |input, cx| input.set_value("retry B", window, cx))
     });
     cx.run_until_parked();
-    chat.update_in(cx, |chat, window, cx| chat.send(window, cx));
+    chat.update_in(cx, |chat, window, cx| chat.send(false, window, cx));
     cx.run_until_parked();
     fresh
         .take("wb_send_files")
@@ -159,7 +159,10 @@ fn side_chat_pending_send_success_and_failure_survive_a_destroyed_window(cx: &mu
     chat.read_with(cx, |chat, cx| {
         assert_eq!(chat.input.read(cx).value().as_ref(), "retry B");
         assert!(!chat.sending);
-        assert_eq!(chat.problem.as_deref(), Some("fixture rejected"));
+        assert_eq!(
+            chat.problem.as_deref(),
+            Some("fixture rejected The message was not sent; it is back in the composer.")
+        );
     });
     assert_eq!(old.count("wb_send_files"), 1);
     assert_eq!(fresh.count("wb_send_files"), 1);
@@ -183,7 +186,7 @@ fn side_chat_pending_submission_never_erases_a_later_draft(cx: &mut TestAppConte
             chat.input.update(cx, |input, cx| input.set_value("A", window, cx))
         });
         cx.run_until_parked();
-        chat.update_in(cx, |chat, window, cx| chat.send(window, cx));
+        chat.update_in(cx, |chat, window, cx| chat.send(false, window, cx));
         cx.run_until_parked();
         let write = rpc.take("wb_send_files");
         chat.update_in(cx, |chat, window, cx| {
@@ -669,7 +672,7 @@ fn side_chat_pending_chunk_upload_finishes_parked_and_clears_only_submitted_ids(
             chat.draft.files.push(attachment(7, bytes));
             chat.input
                 .update(cx, |input, cx| input.set_value("upload A", window, cx));
-            chat.send(window, cx);
+            chat.send(false, window, cx);
         });
         cx.run_until_parked();
         let first = rpc.take("wb_attachment_chunk");
@@ -722,17 +725,28 @@ fn side_chat_upload_shows_progress_and_cancel_keeps_the_message(cx: &mut TestApp
         chat.draft.files.push(attachment(7, size));
         chat.input
             .update(cx, |input, cx| input.set_value("keep me", window, cx));
-        chat.send(window, cx);
+        chat.send(false, window, cx);
     });
     cx.run_until_parked();
     chunk_answer(rpc.take("wb_attachment_chunk"));
     cx.run_until_parked();
-    let share = chat.read_with(cx, |chat, _| chat.draft.upload.as_ref().and_then(|run| run.share(7)));
+    let share = chat.read_with(cx, |chat, _| {
+        chat.uploading
+            .as_ref()
+            .and_then(|draft| draft.upload.as_ref())
+            .and_then(|run| run.share(7))
+    });
     assert!(
         share.is_some_and(|share| share > 0. && share < 1.),
         "the chip shows progress: {share:?}"
     );
-    chat.update(cx, |chat, _| chat.draft.upload.as_ref().unwrap().cancel(7));
+    chat.update(cx, |chat, _| {
+        chat.uploading
+            .as_ref()
+            .and_then(|draft| draft.upload.as_ref())
+            .unwrap()
+            .cancel(7)
+    });
     chunk_answer(rpc.take("wb_attachment_chunk"));
     cx.run_until_parked();
     rpc.take("wb_attachment_cancel").answer.send(Ok(Value::Null)).unwrap();
@@ -741,7 +755,7 @@ fn side_chat_upload_shows_progress_and_cancel_keeps_the_message(cx: &mut TestApp
     assert_eq!(rpc.count("wb_send_files"), 0);
     chat.read_with(cx, |chat, cx| {
         assert!(!chat.sending);
-        assert!(chat.draft.upload.is_none());
+        assert!(chat.uploading.is_none());
         assert_eq!(chat.draft.files.iter().map(|file| file.id).collect::<Vec<_>>(), [7]);
         assert_eq!(chat.input.read(cx).value().as_ref(), "keep me");
         assert_eq!(chat.problem, None);
@@ -773,7 +787,7 @@ fn side_chat_revoked_upload_issues_no_later_chunk_or_final_send(cx: &mut TestApp
             chat.draft
                 .files
                 .push(attachment(7, nexus_workbench::attachments::CHUNK_BYTES + 3));
-            chat.send(window, cx);
+            chat.send(false, window, cx);
         });
         cx.run_until_parked();
         let first = rpc.take("wb_attachment_chunk");
@@ -884,7 +898,7 @@ fn side_chat_unavailable_source_preview_projects_confirmed_send_without_resendin
                 chat.input
                     .update(cx, |input, cx| input.set_value("known submitted A", window, cx));
                 chat.draft.files.push(attachment(7, 5));
-                chat.send(window, cx);
+                chat.send(false, window, cx);
             });
         });
         cx.run_until_parked();
@@ -968,11 +982,7 @@ fn side_chat_native_restored_send_click_uses_fresh_source_and_response_updates_d
     write.answer.send(Ok(json!(true))).unwrap();
     cx.run_until_parked();
     chat.read_with(cx, |chat, cx| assert_eq!(chat.input.read(cx).value().as_ref(), ""));
-    chat.update_in(cx, |chat, window, cx| {
-        chat.active(false, window, cx);
-        chat.active(true, window, cx);
-    });
-    cx.run_until_parked();
+    // The landed send reads at once (`echo.rs`): no wait for the next poll.
     let mut running = summary("native-side", "parent");
     running.status = nexus_workbench::event::ThreadStatus::Running;
     rpc.take("wb_thread_events").answer.send(Ok(json!([]))).unwrap();
@@ -1153,4 +1163,99 @@ fn side_chat_local_store_locator_requires_matching_data_path_and_scope(cx: &mut 
     });
 }
 
+/// A file a side chat's answer names opens in the Workbench, as in its session: the side chat beside its session
+/// takes the session's file chips, and one that is not shown holds none.
+#[gpui_kit::test]
+fn side_chat_beside_its_session_takes_the_session_file_chips(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let valid = Rc::new(Cell::new(true));
+    let (workspace, cx) = cx.add_window_view(|window, cx| workspace(window, cx, &rpc, "machine", valid));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let chat = cx.new(|cx| {
+            SideChat::new(
+                summary("side", "parent"),
+                "Parent".into(),
+                rpc.runs("machine"),
+                window,
+                cx,
+            )
+        });
+        workspace.bind_side_chat("parent".into(), "side".into(), chat.clone(), window, cx);
+        workspace.side.open = true;
+        workspace.side.side_chat_visible = true;
+        workspace.sync_side_chat(window, cx);
+        assert!(
+            chat.read(cx).files.is_some(),
+            "the shown side chat draws its session's file chips"
+        );
+        workspace.side.side_chat_visible = false;
+        workspace.sync_side_chat(window, cx);
+        assert!(chat.read(cx).files.is_none(), "a hidden side chat holds no chips");
+    });
+}
+
+/// Esc in a side chat's message editor that dictates stops the dictation and keeps the editor; the next Esc leaves it.
+/// The handler runs inside the side chat's update, and stopping redraws that same side chat, so the stop must reach
+/// the workspace after the update, not inside it.
+#[gpui_kit::test]
+fn escape_in_a_dictating_side_editor_stops_the_dictation_then_leaves_the_editor(cx: &mut TestAppContext) {
+    use crate::code::Block;
+    use crate::workspace::mic::{Field, Mic};
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let valid = Rc::new(Cell::new(true));
+    let (workspace, cx) = cx.add_window_view(|window, cx| workspace(window, cx, &rpc, "machine", valid));
+    let chat = workspace.update_in(cx, |workspace, window, cx| {
+        let chat = cx.new(|cx| {
+            SideChat::new(
+                summary("side", "parent"),
+                "Parent".into(),
+                rpc.runs("machine"),
+                window,
+                cx,
+            )
+        });
+        workspace.bind_side_chat("parent".into(), "side".into(), chat.clone(), window, cx);
+        chat
+    });
+    chat.update_in(cx, |chat, window, cx| {
+        chat.blocks = vec![Block::User {
+            seq: 5,
+            at: 110,
+            text: "old question".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: vec![],
+        }];
+        chat.start_edit(5, window, cx);
+    });
+    cx.run_until_parked();
+    let input = chat.read_with(cx, |chat, _| chat.editing.as_ref().unwrap().input.clone());
+    workspace.update(cx, |workspace, _| {
+        workspace.dictation.mic = Mic::Listening;
+        workspace.dictation.side = Some(chat.downgrade());
+        workspace.dictation.field = Field::Editor;
+        workspace.dictation.target = Some(input);
+    });
+    chat.update_in(cx, |chat, window, cx| chat.editor_escape(window, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.dictation.mic, Mic::Idle, "the editor's dictation stopped")
+    });
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.editing.is_some(), "the first Esc keeps the editor")
+    });
+    chat.update_in(cx, |chat, window, cx| chat.editor_escape(window, cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| {
+        assert!(chat.editing.is_none(), "the next Esc leaves the editor")
+    });
+}
+
+mod menu_tests;
 mod partial_tests;
+mod send_tests;

@@ -35,7 +35,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace.agent = true;
     workspace
 }
@@ -119,7 +119,7 @@ fn approvals_reads_the_tiers_and_resets_a_learned_rule(cx: &mut TestAppContext) 
     let page = open(&workspace, PageId::AgentApprovals, cx)
         .downcast::<ApprovalsPage>()
         .expect("Approvals");
-    assert_eq!(calls(&backend), [Call::Approvals, Call::Proactivity]);
+    assert_eq!(calls(&backend), [Call::Approvals]);
     let rule = json!([{ "id": RULE, "kind": "send", "to": "Dana K.", "since": "2026-11-03T09:00:00Z" }]);
     answer(&backend, |call| *call == Call::Approvals, 200, approvals_body(rule), cx);
     page.read_with(cx, |page, _| {
@@ -148,6 +148,118 @@ fn approvals_reads_the_tiers_and_resets_a_learned_rule(cx: &mut TestAppContext) 
     page.read_with(cx, |page, _| {
         assert!(page.view().expect("kept").rules.is_empty());
         assert_eq!(page.status(), Some("Nexus asks first again for that write."));
+    });
+}
+
+/// Per-person trust: the list reads with names from the members, a row the cap lowered says so, and a change or an
+/// add sends one person's level and shows the view it answered.
+#[gpui_kit::test]
+fn approvals_lists_trust_and_sets_one_persons_level(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_trust::TrustLevel;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let mut backend = BackendProbe::new();
+    backend.member_count = 3;
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentApprovals, cx)
+        .downcast::<ApprovalsPage>()
+        .expect("Approvals");
+    let with_trust = |trust: Value| {
+        let mut body = approvals_body(json!([]));
+        body["trustCap"] = json!("replies");
+        body["trust"] = trust;
+        body
+    };
+    let entry = |user: &str, level: &str, effective: &str| json!({ "userId": user, "level": level, "effective": effective, "since": "2026-12-01T09:00:00Z" });
+    answer(
+        &backend,
+        |call| *call == Call::Approvals,
+        200,
+        with_trust(json!([
+            entry("user-2", "trusted", "replies"),
+            entry("user-gone", "never", "never")
+        ])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        let rows = page.trust_rows();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.name.as_str(), row.note.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Member 2",
+                    "Your organization allows up to Replies, so it acts as Replies."
+                ),
+                ("Someone no longer in your organization", "Never messages them."),
+            ]
+        );
+    });
+
+    page.update_in(cx, |page, window, cx| {
+        page.add_person("user-0", TrustLevel::AskFirst, window, cx)
+    });
+    let save = Call::SaveTrust {
+        body: r#"{"trust":{"user-0":"ask_first"}}"#.into(),
+    };
+    assert_eq!(calls(&backend).last(), Some(&save));
+    answer(
+        &backend,
+        |call| *call == save,
+        200,
+        with_trust(json!([
+            entry("user-2", "trusted", "replies"),
+            entry("user-0", "ask_first", "ask_first")
+        ])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.status(), Some("Member 0: Ask first."));
+        assert_eq!(page.trust_rows().len(), 2);
+        assert_eq!(
+            page.trust_rows()[0].level,
+            TrustLevel::AskFirst,
+            "Ask first stays a row"
+        );
+    });
+
+    // A refused change keeps the list and says why.
+    page.update_in(cx, |page, window, cx| {
+        page.add_person("user-1", TrustLevel::Never, window, cx)
+    });
+    let refused = Call::SaveTrust {
+        body: r#"{"trust":{"user-1":"never"}}"#.into(),
+    };
+    answer(
+        &backend,
+        |call| *call == refused,
+        400,
+        json!({ "detail": "Not a member." }),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert_eq!(page.trust_rows().len(), 2));
+}
+
+/// An older agent API sends no trust: the page reads as before and draws no list.
+#[gpui_kit::test]
+fn approvals_without_trust_fields_draws_no_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentApprovals, cx)
+        .downcast::<ApprovalsPage>()
+        .expect("Approvals");
+    answer(
+        &backend,
+        |call| *call == Call::Approvals,
+        200,
+        approvals_body(json!([])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        let view = page.view().expect("read");
+        assert_eq!((view.trust_cap, view.trust.as_ref()), (None, None));
+        assert!(page.trust_rows().is_empty());
     });
 }
 
@@ -335,9 +447,8 @@ fn discover_draws_each_section_and_try_it_hands_the_line_off(cx: &mut TestAppCon
     assert!(asked.contains(line), "{asked}");
 }
 
-/// The strip moves between the chat and each view, and Account › Assistant opens What Nexus knows here, not in the
-/// browser. Without an agent API, a view is not there. A24·c draws no strip over the thread: its title bar is the
-/// Assistant's, with ⋯.
+/// The strip moves between the chat and each view. Without an agent API, a view is not there. A24·c draws no strip
+/// over the thread: its title bar is the Assistant's, with ⋯.
 #[gpui_kit::test]
 fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -360,14 +471,6 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
         });
     }
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_dest(Dest::Assistant, window, cx)
-    });
-    cx.run_until_parked();
-    workspace.update(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)))
-    });
-
-    workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
         assert!(!workspace.assistant_strip(PageId::AgentMemory, cx));
         workspace.open_native(PageId::AgentApprovals, window, cx);
@@ -375,7 +478,7 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
     });
 }
 
-fn privacy_body(paused: bool) -> Value {
+pub(super) fn privacy_body(paused: bool) -> Value {
     json!({
         "pause": { "paused": paused, "pausedAt": "2026-11-17T14:02:00Z" },
         "links": [{ "id": "l1", "agent": "slack", "label": "Slack", "createdAt": "2026-11-01T09:00:00Z" }],
@@ -1029,6 +1132,94 @@ fn show_password_asks_touch_id_and_hides_again(cx: &mut TestAppContext) {
         assert!(page.read_with(cx, |page, _| page.shown()).is_none());
         assert!(!format!("{:?}", calls(&backend)).contains("Pw-Shown-Test-5"));
     }
+}
+
+/// Import memory: a pasted answer is reviewed row by row (nothing kept by default), an older agent API's 404 reads as
+/// one line, a 201 closes the sheet with its bar, and Undo forgets the import.
+#[gpui_kit::test]
+fn memory_import_reviews_each_note_then_adds_and_undoes(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_memory_import::{self as words, Decision, Origin, Way};
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentMemory, cx)
+        .downcast::<MemoryPage>()
+        .expect("Memory");
+    let body = json!({ "savedModel": "auto", "controls": true, "notes": [
+        { "id": "n1", "text": "Aisle seats.", "createdAt": "2026-11-03T09:00:00Z", "audience": "dm", "kind": "preferences" }
+    ]});
+    answer(&backend, |call| *call == Call::Memory, 200, body.clone(), cx);
+
+    page.update_in(cx, |page, window, cx| {
+        page.open_import(window, cx);
+        page.choose_way(Way::Paste, cx);
+        page.paste_text(
+            "- Lives in Lisbon\n- Always reply in Spanish\n- Card 4111 1111 1111 1111\n- Aisle seats.",
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert_eq!(page.importing().expect("open").found, 4);
+        page.review_paste(cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let import = page.importing().expect("open");
+        let rows = &import.prepared.rows;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.decision == Decision::Undecided),
+            "never pre-kept"
+        );
+        assert!(rows[1].known, "Aisle seats. is already known");
+        assert_eq!(import.prepared.held, ["Always reply in Spanish"]);
+        assert_eq!(import.prepared.dropped, 1);
+    });
+
+    page.update_in(cx, |page, window, cx| {
+        page.decide(1, Decision::Keep, window, cx);
+        page.decide(0, Decision::Keep, window, cx);
+        page.send_import(window, cx);
+    });
+    cx.run_until_parked();
+    let rows = page.read_with(cx, |page, _| page.importing().expect("open").prepared.rows.clone());
+    let sent = Call::import_memory(Origin::Assistant, &rows).expect("one note kept");
+    assert_eq!(calls(&backend).last(), Some(&sent));
+    assert!(format!("{sent:?}").contains("Lives in Lisbon") && !format!("{sent:?}").contains("Aisle"));
+    answer(&backend, |call| *call == sent, 404, json!({ "error": "not_found" }), cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.importing().expect("still open").said.as_deref(),
+            Some(words::NOT_AVAILABLE_TEXT)
+        );
+    });
+
+    let id = "imp_0b8e2a50-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    page.update_in(cx, |page, window, cx| page.send_import(window, cx));
+    cx.run_until_parked();
+    let added = json!({ "import": { "id": id, "from": "assistant", "at": "2026-12-02T10:00:00Z" },
+        "added": [{ "id": "n2", "text": "Lives in Lisbon", "createdAt": "2026-12-02T10:00:00Z", "audience": "dm", "kind": "places",
+                    "source": { "kind": "imported", "from": "assistant", "import": id } }], "skipped": [] });
+    answer(&backend, |call| *call == sent, 201, added, cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.importing().is_none(), "the sheet closes");
+        assert_eq!(
+            page.bar_text(),
+            Some("Added 1 note from another assistant. 1 held back, 1 dropped.")
+        );
+    });
+    assert_eq!(calls(&backend).last(), Some(&Call::Memory), "the view reads again");
+    answer(&backend, |call| *call == Call::Memory, 200, body, cx);
+
+    page.update_in(cx, |page, window, cx| page.undo_import(window, cx));
+    let undo = Call::forget_import(id).expect("an import's undo");
+    assert_eq!(calls(&backend).last(), Some(&undo));
+    answer(&backend, |call| *call == undo, 200, json!({ "forgotten": 1 }), cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.bar_text(), Some("Removed 1 imported note."));
+    });
 }
 
 /// Settings search finds Passwords and payments and Privacy under Account › Assistant.

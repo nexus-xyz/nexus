@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = ["crates-io"]
 license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
 
 [dependencies]
 hex.workspace = true

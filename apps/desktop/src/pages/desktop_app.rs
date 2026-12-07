@@ -68,7 +68,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// A path with the home folder as `~`.
-pub(super) fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     match home().and_then(|home| home.to_str().map(String::from)) {
         Some(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),
@@ -257,6 +257,21 @@ impl DesktopAppPage {
         }
     }
 
+    /// Keep awake: its own page in Settings holds the choices, so this row says what is on and opens it. The panel has
+    /// no Settings nav: it keeps the master switch.
+    fn keep_awake_row(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let line = super::keep_awake::summary(&self.settings);
+        if self.panel {
+            let control = self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx);
+            return ui::setting_row("Keep awake while agents work", line, control, palette);
+        }
+        let navigate = self.ctx.navigate_settings.clone();
+        let open = ui::button("app-keep-awake-open", "Open Keep awake", palette).on_click(move |_, window, cx| {
+            navigate("/settings/keep-awake".into(), window, cx);
+        });
+        ui::setting_row("Keep awake while agents work", line, open, palette)
+    }
+
     /// Restart now, while the switch as saved differs from what this launch does.
     fn service_restart(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let active = (self.ctx.code)(cx).service.is_some();
@@ -295,6 +310,7 @@ impl DesktopAppPage {
         let channel = match snapshot.channel {
             Some(nexus_desktop_updates::Channel::Internal) => "internal",
             Some(nexus_desktop_updates::Channel::Stable) => "stable",
+            Some(nexus_desktop_updates::Channel::Beta) => "beta",
             None => "unconfigured",
         };
         let mut detail = crate::updates::status(&snapshot, download.is_some());
@@ -844,17 +860,18 @@ impl Render for DesktopAppPage {
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "open-at-login",
                             ui::setting_row("Open at login", login_line, self.login_switch(palette, cx), palette),
                             None,
+                            ui::CardEdge::TOP,
                             cx,
                         )
                         .into_any_element(),
                 ),
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "menu-bar-only",
                             ui::setting_row(
                                 menu_bar_only_text().0,
@@ -863,6 +880,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::BOTTOM,
                             cx,
                         )
                         .into_any_element(),
@@ -870,11 +888,12 @@ impl Render for DesktopAppPage {
             ],
             palette,
         );
+        let shortcut_rows = [true, cfg!(target_os = "macos"), records];
         let shortcuts = ui::group(
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "global-shortcut",
                             ui::setting_row(
                                 "Global shortcut",
@@ -883,28 +902,30 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 0),
                             cx,
                         )
                         .into_any_element(),
                 ),
-                cfg!(target_os = "macos").then(|| {
+                shortcut_rows[1].then(|| {
                     fields
-                        .field(
+                        .card_field(
                             "chat-bar",
                             ui::setting_row(
                                 "Chat bar (⌥Space)",
-                                "The shortcut opens a small bar over any app to ask the Assistant. Off, it opens the Ask Nexus panel.",
+                                "The shortcut opens a small bar over any app to ask Nexus. Off, it opens the Ask Nexus panel.",
                                 self.choice_switch("app-chat-bar", Choice::ChatBar, palette, cx),
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 1),
                             cx,
                         )
                         .into_any_element()
                 }),
-                records.then(|| {
+                shortcut_rows[2].then(|| {
                     fields
-                        .field(
+                        .card_field(
                             "record-shortcut",
                             ui::setting_row(
                                 "Record for an agent",
@@ -913,6 +934,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::among(&shortcut_rows, 2),
                             cx,
                         )
                         .into_any_element()
@@ -924,7 +946,7 @@ impl Render for DesktopAppPage {
             [
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "follow-edits",
                             ui::setting_row(
                                 "Follow the agent's edits",
@@ -933,6 +955,7 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::TOP,
                             cx,
                         )
                         .into_any_element(),
@@ -948,7 +971,7 @@ impl Render for DesktopAppPage {
                 ),
                 Some(
                     fields
-                        .field(
+                        .card_field(
                             "archive-merged",
                             ui::setting_row(
                                 "Archive merged sessions",
@@ -957,19 +980,12 @@ impl Render for DesktopAppPage {
                                 palette,
                             ),
                             None,
+                            ui::CardEdge::MIDDLE,
                             cx,
                         )
                         .into_any_element(),
                 ),
-                Some(
-                    ui::setting_row(
-                        "Keep awake while agents work",
-                        crate::keep_awake::note(),
-                        self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx),
-                        palette,
-                    )
-                    .into_any_element(),
-                ),
+                Some(self.keep_awake_row(palette, cx).into_any_element()),
                 Some(
                     ui::setting_row(
                         "Keep agents running when Nexus quits",
@@ -1031,7 +1047,13 @@ impl Render for DesktopAppPage {
                 "How this build starts, runs and updates. The Nexus app shares these choices.",
                 palette,
             ))
-            .child(fields.field("desktop-updates", self.about_card(palette, cx), None, cx))
+            .child(fields.card_block_field(
+                "desktop-updates",
+                self.about_card(palette, cx),
+                None,
+                crate::tokens::GROUP_RADIUS,
+                cx,
+            ))
             .child(ui::group_head("Startup", palette))
             .child(startup)
             .child(ui::group_head("Shortcuts", palette))
@@ -1084,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_the_nexus_apps_app_choices() {
+    fn saves_the_nexus_desktop_app_choices() {
         let file = crate::desktop_settings::TempFile::new("app");
         for choice in [Choice::MenuBarOnly, Choice::KeepAgentsRunning, Choice::KeepAwake] {
             for on in [true, false] {

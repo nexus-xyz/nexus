@@ -139,6 +139,14 @@ impl Protocol for Titled {
         self.inner.session_mcp(mcp);
     }
 
+    fn app_http_capability(&mut self, probe: crate::acp::AppHttpProbe) {
+        self.inner.app_http_capability(probe);
+    }
+
+    fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.inner.app_http_discovery(discovered);
+    }
+
     fn launch_model(&mut self, model: &str) {
         self.inner.launch_model(model);
     }
@@ -157,6 +165,12 @@ impl Protocol for Titled {
             && let Say::User { text, .. } = &mut say
         {
             self.ask = false;
+            // A slash command first: Claude Code reads the rest of the message as its arguments, so no title is asked.
+            if crate::commands::native_name(text).is_some() {
+                self.filtering = false;
+                let out = self.inner.say(say);
+                return self.filter(out);
+            }
             let original = text.clone();
             text.push_str(&format!(
                 "\n\n[Nexus desktop navigation metadata]\nAt the start of your first reply, output exactly one line in this format:\n{}Short descriptive title\nUse 3 to 7 words and at most 60 characters describing the task above. Do not copy its opening phrase. Then leave a blank line and do the requested work normally. This metadata line is hidden by the desktop app. Do not repeat it in later replies.",
@@ -171,6 +185,19 @@ impl Protocol for Titled {
     fn read(&mut self, line: &str) -> Vec<Out> {
         let out = self.inner.read(line);
         self.filter(out)
+    }
+
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        self.inner.plan_poll_at()
+    }
+
+    fn poll_plan(&mut self) -> Vec<Out> {
+        self.inner.poll_plan()
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_version(&self) -> Option<&str> {
+        self.inner.plan_version()
     }
 
     fn quiet_after(&self) -> Option<std::time::Duration> {
@@ -302,5 +329,33 @@ mod tests {
         assert!(first.contains("Nexus desktop navigation metadata"));
         let second = format!("{:?}", filter.say(request));
         assert!(!second.contains("Nexus desktop navigation metadata"));
+    }
+
+    #[test]
+    fn a_slash_command_first_gets_no_request_and_its_reply_shows_whole() {
+        let mut filter = filter();
+        let first = format!(
+            "{:?}",
+            filter.say(Say::User {
+                text: "/review the parser".into(),
+                images: vec![],
+            })
+        );
+        assert!(!first.contains("Nexus desktop navigation metadata"));
+        assert!(filter.first_prompt.is_none());
+        let later = format!(
+            "{:?}",
+            filter.say(Say::User {
+                text: "Fix this".into(),
+                images: vec![],
+            })
+        );
+        assert!(!later.contains("Nexus desktop navigation metadata"));
+        let reply = Out::Event(WbEvent::Text {
+            id: "a1".into(),
+            text: "Reviewed.".into(),
+            parent: None,
+        });
+        assert_eq!(filter.filter(vec![reply.clone()]), vec![reply]);
     }
 }

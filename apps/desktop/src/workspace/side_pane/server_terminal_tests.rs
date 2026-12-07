@@ -106,6 +106,7 @@ fn project(id: &str, machine: Option<&str>) -> crate::code::CodeProject {
         sessions: Vec::new(),
         machine: machine.map(str::to_string),
         added_at: 0,
+        empty_workspace: false,
     }
 }
 

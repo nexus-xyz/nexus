@@ -1,3 +1,6 @@
+// Nexus: the parts whose comments name zui are ported from zui (https://github.com/zeronsh/zui),
+// Copyright 2022 - 2025 Zed Industries, Inc., licensed under the Apache License, Version 2.0.
+// Modified by Nexus Laboratories, Inc. See NOTICE.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -2693,6 +2696,13 @@ impl Window {
     /// Obtain a handle to the window that belongs to this context.
     pub fn window_handle(&self) -> AnyWindowHandle {
         self.handle
+    }
+
+    /// Nexus: whether this frame draws every view again (`refresh`: focus, bounds, activation, a drag's end,
+    /// `App::refresh_windows`). Read it while drawing; a root view uses it to tell such a frame from one where only a
+    /// view inside it changed.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.

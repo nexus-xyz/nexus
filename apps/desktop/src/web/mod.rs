@@ -37,6 +37,7 @@ mod host;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
+mod mac_keys;
 #[cfg(test)]
 mod mouse_tests;
 mod page_drag;
@@ -184,7 +185,7 @@ impl Pace {
 /// Whether to log what makes a page's frames late: `NEXUS_WEB_TRACE=1`. For finding a stutter.
 pub(super) fn trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TRACE.get_or_init(|| std::env::var("NEXUS_WEB_TRACE").is_ok_and(|value| value == "1"))
+    *TRACE.get_or_init(crate::services::config::web_trace_is_one)
 }
 
 /// `NEXUS_WEB_TRACE`'s summary of a page's frames: every few seconds while it animates, how evenly they came. A gap
@@ -253,16 +254,12 @@ impl FrameStats {
 /// `NEXUS_WEB_PACED=1` turns it on anywhere, `=0` turns it off: Chromium then paints on its own timer, at
 /// [`frame_rate`]. `client::HostPage::open` turns it off again for a page that gets no GPU frames, unless forced.
 fn paced() -> bool {
-    match std::env::var("NEXUS_WEB_PACED").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => default_paced(),
-    }
+    crate::services::config::web_paced().unwrap_or_else(default_paced)
 }
 
 /// `NEXUS_WEB_PACED=1`: pages are paced even with CPU frames.
 fn paced_forced() -> bool {
-    std::env::var("NEXUS_WEB_PACED").is_ok_and(|paced| paced == "1")
+    crate::services::config::web_paced_is_one()
 }
 
 #[cfg(target_os = "linux")]
@@ -278,14 +275,14 @@ fn default_paced() -> bool {
 /// Whether touchpad scrolling goes to paced pages once a frame, resampled (`resample.rs`). `NEXUS_WEB_RESAMPLE=0`
 /// sends each event as it comes, as before.
 fn resampled() -> bool {
-    !std::env::var("NEXUS_WEB_RESAMPLE").is_ok_and(|value| value == "0")
+    !crate::services::config::web_resample_is_off()
 }
 
 /// Frames a second a page paints at most, paced or not: the display's rate (`refresh` is its interval), so a 120 Hz
 /// screen gets 120. `NEXUS_WEB_FPS` overrides it. Paced, it is Chromium's begin frame interval; on its own timer, the
 /// timer's rate. Either way, Chromium hands over no frames closer together than it.
 fn frame_rate(refresh: Option<Duration>) -> i32 {
-    pick_frame_rate(std::env::var("NEXUS_WEB_FPS").ok().as_deref(), refresh)
+    pick_frame_rate(crate::services::config::web_fps().as_deref(), refresh)
 }
 
 /// [`frame_rate`] from `NEXUS_WEB_FPS`'s value and the display's interval: 60 when neither says, and always within
@@ -303,7 +300,7 @@ fn pick_frame_rate(fps: Option<&str>, refresh: Option<Duration>) -> i32 {
 /// Where [`frame_rate`] came from, for `NEXUS_WEB_TRACE`.
 fn frame_rate_source(refresh: Option<Duration>) -> String {
     match refresh {
-        _ if std::env::var("NEXUS_WEB_FPS").is_ok_and(|fps| fps.trim().parse::<i32>().is_ok()) => {
+        _ if crate::services::config::web_fps().is_some_and(|fps| fps.trim().parse::<i32>().is_ok()) => {
             "NEXUS_WEB_FPS".into()
         }
         Some(interval) if !interval.is_zero() => format!("display {:.2} Hz", 1. / interval.as_secs_f64()),
@@ -364,7 +361,7 @@ pub fn run_host() -> Option<i32> {
 /// for and paints at 1x, which GPUI then stretches into a blur at 1.25. Headless has no system clipboard, so copy and
 /// paste go through the app (not wired yet). `NEXUS_CEF_OZONE` overrides (`x11`, `wayland`, `headless`).
 fn ozone() -> Option<String> {
-    if let Ok(ozone) = std::env::var("NEXUS_CEF_OZONE") {
+    if let Some(ozone) = crate::services::config::cef_ozone() {
         return Some(ozone).filter(|ozone| !ozone.is_empty());
     }
     cfg!(target_os = "linux").then(|| "headless".into())
@@ -1022,7 +1019,7 @@ impl WebView {
             )
             .map(Engine::Cef)
             .map_err(|error| {
-                eprintln!("nexus-desktop-gpui: web host: {error}");
+                log::warn!("web host: {error}");
                 "Pages can't show here: the web engine did not start.".to_string()
             })
         };
@@ -1278,7 +1275,7 @@ impl WebView {
             cx.background_executor()
                 .spawn(async move {
                     if let Err(error) = snapshot::save(&file, &data) {
-                        eprintln!("nexus-desktop-gpui: page snapshot: {error}");
+                        log::warn!("page snapshot: {error}");
                     }
                 })
                 .await;
@@ -2094,7 +2091,7 @@ fn pinch_wheel_delta(magnification: f32) -> f32 {
 /// opens: 3s down, 3s up, over and over. Each event comes up to the jitter early or late, as a real touchpad's do.
 /// With `<lift>` at 1, each stroke lasts 1s and the finger lifts: the page flings, and the next stroke waits 2s.
 fn fake_touchpad(window: &mut Window, cx: &mut Context<WebView>) {
-    let Some((rate, step, jitter, lift)) = std::env::var("NEXUS_WEB_FAKE_SCROLL").ok().and_then(|value| {
+    let Some((rate, step, jitter, lift)) = crate::services::config::web_fake_scroll().and_then(|value| {
         let mut parts = value.split(',').map(|part| part.parse::<f32>().ok());
         Some((
             parts.next()??,

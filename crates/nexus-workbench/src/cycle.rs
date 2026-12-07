@@ -3,7 +3,8 @@
 //! organization's default, then the newest model of each family (`splitModels` in `models.tsx`). Nexus GPUI calls
 //! these; the Nexus app keeps its TypeScript copy, and the tests here are its tests.
 
-use crate::event::{Effort, PermissionMode};
+use crate::event::{Effort, PermissionMode, SessionAgent};
+use crate::harness::harness;
 
 /// The value after `current` in `list`, wrapping round; one not in the list steps to the first. None for an empty list.
 pub fn next_of<T: PartialEq + Clone>(list: &[T], current: &T) -> Option<T> {
@@ -37,6 +38,32 @@ pub const CYCLED_MODES: [PermissionMode; 4] = [
 ];
 
 pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<PermissionMode> {
+    next_mode_where(current, |mode| offered.contains(&mode))
+}
+
+/// Skip modes that require a restart. Give the restart instruction when no other live pick is available.
+pub fn next_session_mode(
+    agent: SessionAgent,
+    current: PermissionMode,
+    started: Option<PermissionMode>,
+) -> Result<Option<PermissionMode>, String> {
+    let harness = harness(agent);
+    let offered = harness.offered_modes();
+    let can_pick = |mode| mode != current && offered.contains(&mode);
+    let can_switch_live =
+        |mode| can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode));
+    let next = next_mode_where(current, can_switch_live);
+    if next.is_none()
+        && let Some(started) = started
+        && !can_switch_live(started)
+        && next_mode_where(current, can_pick).is_some()
+    {
+        return Err(crate::harness::mode_restart_notice(harness.label()));
+    }
+    Ok(next)
+}
+
+fn next_mode_where(current: PermissionMode, allowed: impl Fn(PermissionMode) -> bool) -> Option<PermissionMode> {
     let next = CYCLED_MODES
         .iter()
         .position(|mode| *mode == current)
@@ -45,7 +72,7 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
         .iter()
         .chain(&CYCLED_MODES[..next])
         .copied()
-        .find(|mode| offered.contains(mode))
+        .find(|mode| allowed(*mode))
 }
 
 /// A model as people say it (`modelLabel`): "claude-opus-5-5" and "anthropic/claude-opus-5.5" read "Opus 5.5";
@@ -192,6 +219,40 @@ mod tests {
         ] {
             assert_eq!(next_mode(current, &CYCLED_MODES), Some(next));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "grok")]
+    fn grok_cycles_through_auto_only_when_stopped() {
+        use PermissionMode::{Auto, Default, Plan};
+        let next = |mode, started| next_session_mode(SessionAgent::Grok, mode, started);
+        assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
+        assert_eq!(next(Plan, Some(Auto)), Ok(Some(Auto)));
+        assert_eq!(
+            next(Auto, Some(Auto)),
+            Err("Grok takes this permission mode only as it starts. Stop the session, then pick it.".into())
+        );
+        assert_eq!(next(Default, None), Ok(Some(Auto)));
+        assert_eq!(next(Auto, None), Ok(Some(Plan)));
+    }
+
+    #[test]
+    #[cfg(feature = "opencode")]
+    fn opencode_cycles_through_modes_with_its_launch_rules() {
+        use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+        let next = |mode, started| next_session_mode(SessionAgent::Opencode, mode, started);
+        assert_eq!(next(Plan, Some(BypassPermissions)), Ok(None));
+        assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
+        assert_eq!(next(Plan, Some(Plan)), Ok(Some(Default)));
+        for mode in [AcceptEdits, BypassPermissions] {
+            assert_eq!(
+                next(mode, Some(mode)),
+                Err(crate::harness::mode_restart_notice("OpenCode"))
+            );
+        }
+        assert_eq!(next(Plan, None), Ok(Some(Default)));
     }
 
     #[test]

@@ -1,0 +1,17 @@
+# Every change needs a review from a Nexus maintainer. The main ruleset requires a code owner approval.
+* @nexus-xyz/team
+
+# Code that runs while a release job holds a signing key or a publisher identity needs a person of eng-infra, not only
+# a member of `team`: the review bot is in `team`, and it must not be the only approval of a change to that code. The
+# last matching line wins, so these lines replace `team` for their paths. This adds no approval to a release itself.
+# Workflows, composite actions, the scripts they call, the pinned tools and this file.
+/.github/ @nexus-xyz/eng-infra
+# Desktop: packaging, signing, the feed and the move back (release.yml).
+/apps/desktop/packaging/ @nexus-xyz/eng-infra
+# CLI: staging, signing, the Homebrew tap and the keys a release checks against (cli-release.yml).
+/apps/cli/release/ @nexus-xyz/eng-infra
+/apps/cli/keys/ @nexus-xyz/eng-infra
+# Mobile: what the store build runs before it compiles (mobile-release.yml).
+/apps/mobile/scripts/ @nexus-xyz/eng-infra
+/apps/mobile/plugins/ @nexus-xyz/eng-infra
+/apps/mobile/app.config.ts @nexus-xyz/eng-infra

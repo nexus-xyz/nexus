@@ -58,6 +58,9 @@ impl SharedTerminals {
                     output.is_some(),
                     self.editing.as_ref().is_some_and(|(id, _)| id == &entry.id),
                     open.then(|| self.submitted_inputs.get(&entry.id)).flatten(),
+                    // Whether the details show the command box, which the row's width decides.
+                    open.then(|| self.cut.borrow().get(&entry.id).copied()).flatten(),
+                    open && self.inputs_open.contains(&entry.id),
                     !history && !self.read_only && self.lingering(&entry.id),
                 )
                     .hash(&mut hasher);
@@ -435,9 +438,9 @@ impl SharedTerminals {
             .h(px(ui::CONTROL_HEIGHT))
             .px(px(8.))
             .gap(px(6.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(if palette.dark { palette.selected } else { palette.raised })
-            .child(glyph(Lucide::Search, palette.faint).size(px(13.)).flex_none())
+            .child(glyph(Lucide::Search, palette.faint).size(px(14.)).flex_none())
             .child(div().flex_1().min_w(px(0.)).child(Input::new(search).appearance(false)))
             .when(!self.query.is_empty(), |field| {
                 field

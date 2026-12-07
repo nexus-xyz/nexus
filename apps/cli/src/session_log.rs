@@ -6,13 +6,14 @@
 //! its own, so the two never write one SQLite file from two processes. The agent runs in the terminal unchanged, so the
 //! events come from its own transcript (`readers.rs`), read while it runs and once more when it exits.
 //!
-//! Off unless `NEXUS_SESSION_SYNC=1`, the CLI's side of the desktop's `NEXUS_DESKTOP_SESSION_SYNC`, until the release
-//! gates turn both on. It also needs this computer's device key (`nexus devices pair`) and the managed
-//! `AllowLocalCache` (`allow_local_cache`). Without one of them nothing is written. The organization's content policy,
-//! the trust checks and every fail-closed rule are the engine's and the adapter's, unchanged.
+//! On by default, as in the desktop app. `NEXUS_SESSION_SYNC=0` turns it off. It also needs this computer's device key
+//! and the managed `AllowLocalCache` (`allow_local_cache`). Signing in makes the key when Gateway trusts the person's
+//! devices (`this_computer.rs`), and `nexus devices pair` makes it under approvals. Without one of them nothing is
+//! written. The organization's content policy, the trust checks and every fail-closed rule are the engine's and the
+//! adapter's, unchanged.
 //!
 //! Phone control (`control.rs`) leases only the run's own thread, and only while its agent can apply a
-//! phone's command and the person turned it on (`nexus devices control on`).
+//! phone's command and Phone control is on (`nexus devices control`).
 
 mod control;
 mod readers;
@@ -43,7 +44,7 @@ type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send
 
 use crate::Context;
 
-/// The switch. Any other value, or none, is off.
+/// The switch. Unset, it is on. `0`, `false`, `no` or `off` turns session sync off; any other value leaves it on.
 pub const SWITCH: &str = "NEXUS_SESSION_SYNC";
 /// How often the transcript is read while the agent runs.
 const TAIL: Duration = Duration::from_millis(500);
@@ -51,7 +52,23 @@ const TAIL: Duration = Duration::from_millis(500);
 const DRAIN: Duration = Duration::from_secs(10);
 
 pub fn enabled(ctx: &Context) -> bool {
-    ctx.var(SWITCH).as_deref() == Some("1")
+    on_by(ctx.var(SWITCH).as_deref())
+}
+
+/// Whether the person turned session sync on by name (`NEXUS_SESSION_SYNC=1`), not only by default. A run says why it
+/// cannot sync only then: on by default, an agent sync does not cover runs without a word.
+pub fn asked(ctx: &Context) -> bool {
+    asked_by(ctx.var(SWITCH).as_deref())
+}
+
+/// Whether [`SWITCH`] with this value names session sync on.
+fn asked_by(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty()) && on_by(value)
+}
+
+/// Whether [`SWITCH`] with this value leaves session sync on.
+fn on_by(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
 /// The CLI's config folder, where the session log and its key store live.
@@ -65,7 +82,7 @@ pub fn keys_path(ctx: &Context) -> PathBuf {
 }
 
 const KEYS_FILE: &str = "session-sync-keys.sqlite3";
-const LOG_FILE: &str = "session-log.sqlite3";
+const LOG_FILE: &str = nexus_workbench::session_sync::control_records::CLI_LOG_FILE;
 
 /// The log's scope for a Gateway and an organization: whose threads and settings these are.
 pub fn scope(gateway: &str, tenant: &str) -> String {
@@ -90,15 +107,21 @@ pub fn workbench_agent(agent: Agent) -> Option<SessionAgent> {
 /// A switch's value as macOS preferences and the Windows registry print it.
 fn switch(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "0x1" => Some(true),
-        "0" | "false" | "no" | "0x0" => Some(false),
+        "1" | "true" | "yes" | "on" | "enabled" | "0x1" => Some(true),
+        "0" | "false" | "no" | "off" | "disabled" | "0x0" => Some(false),
         _ => None,
     }
 }
 
+/// A switch someone set, as the policy applies it: a value the CLI cannot read is off, the restrictive reading.
+fn set_switch(text: &str) -> bool {
+    switch(text) == Some(true)
+}
+
 /// The managed `AllowLocalCache`, from where the desktop app reads it (`src-tauri/src/policy.rs`): macOS preferences
 /// in `xyz.nexus.mac` (a configuration profile's forced value included), else Windows Group Policy, HKLM then HKCU.
-/// Unset, it is on; Linux has no managed preferences, as for the desktop.
+/// Unset, it is on; set to a value the CLI cannot read, it is off. Linux has no managed preferences, as for the
+/// desktop.
 pub fn allow_local_cache() -> bool {
     let read = |program: &str, args: &[&str]| {
         std::process::Command::new(program)
@@ -111,15 +134,13 @@ pub fn allow_local_cache() -> bool {
     };
     if cfg!(target_os = "macos") {
         return read("/usr/bin/defaults", &["read", "xyz.nexus.mac", "AllowLocalCache"])
-            .and_then(|text| switch(&text))
-            .unwrap_or(true);
+            .as_deref()
+            .is_none_or(set_switch);
     }
     if cfg!(windows) {
         for hive in [r"HKLM\Software\Policies\Nexus", r"HKCU\Software\Policies\Nexus"] {
-            let value = read("reg", &["query", hive, "/v", "AllowLocalCache"])
-                .and_then(|text| text.split_whitespace().last().and_then(switch));
-            if let Some(value) = value {
-                return value;
+            if let Some(text) = read("reg", &["query", hive, "/v", "AllowLocalCache"]) {
+                return text.split_whitespace().last().is_some_and(set_switch);
             }
         }
     }
@@ -144,6 +165,9 @@ pub struct Start {
     pub version: String,
     /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
     pub codex: Option<PathBuf>,
+    /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
+    #[cfg(unix)]
+    pub claude: Option<crate::claude_remote::control::Control>,
 }
 
 /// How the run ended, for a turn the agent left open.
@@ -351,8 +375,13 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
         let stopped = stopped.clone();
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
+    #[cfg(unix)]
+    let claude = start.claude.clone();
+    #[cfg(not(unix))]
+    let claude = None;
     let performer = control::performer(
         start.codex.as_deref(),
+        claude,
         &workbench,
         thread_id.clone(),
         conversation,
@@ -390,9 +419,11 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
                             SessionAgent::Claude => Some(Box::new(Claude::new(prices.clone()))),
                             SessionAgent::Codex => Some(Box::new(Codex::new(prices.clone(), start.model.as_deref()))),
                             SessionAgent::Nexus | SessionAgent::Antigravity | SessionAgent::Cursor => None,
-                            // nexus-workbench's `opencode` feature adds a variant. This crate leaves it off (turning it
-                            // on changes `nexus help` and so commands.json), but a workspace that also builds the
-                            // desktop app unifies it on (the open-source repo, whose CI tests the CLI with `-p`).
+                            // nexus-workbench's `opencode` and `grok` features add variants; neither keeps a
+                            // transcript. This crate leaves `opencode` off (turning it on changes `nexus help` and so
+                            // commands.json) and turns `grok` on with its own `grok` feature, but a workspace that also
+                            // builds the desktop app unifies them on (the open-source repo, whose CI tests the CLI
+                            // with `-p`).
                             #[allow(unreachable_patterns)]
                             _ => None,
                         };
@@ -469,12 +500,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_sync_is_on_unless_the_switch_says_off() {
+        assert!(on_by(None), "unset is on");
+        assert!(on_by(Some("1")));
+        assert!(!on_by(Some("0")));
+        for off in ["false", "No", " off "] {
+            assert!(!on_by(Some(off)), "{off}");
+        }
+        assert!(on_by(Some("yes")));
+        assert!(on_by(Some("")), "an empty value is unset");
+    }
+
+    #[test]
+    fn only_a_switch_set_on_asks_for_session_sync_by_name() {
+        assert!(!asked_by(None), "on by default is not asked");
+        assert!(!asked_by(Some(" ")), "an empty value is unset");
+        assert!(asked_by(Some("1")));
+        assert!(!asked_by(Some("0")));
+    }
+
+    #[test]
     fn managed_switches_read_as_the_desktop_reads_them() {
         assert_eq!(switch("0\n"), Some(false));
         assert_eq!(switch("1"), Some(true));
         assert_eq!(switch("0x0"), Some(false), "a REG_DWORD");
         assert_eq!(switch("TRUE"), Some(true));
         assert_eq!(switch("maybe"), None);
+        assert_eq!(switch(" Off "), Some(false));
+        assert_eq!(switch("enabled"), Some(true));
+        assert!(set_switch("on") && set_switch("0x1"));
+        for unreadable in ["maybe", "", "2"] {
+            assert!(!set_switch(unreadable), "{unreadable:?} is off");
+        }
     }
 
     #[test]

@@ -1041,6 +1041,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
             (
+                "runner <dispatch-script>",
+                "Run your company's own machines from your cloud account: a script you write starts, sleeps and deletes them",
+            ),
+            (
                 "search \"<query>\" [--type T]",
                 "Your chats, people, teams and models: what your role may read (⌘K in Nexus UI)",
             ),
@@ -1077,7 +1081,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Screen recordings from Nexus for Mac (⌥⇧S): nexus claude --recording latest starts on one",
             ),
             (
-                "sessions [list|show|start|send|stop]",
+                "sessions [list|show|wait|start|send|stop]",
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
             ),
             (
@@ -1167,6 +1171,12 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "NEXUS_CURSOR_AUTH",
         "subscription: run nexus cursor-agent on your Cursor plan",
     ),
+    #[cfg(feature = "grok")]
+    ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
+    (
+        "NEXUS_RUNNER_TOKEN",
+        "nexus runner: the runner token from your organization's settings (starts with nxr_; required)",
+    ),
     (
         "NEXUS_RECORDINGS_DIR",
         "Where nexus recordings reads screen recordings (default: Nexus for Mac's folder)",
@@ -1190,6 +1200,19 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 /// What a flag means, by command (`"team create --level"`), then by name.
 const FLAG_TEXT: &[(&str, &str)] = &[
     ("memory --repo", "Choose the repository whose notes to use"),
+    (
+        "memory list --all",
+        "List every note on this computer, with where it applies",
+    ),
+    ("memory add --repo", "Save the note for this repository"),
+    (
+        "memory move --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
+        "memory copy --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
     (
         "memory disable --export",
         "Save a Markdown copy to this path before turning off shared memory",
@@ -1233,13 +1256,18 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("devices pair --new", "Forget this computer's key and pair a new one"),
     (
         "devices pair --no-wait",
-        "Show the code and return without waiting for the approval",
+        "Show the code and return without waiting for the approval (under approvals)",
     ),
     (
         "devices pair --approver-code",
         "Confirm the approver without a prompt: the code its own screen shows",
     ),
     ("devices revoke --yes", "Revoke without asking"),
+    (
+        "devices serve --install",
+        "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
+    ),
+    ("devices serve --uninstall", "Stop it, and no longer start it at login"),
     (
         "devices org-key --fingerprint",
         "Confirm your org's recovery key without a prompt: the fingerprint computed from your vault",
@@ -1765,6 +1793,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "Start on a screen recording from Nexus for Mac (⌥⇧S): its id, or latest (the default); Codex gets its contact sheet",
     ),
     (
+        "runner --name",
+        "The name your organization's settings show for this runner (default: this computer's name)",
+    ),
+    ("runner --concurrency", "Jobs at once (1 to 256, default 8)"),
+    (
+        "runner --url",
+        "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)",
+    ),
+    (
         "recordings frames --from",
         "From this moment of the recording (0:12 as summary.md writes it, or seconds)",
     ),
@@ -1780,6 +1817,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("sessions --archived", "Archived sessions too"),
     ("sessions --limit", "At most this many sessions (1 to 200, default 50)"),
     ("sessions --turns", "How many of the latest turns (1 to 20, default 3)"),
+    ("sessions --timeout", "Wait up to this many seconds (default 1800)"),
     ("sessions --model", "The model; default: the project's"),
     (
         "sessions --mode",
@@ -1851,6 +1889,17 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "agy --model",
         "agy's own flag: the model it runs, by its id (auto is not available)",
     ),
+    #[cfg(feature = "grok")]
+    ("grok --json", "A JSON summary on stdout when Grok exits"),
+    #[cfg(feature = "grok")]
+    ("grok --subscription", "Run Grok on your personal subscription"),
+    #[cfg(feature = "grok")]
+    (
+        "grok --team",
+        "The team this session is attributed to (also NEXUS_TEAM)",
+    ),
+    #[cfg(feature = "grok")]
+    ("grok --model", "Grok's own model ID"),
     ("cursor-agent --json", "A JSON summary on stdout when Cursor exits"),
     ("cursor-agent --subscription", "Run on your Cursor plan"),
     (
@@ -2852,7 +2901,7 @@ pub fn command_catalog(version: &str) -> Value {
         commands.push(command(Literal {
             name: agent,
             // The TypeScript CLI's routes; this CLI lists them so its catalog stays commands.json, but runs every agent
-            // through Gateway (it is not distributed: eng/HANDOFF.md). Its `nexus agents` is the same as the
+            // through Gateway (it is not distributed). Its `nexus agents` is the same as the
             // TypeScript one.
             usage: format!(
                 "nexus {agent} [--json] [--subscription | --api | --via <route>] [--team <slug>] [--recording [<id>|latest]] [--no-skills] [--] [{agent} args…]"
@@ -2916,13 +2965,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "agent",
-            "nexus agent <ask|chat> [options]",
-            "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+            "nexus agent <ask|chat|pause|resume|trust> [options]",
+            "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
             &[
                 "nexus agent ask \"What did I decide about the launch?\"",
                 "nexus agent ask --conversation <id> \"And the date?\"",
                 "nexus agent chat",
                 "nexus agent ask \"Summarize my week\" --json",
+                "nexus agent trust set ana@example.com replies",
             ],
         )
     }));
@@ -2943,6 +2993,16 @@ pub fn command_catalog(version: &str) -> Value {
             ],
         )
     }));
+    commands.push(command(lit(
+        "runner",
+        "nexus runner <dispatch-script> [--name N] [--concurrency N] [--url U] [--json]",
+        "Run your company's own machines from your cloud account. The runner dials Nexus with NEXUS_RUNNER_TOKEN and waits; for each job (start, sleep or delete a machine) it runs your dispatch script once, with the job in environment variables",
+        &[
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner /opt/nexus/dispatch.sh",
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
+            "nexus runner help",
+        ],
+    )));
     commands.push(command(Literal {
         after: vec![(
             "subcommands",
@@ -2950,12 +3010,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "memory",
-            "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-            "Manage the local shared memory that coding agents use across sessions and worktrees",
+            "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+            "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
             &[
                 "nexus memory enable",
                 "nexus memory import claude",
-                "nexus memory list --json",
+                "nexus memory list --all --json",
+                "nexus memory sharing repository",
+                "nexus memory sharing off",
             ],
         )
     }));
@@ -2966,13 +3028,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "sessions",
-            "nexus sessions [list|show|start|send|stop|name|connect|disconnect|mcp] [--json]",
-            "Code sessions in Nexus for desktop, on this computer: list, read, start, name, message and stop them from a script or another agent. Turn on Outside access in the app first; each client asks you once",
+            "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
+            "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
             &[
                 "nexus sessions list",
                 "nexus sessions start --project . \"Find why the tests are slow\"",
                 "nexus sessions send <id> \"Now fix it\"",
                 "nexus sessions show <id>",
+                "nexus sessions wait <id>",
                 "nexus sessions mcp --name \"Claude Code\"",
             ],
         )
@@ -2984,9 +3047,17 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key] [--json]",
-            "Your devices for end-to-end encrypted session sync: pair this computer so its nexus claude and nexus codex sessions show in Nexus UI, and revoke a device",
-            &["nexus devices pair", "nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(
@@ -3103,6 +3174,11 @@ mod tests {
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
+        #[cfg(feature = "grok")]
+        assert!(
+            rows.iter()
+                .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
+        );
     }
 
     #[test]

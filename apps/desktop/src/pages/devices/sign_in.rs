@@ -57,7 +57,7 @@ pub(super) fn register(
     key_changed: Option<Rc<dyn Fn()>>,
     cx: &mut App,
 ) -> Task<Result<Registration, String>> {
-    let directory = gateway.request(Verb::Get, "/v1/devices".into(), None);
+    let directory = gateway.request(Verb::Get, nexus_client::devices::DEVICES.into(), None);
     cx.spawn(async move |_| {
         let directory = directory.await?;
         if read_device_trust(&directory) != DeviceTrust::Gateway {
@@ -81,7 +81,9 @@ pub(super) fn register(
             "encryptionKey": encryption_key,
             "signingKey": signing_key,
         });
-        let answer = gateway.request(Verb::Post, "/v1/devices".into(), Some(body)).await;
+        let answer = gateway
+            .request(Verb::Post, nexus_client::devices::DEVICES.into(), Some(body))
+            .await;
         // Session sync takes up a new key even when Gateway refused it: the keychain holds it now.
         if (made || answer.is_ok())
             && let Some(changed) = &key_changed

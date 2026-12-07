@@ -22,7 +22,7 @@ nexus-providers = { path = "../nexus-providers" }
 # Settings' check of an SSH destination before a server is added (`ssh::valid_destination`).
 nexus-remote = { path = "../nexus-remote" }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"
 # The token in the OS credential store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux).
 keyring = "=4.2.0"
@@ -56,6 +56,7 @@ zbus = "=5.19.0"
 winreg = "=0.56.0"
 
 [dev-dependencies]
+nexus-credentials.workspace = true
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 

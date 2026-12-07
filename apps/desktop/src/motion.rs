@@ -1,6 +1,7 @@
 //! Nexus UI's motion (`ui/src/app/app/nexus-ui.css`, `chat/conversation.css`): the same durations and curves, so a
 //! message lands here as it does on the web. Only what arrives now moves; what loads with a session does not.
 
+mod crew_ring;
 mod dot_strip;
 mod field;
 mod hover;
@@ -19,6 +20,7 @@ mod width;
 
 use std::time::Duration;
 
+pub use crew_ring::{RingArc, crew_ring};
 pub use dot_strip::dot_strip;
 pub use field::field;
 pub use hover::hover_fill;
@@ -58,6 +60,10 @@ pub const COLLAPSE: Duration = Duration::from_millis(180);
 pub const PULSE: Duration = Duration::from_millis(2400);
 /// The brand's calm working mark (`motion.breathe` in brand v5's `tokens.json`): opacity 1 to .62 and back, in-out.
 pub const BREATHE: Duration = Duration::from_millis(3200);
+
+/// How long a loop for a short wait holds off before it starts (a stopping command's shimmer): a wait that ends
+/// sooner shows no loop, so it never flickers.
+pub const HOLD_OFF: Duration = Duration::from_millis(400);
 
 /// The frame rate for a loop that never ends (a spinner, a breathing dot, a loading pulse): 30 a second, as the
 /// shimmer, the thinking dot and the working dot already run, and as Zeron's shared pulse clock ticks (33ms). An

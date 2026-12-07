@@ -858,6 +858,7 @@ fn handle(command: Command, pages: &mut HashMap<u32, Page>) {
                 },
                 modifiers: key.modifiers,
                 windows_key_code: key.code,
+                native_key_code: key.native,
                 character: key.character,
                 unmodified_character: key.character,
                 ..Default::default()
@@ -1089,7 +1090,7 @@ fn start_engine() -> bool {
 /// pages run without it, and the log says so. macOS and Windows keep it off: there each helper process must link CEF's
 /// sandbox library first.
 fn sandbox_on() -> bool {
-    if !std::env::var("NEXUS_CEF_SANDBOX").is_ok_and(|value| value == "1") {
+    if !crate::services::config::cef_sandbox_on() {
         return false;
     }
     #[cfg(target_os = "linux")]
@@ -1311,9 +1312,10 @@ mod tests {
             folder: "0e9a4c1b-1111-4222-8333-944455556666".into(),
             persistent: true,
         };
+        let folder = root.join("browser-0e9a4c1b-1111-4222-8333-944455556666");
         assert_eq!(
-            profile_folder(root, &saved).as_deref(),
-            Some("/cache/cef/browser-0e9a4c1b-1111-4222-8333-944455556666")
+            profile_folder(root, &saved),
+            Some(folder.to_string_lossy().into_owned())
         );
         let memory = WebProfile {
             persistent: false,

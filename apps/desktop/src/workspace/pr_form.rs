@@ -300,7 +300,7 @@ impl Workspace {
                                 form.problem = Some(problem);
                             }
                         }
-                        _ => this.composer_note = Some(error.into()),
+                        _ => this.composer.set_note(Some(error.into()), cx),
                     },
                 }
                 cx.notify();

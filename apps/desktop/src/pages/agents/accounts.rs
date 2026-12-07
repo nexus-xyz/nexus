@@ -17,8 +17,8 @@ use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::super::subscriptions::{
-    ACTIVE_NOTE, Group, LOW_LEFT, fold_key, folds, groups, limit_label, login_name, plan_name, resets_in, switches,
-    tightest, used_pct, vendor, window_label,
+    ACTIVE_NOTE, Group, LOW_LEFT, duplicates, fold_key, groups, limit_label, login_name, plan_name, resets_in,
+    row_folds, switches, tightest, used_pct, vendor, window_label,
 };
 use super::super::{Load, palette, row, ui};
 use super::sign_in_card::{self, Shown};
@@ -57,6 +57,8 @@ struct Seen {
     copied: Option<String>,
     /// The rows that show every limit.
     open: HashSet<String>,
+    /// The rows that copy a login an earlier row holds (`duplicates`).
+    copies: HashSet<String>,
     /// The login whose removal runs, by `fold_key`.
     removing: Option<String>,
     /// Why a login could not be removed, by `fold_key`.
@@ -102,6 +104,10 @@ fn seen(page: &AgentsPage, cx: &App) -> Seen {
         Load::Ready(list) => list.iter().filter(|plan| plans.is_open(plan)).map(fold_key).collect(),
         _ => HashSet::new(),
     };
+    let copies = match &plans.plans {
+        Load::Ready(list) => duplicates(list),
+        _ => HashSet::new(),
+    };
     Seen {
         plans: plans.plans.clone(),
         waiting: plans.waiting.clone(),
@@ -114,6 +120,7 @@ fn seen(page: &AgentsPage, cx: &App) -> Seen {
         reset_note: plans.reset_note.clone(),
         copied: plans.copied.clone(),
         open,
+        copies,
         removing: plans.removal.as_ref().map(|removal| removal.key()),
         removal_errors: plans.removal_errors.clone(),
         removed: plans.removed.keys().cloned().collect(),
@@ -136,7 +143,11 @@ pub(super) fn section(
     let seen = seen(page, cx);
     let local = page.account.is_none();
     let plan_open = local || (plan_locked(entry, access).is_none() && !access.unsupported);
-    let title = format!("{} accounts on this computer", vendor(agent));
+    let agent_ui = crate::agents::ui(agent);
+    let title = agent_ui
+        .plan_usage_section_title()
+        .map_or_else(|| format!("{} accounts on this computer", vendor(agent)), str::to_owned);
+    let sign_in_note = agent_ui.plan_sign_in_note();
     let list = match &seen.plans {
         Load::Loading => {
             return Some(
@@ -230,7 +241,7 @@ pub(super) fn section(
     let use_plan = plan_open && entry.route == Route::Gateway;
     // Never signed in: a suggestion, when the plan is open to the person and the agent pays with Nexus now.
     let own = list.iter().find(|plan| plan.agent == agent && plan.account.is_none());
-    let suggest = own.filter(|_| local || use_plan);
+    let suggest = own.filter(|_| local || use_plan || sign_in_note.is_some());
     let note = seen
         .removed_note
         .clone()
@@ -257,20 +268,27 @@ pub(super) fn section(
         });
         parts.push(motion::reveal(SharedString::from(id), open, content).into_any_element());
     };
-    for plan in &account_rows {
+    // The parts under the rows, for the last row's edge (`ui::CardEdge`).
+    let shown: Vec<bool> = account_rows
+        .iter()
+        .map(|plan| !seen.removed.contains(&fold_key(plan)) && !hidden(plan))
+        .collect();
+    let parts_below = accounts > 1 || (suggest.is_some() && accounts == 0);
+    for (ix, plan) in account_rows.iter().enumerate() {
         let key = fold_key(plan);
         let state = seen.row_state(plan);
-        let leaving = seen.removed.contains(&key);
-        let shows = !leaving && !hidden(plan);
+        let shows = shown[ix];
+        let card_under = under_row.as_deref() == Some(key.as_str());
+        let edge = ui::CardEdge::among(&shown, ix).above(parts_below || card_under);
         part(
             format!("plans-row-{key}"),
             shows,
             shows,
-            Some(account_row(page, &seen, entry, plan, state, choosing, use_plan, cx).into_any_element()),
+            Some(account_row(page, &seen, entry, plan, state, choosing, use_plan, edge, cx).into_any_element()),
             true,
         );
         // Each row has a slot for the card, so it folds in place when the sign-in ends.
-        let here = under_row.as_deref() == Some(key.as_str());
+        let here = card_under;
         let content = card
             .as_ref()
             .filter(|_| here)
@@ -322,6 +340,11 @@ pub(super) fn section(
     if let Some(own) = suggest {
         let open = accounts == 0;
         let connect = open.then(|| {
+            if let Some(note) = sign_in_note {
+                return ui::card_row()
+                    .child(ui::setting_detail(note, palette))
+                    .into_any_element();
+            }
             let plans = page.plans.clone();
             let target = own.clone();
             let id = SharedString::from(format!("plans-connect-{}", agent.as_str()));
@@ -419,6 +442,8 @@ fn keeps_failed(route: Route, group: &Group<'_>) -> bool {
 ///
 /// While its removal runs, the row dims, takes no clicks, folds its limits, and says "Removing…" over its controls,
 /// which keep their place so nothing moves. After a failed removal, why shows under it, with Try again and Dismiss.
+///
+/// `edge`: the card's edges the row meets. Its head's hover fill rounds those corners.
 #[allow(clippy::too_many_arguments)]
 fn account_row(
     page: &AgentsPage,
@@ -428,6 +453,7 @@ fn account_row(
     state: RowState,
     choosing: bool,
     use_plan: bool,
+    edge: ui::CardEdge,
     cx: &mut Context<AgentsPage>,
 ) -> Div {
     let palette = palette(cx);
@@ -436,7 +462,10 @@ fn account_row(
     let id = |what: &str| row_id(what, &key);
     let pending = state == RowState::Pending;
     let writable = crate::desktop_settings::writable();
-    let detail = if plan.signed_in {
+    let copy = seen.copies.contains(&key);
+    let detail = if copy {
+        "Added twice: this login is already above".to_string()
+    } else if plan.signed_in {
         if plan.active && choosing {
             format!("{} · Active", plan_name(plan))
         } else {
@@ -479,7 +508,18 @@ fn account_row(
             })
     });
 
-    let main_action = if !plan.signed_in && plan.error.is_some() && seen.checking {
+    let main_action = if let (true, Some(account)) = (copy, plan.account.clone()) {
+        // Remove asks for a second press, as from the menu; it signs out only this copy's own login.
+        let plans = page.plans.clone();
+        Some(
+            ui::button(id("remove-copy"), "Remove copy", palette)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    plans.update(cx, |plans, cx| plans.remove(agent, Some(account.clone()), cx))
+                })
+                .into_any_element(),
+        )
+    } else if !plan.signed_in && plan.error.is_some() && seen.checking {
         Some(ui::disabled_button(id("check"), "Check again", palette).into_any_element())
     } else if !plan.signed_in && plan.error.is_some() {
         let plans = page.plans.clone();
@@ -516,15 +556,22 @@ fn account_row(
     } else {
         None
     };
-    let foldable = folds(plan);
+    let now = nexus_workbench::now_ms();
+    let usage = crate::agents::ui(agent).plan_usage_details(plan, now);
+    let has_limits = usage.as_ref().is_none_or(|detail| detail.has_limit);
+    let foldable = row_folds(plan, &seen.copies);
     // The summary follows the person's fold, not the removal's: a row that folds while it is removed keeps its
     // controls' widths.
     let open = foldable && seen.open.contains(&key);
-    let summary = (plan.signed_in && !open)
+    let summary = (plan.signed_in && has_limits && !open && !copy)
         .then(|| tightest(plan))
         .flatten()
         .map(|limit| summary(limit, palette));
 
+    let detail = match &usage {
+        Some(usage) if !usage.has_limit && !open => usage.note.clone(),
+        _ => detail,
+    };
     let confirming = seen.confirm_remove.as_ref() == Some(&(agent, plan.account.clone()));
     let chevron = div().flex_none().size(px(16.)).when(foldable, |slot| {
         slot.child(ui::icon(
@@ -548,7 +595,9 @@ fn account_row(
             controls.child(menu(page, seen, plan, &key, confirming, cx))
         })
         .child(chevron);
-    let head = ui::card_row()
+    // The head meets the card's bottom edge only with nothing under it in the row.
+    let under = matches!(state, RowState::Failed(_)) || confirming || (open && !pending);
+    let head = ui::card_edge(ui::card_row(), edge.above(under))
         .id(id("fold"))
         .when(foldable && !pending, |head| {
             let plans = page.plans.clone();
@@ -583,7 +632,6 @@ fn account_row(
         RowState::Failed(error) => Some(removal_error(page, seen, plan, error.clone(), palette)),
         _ => None,
     };
-    let now = nexus_workbench::now_ms();
     let body = open.then(|| {
         v_flex()
             .px(px(16.))
@@ -592,17 +640,30 @@ fn account_row(
             .when_some(plan.error.clone(), |body, error| {
                 body.child(ui::error_line(error, palette))
             })
-            .when(plan.error.is_none() && plan.limits.is_empty(), |body| {
-                body.child(ui::setting_detail(
-                    if plan.google_cloud {
-                        nexus_workbench::plans::CLOUD_USAGE_NOTE
-                    } else {
-                        "This plan reports no usage limits."
-                    },
-                    palette,
-                ))
-            })
-            .children(plan.limits.iter().map(|limit| meter(limit, now, palette)))
+            .when(
+                usage.is_none() && plan.error.is_none() && plan.limits.is_empty(),
+                |body| {
+                    body.child(ui::setting_detail(
+                        if plan.google_cloud {
+                            nexus_workbench::plans::CLOUD_USAGE_NOTE
+                        } else {
+                            "This plan reports no usage limits."
+                        },
+                        palette,
+                    ))
+                },
+            )
+            .children(
+                plan.limits
+                    .iter()
+                    .filter(|_| has_limits)
+                    .map(|limit| meter(limit, now, palette)),
+            )
+            .children(
+                usage
+                    .filter(|detail| !detail.note.is_empty())
+                    .map(|detail| ui::setting_detail(detail.note, palette)),
+            )
             .children(banked_resets(page, seen, plan, now, palette))
             .into_any_element()
     });
@@ -860,7 +921,7 @@ fn menu(
         })
 }
 
-/// A row's tightest limit: "62% left" over a short bar. Nearly out, it turns to the warning color.
+/// A row's tightest limit: "38% used" over a short bar of what is used. Nearly out, it turns to the warning color.
 fn summary(limit: &Limit, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -888,7 +949,7 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                     div()
                         .flex_none()
                         .text_color(if low { palette.warning } else { palette.foreground })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -897,11 +958,11 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                 .w_full()
                 .rounded(px(2.))
                 .bg(palette.selected)
-                .child(div().h_full().rounded(px(2.)).w(relative(left as f32 / 100.)).bg(color)),
+                .child(div().h_full().rounded(px(2.)).w(relative(used as f32 / 100.)).bg(color)),
         )
 }
 
-/// One limit, in full: its name, what is left, a bar, and when it resets.
+/// One limit, in full: its name, what is used, a bar of it, and when it resets.
 fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -916,7 +977,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 .child(
                     div()
                         .text_color(if low { palette.warning } else { palette.muted })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -924,7 +985,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 div()
                     .h_full()
                     .rounded(px(3.))
-                    .w(relative(left as f32 / 100.))
+                    .w(relative(used as f32 / 100.))
                     .bg(if low { palette.warning } else { palette.muted }),
             ),
         )

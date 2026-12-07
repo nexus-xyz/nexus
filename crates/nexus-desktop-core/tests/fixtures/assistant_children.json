@@ -1,0 +1,69 @@
+{
+  "children": [
+    {
+      "id": "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Fix the failing decoder tests",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "payer": "plan",
+      "repo": "acme/cortex-sim",
+      "lifecycle": "needs-you",
+      "error": null,
+      "createdAt": "2026-12-02T15:00:00Z",
+      "updatedAt": "2026-12-02T15:04:00Z",
+      "stoppedAt": null,
+      "takenOverAt": null,
+      "prompt": {
+        "requestId": "r2",
+        "kind": "permission",
+        "tool": "Bash",
+        "detail": "cargo test -p decoder"
+      }
+    },
+    {
+      "id": "cs_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "title": "Update the changelog",
+      "agent": "codex",
+      "model": null,
+      "payer": "nexus",
+      "repo": null,
+      "lifecycle": "failed",
+      "error": "The session's cloud machine failed or was deleted.",
+      "createdAt": "2026-12-02T14:00:00Z",
+      "updatedAt": "2026-12-02T14:10:00Z",
+      "stoppedAt": null,
+      "takenOverAt": null,
+      "prompt": null
+    },
+    {
+      "id": "cs_cccccccccccccccccccccccccccccccccccccccc",
+      "title": "A session in a state this build does not know",
+      "agent": "claude",
+      "model": null,
+      "payer": "key",
+      "repo": null,
+      "lifecycle": null,
+      "error": null,
+      "createdAt": "2026-12-02T13:00:00Z",
+      "updatedAt": "2026-12-02T13:00:00Z",
+      "stoppedAt": null,
+      "takenOverAt": null,
+      "prompt": null
+    },
+    {
+      "id": "cs_dddddddddddddddddddddddddddddddddddddddd",
+      "title": "Rename the decoder module",
+      "agent": "claude",
+      "model": null,
+      "payer": "nexus",
+      "repo": "acme/cortex-sim",
+      "lifecycle": "needs-you",
+      "error": null,
+      "createdAt": "2026-12-02T12:00:00Z",
+      "updatedAt": "2026-12-02T12:05:00Z",
+      "stoppedAt": null,
+      "takenOverAt": "2026-12-02T12:03:00Z",
+      "prompt": null
+    }
+  ]
+}

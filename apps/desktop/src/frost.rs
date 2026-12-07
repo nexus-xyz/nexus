@@ -257,14 +257,14 @@ pub fn available() -> bool {
 }
 
 /// macOS's Accessibility › Display › Reduce transparency.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 fn os_reduces_transparency() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 /// Windows' Personalization › Colors › Transparency effects: `EnableTransparency` 0 under
 /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`. Missing means on.
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn os_reduces_transparency() -> bool {
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const RRF_RT_REG_DWORD: u32 = 0x10;
@@ -300,7 +300,9 @@ fn os_reduces_transparency() -> bool {
     read == 0 && enabled == 0
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Linux has no such setting. Tests never read the machine's: where it is on (the macOS CI runner), opening Settings
+/// read a change and applied it to every window, and the tests' windows are not the app's (`windows.rs`).
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
 fn os_reduces_transparency() -> bool {
     false
 }
@@ -308,7 +310,7 @@ fn os_reduces_transparency() -> bool {
 /// The sandbox's stand-in for a desktop that blurs (see the module's doc).
 pub fn preview() -> bool {
     static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PREVIEW.get_or_init(|| std::env::var_os("NEXUS_FROST_PREVIEW").is_some_and(|value| value == "1"))
+    *PREVIEW.get_or_init(|| crate::services::config::frost_preview_is_on())
 }
 
 /// The background a main window asks the platform for: blurred, or clear when the Blur is 0.
@@ -404,8 +406,9 @@ pub struct Tiers {
     /// A card in the window: tool cards, settings groups, a page's cards (`palette.raised`). The board's Card fill.
     pub card: Hsla,
     /// Anything that floats over the page: menus, pickers, popovers, dialogs, toasts, tooltips (`palette.menu`,
-    /// `palette.pop`). It covers text, not only the wallpaper, and nothing blurs under it inside the window, so it is the
-    /// heaviest tier; the pop shadow sets it off.
+    /// `palette.pop`). It covers text, not only the wallpaper. It lies on glass (`workspace::glass::FloatingGround`), so
+    /// the text under it blurs; a renderer that cannot blur shows the tint alone, so it stays the heaviest tier. The pop
+    /// shadow sets it off.
     pub floating: Hsla,
     /// A small control's fill: round buttons, chips (`palette.control`). The board's Chip fill.
     pub chip: Hsla,
@@ -938,6 +941,8 @@ mod tests {
                 (tiers.page, tiers.card, tiers.floating),
                 (solid.background, solid.raised, solid.menu)
             );
+            // Nothing blurs under a floating thing on an opaque window: it is solid.
+            assert_eq!(tiers.floating.a, 1.);
             for level in [Transparency::Frost, Transparency::Glass] {
                 let tiers = Tiers::at(level, dark);
                 let frosted = solid.frosted(level);

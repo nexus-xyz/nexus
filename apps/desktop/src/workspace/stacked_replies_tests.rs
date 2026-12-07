@@ -10,7 +10,9 @@ use gpui_kit::{
 #[test]
 fn a_chip_stands_apart_from_the_composer_in_both_themes() {
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
-        let palette = Palette::for_choice(choice, WindowAppearance::Light);
+        // Solid: lightness compares only opaque colors. See-through, both fills are ink at an alpha, and
+        // `for_choice` is see-through where the desktop blurs (macOS, Windows), solid on Linux.
+        let palette = Palette::for_choice(choice, WindowAppearance::Light).solid();
         // The composer's box is `raised`; the old chip fill (`hover`) was 0.008 off it in dark.
         let apart = (chip_fill(palette).l - palette.raised.l).abs();
         assert!(
@@ -172,7 +174,7 @@ fn replies_stack_per_session_and_the_box_closes_without_adding(cx: &mut TestAppC
                 ("About ten other docs.".into(), String::new()),
             ]
         );
-        assert!(workspace.composer_send_enabled(), "a stack alone can be sent");
+        assert!(workspace.composer_send_enabled(cx), "a stack alone can be sent");
 
         // Another session has its own stack; this one's waits for it.
         workspace.view = View::Code(CodeView::new("session-b".into(), window, cx));

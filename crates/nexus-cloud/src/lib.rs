@@ -125,6 +125,7 @@ impl Error {
     /// 429 (a role that may not use cloud machines, an organization without them).
     pub fn heals(&self) -> bool {
         match self {
+            Error::Api { code, .. } if LASTING.contains(&code.as_str()) => false,
             Error::Api { status, code, .. } => {
                 self.is_retryable()
                     || matches!(status, 408 | 409 | 429)
@@ -133,6 +134,21 @@ impl Error {
             Error::RateLimited { .. } | Error::Network(_) => true,
             Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
             Error::Other(message) => nexus_remote::machine::heals(message),
+        }
+    }
+}
+
+/// Gateway's refusals that last hours or until a person acts (`429`s of the plan and the day): a connect stops on them
+/// instead of asking again every 30 seconds, and each ask would count as a start.
+const LASTING: [&str; 3] = ["cloud_trial_limit", "cloud_daily_starts", "cloud_machine_limit"];
+
+impl Error {
+    /// Gateway's code for this refusal, so the app can word it.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Error::Api { code, .. } if !code.is_empty() => Some(code),
+            Error::OverBudget => Some("budget_exceeded"),
+            _ => None,
         }
     }
 }
@@ -146,7 +162,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Size {
     Small,
     Default,
-    /// What the app creates: builds and dev servers of a monorepo want the room.
+    /// What the app creates: builds and dev servers of a large repository want the room.
     #[default]
     Large,
     #[serde(rename = "xlarge")]
@@ -363,6 +379,9 @@ mod tests {
             api(403, "cloud_not_enabled"),
             api(400, "bad_request"),
             api(503, "cloud_unavailable"),
+            api(429, "cloud_trial_limit"),
+            api(429, "cloud_daily_starts"),
+            api(429, "cloud_machine_limit"),
             Error::Unauthorized("again".into()),
             Error::OverBudget,
             Error::DataExpired,

@@ -88,7 +88,7 @@ impl Workspace {
         }
         self.auth = Auth::Local;
         self.sync_local_servers();
-        self.sign_in_collapse = None;
+        self.sign_in.view.update(cx, |view, _| view.settle());
         self.onboarding.leave();
         if std::mem::take(&mut self.local_mode.signing_in) {
             self.load_local_provider_choices(cx);

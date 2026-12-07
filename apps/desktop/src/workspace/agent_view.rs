@@ -1,6 +1,9 @@
 //! A sub-agent's own view: one sub-agent or background command of the open Code session, in the main area in place of
-//! the conversation. Breadcrumbs lead back up to the conversation. Under them: its
-//! task, its own work (`model::activity`), how it stands and how it ended. The Agents tab stays beside it with this
+//! the conversation. Breadcrumbs lead back up to the conversation. Under them, a sub-agent in the transcript reads as
+//! the session does: the session's own transcript, showing only its part (`CodeView::focus`), with the lead's message
+//! to it and its report back as one agent's words to another (`session_message.rs`). A command, or an agent the
+//! transcript does not hold: its task, its own work (`model::activity`), how it stands and how it ended. The Agents
+//! tab stays beside it with this
 //! agent marked. Sub-agents take no messages, so the dock's composer writes to the lead. Approvals are answered only in
 //! the conversation.
 #[path = "agent_view/model.rs"]
@@ -65,6 +68,43 @@ impl Workspace {
         state.crew.as_ref()?.resolve(state.selected.as_deref()?)
     }
 
+    /// The sub-agent whose view shows its part of the transcript (`CodeView::focus`): what the composer's pill and Stop
+    /// speak for there.
+    pub(in crate::workspace) fn focused_agent(&self) -> Option<&AgentNode> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        let call = view.focus.as_deref()?;
+        self.viewed_agent().filter(|node| node.call_id.as_deref() == Some(call))
+    }
+
+    /// The task the composer's Stop ends in a sub-agent's view, when this agent may be stopped from here.
+    pub(in crate::workspace) fn focused_agent_stop(&self) -> Option<String> {
+        let node = self.focused_agent()?;
+        let state = self.side.agents.as_ref()?;
+        let caps = state.summary.as_ref().and_then(|s| s.capabilities.as_deref());
+        let controls = crew_fold::controls_of(node, caps);
+        match view_model::stop(node, &controls, self.runs(&state.id).is_some()) {
+            Stop::Button(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// The composer's Stop in a sub-agent's view stops that agent, never the lead. True when such a view is open,
+    /// whether or not the agent could be stopped.
+    pub(in crate::workspace) fn stop_focused_agent(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.focused_agent().is_none() {
+            return false;
+        }
+        if let Some(task) = self.focused_agent_stop()
+            && let Some(id) = self.side.agents.as_ref().map(|state| state.id.clone())
+            && !self.side.agents.as_ref().is_some_and(|state| state.busy)
+        {
+            self.agent_action("wb_task_stop", json!({"threadId": id, "taskId": task}), false, cx);
+        }
+        true
+    }
+
     /// A message written in a sub-agent's view, as the lead reads it; any other message as written.
     pub(in crate::workspace) fn about_open_agent(&self, prompt: String) -> String {
         match self.viewed_agent() {
@@ -97,7 +137,28 @@ impl Workspace {
         let controllable = self.runs(&state.id).is_some();
         let caps: Option<&AgentCapabilities> = state.summary.as_ref().and_then(|s| s.capabilities.as_deref());
         let controls = crew_fold::controls_of(node, caps);
-        page.child(self.render_agent_bar(node, crew, &controls, controllable, p, cx))
+        let bar = self
+            .render_agent_bar(node, crew, &controls, controllable, p, cx)
+            .into_any_element();
+        // A sub-agent in the transcript reads as the session does: the session's own view, showing only its part
+        // (`CodeView::focus`), under its breadcrumbs and over its dock. A command, or an agent the transcript does not
+        // hold, keeps the activity below.
+        if view.focus.is_some() && view.focus == node.call_id {
+            let errors = [&state.error, &state.action_error]
+                .into_iter()
+                .flatten()
+                .map(|error| div().text_size(px(12.)).text_color(p.destructive).child(error.clone()));
+            let dock = v_flex()
+                .w_full()
+                .gap_2()
+                .children(errors)
+                .child(self.render_agent_dock(view, &controls, controllable, p, cx))
+                .into_any_element();
+            return page
+                .child(self.render_code_framed(view, Some(bar), Some(dock), p, cx))
+                .into_any_element();
+        }
+        page.child(bar)
             .child(
                 div()
                     .id(SharedString::from(format!("agent-view-{}", node.id)))
@@ -148,7 +209,10 @@ impl Workspace {
             .text_size(px(12.5))
             .text_color(p.muted);
         let path = model::path_to(crew, node);
-        for (ix, crumb) in view_model::crumbs(&self.title, &path).into_iter().enumerate() {
+        for (ix, crumb) in view_model::crumbs(self.open_chat.title(), &path)
+            .into_iter()
+            .enumerate()
+        {
             if ix > 0 {
                 crumbs = crumbs.child(glyph(Lucide::ChevronRight, p.faint).size(px(12.)));
             }
@@ -254,7 +318,16 @@ impl Workspace {
                         .child(
                             div()
                                 .text_color(p.muted)
-                                .child(view_model::facts(node, status(node), now))
+                                .child(
+                                    [
+                                        Some(view_model::facts(node, status(node), now)),
+                                        self.crew_project_note(node),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                                )
                                 .children(view_model::inferred(node).map(|note| div().text_color(p.faint).child(note))),
                         ),
                 ),
@@ -514,9 +587,30 @@ impl Workspace {
         };
         match view_model::dock(controls, controllable && self.runner.is_some()) {
             Dock::Lead => {
+                // What is written here goes to the lead, about this agent: a chip says which, the note how.
+                let about = self.viewed_agent().map(|node| {
+                    let label: SharedString = crate::i18n::tr("About {agent}").replace("{agent}", &node.title).into();
+                    h_flex().px(px(4.)).pb(px(6.)).child(
+                        div()
+                            .id("agent-about-chip")
+                            .max_w(px(360.))
+                            .truncate()
+                            .px(px(10.))
+                            .py(px(2.))
+                            .rounded(px(999.))
+                            .border_1()
+                            .border_color(p.border)
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(view_model::LEAD_NOTE).build(window, cx)
+                            })
+                            .child(label),
+                    )
+                });
                 let composer = v_flex()
                     .w_full()
-                    .child(note(view_model::LEAD_NOTE.into()))
+                    .children(about)
                     .child(self.render_code_composer(view, p, cx))
                     .into_any_element();
                 self.render_owned_dock(false, composer, p, cx)

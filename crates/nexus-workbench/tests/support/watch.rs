@@ -232,6 +232,29 @@ pub async fn wait_command_ended(wb: &Workbench, thread_id: &str, cmd_id: &str) {
     }
 }
 
+/// Reads as the person, each read waiting from where the last one ended, until a read returns the end. A waiting read
+/// returns as soon as new output arrives, and a command's last output arrives before its exit is recorded.
+pub async fn person_read_to_end(wb: &Workbench, thread_id: &str, cmd_id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut after = 0;
+    loop {
+        let read = wb
+            .terminal(
+                thread_id,
+                "read",
+                json!({"id": cmd_id, "after": after, "wait_ms": 5000}),
+                true,
+            )
+            .await
+            .expect("human read");
+        if !read["terminal"]["exitCode"].is_null() {
+            return read;
+        }
+        assert!(Instant::now() < deadline, "command {cmd_id} did not end");
+        after = read["next"].as_u64().expect("next cursor");
+    }
+}
+
 /// Reads as the person until the output holds `text`, and returns the cursor after it.
 pub async fn output_seen(wb: &Workbench, thread_id: &str, cmd_id: &str, text: &str) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -268,8 +291,7 @@ pub fn budget_rows(events: &[StoredEvent]) -> usize {
     notices_where(events, |text| text == BUDGET_SPENT).len()
 }
 
-pub const BUDGET_SPENT: &str =
-    "More watched commands ended. The agent is not told about them until you send a message.";
+pub const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// Runs a watched command that exits at once, and returns the notices in the transcript once its notice arrived.
 /// Nexus delivers due notices one at a time, in the order the commands' ends were published (`ExitQueue`). So when

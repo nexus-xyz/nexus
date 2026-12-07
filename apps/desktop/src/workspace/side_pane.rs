@@ -2,12 +2,13 @@
 //! (Changes, Files, then Browser and Terminal once opened, and Artifacts while a page is open), a "+" for the tools
 //! not open yet, and a left edge that resizes it. It works on every screen: in a Code session on the session's folder,
 //! on the New session screen on the picked project's, elsewhere on the home folder, where only Terminal and Browser
-//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool (Ctrl+Alt+1 to 6 off a Mac), Ctrl+` the
+//! show. Alt+Cmd/Ctrl+\ shows and hides it, Ctrl+1 to Ctrl+6 pick a tool and Ctrl+7 the side chat (Ctrl+Alt+1 to 7 off a Mac), Ctrl+` the
 //! terminal, Ctrl+Shift+` a new terminal, Cmd/Ctrl+Shift+Enter gives it the whole window. The tools themselves are in
 //! `src/side/`.
 
 use crate::motion::TweenExt as _;
 use crate::workspace::MenuTrigger;
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -41,7 +42,6 @@ mod entries;
 mod files_detach;
 mod fix_terminal;
 pub(super) mod navigation;
-pub(super) mod nothing_open;
 mod overview;
 mod server_terminal;
 mod tab_motion;
@@ -62,7 +62,8 @@ actions!(
         SideTool3,
         SideTool4,
         SideTool5,
-        SideTool6
+        SideTool6,
+        SideTool7
     ]
 );
 
@@ -104,7 +105,7 @@ impl Tool {
             Tool::Terminal => "Terminal",
             Tool::Browser => "Browser",
             Tool::Artifacts => "Artifacts",
-            Tool::Agents => "Background tasks",
+            Tool::Agents => "Overview",
         }
     }
 
@@ -128,7 +129,7 @@ impl Tool {
             Tool::Terminal => Lucide::SquareTerminal,
             Tool::Browser => Lucide::Globe,
             Tool::Artifacts => Lucide::FileText,
-            Tool::Agents => Lucide::Bot,
+            Tool::Agents => Lucide::LayoutDashboard,
         }
     }
 }
@@ -250,7 +251,7 @@ impl RetainedPrivateTerminals {
         {
             return false;
         }
-        match crate::code::CodeStore::open_reading_in(&origin.data, origin.scope.clone()) {
+        match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
             Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
             _ => true,
         }
@@ -322,6 +323,9 @@ pub(super) struct SidePane {
     pub(super) side_chats: HashMap<String, (Entity<super::side_chat::SideChat>, Subscription)>,
     pub(super) side_chat_for: HashMap<String, String>,
     pub(super) side_chat_visible: bool,
+    /// The Side chat entry's turning mark while its side chat works: a view of its own, so its frames redraw only it
+    /// (`side_chat_status.rs`). None before the window made it: the mark then stands still.
+    pub(super) side_chat_arc: Option<Entity<super::side_chat_status::TurningMark>>,
     pub(super) side_chat_busy: bool,
     #[cfg(test)]
     pub(super) side_chat_fixture_runs: Option<super::runs::Runs>,
@@ -445,6 +449,7 @@ impl SidePane {
             plus_menu: false,
             side_chats: HashMap::new(),
             side_chat_for: HashMap::new(),
+            side_chat_arc: None,
             side_chat_visible: false,
             side_chat_busy: false,
             #[cfg(test)]
@@ -743,8 +748,8 @@ impl Workspace {
         // Home belongs to this primary resource slot, not its retired native window. Keep
         // the CEF/session identity inside Browser intact, remapping only the new UI lookup.
         let org = self
-            .account
-            .as_ref()
+            .org_scope
+            .account(cx)
             .map(|account| account.org.as_str())
             .unwrap_or_default();
         let home_key =
@@ -808,7 +813,7 @@ impl Workspace {
                 continue;
             }
             if self.terminal_identity.as_ref() != Some(&saved.identity)
-                || !self.owns_browser_origin(&saved.source, &saved.session)
+                || !self.owns_browser_origin(&saved.source, &saved.session, cx)
                 || self.side.browsers.contains_key(&saved.session)
             {
                 self.side.parked_browsers.push(saved);
@@ -817,7 +822,7 @@ impl Workspace {
             let browser = cx.new(|cx| Browser::restore(saved.browser, window, cx));
             if !(saved.authority)()
                 || self.terminal_identity.as_ref() != Some(&saved.identity)
-                || !self.owns_browser_origin(&saved.source, &saved.session)
+                || !self.owns_browser_origin(&saved.source, &saved.session, cx)
             {
                 browser.update(cx, |browser, cx| drop(browser.retain(cx)));
                 continue;
@@ -902,7 +907,9 @@ impl Workspace {
                     None => Scope::Home,
                 }
             }
-            View::Chat if self.current.is_some() => Scope::Chat(self.current.clone().unwrap_or_default()),
+            View::Chat if self.open_chat.id().is_some() => {
+                Scope::Chat(self.open_chat.id().map(String::from).unwrap_or_default())
+            }
             _ => Scope::Home,
         }
     }
@@ -988,7 +995,7 @@ impl Workspace {
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Browser;
         self.side.open = true;
-        let profile = self.browser_profile();
+        let profile = self.browser_profile(cx);
         let browser = cx.new(|cx| Browser::fixture_local(session, page, profile, window, cx));
         assert!(
             browser.read(cx).profile() == profile,
@@ -1005,7 +1012,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Browser>> {
-        if let Some(owner) = self.browser_detach_key(&key) {
+        if let Some(owner) = self.browser_detach_key(&key, cx) {
             if let Some(browser) = self.restore_returned_browser(&owner, window, cx) {
                 return Some(browser);
             }
@@ -1014,7 +1021,7 @@ impl Workspace {
             }
         }
         let place = browser_place(&key);
-        let profile = self.browser_profile_of(place.as_ref().ok());
+        let profile = self.browser_profile_of(place.as_ref().ok(), cx);
         // A Code session's agent drives its browser: a local session's, and a server session's, whose host passes its
         // agent's browser calls here (`machines/server_tools.rs`). Not home's, a project's or a cloud session's.
         let agent = match &place {
@@ -1053,7 +1060,7 @@ impl Workspace {
             &self.terminal_identity,
             &self.gateway_account_authority,
         ) {
-            if self.owns_browser_origin(&origin, &key) {
+            if self.owns_browser_origin(&origin, &key, cx) {
                 browser.update(cx, |browser, _| {
                     browser.bind_permission_owner(origin, identity.clone(), proof.clone())
                 });
@@ -1061,7 +1068,7 @@ impl Workspace {
         }
         // A parked owner already holds its exact Runs/source. A fresh reader may become ready before
         // this Workspace's runner; attach that owner without recapturing or falling back to dynamic routing.
-        let validated_key = self.browser_detach_key(&key);
+        let validated_key = self.browser_detach_key(&key, cx);
         let restored = validated_key
             .as_ref()
             .is_some_and(|key| super::browser_detach::attached(key, &browser, window, cx));
@@ -1126,8 +1133,13 @@ impl Workspace {
 
     /// A caller's authenticated local store must own this session before any browser is created: a session in that
     /// store, or one that the caller's SSH server holds.
-    pub(crate) fn owns_browser_origin(&self, origin: &crate::side::browser::agent::LocalOrigin, thread: &str) -> bool {
-        self.browser_refusal(origin, thread).is_none()
+    pub(crate) fn owns_browser_origin(
+        &self,
+        origin: &crate::side::browser::agent::LocalOrigin,
+        thread: &str,
+        cx: &App,
+    ) -> bool {
+        self.browser_refusal(origin, thread, cx).is_none()
     }
 
     /// Why this window does not take a browser call from `origin` for session `thread`, or `None` when it does.
@@ -1135,6 +1147,7 @@ impl Workspace {
         &self,
         origin: &crate::side::browser::agent::LocalOrigin,
         thread: &str,
+        cx: &App,
     ) -> Option<&'static str> {
         if !self.navigation_allowed()
             || self
@@ -1145,8 +1158,8 @@ impl Workspace {
                 !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             })
             || self
-                .account
-                .as_ref()
+                .org_scope
+                .account(cx)
                 .and_then(|account| self.current_identity(account))
                 .as_ref()
                 != self.terminal_identity.as_ref()
@@ -1193,8 +1206,9 @@ impl Workspace {
         &self,
         origin: &crate::side::browser::agent::LocalOrigin,
         thread: &str,
+        cx: &App,
     ) -> Option<crate::backend::ExecutionAuthority> {
-        self.owns_browser_origin(origin, thread)
+        self.owns_browser_origin(origin, thread, cx)
             .then(|| self.gateway_account_authority.clone())
             .flatten()
     }
@@ -1242,25 +1256,26 @@ impl Workspace {
 
     /// Text from the browser for the message: after what is typed, on its own lines.
     fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let value = if typed.trim().is_empty() {
             text.to_string()
         } else {
             format!("{}\n\n{text}", typed.trim_end())
         };
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = value.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = value.trim().is_empty());
         cx.notify();
     }
 
     /// The website profile of a browser at `place`: a cloud machine's own, else the sign-in's ([`Self::browser_profile`]).
-    fn browser_profile_of(&self, place: Option<&Place>) -> Profile {
+    fn browser_profile_of(&self, place: Option<&Place>, cx: &App) -> Profile {
         match place.and_then(Place::machine) {
             Some(machine) => cloud_profile(machine),
-            None => self.browser_profile(),
+            None => self.browser_profile(cx),
         }
     }
 
@@ -1268,10 +1283,10 @@ impl Workspace {
     /// project), and read again when the agent stops.
     /// The website profile of the sign-in on screen, as the Nexus app picks it (`configure_browser_profile`): its
     /// Gateway, organization and credential, saved unless the organization keeps nothing on this computer.
-    fn browser_profile(&self) -> Profile {
+    fn browser_profile(&self, cx: &App) -> Profile {
         let org = self
-            .account
-            .as_ref()
+            .org_scope
+            .account(cx)
             .map(|account| account.org.clone())
             .unwrap_or_default();
         let marker = self.gateway.marker().unwrap_or_default();
@@ -1291,7 +1306,7 @@ impl Workspace {
         if self.side.browsers.is_empty() {
             return;
         }
-        let current = self.browser_profile();
+        let current = self.browser_profile(cx);
         let profiles: Vec<(String, Profile)> = self
             .side
             .browsers
@@ -1335,77 +1350,45 @@ impl Workspace {
         !resolved
     }
 
+    /// Bring the Workbench up to date with the screen and with what it follows outside the Workspace.
     pub(super) fn sync_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::files_detach::revoke_stale(cx);
-        super::commands_detach::revoke_stale(cx);
+        self.follow_side(true, window, cx);
+    }
+
+    /// `sync_side`, and `render`'s. Two kinds of steps run here. Some follow state outside the Workspace that changes
+    /// without notifying it: the detached windows' registries, parked and returned pages, the crew's poll. They run on
+    /// every frame. The others follow only the screen: the view, its scope, the window's size and the side pane's own
+    /// fields. They run when the Workspace changed or the window draws every view again (`screen`, `render_sync.rs`),
+    /// and when a pending session opens here, since that changes the screen in this same frame.
+    pub(super) fn follow_side(&mut self, screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The detached Files and Commands windows' registries retire a revoked source on their own timer, and every read
+        // of them skips one that is no longer current, so a frame here has nothing to retire.
         self.restore_parked_browsers(window, cx);
         self.sync_returned_browser(window, cx);
         if self.waiting_for_restored_scope() {
             return;
         }
+        let mut screen = screen;
         if let Some(session) = self.side.agents.as_mut().and_then(|state| state.pending_session.take()) {
             self.open_code(&session, window, cx);
+            screen = true;
         }
         self.side.resize_focus.get_or_insert_with(|| cx.focus_handle());
         let scope = self.side_scope();
         let home = matches!(self.view, View::NewCode);
-        if home && !self.side.home.home {
-            self.side.session_tool = self.side.tool;
-        } else if !home && self.side.home.home {
-            self.side.tool = self.side.session_tool;
-        }
-        let shown = self.side.layout.docked_choice(self.side.open);
-        if let Some(open) = self.side.visibility.switch(&scope, home, shown) {
-            self.side.open = self.side.layout.switch_context(open);
-            self.side.maximized = false;
-        }
-        self.side.home.home = home;
-        if home {
-            let org = self
-                .account
-                .as_ref()
-                .map(|account| account.org.as_str())
-                .unwrap_or_default();
-            let window_id = format!("{:?}", window.window_handle().window_id());
-            self.side.home_browser = nexus_desktop_core::home_bench::home_browser(&window_id, org);
-        }
-        let was_drawer = self.side.layout.drawer;
-        self.side.open = self
-            .side
-            .layout
-            .resize(f32::from(window.viewport_size().width), self.side.open);
-        if was_drawer != self.side.layout.drawer {
-            self.side.maximized = false;
+        if screen {
+            self.follow_side_screen(&scope, home, window, cx);
         }
         self.close_other_profiles(cx);
-        if self.side.scope.as_ref() != Some(&scope) {
-            for state in self.side.navigation.values_mut() {
-                state.reset_history();
-            }
-            self.side.side_chat_visible = false;
-            self.side.side_chat_error = None;
-            self.side.agents = None;
-            self.side.changes = None;
-            self.side.read_blocks = None;
-            self.side.clear_files(true, cx);
-            self.side._changes = None;
-            self.side.plus_menu = false;
-            self.side.dir = self
-                .scope_folder(&scope)
-                .map(|folder| folder.path)
-                .unwrap_or_else(|_| home_dir());
-            self.side.server = match self.scope_place(&scope) {
-                crate::side::Place::Server(server) => Some(server.machine),
-                crate::side::Place::Here(_) => None,
-            };
-            self.side.scope = Some(scope.clone());
-        }
         self.sync_returned_files(window, cx);
         self.sync_returned_commands(window, cx);
         self.sync_files_source(window, cx);
         // Read even while the tab hides: its label's badge and ring, and `Workspace::crew`, follow the crew.
         self.sync_agents_tool(cx);
-        self.sync_side_chat(window, cx);
+        // Side chats follow the screen, except a saved one still waiting for its machine or store.
+        if screen || !self.side.side_chat_waiting.is_empty() {
+            self.sync_side_chat(window, cx);
+        }
 
         self.ensure_shared_terminal(window, cx);
         // The folder's shells are a draft's Commands, or terminals of their own elsewhere.
@@ -1427,7 +1410,8 @@ impl Workspace {
         }
         // The top bar's chip and the Agents tab both show the session's pull requests: read them once per session.
         self.read_pull(cx);
-        let has_page = self.page.is_some();
+        // The Library's reader shows the page in the main view: the Workbench leaves it alone.
+        let has_page = self.page.is_some() && !self.library_reading();
         let auto_held = self.page_opening_auto
             && (!self.side.open
                 || match &self.view {
@@ -1469,14 +1453,14 @@ impl Workspace {
                 !self.side.has_folder()
                     && self.side.files_error.is_none()
                     && !self
-                        .selected_files_key()
+                        .selected_files_key(cx)
                         .is_some_and(|key| super::files_detach::reserved(&key, window.window_handle().window_id(), cx))
             }
             Tool::Terminal => !self.side.has_terminal(),
             Tool::Browser => {
                 self.side.browser().is_none()
                     && !self
-                        .browser_detach_key(&self.side.browser_key())
+                        .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
             Tool::Artifacts => !has_page,
@@ -1496,15 +1480,16 @@ impl Workspace {
         if !self.side.open || !self.side.has_folder() {
             return;
         }
-        let place = self.scope_place(&scope);
         let thread = match &scope {
             Scope::Session(id) => Some(id.clone()),
             _ => None,
         };
         // A server's session commits there; this computer's need this build to run the sessions.
         let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
+        // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
+        // is (here or a server) was settled with the scope (`self.side.server`).
         if self.side.changes.is_none() {
-            let place = place.clone();
+            let place = self.scope_place(&scope);
             let thread = thread.clone();
             let changes = cx.new(|cx| Changes::new(thread, place, can_commit, window, cx));
             self.side._changes = Some(cx.subscribe_in(&changes, window, Self::on_changes_event));
@@ -1512,8 +1497,9 @@ impl Workspace {
         }
         if self.side.files.is_none()
             && !self.side.files_blocked
-            && !matches!(&scope, Scope::Session(_) if matches!(&place, crate::side::Place::Here(_)))
+            && !(matches!(&scope, Scope::Session(_)) && self.side.server.is_none())
         {
+            let place = self.scope_place(&scope);
             self.side.files = Some(cx.new(|cx| Files::new(place, window, cx)));
             self.side.files_key = None;
         }
@@ -1557,6 +1543,62 @@ impl Workspace {
         self.side.was_running = running;
     }
 
+    /// The Workbench follows the screen: New session and a session keep their own tool and their own open or closed
+    /// choice, the pane fits the window, and another scope starts its tools over. Every input is the Workspace's own
+    /// or the window's size, so `render` runs it only when one of them can have changed (`follow_side`).
+    fn follow_side_screen(&mut self, scope: &Scope, home: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if home && !self.side.home.home {
+            self.side.session_tool = self.side.tool;
+        } else if !home && self.side.home.home {
+            self.side.tool = self.side.session_tool;
+        }
+        let shown = self.side.layout.docked_choice(self.side.open);
+        if let Some(open) = self.side.visibility.switch(scope, home, shown) {
+            self.side.open = self.side.layout.switch_context(open);
+            self.side.maximized = false;
+        }
+        self.side.home.home = home;
+        if home {
+            let org = self
+                .org_scope
+                .account(cx)
+                .map(|account| account.org.as_str())
+                .unwrap_or_default();
+            let window_id = format!("{:?}", window.window_handle().window_id());
+            self.side.home_browser = nexus_desktop_core::home_bench::home_browser(&window_id, org);
+        }
+        let was_drawer = self.side.layout.drawer;
+        self.side.open = self
+            .side
+            .layout
+            .resize(f32::from(window.viewport_size().width), self.side.open);
+        if was_drawer != self.side.layout.drawer {
+            self.side.maximized = false;
+        }
+        if self.side.scope.as_ref() != Some(scope) {
+            for state in self.side.navigation.values_mut() {
+                state.reset_history();
+            }
+            self.side.side_chat_visible = false;
+            self.side.side_chat_error = None;
+            self.side.agents = None;
+            self.side.changes = None;
+            self.side.read_blocks = None;
+            self.side.clear_files(true, cx);
+            self.side._changes = None;
+            self.side.plus_menu = false;
+            self.side.dir = self
+                .scope_folder(scope)
+                .map(|folder| folder.path)
+                .unwrap_or_else(|_| home_dir());
+            self.side.server = match self.scope_place(scope) {
+                crate::side::Place::Server(server) => Some(server.machine),
+                crate::side::Place::Here(_) => None,
+            };
+            self.side.scope = Some(scope.clone());
+        }
+    }
+
     fn refresh_side(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &self.side.changes {
             changes.update(cx, |changes, cx| changes.refresh(cx));
@@ -1579,22 +1621,26 @@ impl Workspace {
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
-            ChangesEvent::Commit(message) => {
+            ChangesEvent::Commit { message, repo } => {
                 let Some((thread, runs)) = thread.and_then(|thread| Some((thread.clone(), self.runs(&thread)?))) else {
                     return;
                 };
-                let answer = runs.commit(thread, message.clone());
+                let answer = runs.commit(thread, repo.clone(), message.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
-            ChangesEvent::WriteIt => {
-                let work =
-                    thread.and_then(|thread| self.write_draft(&thread, None, nexus_workbench::draft::Kind::Commit));
+            ChangesEvent::WriteIt { repo } => {
+                let work = thread
+                    .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
                 changes.update(cx, |changes, cx| changes.drafted(work, window, cx));
             }
             ChangesEvent::Comment(comment) => {
                 let Some(thread) = thread else { return };
-                self.diff_comments.entry(thread).or_default().push(comment.clone());
-                self.save_diff_comments();
+                self.code_state
+                    .diff_comments
+                    .entry(thread)
+                    .or_default()
+                    .push(comment.clone());
+                self.save_diff_comments(cx);
                 cx.notify();
             }
             ChangesEvent::Touched => {
@@ -1623,7 +1669,7 @@ impl Workspace {
         if let Some(machine) = self.side.server.clone() {
             return self.ensure_server_commands(machine, id, window, cx);
         }
-        let key = self.commands_key(&id)?;
+        let key = self.commands_key(&id, cx)?;
         if let Some(terminal) = self.restore_returned_commands(&key, window, cx) {
             return Some(terminal);
         }
@@ -1632,7 +1678,7 @@ impl Workspace {
             return None;
         }
         let (key, runner, guard) = self
-            .commands_attached_source(&id, window.window_handle().window_id())
+            .commands_attached_source(&id, window.window_handle().window_id(), cx)
             .ok()?;
         let terminal = cx.new(|cx| SharedTerminals::new_guarded(runner, id.clone(), guard, window, cx));
         self.rebind_shared_terminal(&terminal, id.clone(), window, cx);
@@ -1699,6 +1745,11 @@ impl Workspace {
                 // The tray above the composer mounts only while it has something to show: draw again to add it or
                 // drop it.
                 SharedTerminalsEvent::Activity => {
+                    cx.notify();
+                    return;
+                }
+                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                SharedTerminalsEvent::Registry => {
                     cx.notify();
                     return;
                 }
@@ -1812,7 +1863,7 @@ impl Workspace {
         self.side.open = false;
         self.side.maximized = false;
         self.side.plus_menu = false;
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.composer.text.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1908,7 +1959,7 @@ impl Workspace {
             && !self.side.home.home
             && (self.side.files_error.is_some()
                 || self
-                    .selected_files_key()
+                    .selected_files_key(cx)
                     .is_some_and(|key| super::files_detach::reserved(&key, window.window_handle().window_id(), cx)));
         if !self.can_pick_tool(tool) && !files_elsewhere {
             return;
@@ -1933,7 +1984,9 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer_note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("This browser is waiting for its original local source.".into())
+                    });
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }
@@ -2210,16 +2263,33 @@ impl Workspace {
     pub(super) fn on_side_tool_6(&mut self, _: &SideTool6, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_tool_key(Tool::Agents, window, cx);
     }
+    /// Ctrl+7 (Ctrl+Alt+7 off a Mac): the side chat, as its tab opens it.
+    pub(super) fn on_side_tool_7(&mut self, _: &SideTool7, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_hidden() {
+            return;
+        }
+        self.open_entry(entries::Entry::Tab(Tab::SideChat), window, cx);
+    }
 
     /// The pane's width in this window: as the person left it, between its least and the most the session spares.
     fn side_maximum(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width);
-        let room = width - if self.sidebar_open { self.sidebar_room() } else { 0. };
+        let room = width - if self.sidebar.open { self.sidebar_room() } else { 0. };
         nexus_desktop_core::pane_resize::maximum(room, width)
     }
 
     pub(super) fn side_width(&self, window: &Window) -> f32 {
         nexus_desktop_core::pane_resize::clamp(self.side.width, self.side_maximum(window))
+    }
+
+    /// The room the Workbench takes beside the session: its width when docked, none when it is shut, maximized, or a
+    /// drawer, which floats over the session instead.
+    pub(super) fn side_room(&self, window: &Window) -> f32 {
+        if self.side.open && !self.side.maximized && !self.side.layout.drawer {
+            self.side_width(window)
+        } else {
+            0.
+        }
     }
 
     fn set_side_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
@@ -2248,7 +2318,7 @@ impl Workspace {
             super::pane_motion::Kind::Docked
         };
         let mut motion = self.side.motion.get();
-        let frame = motion.update(self.side.open, kind, std::time::Instant::now(), cx.reduce_motion());
+        let frame = motion.update(self.side.open, kind, cx.background_executor().now(), cx.reduce_motion());
         self.side.motion.set(motion);
         let Some(frame) = frame else {
             self.side.motion_task.borrow_mut().take();
@@ -2290,6 +2360,9 @@ impl Workspace {
     ) -> Option<(AnyElement, Option<AnyElement>)> {
         use super::pane_motion::Kind;
         let frame = frame?;
+        if frame.moving {
+            window.request_animation_frame();
+        }
         let in_title = frame.head_in_title();
         let maximized = self.side.maximized;
         // The layout comes from the motion, which keeps a leaving pane as it was.
@@ -2302,10 +2375,10 @@ impl Workspace {
         };
         let drawer = rest_kind == Kind::Drawer;
         let drawer_layout = frame.kind == Kind::Drawer && !growing;
-        let full = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_room() } else { 0. };
+        let full = f32::from(window.viewport_size().width) - if self.sidebar.open { self.sidebar_room() } else { 0. };
         let width = if drawer {
             let room =
-                f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_room() } else { 0. };
+                f32::from(window.viewport_size().width) - if self.sidebar.open { self.sidebar_room() } else { 0. };
             let content = match self.side.tool {
                 Tool::Terminal => nexus_desktop_core::pane_layout::Content::Terminal,
                 Tool::Artifacts => nexus_desktop_core::pane_layout::Content::Artifact,
@@ -2332,17 +2405,17 @@ impl Workspace {
                     self.side.has_folder()
                         || self.side.files_error.is_some()
                         || self
-                            .selected_files_key()
+                            .selected_files_key(cx)
                             .is_some_and(|key| super::files_detach::owner(&key, cx).is_some())
                 }
                 Tool::Terminal => self.side.has_terminal(),
                 Tool::Browser => {
                     self.side.browser().is_some()
                         || self
-                            .browser_detach_key(&self.side.browser_key())
+                            .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some(),
+                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some() && !self.library_reading(),
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
             .collect();
@@ -2362,7 +2435,7 @@ impl Workspace {
         };
         // Too narrow for every tab's name: the tabs not chosen show their icon only, named by their tooltip, rather
         // than run under the buttons on the right. A named tab is its padding and icon (36px), about 7px a letter at
-        // 12.5px, and 20px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
+        // 12px, and 24px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
         let pane_width = if frame.kind == Kind::Expanded { full } else { width };
         let plus = !offered.is_empty();
         if !plus {
@@ -2385,8 +2458,9 @@ impl Workspace {
         // Keep the close button at the Workbench's far right, including when its head sits in the title bar.
         // The session head shows the open button only while the Workbench is closed.
         let close = true;
-        let window_controls = if in_title && !cfg!(target_os = "macos") {
-            102.
+        // The window's buttons sit at the bar's right end, over the Workbench's column: its head leaves them their room.
+        let window_controls = if in_title {
+            crate::title_bar::window_controls_width(window)
         } else {
             0.
         };
@@ -2413,7 +2487,7 @@ impl Workspace {
             .map(|tool| {
                 let closable = matches!(tool, Tool::Terminal | Tool::Browser | Tool::Artifacts)
                     && !(*tool == Tool::Terminal && self.side.shows_commands());
-                36. + 7. * tool.label().len() as f32 + if closable { 20. } else { 0. } + 4.
+                36. + 7. * tool.label().len() as f32 + if closable { 24. } else { 0. } + 4.
             })
             .sum();
         let compact = named
@@ -2533,10 +2607,8 @@ impl Workspace {
                 }
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
-                Tool::Artifacts => {
-                    self.render_page(palette, 44., pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH, cx)
-                }
-                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, cx)),
+                Tool::Artifacts => self.render_page(palette, 44., pane_width, cx),
+                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
         };
@@ -2607,6 +2679,7 @@ impl Workspace {
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize));
         let pane = v_flex()
             .id("side-pane")
+            .debug_selector(|| "side-pane".into())
             .relative()
             .when(drawer_layout, |pane| {
                 pane.absolute()
@@ -2626,8 +2699,14 @@ impl Workspace {
                 pane.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
             })
             .h_full()
-            // A pane on the page's fill, set off by one hairline on its left edge (below).
-            .bg(palette.background)
+            // A pane on the page's fill, set off by one hairline on its left edge (below). A drawer lies over the
+            // session's text, so on a see-through window it takes the floating tier, as a menu does: the page's fill
+            // there is barely tinted and the conversation read through it.
+            .bg(if drawer && palette.frosted {
+                palette.pop
+            } else {
+                palette.background
+            })
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Resize>, window, cx| {
                 if this.side.open {
                     this.resize_side(event.event.position.x, window, cx);
@@ -2653,13 +2732,17 @@ impl Workspace {
         let title_head = title_head.map(|head| {
             let slot = h_flex()
                 .id("side-head")
+                .debug_selector(|| "side-head".into())
                 .relative()
                 .h_full()
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
                 // fixed `full` ran past the bar by the toggle's width and clipped the restore button off its end.
                 .when(settled_full || growing, |slot| slot.flex_1().min_w(px(0.)))
+                // Docked, the head ends where the window's buttons start, so its left edge, and the divider's hairline
+                // in it, stay over the pane's.
                 .when(!settled_full && !growing, |slot| {
-                    slot.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
+                    let slot_width = frame.slide_width(width, full).unwrap_or(width) - window_controls;
+                    slot.w(px(slot_width.max(0.))).flex_none()
                 })
                 .child(head)
                 .when(!settled_full, |slot| slot.child(super::hairline(palette).left_0()))
@@ -2725,23 +2808,34 @@ impl Workspace {
         };
         let selected = self.side.side_chat_visible;
         let icon_only = compact && !selected;
+        // The side chat's state while another tab is chosen (`side_chat_status.rs`). The chosen tab shows none.
+        let state = if selected { None } else { self.side_chat_state(cx) };
+        let tip = super::side_chat_status::tooltip("Open side chat", state);
+        let mark = self.side_chat_mark(state, p);
+        // Icon only, the mark sits on the icon's corner; named, after the name.
+        let (corner, inline) = if icon_only { (mark, None) } else { (None, mark) };
         Some(
             h_flex()
                 .id("side-chat-tab")
                 .group("side-chat-tab")
+                .relative()
                 .flex_none()
                 .h(px(26.))
                 .when(icon_only, |tab| tab.w(px(30.)).justify_center())
                 .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(4.)))
                 .gap(px(6.))
-                .rounded(px(7.))
-                .text_size(px(12.5))
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .text_size(px(12.))
                 .cursor_pointer()
                 .when(selected, |tab| tab.bg(p.selected).text_color(p.foreground))
                 .when(!selected, |tab| {
-                    tab.text_color(p.muted)
-                        .hover(|style| style.bg(p.hover).text_color(p.foreground))
-                        .tooltip(|window, cx| Tooltip::new("Open side chat").build(window, cx))
+                    tab.text_color(if super::side_chat_status::loud(state) {
+                        p.foreground
+                    } else {
+                        p.muted
+                    })
+                    .hover(|style| style.bg(p.hover).text_color(p.foreground))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.side.side_chat_visible = true;
@@ -2752,8 +2846,9 @@ impl Workspace {
                     cx.notify();
                 }))
                 .child(Icon::new(Lucide::MessageSquare).size(px(14.)))
+                .children(corner.map(|mark| div().absolute().top(px(3.)).right(px(3.)).child(mark)))
                 .when(!icon_only, |tab| {
-                    tab.child("Side chat").child(
+                    tab.child("Side chat").children(inline).child(
                         div()
                             .id("close-side-chat-tab")
                             .size(px(18.))
@@ -2810,17 +2905,21 @@ impl Workspace {
             // Icon only, the tab still grows for its dot and the Agents count: at a fixed 30px they spilled onto the
             // next tab.
             .when(icon_only, |tab| tab.min_w(px(30.)).px(px(8.)).justify_center())
-            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 4. } else { 8. })))
+            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 2. } else { 8. })))
             .gap(px(6.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .text_size(px(12.))
             .cursor_pointer()
             .relative()
             // The fill fades under the pointer, as the sidebar's rows; the chosen tab is filled already.
             .when(!chosen, |tab| {
-                tab.child(crate::motion::hover_fill("hover", palette.hover, 7.))
-                    .text_color(palette.muted)
-                    .hover(|style| style.text_color(palette.foreground))
+                tab.child(crate::motion::hover_fill(
+                    "hover",
+                    palette.hover,
+                    crate::tokens::radius::CONTROL,
+                ))
+                .text_color(palette.muted)
+                .hover(|style| style.text_color(palette.foreground))
             })
             .when(chosen, |tab| tab.text_color(palette.foreground))
             // Not on the chosen tab: its pane is already open, and the tooltip would sit over the first rows of it.
@@ -2846,11 +2945,12 @@ impl Workspace {
                 tab.child(
                     div()
                         .id(("side-tab-close", tool as usize))
-                        .size(px(18.))
+                        // 24px: the smallest hit target, 2px in from the tab's top, bottom and right edges.
+                        .size(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.))
+                        .rounded(px(crate::tokens::radius::INLINE))
                         .when(!chosen, |close| {
                             close.invisible().group_hover(group.clone(), |style| style.visible())
                         })
@@ -2946,7 +3046,7 @@ impl Workspace {
             .p(px(4.))
             .gap(px(1.))
             .rounded(px(10.))
-            .bg(palette.menu)
+            .floating_ground(10.0, palette.menu, false, &palette)
             .shadow(palette.pop_shadow(palette.pop_ring()))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.side.plus_menu {
@@ -2967,6 +3067,9 @@ impl Workspace {
             }
             let slug = entry.slug();
             let refusal = self.entry_refusal(entry);
+            let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
+                .then(|| self.side_chat_state(cx))
+                .flatten();
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("side-plus-{slug}")))
@@ -2988,7 +3091,13 @@ impl Workspace {
                             .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
                     })
                     .child(Icon::new(entry.icon()).size(px(15.)).text_color(palette.icon))
-                    .child(div().flex_1().child(self.entry_label(entry)))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .gap(px(8.))
+                            .child(self.entry_label(entry))
+                            .children(self.side_chat_mark(side_state, palette)),
+                    )
                     .when_some(Self::entry_keys(entry), |row, keys| row.child(key_hint(&keys, palette)))
                     .into_any_element(),
             );
@@ -3041,7 +3150,11 @@ mod command_key_tests;
 mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
+#[cfg(test)]
+mod screen_tests;
 
+#[cfg(test)]
+mod head_rule_tests;
 #[cfg(test)]
 mod maximized_head_tests;
 
@@ -3118,7 +3231,7 @@ mod pending_tests {
                     workspace.code_form.project = Some("chosen-other-project".into());
                 } else {
                     workspace.view = View::Library;
-                    workspace.visit(super::super::Place::Library);
+                    workspace.visit(super::super::Place::Library, cx);
                 }
                 assert!(!workspace.waiting_for_restored_scope());
                 assert!(workspace.side.restoring_scope.is_none());
@@ -3183,7 +3296,7 @@ mod pending_tests {
                 assert!(matches!(workspace.side_scope(), Scope::Project(id) if id == "project"));
                 assert!(workspace.ensure_shared_terminal(window, cx).is_none());
             }
-            assert!(workspace.pending_created(&draft, "thread"));
+            assert!(workspace.pending_created(&draft, "thread", cx));
             assert!(matches!(workspace.side_scope(), Scope::Session(id) if id == "thread"));
         });
     }

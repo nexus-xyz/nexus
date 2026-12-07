@@ -233,9 +233,7 @@ pub fn start(
         show(cx);
         // For checking more windows without key presses: `NEXUS_GPUI_WINDOWS=2` opens two at start. Debug builds only.
         if cfg!(debug_assertions)
-            && let Some(more) = std::env::var("NEXUS_GPUI_WINDOWS")
-                .ok()
-                .and_then(|count| count.parse::<usize>().ok())
+            && let Some(more) = crate::services::config::gpui_windows()
         {
             for _ in 1..more.min(8) {
                 new_window(cx);
@@ -315,12 +313,12 @@ pub(crate) fn files_return_window(
     let target = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).files_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).files_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).files_return_target(key))
+                .find(|open| open.workspace.read(cx).files_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = target {
@@ -356,12 +354,12 @@ pub(crate) fn commands_return_window(
     let target = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).commands_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).commands_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).commands_return_target(key))
+                .find(|open| open.workspace.read(cx).commands_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = target {
@@ -415,12 +413,12 @@ pub(crate) fn browser_return_window(
     let existing = shell
         .windows
         .iter()
-        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).browser_return_target(key))
+        .find(|open| open.window.window_id() == preferred && open.workspace.read(cx).browser_return_target(key, cx))
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).browser_return_target(key))
+                .find(|open| open.workspace.read(cx).browser_return_target(key, cx))
         })
         .map(|open| (open.window, open.workspace.clone()));
     if let Some((window, workspace)) = existing {
@@ -476,7 +474,7 @@ pub fn agent_browser(
     let existing = shell
         .windows
         .iter()
-        .filter(|open| open.workspace.read(cx).owns_browser_origin(origin, thread))
+        .filter(|open| open.workspace.read(cx).owns_browser_origin(origin, thread, cx))
         .find(|open| open.workspace.read(cx).has_browser(thread));
     // A parked owner blocks duplicate creation, but never hides an already-live exact-source browser.
     if existing.is_none()
@@ -493,21 +491,21 @@ pub fn agent_browser(
         .or_else(|| {
             let front = shell.order.front()?;
             shell.windows.iter().find(|open| {
-                open.window.window_id() == front && open.workspace.read(cx).owns_browser_origin(origin, thread)
+                open.window.window_id() == front && open.workspace.read(cx).owns_browser_origin(origin, thread, cx)
             })
         })
         .or_else(|| {
             shell
                 .windows
                 .iter()
-                .find(|open| open.workspace.read(cx).owns_browser_origin(origin, thread))
+                .find(|open| open.workspace.read(cx).owns_browser_origin(origin, thread, cx))
         })
         .map(|open| (open.window, open.workspace.clone()))
         .ok_or_else(|| unadmitted(origin, thread, cx))?;
     let (window, workspace) = holder;
     let proof = workspace
         .read(cx)
-        .browser_authority(origin, thread)
+        .browser_authority(origin, thread, cx)
         .ok_or("This browser source authority expired.")?;
     let producer = valid.clone();
     let valid: crate::side::browser::agent::Guard = Arc::new(move || proof.current() && producer());
@@ -517,7 +515,7 @@ pub fn agent_browser(
                 return Err("This browser tool credential is invalid or expired.".to_string());
             }
             workspace.update(cx, |workspace, cx| {
-                if !workspace.owns_browser_origin(origin, thread) {
+                if !workspace.owns_browser_origin(origin, thread, cx) {
                     return Err("This session's browser source is no longer available.".into());
                 }
                 workspace.agent_browser(thread, window, cx)
@@ -536,14 +534,15 @@ fn unadmitted(origin: &crate::side::browser::agent::LocalOrigin, thread: &str, c
         .and_then(|front| shell.windows.iter().find(|open| open.window.window_id() == front));
     front
         .or_else(|| shell.windows.first())
-        .and_then(|open| open.workspace.read(cx).browser_refusal(origin, thread))
+        .and_then(|open| open.workspace.read(cx).browser_refusal(origin, thread, cx))
         .unwrap_or("Open a Nexus window to use the browser.")
         .to_string()
 }
 
-/// Open another window, on a new page, and bring it forward.
+/// Open another window, on a new page, and bring it forward. It takes a closed primary's parked terminals.
 pub fn new_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
-    open_app_window(false, cx)
+    let primary = cx.global::<Shell>().primary.needs_window();
+    open_app_window(primary, cx)
 }
 
 fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
@@ -561,7 +560,7 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
     let (window, workspace) = match opened {
         Ok(opened) => opened,
         Err(error) => {
-            eprintln!("nexus-desktop-gpui: a window did not open: {error}");
+            log::error!("a window did not open: {error}");
             return None;
         }
     };
@@ -583,6 +582,7 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
             panel.update(cx, |panel, cx| panel.watch_main_chat(cx));
         }
     });
+    log_first_window(window, cx);
     measure_first_frame(window, cx);
     // Initialize auxiliary UI once the window's first frame has reached the screen (`launch.rs`).
     let _ = window.update(cx, |_, window, _| {
@@ -590,6 +590,23 @@ fn open_app_window(primary: bool, cx: &mut App) -> Option<(AnyWindowHandle, Enti
     });
     cx.activate(true);
     Some((window, workspace))
+}
+
+/// The start's last lines: the first window is open, then its first frame is on screen, as measure's marks are taken.
+fn log_first_window(window: AnyWindowHandle, cx: &mut App) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::debug!("another window opened");
+        return;
+    }
+    log::info!("window opened (+{} ms)", crate::logging::since_start_ms());
+    let _ = window.update(cx, |_, window, _| {
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|_, _| {
+                log::info!("first frame on screen (+{} ms)", crate::logging::since_start_ms());
+            });
+        });
+    });
 }
 
 /// `npm run measure`'s window and first-frame marks (`measure.rs`). `open_window` lays the window out once; GPUI's
@@ -613,11 +630,9 @@ fn front(cx: &App) -> Option<&Open> {
     shell.windows.iter().find(|open| open.window.window_id() == id)
 }
 
-/// Bring the window focused last forward, opening one when none is open. Answers it and its workspace.
+/// Bring the window focused last forward, opening one when none is open. Answers it and its workspace. A closed
+/// primary does not open another while a window is still open: the tray, the menu and links reuse that window.
 pub fn show(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
-    if !cx.global::<Shell>().primary.has_window() {
-        return open_app_window(true, cx);
-    }
     if let Some(open) = front(cx) {
         let (window, workspace) = (open.window, open.workspace.clone());
         if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
@@ -650,6 +665,14 @@ pub fn app_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .iter()
         .map(|open| open.workspace.clone())
         .collect()
+}
+
+/// A notification's "Allow once": the first app window that runs `thread_id` allows `request_id`, and no window comes
+/// forward. False when none runs it.
+pub fn allow_notified(cx: &App, thread_id: &str, request_id: &str) -> bool {
+    app_workspaces(cx)
+        .iter()
+        .any(|workspace| workspace.read(cx).allow_notified(thread_id, request_id))
 }
 
 /// Whether the windows are up: the panel needs them.
@@ -692,7 +715,7 @@ pub fn open_panel(options: WindowOptions, cx: &mut App) -> Option<(AnyWindowHand
     let (window, workspace) = match opened {
         Ok(opened) => opened,
         Err(error) => {
-            eprintln!("nexus-desktop-gpui: the panel did not open: {error}");
+            log::error!("the panel did not open: {error}");
             return None;
         }
     };
@@ -1010,7 +1033,7 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
                     CodeEvent::ProjectAdded { origin, .. } | CodeEvent::ProjectAddFailed { origin, .. } => {
                         *origin == Some(workspace.entity_id())
                     }
-                    _ => workspace.read(cx).waits_for(&event),
+                    _ => workspace.read(cx).waits_for(&event, cx),
                 })
         });
         for ((id, _, _), events) in open.iter().zip(each.iter_mut()) {

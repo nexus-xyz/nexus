@@ -182,6 +182,7 @@ impl Draft {
                 url: Some(self.url.trim().to_string()),
                 secrets,
                 tool_timeout_sec: None,
+                plugin: None,
             }
         } else {
             McpServer {
@@ -198,6 +199,7 @@ impl Draft {
                 url: None,
                 secrets,
                 tool_timeout_sec: None,
+                plugin: None,
             }
         }
     }
@@ -677,10 +679,12 @@ impl McpPage {
                     })),
                 ),
             )
-            .child(ui::setting_detail(
-                "Values go to the keychain. An empty field keeps the saved value.",
-                palette,
-            ));
+            .child(ui::setting_detail(values_note(false), palette))
+            .children(
+                editor
+                    .remote
+                    .then(|| ui::setting_detail(values_note(true), palette).text_color(palette.warning)),
+            );
         // Remove asks once, here: the question names the server, and the button keeps its width.
         let remove = editing.map(|(index, row)| {
             let asking = self.confirm_remove.as_deref() == Some(row.server.name.as_str());
@@ -755,6 +759,7 @@ impl McpPage {
             "Connectors",
             "Connect accounts and see which services your organization allows. No server per service.",
             false,
+            ui::CardEdge::BOTTOM,
             palette,
         )
         .on_click(move |_, window, cx| navigate(super::PageId::Connectors, window, cx));
@@ -881,6 +886,16 @@ impl Render for McpPage {
     }
 }
 
+/// The editor's note under the values. A remote server gets a second note: the coding agent sends its headers itself,
+/// so the values are in the agent's environment, where every command it runs can read them.
+fn values_note(remote: bool) -> &'static str {
+    if remote {
+        "The coding agent sends these headers itself. Commands it runs can read their values."
+    } else {
+        "Values go to the keychain. An empty field keeps the saved value."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -928,6 +943,12 @@ mod tests {
         assert_eq!(rows[1].missing(), vec!["Authorization"]);
         assert_eq!(rows[1].line(), "https://mcp.example.test/mcp");
         assert_eq!(rows[2].status(), Status::Off);
+    }
+
+    #[test]
+    fn a_remote_server_warns_that_the_agent_can_read_its_headers() {
+        assert!(values_note(true).contains("can read their values"));
+        assert!(!values_note(false).contains("agent"));
     }
 
     #[test]

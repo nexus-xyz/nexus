@@ -9,9 +9,9 @@
 //! Decline reach the agent API with the person's own token (`POST /agent/writes/{card}/approve|decline`), and the agent
 //! API writes it once Policy has their approval. A write the card cannot approve here opens its page in the browser.
 //!
-//! It reads like a text thread: under the person's last message, "Delivered", then "Read" and the
-//! time once Nexus starts answering, or "Not sent" with Retry when the ask failed first ([`Sent`]). An ask that could
-//! not reach the agent service at all also says the app is offline ([`Pane::offline`]), and the view sends it again.
+//! It shows no Read receipts (ASSISTANT.md §2: an agent has nothing to read). Under the person's last message only
+//! "Not sent" with Retry shows, when the ask failed before Nexus started answering ([`Sent`]). An ask that could not
+//! reach the agent service at all also says the app is offline ([`Pane::offline`]), and the view sends it again.
 //!
 //! The first time the person opens it, the empty chat is the first open, as on the web: the pane asks
 //! `GET /agent/intro`, and once it shows tells the API with `POST /agent/intro/seen`. The words and the strict read are
@@ -24,7 +24,6 @@ use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 pub use nexus_desktop_core::agent::{Message, Problem};
 use nexus_desktop_core::agent_cards::{self as cards, Intro};
 use nexus_desktop_core::agent_composer as composer;
-use nexus_desktop_core::agent_proactivity::PROACTIVITY_PATH;
 use serde_json::Value;
 
 /// A call the pane makes.
@@ -36,6 +35,19 @@ pub enum Call {
     },
     /// `GET /agent/conversations/{id}`; the id is checked when the call is made.
     Read {
+        path: String,
+    },
+    /// `GET /agent/conversations?limit=&before=`: one page of the person's conversations, from [`Call::conversations`].
+    Conversations {
+        path: String,
+    },
+    /// `POST /agent/conversations/{id}/read`, up to the row shown when there is a body, from [`Call::mark_read`].
+    MarkRead {
+        path: String,
+        body: Option<String>,
+    },
+    /// `POST /agent/conversations/{id}/archive`, from [`Call::archive`].
+    Archive {
         path: String,
     },
     /// `GET /agent/intro`: the first open.
@@ -103,8 +115,22 @@ pub enum Call {
     Learning {
         body: String,
     },
+    /// `GET /agent/compaction`: whether long conversations are summarised.
+    Compaction,
+    /// `PUT /agent/compaction` with `{"enabled"}`.
+    SaveCompaction {
+        body: String,
+    },
+    /// `POST /agent/memory/import` with `{"from","notes"}`, from [`Call::import_memory`].
+    ImportMemory {
+        body: String,
+    },
     /// `PUT /agent/approvals/settings` with `{"spendLimitUsd"}`.
     SaveLine {
+        body: String,
+    },
+    /// `PUT /agent/approvals/settings` with `{"trust":{"<userId>":"<level>"}}`: one person's trust.
+    SaveTrust {
         body: String,
     },
     /// Privacy and trust: the pause, what Nexus can see, and Revoke all access, each built and checked by
@@ -114,8 +140,6 @@ pub enum Call {
     Vault(nexus_desktop_core::agent_vault::Request),
     /// `GET /agent/brief/today`: today's morning brief.
     Brief,
-    /// `GET /agent/proactivity`: the dial and quiet hours.
-    Proactivity,
     /// `GET /agent/projects/view?…`: one project's page, its path from [`Call::project_view`].
     ProjectView {
         path: String,
@@ -126,10 +150,6 @@ pub enum Call {
     },
     /// `POST /agent/memory/notes` with `{"text","project"}`: a note in "What Nexus knows here".
     AddProjectNote {
-        body: String,
-    },
-    /// `PUT /agent/proactivity` with a change, from [`Call::save_proactivity`].
-    SaveProactivity {
         body: String,
     },
     /// `GET /agent/watches` (the list), or `GET /agent/watches/{id}` (one, with its history).
@@ -162,6 +182,25 @@ pub enum Call {
 /// The native views' calls. Each checks its id and body with the core's rules and
 /// allowlist, so a call the agent API could not have asked for is never made.
 impl Call {
+    /// One page of the conversations list, after `before`; None for a cursor the list would refuse.
+    pub fn conversations(before: Option<&str>) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::list_path(before).map(|path| Call::Conversations { path })
+    }
+
+    /// The person read conversation `id`, up to `up_to` (the row's last activity shown) or up to now.
+    pub fn mark_read(id: &str, up_to: Option<chrono::DateTime<chrono::Utc>>) -> Option<Call> {
+        use nexus_desktop_core::agent_conversations::{read_body, read_path};
+        read_path(id).map(|path| Call::MarkRead {
+            path,
+            body: read_body(up_to),
+        })
+    }
+
+    /// Archive conversation `id`.
+    pub fn archive(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::archive_path(id).map(|path| Call::Archive { path })
+    }
+
     pub fn errand(id: &str) -> Option<Call> {
         rules::errand_one_path(id).map(|path| Call::Errand { path })
     }
@@ -249,9 +288,28 @@ impl Call {
         rules::note_body(Some(&body)).then_some(Call::EditNote { path, body })
     }
 
+    /// Import the rows the person kept; None when none is kept or more than the API takes.
+    pub fn import_memory(
+        origin: nexus_desktop_core::agent_memory_import::Origin,
+        rows: &[nexus_desktop_core::agent_memory_import::Row],
+    ) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_body(origin, rows).map(|body| Call::ImportMemory { body })
+    }
+
+    /// Undo one import: forget every note it added.
+    pub fn forget_import(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_path(id).map(|path| Call::Delete { path })
+    }
+
     pub fn learning(paused: bool) -> Call {
         Call::Learning {
             body: serde_json::json!({ "paused": paused }).to_string(),
+        }
+    }
+
+    pub fn save_compaction(enabled: bool) -> Call {
+        Call::SaveCompaction {
+            body: nexus_desktop_core::agent_compaction::body(enabled),
         }
     }
 
@@ -259,6 +317,11 @@ impl Call {
     pub fn save_line(usd: Option<&str>) -> Option<Call> {
         let body = nexus_desktop_core::agent_approvals::line_body(usd);
         rules::line_body(Some(&body)).then_some(Call::SaveLine { body })
+    }
+
+    /// Set one person's trust; None for an empty id.
+    pub fn save_trust(user_id: &str, level: nexus_desktop_core::agent_trust::TrustLevel) -> Option<Call> {
+        nexus_desktop_core::agent_trust::trust_body(user_id, level).map(|body| Call::SaveTrust { body })
     }
 
     /// The watches' list.
@@ -288,12 +351,6 @@ impl Call {
     pub fn delete_watch(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
     }
-
-    /// Change the dial, the kinds turned off or the quiet hours.
-    pub fn save_proactivity(change: &nexus_desktop_core::agent_proactivity::Change) -> Option<Call> {
-        let body = change.body();
-        nexus_desktop_core::agent_proactivity::change_body(Some(&body)).then_some(Call::SaveProactivity { body })
-    }
 }
 
 impl Call {
@@ -309,6 +366,16 @@ impl Call {
         use nexus_client::Method;
         match self {
             Call::Memory => (Method::GET, rules::MEMORY_PATH.into(), None),
+            Call::Compaction => (
+                Method::GET,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                None,
+            ),
+            Call::SaveCompaction { body } => (
+                Method::PUT,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                Some(body.clone()),
+            ),
             Call::Approvals => (Method::GET, rules::APPROVALS_SETTINGS_PATH.into(), None),
             Call::Errands => (Method::GET, rules::ERRANDS_PATH.into(), None),
             Call::Errand { path } => (Method::GET, path.clone(), None),
@@ -332,15 +399,16 @@ impl Call {
             Call::ProjectView { path } => (Method::GET, path.clone(), None),
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
-            Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
+            Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
+            Call::SaveLine { body } | Call::SaveTrust { body } => {
+                (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone()))
+            }
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
                 (method, path.into(), body)
             }
             Call::Vault(request) => request.request(),
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
-            Call::Proactivity => (Method::GET, PROACTIVITY_PATH.into(), None),
-            Call::SaveProactivity { body } => (Method::PUT, PROACTIVITY_PATH.into(), Some(body.clone())),
             Call::Watches { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,
@@ -353,7 +421,9 @@ impl Call {
             Call::SaveModel { body } => (Method::PUT, composer::MODEL_PATH.into(), Some(body.clone())),
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
-            Call::Read { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),
+            Call::Archive { path } => (Method::POST, path.clone(), None),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),
@@ -388,6 +458,8 @@ pub enum Entry {
     Agent(Vec<Message>),
     /// A voice call that ended: its card, in the thread after the turns it asked.
     Voice(Box<crate::voice::VoiceSummary>),
+    /// The agent API folded the turns before this point into a summary: the thread shows a marker, not the summary.
+    Compaction,
 }
 
 /// The answer as it is written.
@@ -414,24 +486,23 @@ impl Draft {
     }
 }
 
-/// Where the person's last message stands, as a text thread says it under the message.
+/// Where the person's last message stands. Only a failure shows under it: no Read receipts (ASSISTANT.md §2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sent {
-    /// Asked; Nexus has not started answering.
+    /// Asked; Nexus has not started answering. A failure now makes it Not sent.
     Delivered,
-    /// Nexus started answering at this local time.
-    Read(chrono::NaiveTime),
+    /// Nexus started answering: a failure from now on leaves the message as sent.
+    Started,
     /// The ask failed before Nexus started answering. Retry asks it again.
     NotSent,
 }
 
 impl Sent {
-    /// The line under the message: "Delivered", "Read 08:02", "Not sent · Retry".
-    pub fn line(&self) -> String {
+    /// The line under the message: "Not sent · Retry" when it failed, else nothing.
+    pub fn line(&self) -> Option<&'static str> {
         match self {
-            Sent::Delivered => "Delivered".into(),
-            Sent::Read(at) => format!("Read {}", at.format("%H:%M")),
-            Sent::NotSent => "Not sent · Retry".into(),
+            Sent::NotSent => Some("Not sent · Retry"),
+            Sent::Delivered | Sent::Started => None,
         }
     }
 }
@@ -531,6 +602,11 @@ impl Pane {
         }
         self.intro_reading = Some(Reading::default());
         Some(Call::Intro)
+    }
+
+    /// The first open's read is still on its way: the empty state waits for it.
+    pub fn intro_pending(&self) -> bool {
+        self.intro_reading.as_ref().is_some_and(|reading| !reading.finished)
     }
 
     /// The first open to draw: while the chat is empty.
@@ -661,6 +737,8 @@ impl Pane {
         self.entries.clear();
         self.times.clear();
         self.conversation = None;
+        self.read = None;
+        self.loading = false;
         self.problem = None;
         self.sent = None;
         self.offline = false;
@@ -737,9 +815,9 @@ impl Pane {
     }
 
     fn on_event(&mut self, event: Event, elapsed_ms: u128) -> Vec<Effect> {
-        // Nexus's first word of any kind: the person's message was read.
+        // Nexus's first word of any kind: the message reached it.
         if self.sent == Some(Sent::Delivered) {
-            self.sent = Some(Sent::Read(chrono::Local::now().time()));
+            self.sent = Some(Sent::Started);
         }
         match event {
             Event::Started { conversation } => self.conversation = Some(conversation),
@@ -827,8 +905,17 @@ impl Pane {
                             _ => Entry::Agent(vec![turn.answer()]),
                         })
                         .collect();
+                    // Each compaction marker sits where the API put it, with its own time.
+                    let found = body
+                        .as_ref()
+                        .map(|body| nexus_desktop_core::agent_compaction::markers(body, &turns))
+                        .unwrap_or_default();
+                    let read = nexus_desktop_core::agent_compaction::interleave(read, &found, |_| Entry::Compaction);
                     // Anything asked while it loaded stays after it.
                     let times: Vec<_> = turns.iter().map(|turn| turn_time(turn.at.as_deref())).collect();
+                    let times = nexus_desktop_core::agent_compaction::interleave(times, &found, |marker| {
+                        turn_time(marker.at.as_deref())
+                    });
                     self.times.splice(0..0, times);
                     self.entries.splice(0..0, read);
                 }
@@ -906,7 +993,7 @@ mod tests {
         let (pane, call) = Pane::new(None);
         assert!(pane.empty());
         assert_eq!(call, None);
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         let (pane, call) = Pane::new(Some("c1"));
         assert!(pane.loading && !pane.empty());
         assert_eq!(
@@ -948,7 +1035,7 @@ mod tests {
         assert_eq!(pane.conversation.as_deref(), Some("c1"));
         assert!(matches!(&pane.entries[..], [Entry::User(text), Entry::Agent(messages)]
             if text == "hi" && matches!(&messages[0], Message::Answer { text, .. } if text == "Done.")));
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         // The follow-up asks in the same conversation.
         let Some(Call::Ask { body }) = pane.ask("and?", started) else {
             panic!("asks")
@@ -1055,26 +1142,49 @@ mod tests {
         assert_eq!((pane.conversation.as_deref(), pane.status), (None, "New conversation."));
     }
 
-    /// A text thread's line under the person's last message: Delivered, then Read and the time once
-    /// Nexus starts answering; Not sent when the ask fails first, with the offline line when nothing answered.
+    /// A new conversation while an old one is read back: what the read still sends never lands in the new thread.
     #[test]
-    fn the_last_message_reads_delivered_then_read_or_not_sent() {
+    fn a_new_conversation_drops_the_read_back_under_way() {
+        let (mut pane, read) = Pane::new(Some("c1"));
+        assert!(read.is_some() && pane.loading);
+        assert!(pane.start_over());
+        assert!(pane.empty() && !pane.loading);
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"old"}]}"#.to_vec()));
+        pane.read_chunk(Chunk::End);
+        assert!(pane.entries.is_empty());
+    }
+
+    #[test]
+    fn the_list_call_asks_one_page_and_refuses_a_bad_cursor() {
+        let first = Call::conversations(None).expect("the first page");
+        assert_eq!(
+            first.request(),
+            (nexus_client::Method::GET, "/agent/conversations?limit=50".into(), None)
+        );
+        let next = Call::conversations(Some("c9")).expect("the next page");
+        assert_eq!(next.request().1, "/agent/conversations?limit=50&before=c9");
+        assert_eq!(Call::conversations(Some("not one")), None);
+    }
+
+    /// No Read receipts (ASSISTANT.md §2): nothing shows under the person's last message while it is sent or answered;
+    /// Not sent shows when the ask fails before Nexus starts, with the offline line when nothing answered.
+    #[test]
+    fn the_last_message_shows_only_not_sent() {
         let now = Instant::now();
         let (mut pane, _) = Pane::new(None);
         pane.ask("hi", now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
-        assert_eq!(pane.sent.unwrap().line(), "Delivered");
+        assert_eq!(pane.sent.unwrap().line(), None);
         // The head alone is not Nexus answering.
         pane.ask_chunk(head(200, "text/event-stream"), now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
         pane.ask_chunk(sse("started", r#"{"conversation":"c1"}"#), now);
-        let Some(Sent::Read(at)) = pane.sent else {
-            panic!("read once Nexus starts: {:?}", pane.sent)
-        };
-        assert_eq!(Sent::Read(at).line(), format!("Read {}", at.format("%H:%M")));
-        // A failure after Nexus started leaves it read.
+        assert_eq!(pane.sent, Some(Sent::Started));
+        assert_eq!(pane.sent.unwrap().line(), None);
+        // A failure after Nexus started leaves it sent.
         pane.ask_chunk(Chunk::Broken, now);
-        assert!(matches!(pane.sent, Some(Sent::Read(_))));
+        assert_eq!(pane.sent, Some(Sent::Started));
         assert!(!pane.offline);
 
         // Refused before Nexus started: not sent, and not offline.
@@ -1087,7 +1197,7 @@ mod tests {
         );
         pane.ask_chunk(Chunk::End, now);
         assert_eq!(pane.sent, Some(Sent::NotSent));
-        assert_eq!(pane.sent.unwrap().line(), "Not sent · Retry");
+        assert_eq!(pane.sent.unwrap().line(), Some("Not sent · Retry"));
         assert!(!pane.offline);
 
         // Nothing answered: not sent, and the thread says the app is offline.
@@ -1187,6 +1297,7 @@ mod tests {
         let (mut pane, _) = Pane::new(None);
         assert_eq!(pane.intro_call(), Some(Call::Intro));
         assert_eq!(pane.intro_call(), None, "read once");
+        assert!(pane.intro_pending(), "the empty state waits for the read");
         assert_eq!(
             Call::Intro.request(),
             (nexus_client::Method::GET, "/agent/intro".to_string(), None)
@@ -1199,6 +1310,7 @@ mod tests {
         assert_eq!(pane.intro_chunk(Chunk::Data(INTRO.as_bytes().to_vec())), None);
         assert_eq!(pane.intro_chunk(Chunk::End), Some(Call::IntroSeen));
         assert_eq!(pane.intro_chunk(Chunk::End), None, "seen once");
+        assert!(!pane.intro_pending(), "the read is over");
         let intro = pane.first_open().expect("the first open");
         assert_eq!(intro.starters, ["Summarise my inbox", "Track my packages"]);
         assert!(intro.accounts && intro.discover);
@@ -1300,6 +1412,43 @@ mod tests {
             pane.problem.unwrap().title,
             rules::problem(502, Some("agents_api_unreachable"), None).title
         );
+    }
+
+    /// A compaction marker reads back between the turns it sits between, with its own time, and the rows of
+    /// `entries` and `times` stay in step. The marker is in `displayTurns` only, so `turns` stays context-only.
+    #[test]
+    fn a_read_back_puts_the_compaction_marker_where_the_api_put_it() {
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(
+            br#"{"turns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}],
+                "displayTurns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},
+                {"role":"assistant","text":"S","at":"2026-11-16T16:02:00Z","compaction":{"keep":6}},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}]}"#
+                .to_vec(),
+        ));
+        pane.read_chunk(Chunk::End);
+        assert!(matches!(
+            &pane.entries[..],
+            [Entry::User(_), Entry::Agent(_), Entry::Compaction, Entry::User(_)]
+        ));
+        assert_eq!(pane.times.len(), 4);
+        let minute = |ix: usize| pane.times[ix].map(|at| at.timestamp() / 60 % 60);
+        assert_eq!(minute(2).map(|m| m - minute(1).unwrap()), Some(1));
+
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"a"}]}"#.to_vec()));
+        pane.read_chunk(Chunk::End);
+        assert_eq!(pane.entries.len(), 1, "an older API sends no markers");
+    }
+
+    #[test]
+    fn the_compaction_setting_is_read_and_saved_at_its_path() {
+        let (method, path, body) = Call::Compaction.request();
+        assert!(matches!(method, nexus_client::Method::GET) && path == "/agent/compaction" && body.is_none());
+        let (method, path, body) = Call::save_compaction(false).request();
+        assert!(matches!(method, nexus_client::Method::PUT) && path == "/agent/compaction");
+        assert_eq!(body.as_deref(), Some(r#"{"enabled":false}"#));
     }
 
     /// Each entry keeps when it was said, for the thread's time lines: now for a live one, the API's `at`

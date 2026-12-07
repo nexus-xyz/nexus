@@ -1,4 +1,5 @@
 //! Exercise navigation against an isolated workspace without remote calls.
+use super::dialog::*;
 use super::*;
 use crate::machines::ServerView;
 use crate::workspace::machine_source::MachineSource;
@@ -43,61 +44,72 @@ fn the_dialog_opens_on_the_folder_field_switches_modes_and_locks_a_running_clone
             cx,
         )
     });
-    workspace.update_in(cx, |workspace, window, cx| {
+    let view = workspace.update_in(cx, |workspace, window, cx| {
         workspace.servers = vec![server("dialog-fixture-a"), server("dialog-fixture-b")];
         // The server's folder button opens straight on its folder field, focused, ending in a slash.
         workspace.open_project_dialog(Some("dialog-fixture-a".into()), window, cx);
-        let dialog = workspace.project_dialog.as_ref().unwrap();
+        let view = workspace.project_dialog_view().unwrap().clone();
+        let dialog = view.read(cx);
         assert_eq!(dialog.mode, Mode::Folder);
         let browser = dialog.browser.clone().expect("the folder field is open");
         let input = browser.read(cx).input.clone();
         assert!(input.read(cx).value().ends_with('/'));
         assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        view
+    });
 
-        workspace.project_mode(Mode::Clone, window, cx);
-        let form = workspace.server_folder.as_ref().unwrap().clone.as_ref().unwrap();
-        form.source
-            .update(cx, |input, cx| input.set_value("owner/repo", window, cx));
-        form.parent
-            .update(cx, |input, cx| input.set_value("/srv/private-a", window, cx));
-        // Another computer keeps the mode and the repository, and resets the path.
-        workspace.choose_project_computer(Some("dialog-fixture-b".into()), window, cx);
-        assert_eq!(workspace.project_dialog.as_ref().unwrap().mode, Mode::Clone);
-        let form = workspace.server_folder.as_ref().unwrap();
+    // Clone asks the window for the server's clone form; the window opens it and the focus lands on Repository.
+    view.update_in(cx, |dialog, window, cx| dialog.set_mode(Mode::Clone, false, window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let form = workspace.clones.server().unwrap().read(cx).clone.as_ref().unwrap();
+        let (source, parent) = (form.source.clone(), form.parent.clone());
+        assert!(source.read(cx).focus_handle(cx).is_focused(window));
+        source.update(cx, |input, cx| input.set_value("owner/repo", window, cx));
+        parent.update(cx, |input, cx| input.set_value("/srv/private-a", window, cx));
+    });
+    // Another computer keeps the mode and the repository, and resets the path.
+    view.update_in(cx, |dialog, window, cx| {
+        dialog.choose_computer(Some("dialog-fixture-b".into()), window, cx)
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let view = workspace.project_dialog_view().unwrap().clone();
+        assert_eq!(view.read(cx).mode, Mode::Clone);
+        let form = workspace.clones.server().unwrap().read(cx);
         assert_eq!(form.machine, "dialog-fixture-b");
         let clone = form.clone.as_ref().unwrap();
         assert_eq!(clone.source.read(cx).value().as_ref(), "owner/repo");
         assert_eq!(clone.parent.read(cx).value().as_ref(), "~");
+        assert!(clone.source.read(cx).focus_handle(cx).is_focused(window));
         assert!(
-            workspace.clone_form.is_none(),
+            workspace.clones.form().is_none(),
             "remote selection never opens a local clone"
         );
-        workspace
-            .server_folder
-            .as_mut()
-            .unwrap()
-            .clone
-            .as_mut()
-            .unwrap()
-            .running = Some("fixture-request".into());
-        // A running clone holds the dialog: no other computer, no other mode, no close.
-        workspace.choose_project_computer(None, window, cx);
-        workspace.project_mode(Mode::Folder, window, cx);
+        workspace.clones.server().unwrap().update(cx, |folder, _| {
+            folder.clone.as_mut().unwrap().running = Some("fixture-request".into())
+        });
+    });
+    // A running clone holds the dialog: no other computer, no other mode, no close.
+    view.update_in(cx, |dialog, window, cx| {
+        dialog.choose_computer(None, window, cx);
+        dialog.set_mode(Mode::Folder, false, window, cx);
+        dialog.close(cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.close_project_dialog(window, cx);
         let dialog = workspace
-            .project_dialog
-            .as_ref()
-            .expect("a running clone keeps the dialog");
+            .project_dialog_view()
+            .expect("a running clone keeps the dialog")
+            .read(cx);
         assert_eq!(dialog.machine.as_deref(), Some("dialog-fixture-b"));
         assert_eq!(dialog.mode, Mode::Clone);
         workspace
-            .server_folder
-            .as_mut()
+            .clones
+            .server()
             .unwrap()
-            .clone
-            .as_mut()
-            .unwrap()
-            .running = None;
+            .update(cx, |folder, _| folder.clone.as_mut().unwrap().running = None);
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -124,8 +136,8 @@ fn the_dialog_opens_on_the_folder_field_switches_modes_and_locks_a_running_clone
         cx.debug_bounds("project-choose-folder").is_none(),
         "remote paths have no native picker"
     );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.project_mode(Mode::Folder, window, cx);
+    view.update_in(cx, |dialog, window, cx| {
+        dialog.set_mode(Mode::Folder, false, window, cx)
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -141,8 +153,8 @@ fn the_dialog_opens_on_the_folder_field_switches_modes_and_locks_a_running_clone
     );
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.close_project_dialog(window, cx);
-        assert!(workspace.project_dialog.is_none());
-        assert!(workspace.server_folder.is_none());
+        assert!(workspace.project_dialog_view().is_none());
+        assert!(workspace.clones.server().is_none());
     });
 }
 
@@ -244,15 +256,17 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
     wait_for_project("picked-repo", cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_project_dialog(None, window, cx);
-        let field = workspace.project_dialog.as_ref().unwrap().browser.clone().unwrap();
+        let view = workspace.project_dialog_view().unwrap().clone();
+        let field = view.read(cx).browser.clone().unwrap();
         field.update(cx, |field, cx| {
             field.set_path(typed.to_string_lossy().into_owned(), window, cx)
         });
-        workspace.submit_project(window, cx);
+        // Add asks the window, which adds the folder once this update ends.
+        view.update(cx, |dialog, cx| dialog.submit(window, cx));
     });
     wait_for_project("typed-repo", cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.project_dialog.is_none());
+        assert!(workspace.project_dialog_view().is_none());
         let mut names: Vec<_> = workspace.projects.iter().map(|project| project.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(names, ["picked-repo", "typed-repo"]);
@@ -260,9 +274,9 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| workspace.add_project(cx));
     cx.simulate_path_prompt_response(|_| Some(Vec::new()));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.notices.current().unwrap().text,
+            workspace.notices.read(cx).current().unwrap().text,
             "Add a project: The picker returned no local folder."
         );
     });
@@ -277,5 +291,60 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
         assert!(workspace.code_scope.is_none());
         assert!(workspace.code.is_none());
         assert!(workspace.projects.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn arrows_on_the_tabs_open_the_clone_form_keep_the_tab_focused_and_escape_closes(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    cx.update(gpui_kit::init);
+    let (gateway, _gateway_events) = crate::gateway::Gateway::start();
+    let (_send, events) = futures::channel::mpsc::unbounded();
+    let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        Workspace::with_machine_source(
+            std::sync::Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        )
+    });
+    let key = |key: &'static str| Keystroke::parse(key).unwrap();
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.servers = vec![server("dialog-fixture-a")];
+        workspace.open_project_dialog(Some("dialog-fixture-a".into()), window, cx);
+        let view = workspace.project_dialog_view().unwrap().clone();
+        let tab = view.read(cx).controls[FOLDER_TAB].clone();
+        tab.focus(window, cx);
+        assert!(workspace.project_dialog_key(&key("right"), window, cx));
+        view
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let dialog = view.read(cx);
+        assert_eq!(dialog.mode, Mode::Clone);
+        assert!(
+            workspace.clones.server().unwrap().read(cx).clone.is_some(),
+            "the window opened the clone form the dialog asked for"
+        );
+        assert!(
+            dialog.controls[CLONE_TAB].is_focused(window),
+            "the arrow keeps the focus on the tabs"
+        );
+        assert!(workspace.project_dialog_key(&key("escape"), window, cx));
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            workspace.project_dialog_view().is_none(),
+            "Esc closes the dialog through its event"
+        );
+        assert!(
+            workspace.clones.server().is_none(),
+            "closing the dialog closes its forms"
+        );
     });
 }

@@ -3,22 +3,22 @@ use super::super::View;
 use super::*;
 impl Workspace {
     pub(in crate::workspace) fn revoke_gateway_chat(&mut self) {
-        if let Some(binding) = self.chat_execution.take() {
+        if let Some(binding) = self.chat_run.binding.take() {
             binding.revoke();
-            self.asking = None;
+            self.chat_turns.asking = None;
             self.chat_queue.queues = Queues::default();
             self.chat_queue.sent = None;
             self.chat_queue.editing = None;
-            self.edit_sent = None;
-            if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
+            self.chat_edits.edit_sent = None;
+            if let Some(entry) = self.open_chat.entries_mut().last_mut().filter(|entry| entry.streaming) {
                 entry.streaming = false;
                 entry.writing_page = false;
                 entry.searching_web = false;
                 entry.stopped = true;
             }
         }
-        self._chat_execution = None;
-        self.chat_execution_at = None;
+        self.chat_run._observe = None;
+        self.chat_run.at = None;
     }
     /// Native closure ends this attachment even when a stale callback retains its Workspace.
     /// A primary owner already moved into Retained has no binding here and keeps running.
@@ -33,10 +33,8 @@ impl Workspace {
             self.revoke_gateway_chat();
             return None;
         }
-        let binding = self.chat_execution.take()?;
-        let selected = matches!(self.view, View::Chat)
-            .then_some(self.chat_execution_at)
-            .flatten();
+        let binding = self.chat_run.binding.take()?;
+        let selected = matches!(self.view, View::Chat).then_some(self.chat_run.at).flatten();
         let draft = self.detach_draft();
         let mut state = binding.state.borrow_mut();
         if !state.permits(binding.incarnation) {
@@ -53,8 +51,8 @@ impl Workspace {
         });
         state.incarnation = state.incarnation.wrapping_add(1);
         drop(state);
-        self._chat_execution = None;
-        self.chat_execution_at = None;
+        self.chat_run._observe = None;
+        self.chat_run.at = None;
         Some(Retained {
             owner: Some(binding.owner),
             state: binding.state,
@@ -92,20 +90,20 @@ impl Workspace {
         let Some(key) = selected else {
             return;
         };
-        let Some(binding) = &self.chat_execution else {
+        let Some(binding) = &self.chat_run.binding else {
             return;
         };
         if !binding.state.borrow().runs.contains_key(&key) {
             return;
         }
-        self.chat_execution_at = Some(key);
+        self.chat_run.at = Some(key);
         self.sync_gateway_chat(window, cx);
     }
     pub(in crate::workspace) fn gateway_chat_answering(&self, id: &str) -> bool {
         if !self.navigation_allowed() {
             return false;
         }
-        self.chat_execution.as_ref().is_some_and(|binding| {
+        self.chat_run.binding.as_ref().is_some_and(|binding| {
             let mut state = binding.state.borrow_mut();
             state.permits(binding.incarnation)
                 && state
@@ -118,7 +116,7 @@ impl Workspace {
         if !self.navigation_allowed() {
             return false;
         }
-        let Some(binding) = &self.chat_execution else {
+        let Some(binding) = &self.chat_run.binding else {
             return false;
         };
         let mut state = binding.state.borrow_mut();

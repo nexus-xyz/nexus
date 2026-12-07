@@ -77,6 +77,7 @@ impl Api {
             if !wb.store().phone_invitation_accept(
                 &backend.identity().scope,
                 &backend.identity().user,
+                backend.device_trust(),
                 &previous,
                 &i,
             )? {
@@ -120,10 +121,13 @@ impl Api {
                 chosen.accepted_signing = Some(p.signing_key);
                 chosen.accepted_request = Some(p.id);
                 chosen.accepted_name = Some(p.name);
-                if wb
-                    .store()
-                    .phone_invitation_accept(&identity.scope, &identity.user, &i, &chosen)?
-                {
+                if wb.store().phone_invitation_accept(
+                    &identity.scope,
+                    &identity.user,
+                    backend.device_trust(),
+                    &i,
+                    &chosen,
+                )? {
                     i = chosen;
                     break;
                 }
@@ -140,10 +144,13 @@ impl Api {
         if i.expires_at <= crate::now_ms() {
             let previous = i.clone();
             i.state = "expired".into();
-            if !wb
-                .store()
-                .phone_invitation_accept(&identity.scope, &identity.user, &previous, &i)?
-            {
+            if !wb.store().phone_invitation_accept(
+                &identity.scope,
+                &identity.user,
+                backend.device_trust(),
+                &previous,
+                &i,
+            )? {
                 i = wb
                     .store()
                     .phone_invitation(&identity.scope, &identity.user, &invite_id)?
@@ -213,12 +220,21 @@ impl Api {
             }
             let before = i.clone();
             i.state = "connected".into();
-            if !wb
-                .store()
-                .phone_invitation_accept(&identity.scope, &identity.user, &before, &i)?
-            {
+            if !wb.store().phone_invitation_accept(
+                &identity.scope,
+                &identity.user,
+                backend.device_trust(),
+                &before,
+                &i,
+            )? {
                 return Err("The connection changed while approval was in progress.".into());
             }
+            // A directory read now finds the phone among the trusted devices, so the next upload pass gives it every
+            // synced session's keys (`Backend::holders_gained`).
+            if let Some(phone) = i.accepted.clone() {
+                let _ = bounded(transport.admission_sender(phone)).await;
+            }
+            wb.inner.session_sync_wake.notify_one();
             self.publish_phone_pairing(backend.as_ref(), i.clone()).await?;
         }
         Ok(status(&i))

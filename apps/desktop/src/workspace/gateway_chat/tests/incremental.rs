@@ -8,7 +8,7 @@ use gpui_kit::{Entity, EntityId, TestAppContext, VisualTestContext};
 /// Seed four stored messages: two questions, two answers with Gateway's meta.
 fn seed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, cx| {
-        workspace.entries = (1..=4)
+        let entries = (1..=4)
             .map(|id| {
                 if id % 2 == 1 {
                     Entry::user(id, format!("Question {id}"))
@@ -23,12 +23,13 @@ fn seed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
                 }
             })
             .collect();
-        workspace.next_entry = 4;
+        workspace.open_chat.set_entries(entries);
+        workspace.open_chat.set_next_id(4);
     });
 }
 
 fn answer_id(workspace: &Workspace, index: usize) -> EntityId {
-    workspace.entries[index]
+    workspace.open_chat.entries()[index]
         .answer
         .as_ref()
         .expect("native answer")
@@ -37,7 +38,10 @@ fn answer_id(workspace: &Workspace, index: usize) -> EntityId {
 
 fn rendered(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, index: usize) -> String {
     workspace.read_with(cx, |workspace, cx| {
-        let answer = workspace.entries[index].answer.as_ref().expect("native answer");
+        let answer = workspace.open_chat.entries()[index]
+            .answer
+            .as_ref()
+            .expect("native answer");
         answer.read(cx).rendered_text().as_str().to_string()
     })
 }
@@ -53,28 +57,36 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
     delta(&probe, &a, "one ");
     cx.run_until_parked();
     let (history, streaming) = workspace.update(cx, |workspace, _| {
-        assert_eq!(workspace.entries.len(), 6);
-        assert_eq!(workspace.entries[5].streamed, "one ");
+        assert_eq!(workspace.open_chat.entries().len(), 6);
+        assert_eq!(workspace.open_chat.entries()[5].streamed, "one ");
         // The run still holds 0.01 for this answer: re-applying every message on a token would put it back.
-        workspace.entries[1].meta.cost_usd = Some(9.0);
+        workspace.open_chat.entries_mut()[1].meta.cost_usd = Some(9.0);
         (answer_id(workspace, 1), answer_id(workspace, 5))
     });
     delta(&probe, &a, "two ");
     delta(&probe, &a, "three");
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.entries.len(), 6);
-        assert_eq!(workspace.entries[1].meta.cost_usd, Some(9.0));
-        assert_eq!(workspace.entries[1].streamed, "Answer 2");
-        assert_eq!(workspace.entries[5].streamed, "one two three");
-        assert!(workspace.entries[5].streaming);
+        assert_eq!(workspace.open_chat.entries().len(), 6);
+        assert_eq!(workspace.open_chat.entries()[1].meta.cost_usd, Some(9.0));
+        assert_eq!(workspace.open_chat.entries()[1].streamed, "Answer 2");
+        assert_eq!(workspace.open_chat.entries()[5].streamed, "one two three");
+        assert!(workspace.open_chat.entries()[5].streaming);
         assert_eq!(answer_id(workspace, 1), history);
         assert_eq!(
             answer_id(workspace, 5),
             streaming,
             "a growing answer keeps its native text"
         );
-        assert_eq!(workspace.sessions.iter().filter(|session| session.id == "a").count(), 1);
+        assert_eq!(
+            workspace
+                .chat_sessions
+                .list()
+                .iter()
+                .filter(|session| session.id == "a")
+                .count(),
+            1
+        );
     });
     assert!(rendered(&workspace, cx, 5).contains("one two three"));
 }
@@ -101,13 +113,16 @@ fn a_changed_message_anywhere_in_the_run_reaches_its_entry(cx: &mut TestAppConte
     );
     cx.run_until_parked();
     let history = workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.entries[4].stored.id.as_deref(), Some("question-5"));
+        assert_eq!(
+            workspace.open_chat.entries()[4].stored.id.as_deref(),
+            Some("question-5")
+        );
         answer_id(workspace, 1)
     });
     // A historical answer replaced in the run, as any later change to an old message would be.
     workspace.update(cx, |workspace, cx| {
-        let binding = workspace.chat_execution.clone().expect("execution");
-        let key = workspace.chat_execution_at.expect("projected run");
+        let binding = workspace.chat_run.binding.clone().expect("execution");
+        let key = workspace.chat_run.at.expect("projected run");
         {
             let mut state = binding.state.borrow_mut();
             let message = &mut state.runs.get_mut(&key).expect("run").entries[1];
@@ -118,13 +133,13 @@ fn a_changed_message_anywhere_in_the_run_reaches_its_entry(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.entries[1].streamed, "Edited answer");
+        assert_eq!(workspace.open_chat.entries()[1].streamed, "Edited answer");
         assert_eq!(
             answer_id(workspace, 1),
             history,
             "a replaced answer keeps its native text"
         );
-        assert_eq!(workspace.entries[5].streamed, "partial");
+        assert_eq!(workspace.open_chat.entries()[5].streamed, "partial");
     });
     assert!(rendered(&workspace, cx, 1).contains("Edited answer"));
 }
@@ -144,12 +159,12 @@ fn finishing_a_turn_settles_the_answer_and_copy_reads_its_final_text(cx: &mut Te
     complete(&probe, &a, "Final text");
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
-        let answer = &workspace.entries[5];
+        let answer = &workspace.open_chat.entries()[5];
         assert_eq!(answer.streamed, "Final text");
         assert!(!answer.streaming);
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert_eq!(answer_id(workspace, 5), streaming);
-        let (question, answer) = (workspace.entries[4].id, workspace.entries[5].id);
+        let (question, answer) = (workspace.open_chat.entries()[4].id, workspace.open_chat.entries()[5].id);
         workspace.copy_entry(answer, cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
@@ -183,20 +198,21 @@ fn switching_sessions_shows_each_run_and_its_tokens(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let texts = |workspace: &Workspace| {
         workspace
-            .entries
+            .open_chat
+            .entries()
             .iter()
             .map(|entry| format!("{}{}", entry.text, entry.streamed))
             .collect::<Vec<_>>()
     };
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("b"));
+        assert_eq!(workspace.open_chat.id(), Some("b"));
         assert_eq!(texts(workspace), ["B", "b1"]);
     });
     workspace.update_in(cx, |workspace, window, cx| workspace.open(&chat("a"), window, cx));
     delta(&probe, &a, "a3");
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("a"));
+        assert_eq!(workspace.open_chat.id(), Some("a"));
         assert_eq!(texts(workspace), ["A", "a1 a2 a3"]);
     });
     delta(&probe, &b, " b2");
@@ -225,7 +241,7 @@ fn queue_changes_reach_the_workspace_while_tokens_stream(cx: &mut TestAppContext
     workspace.read_with(cx, |workspace, _| {
         let queue = workspace.chat_queue.queues.get("a").expect("queue");
         assert_eq!(queue.items().len(), 1);
-        assert_eq!(workspace.entries.last().expect("answer").streamed, "a1 a2");
+        assert_eq!(workspace.open_chat.entries().last().expect("answer").streamed, "a1 a2");
     });
     // The Owner takes B from the queue when A ends: both the queue and the new messages reach the transcript.
     complete(&probe, &a, "A final");
@@ -242,12 +258,12 @@ fn queue_changes_reach_the_workspace_while_tokens_stream(cx: &mut TestAppContext
                 .get("a")
                 .is_none_or(|queue| queue.items().is_empty())
         );
-        let entries = &workspace.entries;
+        let entries = workspace.open_chat.entries();
         assert_eq!(entries.len(), 8);
         assert_eq!(entries[5].streamed, "A final");
         assert!(!entries[5].streaming);
         assert_eq!(entries[6].text.as_ref(), "B");
         assert_eq!(entries[7].streamed, "b1");
-        assert_eq!(workspace.asking, Some(b.turn));
+        assert_eq!(workspace.chat_turns.asking, Some(b.turn));
     });
 }

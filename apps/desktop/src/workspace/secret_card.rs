@@ -1,7 +1,7 @@
 //! An agent's request for a secret, in its session's dock in place of the composer (the Nexus app's
 //! `secret-request-card.tsx`): what the secret is and why, a password field, Decline and Provide.
 //!
-//! The value stays in the card's masked field until Provide hands it to the runner (`secret_request.rs`), which
+//! The value stays in the card's masked field until Provide hands it to the runner (`services/secret_request.rs`), which
 //! writes it to a private file and gives the agent only the path. It never enters the transcript, a draft, the
 //! notification or a log. Decline ends the request with no file. The field empties after either answer, and when the
 //! card changes to another request.

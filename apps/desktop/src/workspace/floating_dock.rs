@@ -40,7 +40,7 @@ impl Workspace {
 
     /// The tails of the chat's and the Code session's lists: the item after the last.
     fn remeasure_tails(&mut self) {
-        let tail = self.entries.len();
+        let tail = self.open_chat.entries().len();
         self.chat_list.list.remeasure_items(tail..tail + 1);
         if let super::View::Code(view) = &self.view {
             let tail = view.blocks.len();

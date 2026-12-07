@@ -46,7 +46,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -323,8 +323,12 @@ impl AppTools {
         *lock(&self.servers) = servers;
     }
 
+    pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
+        lock(&self.servers).opencode_allow_mcp_reads
+    }
+
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = lock(&self.servers).clone();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -338,7 +342,11 @@ impl AppTools {
     /// What the run `run` of `thread` starts with, as the app's own agents start: the built-in server on the sign-in
     /// `gateway` and `token`, with a new credential for the socket (unless Settings has a server named nexus), then
     /// Settings' servers, then the session's browser server with a credential of its own (unless Settings has a server
-    /// named `nexus_browser`).
+    /// named `nexus_browser`). `memory` is the session's shared memory mode, from its project's Memory choice.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one fact of the launch, as the gateway hands them over"
+    )]
     pub fn launch(
         &self,
         agent: SessionAgent,
@@ -347,6 +355,8 @@ impl AppTools {
         run: &str,
         gateway: &str,
         token: &str,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
     ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
             return Launched::default();
@@ -358,22 +368,29 @@ impl AppTools {
         let Handed {
             mut servers,
             mut values,
+            ..
         } = lock(&self.servers).clone();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        let mut app_servers = mcp_servers::AppServers::default();
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            if self.local_memory {
-                mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread);
+            if mcp_servers::launcher_strips_fence(agent) {
+                mcp_servers::with_fence(&mut server, &mut own, fence);
             }
+            if self.local_memory {
+                mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
+            }
+            app_servers.nexus = true;
             servers.insert(0, server);
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -394,12 +411,12 @@ impl AppTools {
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
                 let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
-                mcp_servers::session_entries(&program, &address, &token, &session)
+                mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
             _ => mcp_servers::SessionMcp {
-                servers: Vec::new(),
-                skipped: left_out.clone(),
+                left_out: left_out.clone(),
+                ..mcp_servers::SessionMcp::default()
             },
         };
         let names = servers
@@ -543,7 +560,16 @@ mod tests {
         for agent in SessionAgent::ALL.into_iter().filter(|&agent| {
             !nexus_workbench::harness::harness(agent).app_tools().offered() && !mcp_servers::in_session(agent)
         }) {
-            let launch = tools.launch(agent, "thread", "gw|acme", "run", "https://gw", "test-token");
+            let launch = tools.launch(
+                agent,
+                "thread",
+                "gw|acme",
+                "run",
+                "https://gw",
+                "test-token",
+                Default::default(),
+                &[],
+            );
             assert!(launch.args.is_empty());
             assert!(launch.env.is_empty());
             assert!(launch.names.is_empty());
@@ -566,6 +592,11 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test"}]),
             json!({"db": {"DB_TOKEN": "fixture-secret"}}),
         ));
+        let fence = [
+            (nexus_client::fence::SESSION_VAR.into(), "cs_test".into()),
+            (nexus_client::fence::TOKEN_VAR.into(), "5".into()),
+        ];
+        assert!(!mcp_servers::launcher_strips_fence(SessionAgent::Antigravity));
         let launch = tools.launch(
             SessionAgent::Antigravity,
             "thread",
@@ -573,9 +604,12 @@ mod tests {
             "run",
             "https://gw",
             "test-token",
+            Default::default(),
+            &fence,
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
-        assert_eq!(launch.session.skipped, ["docs"]);
+        assert_eq!(launch.session.remote, ["docs"]);
+        assert!(launch.session.left_out.is_empty());
         let entries = serde_json::to_string(&launch.session.servers).expect("json");
         assert!(!entries.contains("fixture-secret") && !entries.contains("test-token"));
         let names: Vec<_> = launch
@@ -593,10 +627,25 @@ mod tests {
             let reply = app_socket::relay(&tools_relay.address(), &request, REPLY_WAIT).expect("reply");
             serde_json::from_str::<Value>(&reply).expect("json")
         };
-        assert_eq!(ask("db")["result"]["env"]["DB_TOKEN"], "fixture-secret");
+        let db = ask("db");
+        assert_eq!(db["result"]["env"]["DB_TOKEN"], "fixture-secret");
         let nexus = ask("nexus");
         assert_eq!(nexus["result"]["args"], json!(["--mcp"]));
         assert_eq!(nexus["result"]["env"]["NEXUS_MCP_TOKEN"], "test-token");
+        for reply in [db, nexus] {
+            let server = nexus_workbench::mcp_launch::answer(&reply.to_string()).expect("launchable");
+            let command = nexus_workbench::mcp_launch::command(
+                &server,
+                fence.iter().map(|(name, value)| (name.into(), value.into())),
+            );
+            for (name, _) in &fence {
+                assert!(!server.env.contains_key(name));
+                assert!(
+                    command.get_envs().all(|(key, _)| key != std::ffi::OsStr::new(name)),
+                    "{name} must pass through from the agent's environment"
+                );
+            }
+        }
         tools_relay.end_run("run");
         assert_eq!(ask("db")["error"]["message"], INVALID);
     }
@@ -639,8 +688,16 @@ mod tests {
     fn the_agent_gets_the_built_in_server_with_its_credential_only_in_the_launch_answer() {
         let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
         let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
-        let Launched { args, env, names, .. } =
-            tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_1", "https://gw", "nx_tok");
+        let Launched { args, env, names, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         assert_eq!(names, vec!["nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
         assert_eq!(
@@ -683,8 +740,16 @@ mod tests {
             json!([{"name": "db", "command": "db-mcp", "args": ["--ro"], "secrets": ["DB_TOKEN"]}]),
             json!({"db": {"DB_TOKEN": "s3cret"}}),
         ));
-        let Launched { args, env, names, .. } =
-            tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_1", "https://gw", "nx_tok");
+        let Launched { args, env, names, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         assert_eq!(names, vec!["nexus".to_string(), "db".to_string(), BROWSER.to_string()]);
         let config = claude_config(&args);
         assert_eq!(
@@ -700,7 +765,16 @@ mod tests {
         assert_eq!(db["result"]["env"]["DB_TOKEN"], "s3cret");
 
         // Codex takes them as `-c` overrides, before its own options.
-        let codex = tools.launch(SessionAgent::Codex, "t1", "gw|acme", "ns_2", "https://gw", "nx_tok");
+        let codex = tools.launch(
+            SessionAgent::Codex,
+            "t1",
+            "gw|acme",
+            "ns_2",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         assert!(
             codex
                 .args
@@ -710,7 +784,16 @@ mod tests {
 
         // The person's own server named nexus wins over the built-in one, as in the app.
         tools.set_servers(handed(json!([{"name": "Nexus", "url": "https://mine/mcp"}]), json!({})));
-        let mine = tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_3", "https://gw", "nx_tok");
+        let mine = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_3",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         assert_eq!(mine.names, vec!["Nexus".to_string(), BROWSER.to_string()]);
         let config = claude_config(&mine.args);
         assert_eq!(config["mcpServers"]["Nexus"]["type"], "http");
@@ -726,7 +809,16 @@ mod tests {
         tools.set_servers(Handed::default());
         assert_eq!(
             tools
-                .launch(SessionAgent::Claude, "t1", "gw|acme", "ns_4", "https://gw", "nx_tok")
+                .launch(
+                    SessionAgent::Claude,
+                    "t1",
+                    "gw|acme",
+                    "ns_4",
+                    "https://gw",
+                    "nx_tok",
+                    Default::default(),
+                    &[],
+                )
                 .names,
             vec!["nexus".to_string(), BROWSER.to_string()]
         );
@@ -741,8 +833,16 @@ mod tests {
         // The service is signed in as the token the run starts on.
         let relay = AppRelay::bind(hub, signed_in_as("nx_tok")).expect("bind");
         let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
-        let Launched { args, env, .. } =
-            tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_1", "https://gw", "nx_tok");
+        let Launched { args, env, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         let config = claude_config(&args);
         assert_eq!(
             config["mcpServers"][BROWSER],
@@ -796,7 +896,16 @@ mod tests {
             json!([{"name": "Nexus_Browser", "url": "https://mine/mcp"}]),
             json!({}),
         ));
-        let mine = tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_2", "https://gw", "nx_tok");
+        let mine = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_2",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         assert_eq!(mine.names, vec!["nexus".to_string(), "Nexus_Browser".to_string()]);
         let launch_token = env_value(&mine.env, APP_TOKEN_VAR).expect("a launch credential");
         assert_eq!(
@@ -817,8 +926,16 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test", "secrets": ["Authorization"]}]),
             json!({"db": {"DB_TOKEN": "s3cret"}, "docs": {"Authorization": "Bearer hdr-value"}}),
         ));
-        let Launched { args, env, .. } =
-            tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_1", "https://gw", "nx_tok");
+        let Launched { args, env, .. } = tools.launch(
+            SessionAgent::Claude,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
         let config = claude_config(&args);
         let servers = config["mcpServers"].as_object().expect("servers");
         let mut names: Vec<_> = servers.keys().cloned().collect();

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::event::{PermissionMode, SessionAgent, Via};
-use crate::linked::{OrchCode, OrchError, StartChild, keyed_id};
+use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id};
 use crate::{Result, Workbench};
 
 pub const FEATURE: &str = "session-start-choice";
@@ -59,6 +59,8 @@ pub struct StartChoice {
     pub permission_mode: PermissionMode,
     pub workspace: String,
     pub can_remember: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cross_project: bool,
 }
 
 impl StartChoice {
@@ -112,6 +114,7 @@ mod shortcut_tests {
             permission_mode: PermissionMode::Default,
             workspace: "/repo".into(),
             can_remember: true,
+            cross_project: false,
         };
         let plan = |agent| format!("your {} plan", crate::accounts::plan(agent));
         assert_eq!(
@@ -248,14 +251,26 @@ impl Workbench {
     pub fn session_start_preference(&self, project: &str) -> Result<Preference> {
         self.project(project)?;
         let config = self.config();
-        let Some(identity) = self.inner.host.session_choice_identity() else {
-            return Ok(config.subsessions_first_start);
-        };
-        let saved = self.store().start_preference(&config.scope, &identity, project)?;
-        Ok(saved
-            .as_deref()
-            .and_then(Preference::parse)
+        Ok(self
+            .saved_session_start_preference(
+                &config.scope,
+                self.inner.host.session_choice_identity().as_deref(),
+                project,
+            )?
             .unwrap_or(config.subsessions_first_start))
+    }
+
+    fn saved_session_start_preference(
+        &self,
+        scope: &str,
+        identity: Option<&str>,
+        project: &str,
+    ) -> Result<Option<Preference>> {
+        let Some(identity) = identity else {
+            return Ok(None);
+        };
+        let saved = self.store().start_preference(scope, identity, project)?;
+        Ok(saved.as_deref().and_then(Preference::parse))
     }
 
     /// Counts or clears project choices saved by this sign-in in the current organization.
@@ -301,6 +316,9 @@ impl Workbench {
                 .identity
                 .as_deref()
                 .ok_or("Sign in before saving a session preference.")?;
+            if choice == Preference::Here && pending.choice.cross_project {
+                return Err("You can only save Do it here for starts in this session's project.".into());
+            }
             self.store()
                 .set_start_preference(&pending.scope, identity, &pending.project, choice.name())?;
         }
@@ -308,7 +326,57 @@ impl Workbench {
         Ok(())
     }
 
-    /// Used by the authenticated MCP start tool. The original start_child admission checks still apply after consent.
+    /// The MCP start tool: a cloud subsession starts in Gateway, with no session-start card (the agent chose the cloud,
+    /// or the project's Runs on default did). A local one goes through [`Workbench::request_session_start`].
+    pub(crate) async fn request_placed_start(
+        &self,
+        parent: &str,
+        child: StartChild,
+        placement: crate::linked::cloud::Placement,
+        grant: &str,
+        identity: Option<String>,
+    ) -> std::result::Result<Value, OrchError> {
+        match self.place_child(parent, &placement)? {
+            crate::linked::cloud::ChildTransport::Local => {
+                self.request_session_start(parent, child, grant, identity).await
+            }
+            transport => {
+                if !self.holds_grant(parent, grant) {
+                    return Err(cancelled());
+                }
+                let started = self.start_child_on(parent, child, transport).await?;
+                Ok(
+                    json!({"choice":"new", "session_id": started.id(), "location": "cloud", "status": "starting",
+                           "next": "End your turn now: its result arrives when you call wait_sessions."}),
+                )
+            }
+        }
+    }
+
+    fn previous_start_choice(
+        &self,
+        parent: &str,
+        identity: Option<&str>,
+        key: &str,
+        scope: &str,
+    ) -> std::result::Result<Option<Value>, OrchError> {
+        if let Some(identity) = identity
+            && self.store().chose_here(scope, identity, parent, key)?
+        {
+            return Ok(Some(here()));
+        }
+        // A keyed child already exists: a lost reply never causes another choice or another child.
+        let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
+            return Ok(None);
+        };
+        let runs_as = self.runs_as(&existing.summary);
+        Ok(Some(
+            json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
+        ))
+    }
+
+    /// Used by the authenticated MCP start tool. The start_child admission checks still apply after consent.
+    /// Refused for an unknown or ambiguous explicit model (`unknown_model`).
     pub(crate) async fn request_session_start(
         &self,
         parent: &str,
@@ -324,6 +392,19 @@ impl Workbench {
             ));
         }
         child.key = Some(key.clone());
+        if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
+            return Err(cancelled());
+        }
+        let record = self.record(parent)?;
+        if !self.in_scope(&record.scope) {
+            return Err(cancelled());
+        }
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
+        }
+        let model = self
+            .resolve_linked_model(child.agent, child.model.as_deref(), crate::orchestra::tools::START)
+            .await;
         let gate = self.creation_gate(&format!("choice:{parent}:{key}"));
         let _gate = gate.lock().await;
         if !self.holds_grant(parent, grant) {
@@ -336,30 +417,41 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(ref identity) = identity
-            && self.store().chose_here(&record.scope, identity, parent, &key)?
-        {
-            return Ok(here());
-        }
-        // A keyed child already exists: a lost reply never causes another choice or another child.
-        if let Some(existing) = self.reader().thread(&keyed_id(parent, &key))? {
-            let runs_as = self.runs_as(&existing.summary);
-            return Ok(
-                json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
-            );
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
         // refused for want of prices.
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (preview, project) =
-            self.admit_child(&record, child.clone(), None, None, &self.config().orchestration, false)?;
+        let (mut preview, project) = self.admit_child(
+            &record,
+            child.clone(),
+            None,
+            None,
+            &self.config().orchestration,
+            ChildAdmission::Preview,
+        )?;
+        if let Some(model) = model? {
+            preview.summary.model = Some(model);
+        }
         // A later permission increase cannot silently exceed the mode the person saw on this card.
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        let preference = self.session_start_preference(&project.id)?;
+        // The person's saved choice applies to the project they chose it for.
+        let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
+        let cross_project = project.id != record.summary.project_id;
+        let preference = if !cross_project {
+            saved.unwrap_or_else(|| self.config().subsessions_first_start)
+        } else {
+            // Here continues in the parent's session, in its own project.
+            match saved {
+                Some(Preference::New) => Preference::New,
+                Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
+            }
+        };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
@@ -369,7 +461,7 @@ impl Workbench {
                     parent: parent.into(),
                     scope: record.scope.clone(),
                     identity: identity.clone(),
-                    project: project.id,
+                    project: project.id.clone(),
                     grant: grant.into(),
                     choice: StartChoice {
                         id: id.clone(),
@@ -381,6 +473,7 @@ impl Workbench {
                         permission_mode: preview.summary.permission_mode,
                         workspace: project.path,
                         can_remember: identity.is_some(),
+                        cross_project,
                     },
                     answer,
                 },
@@ -419,7 +512,7 @@ impl Workbench {
             }
             return Ok(here());
         }
-        self.start_child(parent, child).await.map(|summary| {
+        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|summary| {
             let runs_as = self.runs_as(&summary);
             json!({"choice":"new", "session_id":summary.id, "branch":summary.worktree.map(|w|w.branch), "status":"starting", "runsAs":runs_as})
         })

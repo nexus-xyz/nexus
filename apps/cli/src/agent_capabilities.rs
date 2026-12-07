@@ -135,7 +135,7 @@ mod tests {
         json!({
             "access": access,
             "executable": entry.identity.executable,
-            "cliLauncher": entry.session.cli_launcher,
+            "cliLauncher": entry.session.has_cli_launcher(),
             "configuredProvider": entry.billing.configured_provider,
             "logout": entry.sign_in.logout,
             "resume": resume,
@@ -157,27 +157,40 @@ mod tests {
             .map(|(agent, access)| row(agent, access))
             .collect();
         let fixture = json!({
-            "regenerate": format!("cd eng/factory/rs && {BLESS}=1 cargo test --locked -p nexus-cli --lib agent_capabilities"),
+            "regenerate": format!("{BLESS}=1 cargo test --locked -p nexus-cli --lib agent_capabilities"),
             "agents": agents,
         });
         serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
     }
 
     /// `kit/fixtures/agent-capabilities.json` is what Rust computes. With `AGENT_CAPABILITIES_BLESS=1` the test
-    /// writes it; without, a difference fails and names that command.
+    /// writes it; without, a difference fails and names that command. The fixture is the shared contract and lists
+    /// Grok; a build without nexus-agents' `grok` feature compares it without Grok's row, and does not bless it.
     #[test]
     fn kit_fixture_matches_the_computed_capabilities() {
         let path = fixture_path();
         let computed = fixture();
+        let grok = Agent::ALL.contains(&Agent::Grok);
         if std::env::var(BLESS).is_ok_and(|value| value == "1") {
+            assert!(grok, "bless the fixture with the default CLI features");
             std::fs::write(&path, &computed).expect("write the fixture");
             return;
         }
         // A missing file fails here by name, not as a stale one: CI's sparse checkout must list it.
         let stored = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let stored = if grok {
+            stored
+        } else {
+            let mut fixture: Value = serde_json::from_str(&stored).expect("the fixture is JSON");
+            fixture["agents"]
+                .as_array_mut()
+                .expect("the fixture's agents")
+                .retain(|row| row["executable"] != Agent::Grok.command());
+            serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
+        };
         assert!(
             stored == computed,
-            "{} is stale. Regenerate it from eng/factory/rs: {BLESS}=1 cargo test --locked -p nexus-cli --lib \
+            "{} is stale. Regenerate it from the repository root: {BLESS}=1 cargo test --locked -p nexus-cli --lib \
              agent_capabilities\n--- computed\n{computed}",
             path.display()
         );
@@ -195,6 +208,7 @@ mod tests {
         assert_eq!(of(Agent::Codex), (Some("openai"), Some(UsageSource::Otel)));
         assert_eq!(of(Agent::Antigravity), (None, Some(UsageSource::ConversationDb)));
         assert_eq!(of(Agent::Cursor), (None, None));
+        assert_eq!(of(Agent::Grok), (None, None));
         assert_eq!(of(Agent::Opencode), (None, None));
     }
 
@@ -205,13 +219,16 @@ mod tests {
         assert_eq!(agent_ids(|capabilities| capabilities.session_log, "|"), "claude|codex");
     }
 
-    /// Only Claude Code's and Codex's launchers are known to start on a prompt given as their first argument.
+    /// These launchers accept the prompt that Review hands off.
     #[test]
-    fn prompt_arguments_are_claude_codes_and_codexs() {
-        assert_eq!(
-            agent_ids(|capabilities| capabilities.prompt_argument, "|"),
+    fn launchers_accepting_a_prompt_argument() {
+        // Grok is listed only with nexus-agents' `grok` feature.
+        let expected = if Agent::ALL.contains(&Agent::Grok) {
+            "claude|codex|grok"
+        } else {
             "claude|codex"
-        );
+        };
+        assert_eq!(agent_ids(|capabilities| capabilities.prompt_argument, "|"), expected);
     }
 
     /// The OpenTelemetry probe is not true for every agent: agy's launch exports nothing to the session.

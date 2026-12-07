@@ -354,7 +354,7 @@ impl FilePicker {
             Some(Ok((_, truncated))) => truncated.then(|| {
                 format!(
                     "The folder has more files than the picker lists: only the {} nearest its top.",
-                    crate::side::files::group_thousands(nexus_workbench::files::MAX_FILES)
+                    crate::ui::format::count(nexus_workbench::files::MAX_FILES as u64)
                 )
             }),
         };
@@ -583,10 +583,12 @@ impl Render for FilePicker {
                     .child(v_flex().px(px(6.)).pt(px(2.)).pb(px(8.)).children(rows)),
             )
             .when_some(foot, |dialog, foot| {
+                // The dialog clips to a rectangle, not to its rounded corners: the foot rounds its own.
                 dialog.child(
                     div()
                         .px(px(16.))
                         .py(px(10.))
+                        .rounded_b(px(14.))
                         .bg(palette.hover)
                         .text_size(px(12.))
                         .text_color(palette.faint)

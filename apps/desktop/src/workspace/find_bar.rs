@@ -6,6 +6,7 @@
 //! (an answer's rendered Markdown), only when the query or the transcript changes: a per-message cache keeps a
 //! streaming answer from rescanning the rest of the chat.
 
+use crate::workspace::glass::FloatingGround;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -128,15 +129,16 @@ impl Workspace {
         if matches!(self.view, super::View::Settings(_)) {
             return self.focus_settings_search(window, cx);
         }
-        // Find searches the conversation. Reveal it before opening its search bar.
-        if self.agent_view_open() {
+        // Find searches what shows: a sub-agent's view shown as the session searches its part (`code_find.rs`). Any
+        // other agent's view goes back to the conversation first.
+        if self.agent_view_open() && self.focused_agent().is_none() {
             self.close_agent_view(cx);
         }
         // A Code session has its own find (`code_find.rs`).
         if matches!(self.view, super::View::Code(_)) {
             return self.open_code_find(window, cx);
         }
-        if !matches!(self.view, super::View::Chat) || self.entries.is_empty() {
+        if !matches!(self.view, super::View::Chat) || self.open_chat.entries().is_empty() {
             return;
         }
         if self.find.input.is_none() {
@@ -175,7 +177,7 @@ impl Workspace {
         if let Some((input, _)) = &self.find.input {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        for entry in &self.entries {
+        for entry in self.open_chat.entries() {
             if let Some(answer) = &entry.answer {
                 answer.update(cx, |state, cx| state.clear_range_highlights(cx));
             }
@@ -210,14 +212,15 @@ impl Workspace {
         let mut hasher = DefaultHasher::new();
         self.find.version.hash(&mut hasher);
         let lengths: Vec<usize> = self
-            .entries
+            .open_chat
+            .entries()
             .iter()
             .map(|entry| match &entry.answer {
                 Some(answer) => answer.read(cx).rendered_text().len(),
                 None => entry.text.len(),
             })
             .collect();
-        for (entry, length) in self.entries.iter().zip(&lengths) {
+        for (entry, length) in self.open_chat.entries().iter().zip(&lengths) {
             (entry.id, length).hash(&mut hasher);
         }
         let stamp = hasher.finish();
@@ -226,7 +229,7 @@ impl Workspace {
             let (query, version) = (self.find.query.clone(), self.find.version);
             let mut hits = Vec::new();
             let mut marks: HashMap<usize, Vec<Range<usize>>> = HashMap::new();
-            for (entry, length) in self.entries.iter().zip(&lengths) {
+            for (entry, length) in self.open_chat.entries().iter().zip(&lengths) {
                 let cached = self
                     .find
                     .cache
@@ -277,7 +280,7 @@ impl Workspace {
                 .or_default()
                 .push(RangeHighlight::new(hit.range.clone(), color));
         }
-        for entry in &self.entries {
+        for entry in self.open_chat.entries() {
             if let Some(answer) = &entry.answer {
                 let highlights = by_entry.remove(&entry.id).unwrap_or_default();
                 answer.update(cx, |state, cx| {
@@ -297,7 +300,13 @@ impl Workspace {
         let Some(hit) = self.find.hits.get(self.find.current).cloned() else {
             return;
         };
-        let Some((ix, entry)) = self.entries.iter().enumerate().find(|(_, entry)| entry.id == hit.entry) else {
+        let Some((ix, entry)) = self
+            .open_chat
+            .entries()
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.id == hit.entry)
+        else {
             return;
         };
         // The message may not be laid out (the list lays out only what is near the screen): bring it in first.
@@ -420,7 +429,7 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
             .right(px(24.))
             .w(px(380.))
             .rounded(px(12.))
-            .bg(palette.pop)
+            .floating_ground(12.0, palette.pop, false, &palette)
             .shadow_md()
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

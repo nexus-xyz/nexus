@@ -2,76 +2,55 @@
 
 // A shipped Windows build opens no console window beside the app's own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+// Tests write the store as a running session does.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
 mod agent;
 mod agents;
-mod app_id;
 mod app_socket;
-mod appearance;
 mod artifact_refs;
 mod assets;
 mod attachments;
 mod backend;
+mod canon_preview;
 mod catalog;
-mod channel;
 mod chat_bar;
-mod chat_width;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod computer_name;
-mod connector_gap;
 mod crash;
-mod crew_route;
 mod desktop_settings;
 mod dictation;
-mod docs;
 mod editor_choice;
-mod external_link;
 mod feedback;
 mod file_icons;
-mod frame_prefetch;
 mod frost;
 mod gateway;
-mod github_cli;
 #[cfg(test)]
 mod guest;
-mod http;
-mod i18n;
 mod inbox;
-mod internal_access;
 mod keep_awake;
 mod key_bindings;
-mod keychain;
 mod launch;
-mod layout_dump;
 mod library;
 mod limit_stop;
-mod links;
-mod live_fields;
-mod local_providers_opt_in;
-mod local_store;
-mod machine_view;
+mod logging;
 mod machines;
-mod managed;
 mod mcp;
 mod measure;
-mod microphones;
 mod model;
 mod motion;
 mod notify;
 mod onboarding;
-mod os_motion;
-mod outbox;
 mod outside;
-mod owner;
 mod pages;
 mod palette;
 mod panel;
-mod panel_motion;
 mod path_notices;
 mod paths;
 mod pay_notice;
@@ -82,10 +61,8 @@ mod project_commands;
 mod project_groups;
 mod pull_page;
 mod record;
-mod redact;
 mod revoked;
 mod rich_text;
-mod secret_request;
 mod selection;
 mod service;
 mod settings;
@@ -94,35 +71,37 @@ mod setup;
 mod shortcut_label;
 mod side;
 mod single_instance;
-mod snooze;
 mod sounds;
-#[cfg(unix)]
-mod stdio;
-mod stream;
-mod title_bar;
-mod tokens;
-mod touch_id;
 mod tray;
-mod ui_thread;
-mod update_recovery;
 mod updates;
-mod vault_device;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod wakeups;
 mod warm_cache;
-mod watchdog;
 mod web;
 mod windows;
 mod workspace;
-mod zoom;
+
+mod models;
+mod services;
+mod ui;
+// Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
+#[rustfmt::skip]
+pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+#[allow(unused_imports)]
+pub(crate) use models::{project_create, project_import, project_store, projects_mode};
+#[cfg(unix)]
+pub(crate) use services::stdio;
+#[allow(unused_imports)]
+pub(crate) use services::touch_id;
+#[rustfmt::skip]
+pub(crate) use ui::{appearance, chat_width, crew_route, external_link, i18n, machine_view, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
 use crate::workspace::{
-    FindChat, NewErrand, NewTerminal, OpenAssistant, OpenSettings, StashPrompt, SwitchAccount, ToggleChatBrowser,
-    ToggleSidebar,
+    AskAboutNexus, FindChat, NewErrand, NewTerminal, OpenAssistant, OpenSettings, StashPrompt, SwitchAccount,
+    ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -153,6 +132,11 @@ const GO_FORWARD: &str = if cfg!(target_os = "macos") {
 /// terminal keys: Cmd+` switches windows on macOS. The ones a person can change in Settings › Keyboard shortcuts come
 /// from `key_bindings.rs`, with the keys they set.
 fn key_bindings() -> Vec<KeyBinding> {
+    key_bindings_with(canon_keys::enabled())
+}
+
+/// [`key_bindings`], with the canon's new keys (`services/canon_keys.rs`) in or out.
+fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new(shortcut!("q"), Quit, None),
         // Another app window, from any window or field.
@@ -192,7 +176,27 @@ fn key_bindings() -> Vec<KeyBinding> {
             SwitchAccount,
             Some("Workspace"),
         ),
+        // The open page's comment mode, as Claude's artifacts take Alt+C (`workspace/page_header.rs`). A text box keeps
+        // the key: Option+C types ç on a Mac, and Ctrl+Alt is AltGr elsewhere.
+        KeyBinding::new("alt-c", TogglePageCommentMode, Some("Workspace")),
+        KeyBinding::new(
+            "alt-c",
+            gpui_kit::Unbind("workspace::TogglePageCommentMode".into()),
+            Some("Workspace > Input"),
+        ),
     ];
+    if canon {
+        bindings.extend([
+            // ⌃⌘N is the canon's key (nav.yaml) for another window. Off a Mac, Ctrl+Alt is AltGr, so Ctrl+Shift+N is
+            // the one key.
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("ctrl-cmd-n", windows::NewWindow, None),
+            // Ask about Nexus (the Assistant). Cmd+/ stays "Pick the model", the Nexus app's key (`key_bindings.rs`).
+            // Shift+/ is ? where a platform reports the shifted key.
+            KeyBinding::new(shortcut!("shift-/"), AskAboutNexus, Some("Workspace")),
+            KeyBinding::new(shortcut!("shift-?"), AskAboutNexus, Some("Workspace")),
+        ]);
+    }
     bindings.extend(key_bindings::bindings(&key_bindings::current()));
     bindings
 }
@@ -200,6 +204,8 @@ fn key_bindings() -> Vec<KeyBinding> {
 fn main() {
     // `npm run measure`'s first mark, the process start (`measure.rs`).
     measure::start();
+    // Log lines on stderr at `NEXUS_LOG`'s level (`logging.rs`), in every process this binary runs.
+    logging::install();
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
     // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
@@ -210,32 +216,44 @@ fn main() {
         .or_else(nexus_desktop_mcp::launch::serve)
         .or_else(service::serve)
         .or_else(record::cli)
+        .or_else(services::resources::cli)
     {
         std::process::exit(code);
     }
-    // Before anything prints: a print to a stderr whose reader is gone panics the app (`stdio.rs`).
+    // Before anything prints: a print to a stderr whose reader is gone panics the app (`services/stdio.rs`).
     #[cfg(unix)]
     stdio::guard();
     // First in the app's own process: the version the core reports, and a panic anywhere after is kept for the next
     // start's crash prompt (`crash.rs`).
     crash::install();
+    log::info!(
+        "Nexus {} starting on {} (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        crash::platform(),
+        std::process::id()
+    );
     // One copy per person: a second launch hands its arguments to the first, which comes forward, and exits.
     // A copy the running one started in its place (`workspace/sign_in.rs`) waits for it to quit instead.
     let run = paths::cache_dir().join("run");
-    let launch = if std::env::var_os("NEXUS_RESTARTED").is_some() {
+    let launch = if services::config::restarted() {
         single_instance::claim_after_restart(&run)
     } else {
         single_instance::claim(&run)
     };
     let instance = match launch {
         single_instance::Launch::First(instance) => Some(instance),
-        single_instance::Launch::HandedOff => return,
+        single_instance::Launch::HandedOff => {
+            log::info!("another copy is running: it takes this launch, and this one exits");
+            return;
+        }
         single_instance::Launch::Unchecked(why) => {
-            eprintln!("nexus-desktop-gpui: starting without the single-instance check: {why}");
+            log::warn!("starting without the single-instance check: {why}");
             None
         }
     };
-    // What a later launch brings: its `nexus://` prompt links, or nothing (`links.rs`).
+    // What the app, its agents and their tools use, every 5 s to `resources.jsonl` (`services/resources.rs`).
+    services::resources::start();
+    // What a later launch brings: its `nexus://` prompt links, or nothing (`services/links.rs`).
     let (arrive, arrivals) = futures::channel::mpsc::unbounded();
     if let Some(instance) = instance {
         instance.serve(move |handoff| {
@@ -257,25 +275,30 @@ fn main() {
     nexus_client::install_tls();
     // Checks wait for the workspace to say who is signed in (`updates::session`).
     updates::start();
+    // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
+    services::server_notice::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
         workspace::prewarm_backdrop(palette::Palette::expected_at_launch());
     }
+    log::debug!("start: the Gateway client");
     let (gateway, events) = gateway::Gateway::start();
     // Who is signed in, before the first window: it opens on the workspace or on sign-in, never on one then the other.
     gateway.preload(std::time::Duration::from_millis(1500));
     let gateway: std::sync::Arc<dyn backend::Backend> = std::sync::Arc::new(gateway);
-    // The last light or dark, for windows that open before the desktop says which (`appearance.rs`).
+    // The last light or dark, for windows that open before the desktop says which (`ui/appearance.rs`).
     appearance::start();
-    // The interface's language, before any text is drawn (`i18n.rs`).
+    // The interface's language, before any text is drawn (`ui/i18n.rs`).
     i18n::start();
+    log::debug!("start: GPUI");
     let mut app = gpui_kit::application().with_assets(assets::Assets);
     if let Some(http) = http::Http::new() {
         app = app.with_http_client(http);
     }
     app.run(move |cx: &mut App| {
         ui_thread::mark();
+        log::debug!("start: GPUI runs (+{} ms)", logging::since_start_ms());
         gpui_kit::init(cx);
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
@@ -297,7 +320,7 @@ fn main() {
             .text_system()
             .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
         {
-            eprintln!("nexus-desktop-gpui: fonts: {error}");
+            log::warn!("fonts: {error}");
         }
         // The keys a person set in Settings › Keyboard shortcuts (`key_bindings.rs`), before the keymap is made.
         key_bindings::load();
@@ -321,13 +344,13 @@ fn main() {
         // The system's reduce transparency (macOS, Windows), before the first window picks its background.
         frost::read_system();
         chat_width::start(cx);
-        // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`watchdog.rs`).
+        // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,
         // the window opens anyway, or nothing would show.
         let menu_bar_only = nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load());
         let window_at_launch = !(menu_bar_only || prefs::autostarted());
-        // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`layout_dump.rs`, `polish/`).
+        // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`services/layout_dump.rs`, `polish/`).
         layout_dump::start(cx);
         // The tray item: with it, closing the window keeps the app running there. Without one (no
         // StatusNotifierItem host or libappindicator), closing the window quits. With a window at launch, it goes up
@@ -344,9 +367,12 @@ fn main() {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
         let open_now = commands.is_none() || window_at_launch;
+        if !open_now {
+            log::info!("no window at start (menu-bar only, or started at login): the tray opens one");
+        }
         windows::start(gateway, events, arrivals, commands, open_now, cx);
         // Development and checks: open the panel once launched, as the tray's Ask Nexus does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_PANEL").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_panel_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(panel::show);
@@ -354,7 +380,7 @@ fn main() {
             .detach();
         }
         // Development and checks: open the feedback dialog once launched, as the tray's Send Feedback… does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_FEEDBACK").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_feedback_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(|cx| windows::run(tray::Command::Feedback, cx));
@@ -377,14 +403,52 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
                     tag: shown.tag.into(),
                     title: shown.title.into(),
                     body: shown.body.into(),
-                    actions: Vec::new(),
+                    actions: shown
+                        .actions
+                        .into_iter()
+                        .map(|(id, label)| SystemNotificationAction {
+                            id: id.into(),
+                            label: label.into(),
+                        })
+                        .collect(),
                 })
             });
         }
     })
     .detach();
     cx.on_system_notification_response(move |response, cx| {
+        // "Mute": the session's later moments stay quiet (Settings lists it); no window comes forward.
+        if response.action_id.as_deref() == Some(notify::MUTE) {
+            if let Err(error) = notify::mute(&response.tag) {
+                eprintln!("nexus-desktop: notifications: mute: {error}");
+            }
+            return;
+        }
         let opens = notify::clicked(&response.tag);
+        // "Send to the agent": the pull request change goes to the session's agent, as the pull request card sends it.
+        if response.action_id.as_deref() == Some(notify::SEND)
+            && let Some(notify::Opens { thread_id, .. }) = opens.clone()
+        {
+            cx.spawn(async move |_| {
+                if let Err(error) = crate::pr_watch::send(thread_id).await {
+                    eprintln!("nexus-desktop: notifications: send to the agent: {error}");
+                }
+            })
+            .detach();
+            return;
+        }
+        // "Allow once": the approval is answered where the session runs, and no window comes forward. With no window
+        // that runs it (the Nexus app holds the sessions), the session opens instead.
+        if response.action_id.as_deref() == Some(notify::ALLOW)
+            && let Some(notify::Opens {
+                thread_id,
+                allows: Some(request),
+                ..
+            }) = &opens
+            && windows::allow_notified(cx, thread_id, request)
+        {
+            return;
+        }
         let agent = notify::agent_clicked(&response.tag);
         // The organization's: its page, here when this build draws it, else in the browser (`path_notices.rs`).
         let nexus = notify::nexus_clicked(&response.tag).flatten();
@@ -414,7 +478,7 @@ mod tests {
     /// of its own (its context is `Input`, under `Workspace`).
     #[test]
     fn workbench_keys_reach_the_workspace_from_the_composer() {
-        let keymap = Keymap::new(key_bindings());
+        let keymap = Keymap::new(key_bindings_with(false));
         let stack = [
             KeyContext::parse("Workspace").unwrap(),
             KeyContext::parse("Input").unwrap(),
@@ -440,6 +504,16 @@ mod tests {
             },
             &windows::NewWindow,
         );
+        // The canon's keys are off until the cutover: the default bindings leave them out.
+        assert!(action("ctrl-cmd-n").is_none());
+        assert!(
+            action(if cfg!(target_os = "macos") {
+                "cmd-shift-/"
+            } else {
+                "ctrl-shift-/"
+            })
+            .is_none()
+        );
         // Off a Mac, Ctrl+Alt is AltGr, so Ctrl+Alt+\\ leaves a text box alone, as the Nexus app's `forPlatform`.
         if cfg!(target_os = "macos") {
             is(shortcut_label::TOGGLE_SIDE_PANE, &ToggleSidePane);
@@ -449,6 +523,34 @@ mod tests {
         // The keys the Back and Forward hints show.
         is(GO_BACK, &GoBack);
         is(GO_FORWARD, &GoForward);
+    }
+
+    /// With the canon's keys on: Ask about Nexus, and a second key for a new window on a Mac. Cmd+/ stays the Nexus
+    /// app's "Pick the model".
+    #[test]
+    fn canon_keys_are_bound_when_on() {
+        let keymap = Keymap::new(key_bindings_with(true));
+        let stack = [KeyContext::parse("Workspace").unwrap()];
+        let is = |keys: &'static str, expected: &dyn Action| {
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            let found = bindings.first().unwrap_or_else(|| panic!("{keys} is not bound"));
+            assert!(
+                found.action().partial_eq(expected),
+                "{keys} runs {}",
+                found.action().name()
+            );
+        };
+        if cfg!(target_os = "macos") {
+            is("ctrl-cmd-n", &windows::NewWindow);
+        }
+        is(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-/"
+            } else {
+                "ctrl-shift-/"
+            },
+            &AskAboutNexus,
+        );
     }
 
     /// The hinted Back and Forward keys run from anywhere in the window, not only from the composer.

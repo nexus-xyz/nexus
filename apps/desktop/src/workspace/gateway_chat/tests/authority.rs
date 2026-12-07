@@ -44,7 +44,10 @@ fn independent_epoch_and_read_revision_reject_actual_queued_stream_replies(cx: &
     delta(&probe, &a, "current");
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.entries.last().expect("answer").streamed, "current")
+        assert_eq!(
+            workspace.open_chat.entries().last().expect("answer").streamed,
+            "current"
+        )
     });
 }
 
@@ -64,13 +67,14 @@ fn signed_in_aba_is_sticky_even_when_latest_credential_fingerprint_matches_again
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("keep this draft", window, cx));
         workspace.submit_now(false, window, cx);
     });
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
-        assert!(workspace.asking.is_none());
-        assert!(workspace.entries.last().expect("stopped answer").stopped);
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
+        assert!(workspace.chat_turns.asking.is_none());
+        assert!(workspace.open_chat.entries().last().expect("stopped answer").stopped);
     });
     assert_eq!(probe.asks().len(), 1);
 }
@@ -146,7 +150,7 @@ fn independent_window_sides_cannot_stop_or_adopt_one_anothers_turns(cx: &mut Tes
     cx.run_until_parked();
     secondary.read_with(cx, |workspace, _| {
         assert_eq!(
-            workspace.entries.last().expect("secondary answer").streamed,
+            workspace.open_chat.entries().last().expect("secondary answer").streamed,
             "secondary final"
         )
     });
@@ -172,8 +176,8 @@ fn retained_execution_rejects_fresh_primary_with_different_gateway_and_discards_
     });
     assert_eq!(probe.stops(), vec![(a.side, a.turn)]);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.chat_execution.is_none());
-        assert!(workspace.entries.is_empty());
+        assert!(workspace.chat_run.binding.is_none());
+        assert!(workspace.open_chat.entries().is_empty());
     });
 }
 
@@ -191,8 +195,8 @@ fn pinned_side_epoch_refusal_is_observable_before_auth_events_drain(cx: &mut Tes
     assert_eq!(probe.asks().len(), 1);
     assert_eq!(probe.stops(), vec![(a.side, a.turn)]);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
-        assert!(workspace.entries.last().expect("stopped answer").stopped);
+        assert!(workspace.chat_turns.asking.is_none());
+        assert!(workspace.open_chat.entries().last().expect("stopped answer").stopped);
     });
 }
 
@@ -212,8 +216,8 @@ fn queued_next_dispatch_straddling_credential_epoch_cannot_send_or_remain_busy(c
     cx.run_until_parked();
     assert_eq!(probe.asks().len(), 1);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
-        let binding = workspace.chat_execution.as_ref().expect("sticky revoked binding");
+        assert!(workspace.chat_turns.asking.is_none());
+        let binding = workspace.chat_run.binding.as_ref().expect("sticky revoked binding");
         let state = binding.state.borrow();
         assert!(state.revoked);
         assert!(state.runs.is_empty());

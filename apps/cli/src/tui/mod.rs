@@ -481,7 +481,10 @@ pub fn serve_agent(args: &[String], ctx: &Context) -> i32 {
         2
     };
     let mut config = load_config(&ctx.config_path, &ctx.env_fn());
-    if let Some(key) = ctx.var("NEXUS_API_KEY").filter(|key| !key.is_empty()) {
+    if let Some(key) = ctx
+        .var(nexus_credentials::NEXUS_API_KEY_ENV)
+        .filter(|key| !key.is_empty())
+    {
         config.api_key = Some(key);
         if let Some(url) = ctx.var("NEXUS_URL").filter(|url| !url.is_empty()) {
             config.url = url;
@@ -540,6 +543,7 @@ pub fn serve_agent(args: &[String], ctx: &Context) -> i32 {
                 .map_or(std::time::Duration::from_secs(600), std::time::Duration::from_millis);
             let var = |name: &str| ctx.var(name);
             let (mcp, notes) = agent::mcp::Mcp::start(&config, &var, timeout);
+            // nosemgrep: rust-permissive-default -- no --allowedTools pre-approves no tool
             let allowed = option("--allowedTools")
                 .map(|list| list.split(',').map(|name| name.trim().to_string()).collect())
                 .unwrap_or_default();

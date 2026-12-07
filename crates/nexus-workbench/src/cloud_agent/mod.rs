@@ -5,8 +5,10 @@
 //! [`crate::harness::Nexus`]. [`cloud_agent`] is the one dispatch.
 //!
 //! The cloud machine's SSH setup script, nexus-host's `host_provision` and the app's Cloud screens read
-//! it, so an agent that reaches cloud machines adds its file here instead of a match in each. Paths, file names and
-//! token names come from the agent's `nexus_agents` entry.
+//! it, so an agent that reaches cloud machines adds its file here instead of a match in each.
+//! Plan sign-in names come from `nexus_credentials`.
+
+use nexus_credentials::Kind;
 
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::harness::Nexus;
@@ -15,6 +17,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod cursor;
+mod grok;
 mod nexus;
 mod opencode;
 
@@ -70,8 +73,8 @@ pub trait CloudAgent: Sync {
     fn refused(&self, via: Via) -> Option<&'static str>;
     /// The file the app's instructions block goes in on a cloud machine; None: the agent gets none.
     fn instructions(&self) -> Option<InstructionsFile>;
-    /// The variable in the machine's `agent.env` that its sign-in token from this computer goes in; None: none goes.
-    fn token_var(&self) -> Option<&'static str>;
+    /// The plan credential a cloud machine receives from this device.
+    fn plan_sign_in(&self) -> Option<Kind>;
     /// The first-run marks a cloud machine's setup sets for the agent; None: the agent needs none.
     fn first_run(&self) -> Option<FirstRun>;
 }
@@ -107,12 +110,18 @@ pub fn first_run_files() -> Vec<FirstRun> {
         .collect()
 }
 
-/// Every variable of `agent.env` that holds an agent's sign-in token ([`CloudAgent::token_var`]).
+/// Every variable of `agent.env` that holds an agent's plan sign-in.
 pub fn token_vars() -> Vec<&'static str> {
     nexus_agents::Agent::ALL
         .into_iter()
-        .filter_map(|agent| coding_cloud_agent(agent).token_var())
+        .filter_map(|agent| coding_cloud_agent(agent).plan_sign_in())
+        .flat_map(Kind::env_names)
         .collect()
+}
+
+/// The variable in `agent.env` that holds this agent's plan sign-in.
+pub fn plan_sign_in_env(agent: SessionAgent) -> Option<&'static str> {
+    cloud_agent(agent).plan_sign_in()?.env_names().next()
 }
 
 #[cfg(test)]
@@ -177,9 +186,9 @@ mod tests {
         );
         assert_eq!(nexus.instructions(), None);
 
-        assert_eq!(claude.token_var(), Some("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert_eq!(plan_sign_in_env(SessionAgent::Claude), Some("CLAUDE_CODE_OAUTH_TOKEN"));
         for agent in [codex, antigravity, cursor, opencode, nexus] {
-            assert_eq!(agent.token_var(), None);
+            assert_eq!(agent.plan_sign_in(), None);
         }
         assert_eq!(token_vars(), vec!["CLAUDE_CODE_OAUTH_TOKEN"]);
 
@@ -213,6 +222,25 @@ mod tests {
             assert_eq!(
                 cloud_agent(agent).refused(Via::Subscription),
                 coding_cloud_agent(coding).refused(Via::Subscription)
+            );
+        }
+    }
+
+    #[test]
+    fn every_catalogue_entry_matches_its_cloud_plan_sign_in() {
+        for agent in Agent::ALL {
+            let plan = coding_cloud_agent(agent).plan_sign_in();
+            let token_var = agent.entry().sign_in.token_var;
+            if let Some(kind) = plan {
+                assert!(matches!(kind, Kind::PlanSignIn(_)), "{agent:?}: {kind:?}");
+                assert!(
+                    token_var.is_some(),
+                    "{agent:?} has a cloud plan but no catalogue variable"
+                );
+            }
+            assert!(
+                plan.into_iter().flat_map(Kind::env_names).eq(token_var),
+                "{agent:?}: the cloud plan and the catalogue must name the same variable"
             );
         }
     }

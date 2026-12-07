@@ -220,6 +220,12 @@ async fn only_newer_builds_from_the_installed_channel_are_downloaded() {
         ("0.8.0-internal.1", "0.8.0-internal.2", 1, false),
         ("0.8.0", "bad", 0, true),
         ("0.8.0", "0.9.0-beta.1", 0, true),
+        ("0.9.0-beta.1", "0.9.0-beta.2", 1, false),
+        ("0.9.0-beta.2", "0.9.0-beta.1", 0, false),
+        ("0.9.0-beta.1", "0.9.0", 0, true),
+        ("0.9.0-beta.1", "0.9.0-internal.3", 0, true),
+        ("0.8.0-internal.1", "0.9.0-beta.1", 0, true),
+        ("0.9.0-beta.x", "0.9.0-beta.2", 0, true),
     ] {
         let feed = FakeFeed::new(Some(offered));
         assert_eq!(
@@ -231,6 +237,29 @@ async fn only_newer_builds_from_the_installed_channel_are_downloaded() {
     }
     assert!(Channel::Stable.endpoint().contains("/desktop/stable/"));
     assert!(Channel::Internal.endpoint().contains("/desktop/internal/"));
+    assert!(Channel::Beta.endpoint().contains("/desktop-oss/beta/"));
+    for channel in [Channel::Stable, Channel::Internal, Channel::Beta] {
+        let folder = format!("https://downloads.nexus.inc/{}/latest.json", channel.folder());
+        assert_eq!(channel.endpoint(), folder);
+    }
+}
+
+#[test]
+fn a_beta_build_keeps_its_channel_without_an_employee_check() {
+    assert_eq!(Channel::of("0.12.0-beta.3"), Some(Channel::Beta));
+    assert_eq!(Channel::of("0.12.0-beta"), None);
+    assert_eq!(Channel::fixed("0.12.0-beta.3"), Some(Channel::Beta));
+    assert_eq!(Channel::fixed("0.12.0"), None);
+    assert_eq!(Channel::fixed("0.12.0-internal.4"), None);
+    let failure = Failure::new("employee_sign_in_required", "Sign in.", false);
+    assert_eq!(unverified_channel("0.12.0-beta.3", failure.clone()), Ok(Channel::Beta));
+    let offline = Failure::new("network", "Offline.", true);
+    assert_eq!(unverified_channel("0.12.0-beta.3", offline), Ok(Channel::Beta));
+    let broken = Coordinator::new("0.12.0-beta.3".into(), Some(Disabled::MissingKey), 0);
+    let manual = broken.snapshot.manual.expect("beta fallback");
+    // A beta stays on the beta: the stable download page would move its tester off it without saying so.
+    assert_eq!(manual.download_url, Some(BETA_DOWNLOAD_PAGE));
+    assert_eq!(manual.install_command, None);
 }
 
 #[tokio::test]
@@ -641,5 +670,261 @@ mod toast_offer {
         assert!(c.begin(Trigger::Manual, THROTTLE_MS));
         c.finish(Ok(Some("0.10.0".into())), THROTTLE_MS, 0);
         assert_eq!(c.snapshot.toast_offer(), Some("0.10.0"));
+    }
+}
+
+/// One feed per channel, as [`fetch_newest`] reads them. `None` is a feed with no release yet.
+async fn newest(
+    installed: &str,
+    channel: Channel,
+    feeds: &[(Channel, &FakeFeed)],
+    ready: Option<&str>,
+) -> Result<Option<String>, Failure> {
+    fetch_newest(feeds, installed, ready, Some(channel))
+        .await
+        .map(|release| release.map(|release| release.version))
+}
+
+fn failing(code: &'static str) -> FakeFeed {
+    let mut feed = FakeFeed::new(None);
+    feed.error = Some(Failure::new(code, "The feed failed.", false));
+    feed
+}
+
+#[test]
+fn internal_and_beta_also_read_stable_and_stable_reads_only_stable() {
+    assert_eq!(Channel::Stable.feeds(), &[Channel::Stable]);
+    assert_eq!(Channel::Internal.feeds(), &[Channel::Internal, Channel::Stable]);
+    assert_eq!(Channel::Beta.feeds(), &[Channel::Beta, Channel::Stable]);
+}
+
+#[tokio::test]
+async fn staff_on_stable_with_a_frozen_internal_feed_get_the_next_stable() {
+    let internal = FakeFeed::new(Some("0.11.2-internal.514"));
+    let stable = FakeFeed::new(Some("0.11.4"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    assert_eq!(
+        newest("0.11.3", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.4".into()))
+    );
+    assert_eq!(internal.downloaded.load(Ordering::SeqCst), 0);
+    assert_eq!(stable.downloaded.load(Ordering::SeqCst), 1);
+    // Until the next stable, nothing is newer, and nothing fails.
+    let same = FakeFeed::new(Some("0.11.3"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &same)];
+    assert_eq!(newest("0.11.3", Channel::Internal, &feeds, None).await, Ok(None));
+}
+
+#[tokio::test]
+async fn staff_on_an_old_internal_build_get_the_newer_stable() {
+    let internal = FakeFeed::new(Some("0.11.2-internal.514"));
+    let stable = FakeFeed::new(Some("0.11.3"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    assert_eq!(
+        newest("0.11.2-internal.514", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.3".into()))
+    );
+    assert_eq!(stable.downloaded.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_newer_internal_build_still_wins_over_stable() {
+    let internal = FakeFeed::new(Some("0.11.4-internal.2"));
+    let stable = FakeFeed::new(Some("0.11.3"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    assert_eq!(
+        newest("0.11.3", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.4-internal.2".into()))
+    );
+    assert_eq!(internal.downloaded.load(Ordering::SeqCst), 1);
+    assert_eq!(stable.downloaded.load(Ordering::SeqCst), 0);
+    // Stable 0.11.4 passes every 0.11.4 internal build.
+    let passed = FakeFeed::new(Some("0.11.4"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &passed)];
+    assert_eq!(
+        newest("0.11.4-internal.2", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.4".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_beta_takes_the_newer_of_its_feed_and_stable() {
+    for (beta, stable, expected) in [
+        (Some("0.12.0-beta.2"), Some("0.11.4"), Some("0.12.0-beta.2")),
+        (Some("0.12.0-beta.1"), Some("0.12.0"), Some("0.12.0")),
+        (None, Some("0.12.0"), Some("0.12.0")),
+        (None, Some("0.11.4"), None),
+    ] {
+        let beta = FakeFeed::new(beta);
+        let stable = FakeFeed::new(stable);
+        let feeds = [(Channel::Beta, &beta), (Channel::Stable, &stable)];
+        let got = newest("0.12.0-beta.1", Channel::Beta, &feeds, None).await;
+        assert_eq!(got, Ok(expected.map(String::from)));
+    }
+}
+
+#[tokio::test]
+async fn a_failing_feed_does_not_hide_a_newer_release_on_the_other() {
+    // The beta feed answers 404 until its first release: a beta tester still gets the next stable.
+    let missing = failing("release_not_found");
+    let stable = FakeFeed::new(Some("0.12.0"));
+    let feeds = [(Channel::Beta, &missing), (Channel::Stable, &stable)];
+    assert_eq!(
+        newest("0.12.0-beta.1", Channel::Beta, &feeds, None).await,
+        Ok(Some("0.12.0".into()))
+    );
+    // With nothing newer anywhere, the stable feed's answer says the build is up to date.
+    let old = FakeFeed::new(Some("0.11.4"));
+    let feeds = [(Channel::Beta, &missing), (Channel::Stable, &old)];
+    assert_eq!(newest("0.12.0-beta.1", Channel::Beta, &feeds, None).await, Ok(None));
+    // Without the stable feed's answer, the first failure is the answer, so it counts toward a manual download.
+    let offline = failing("network");
+    let feeds = [(Channel::Beta, &missing), (Channel::Stable, &offline)];
+    let failure = newest("0.12.0-beta.1", Channel::Beta, &feeds, None)
+        .await
+        .expect_err("both feeds failed");
+    assert_eq!(failure.code, "release_not_found");
+    let old_beta = FakeFeed::new(Some("0.12.0-beta.1"));
+    let feeds = [(Channel::Beta, &old_beta), (Channel::Stable, &offline)];
+    let failure = newest("0.12.0-beta.1", Channel::Beta, &feeds, None)
+        .await
+        .expect_err("stable did not answer");
+    assert_eq!(failure.code, "network");
+    let internal = FakeFeed::new(Some("0.11.4-internal.1"));
+    let offline = failing("network");
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &offline)];
+    assert_eq!(
+        newest("0.11.3", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.4-internal.1".into()))
+    );
+}
+
+#[tokio::test]
+async fn each_feed_serves_only_its_own_channel() {
+    // A stable feed that announces an internal version is refused; the internal feed's own release still counts.
+    let wrong = FakeFeed::new(Some("0.12.0-internal.1"));
+    let internal = FakeFeed::new(Some("0.11.4-internal.1"));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &wrong)];
+    assert_eq!(
+        newest("0.11.3", Channel::Internal, &feeds, None).await,
+        Ok(Some("0.11.4-internal.1".into()))
+    );
+    assert_eq!(wrong.downloaded.load(Ordering::SeqCst), 0);
+    let feeds = [(Channel::Stable, &wrong)];
+    let failure = newest("0.11.3", Channel::Internal, &feeds, None)
+        .await
+        .expect_err("a stable feed with an internal version");
+    assert_eq!(failure.code, "invalid_release");
+    // A stable build reads no internal or beta feed: the person must be a verified employee or a beta tester.
+    for (served, offered) in [
+        (Channel::Internal, "0.12.0-internal.1"),
+        (Channel::Beta, "0.12.0-beta.1"),
+    ] {
+        let feed = FakeFeed::new(Some(offered));
+        let failure = newest("0.11.3", Channel::Stable, &[(served, &feed)], None)
+            .await
+            .expect_err("a feed stable does not read");
+        assert_eq!(failure.code, "invalid_release");
+        assert_eq!(feed.checked.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// Every installed version, on every channel, against every pair of feeds: a prepared release is newer than the
+/// installed and the ready version, comes from a feed the channel reads, and is the newest such release. Back on
+/// stable, a newer internal or beta build stays until a stable version passes it.
+#[tokio::test]
+async fn no_path_ever_downgrades() {
+    const VERSIONS: [&str; 10] = [
+        "0.11.2",
+        "0.11.2-internal.514",
+        "0.11.3-beta.2",
+        "0.11.3",
+        "0.11.3-internal.9",
+        "0.11.4-beta.1",
+        "0.11.4-internal.1",
+        "0.11.4",
+        "0.12.0-beta.1",
+        "0.12.0-internal.3",
+    ];
+    let parse = |version: &str| Version::parse(version).expect("version");
+    let offers = || VERSIONS.iter().map(|v| Some(*v)).chain([None]);
+    let mut prepared = 0;
+    for installed in VERSIONS {
+        for channel in [Channel::Stable, Channel::Internal, Channel::Beta] {
+            for ready in [None, Some("0.11.4")] {
+                for own in offers() {
+                    for stable in offers() {
+                        let own = FakeFeed::new(own);
+                        let stable = FakeFeed::new(stable);
+                        let read = channel.feeds();
+                        let pairs = [(read[0], &own), (Channel::Stable, &stable)];
+                        let feeds = &pairs[..read.len()];
+                        let eligible = feeds
+                            .iter()
+                            .filter_map(|(served, feed)| feed.version.filter(|v| Channel::of(v) == Some(*served)))
+                            .map(parse)
+                            .filter(|v| *v > parse(installed) && ready.is_none_or(|r| *v > parse(r)))
+                            .max();
+                        let Ok(got) = newest(installed, channel, feeds, ready).await else {
+                            continue;
+                        };
+                        assert_eq!(got.as_deref().map(parse), eligible, "{installed} {channel:?} {ready:?}");
+                        if let Some(version) = got {
+                            prepared += 1;
+                            assert!(parse(&version) > parse(installed), "{installed} -> {version}");
+                            assert!(read.contains(&Channel::of(&version).expect("channel")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(prepared > 100, "the grid prepared {prepared} releases");
+    // Back on stable: a newer internal build stays until a stable version passes it.
+    let stable = FakeFeed::new(Some("0.11.3"));
+    assert_eq!(
+        newest(
+            "0.11.4-internal.2",
+            Channel::Stable,
+            &[(Channel::Stable, &stable)],
+            None
+        )
+        .await,
+        Ok(None)
+    );
+    let passed = FakeFeed::new(Some("0.11.4"));
+    assert_eq!(
+        newest(
+            "0.11.4-internal.2",
+            Channel::Stable,
+            &[(Channel::Stable, &passed)],
+            None
+        )
+        .await,
+        Ok(Some("0.11.4".into()))
+    );
+}
+
+/// A report from 2026-12-02: staff reinstalled stable 0.11.3 from the download page. Settings said "0.11.3 · internal
+/// channel" and "The update could not be prepared": the internal feed refused the request. With the stable feed read,
+/// the same install now updates to the next stable, and once on it, it is up to date, not failed.
+#[tokio::test]
+async fn staff_whose_internal_feed_refuses_them_still_follow_stable_and_are_up_to_date() {
+    for refused in [failing("release_not_found"), FakeFeed::new(Some("0.11.2-internal.514"))] {
+        let next = FakeFeed::new(Some("0.11.4"));
+        let feeds = [(Channel::Internal, &refused), (Channel::Stable, &next)];
+        assert_eq!(
+            newest("0.11.3", Channel::Internal, &feeds, None).await,
+            Ok(Some("0.11.4".into()))
+        );
+        let mut c = Coordinator::new("0.11.4".into(), None, 0);
+        c.select_channel(Channel::Internal);
+        assert!(c.begin(Trigger::Manual, 1));
+        let result = newest("0.11.4", Channel::Internal, &feeds, None).await;
+        assert_eq!(result, Ok(None));
+        c.finish(result, 2, 0);
+        assert_eq!(c.snapshot.phase, Phase::Idle, "up to date, not failed");
+        assert_eq!(c.snapshot.error, None);
+        assert_eq!(c.snapshot.manual, None);
     }
 }

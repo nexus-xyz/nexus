@@ -74,7 +74,7 @@ pub(super) fn handover_for(
     let (key, devices) = (key.clone(), listed(devices));
     let (id, encryption_key) = (device.id.clone(), device.encryption_key.clone());
     let url = gateway.url().to_string();
-    let whoami = gateway.request(Verb::Get, "/v1/auth/whoami".into(), None);
+    let whoami = gateway.request(Verb::Get, nexus_client::devices::WHOAMI.into(), None);
     async move {
         let owner = owner(&url, &whoami.await.ok()?).ok()?;
         off_thread(move || {
@@ -99,7 +99,10 @@ impl DevicesPage {
         }
         let (key, devices) = (key.key.clone(), listed(devices));
         let gateway = self.ctx.gateway.url().to_string();
-        let whoami = self.ctx.gateway.request(Verb::Get, "/v1/auth/whoami".into(), None);
+        let whoami = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::WHOAMI.into(), None);
         cx.spawn(async move |this, cx| {
             let checked = match whoami.await.and_then(|whoami| owner(&gateway, &whoami)) {
                 Ok(owner) => {
