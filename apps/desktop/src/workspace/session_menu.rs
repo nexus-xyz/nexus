@@ -334,7 +334,16 @@ impl Workspace {
                 .into_any_element()
         };
         let agent_name = crew || session.handoff_from.is_some();
-        let pull = pull_icon_of(&session.id, palette);
+        // The checks dot cuts out of the row's own fill.
+        let ground = if picked {
+            super::sidebar_select::picked_fill(palette)
+        } else if selected {
+            palette.selected
+        } else {
+            palette.sidebar
+        };
+        let pull = pull_icon_of(&session.id, ground, cx.reduce_motion(), palette);
+        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
         let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
         let meta = h_flex()
@@ -390,6 +399,8 @@ impl Workspace {
             None,
             palette,
         )
+        // A merged or closed pull request's row recedes to the faint tone; hover still brings it up.
+        .when(ended && !selected && !picked, |row| row.text_color(palette.faint))
         .on_hover({
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_session_row(&id, *hovered, cx))
@@ -1591,18 +1602,110 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): one 14px icon in the rows' icon tone, its
-/// shape the pull request's state (draft, open, merged, closed) from the watch's last read. The row's card
-/// ([`pull_card`]) says the state, the number and any other pull requests in words. None before the watch read one.
-fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
+/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
+/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
+/// None before the watch read one. `ground` is the row's fill, which the checks dot cuts out of.
+fn pull_icon_of(thread_id: &str, ground: Hsla, reduce_motion: bool, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.clone()?;
-    // Approved keeps the pull request's own icon: a check at a row's end would read as a state.
-    let icon = match nexus_pull_requests::badge::Badge::of(&pull) {
-        nexus_pull_requests::badge::Badge::Approved => Lucide::GitPullRequest,
+    let pull = watch.status.as_ref()?;
+    Some(pull_mark(
+        SharedString::from(format!("session-pull-{thread_id}")),
+        pull,
+        14.,
+        ground,
+        reduce_motion,
+        palette,
+    ))
+}
+
+/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
+fn pull_ended(thread_id: &str) -> bool {
+    use nexus_pull_requests::badge::Badge;
+    crate::pr_watch::known(thread_id)
+        .and_then(|watch| watch.status)
+        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+}
+
+/// What a pull request's checks put on its mark: a ring while they run, a solid red dot when one failed or the
+/// branch conflicts with its base. Nothing when they pass, when there are none, or once it is merged or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChecksDot {
+    Running,
+    Failing,
+}
+
+pub(crate) fn checks_dot(pull: &nexus_pull_requests::pull_request::PullRequestStatus) -> Option<ChecksDot> {
+    if pull.state != "OPEN" {
+        return None;
+    }
+    let tally = nexus_pull_requests::chip::tally(pull);
+    if tally.failed > 0 || pull.mergeable == "CONFLICTING" {
+        Some(ChecksDot::Failing)
+    } else if tally.running > 0 {
+        Some(ChecksDot::Running)
+    } else {
+        None
+    }
+}
+
+/// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
+/// state's hue ([`pull_color`]), and a [`ChecksDot`] on its bottom-right corner, ringed in `ground` so it reads as
+/// cut out of the icon. Approved keeps the pull request's own icon: a check would read as the row's state.
+pub(crate) fn pull_mark(
+    id: SharedString,
+    pull: &nexus_pull_requests::pull_request::PullRequestStatus,
+    size: f32,
+    ground: Hsla,
+    reduce_motion: bool,
+    palette: Palette,
+) -> AnyElement {
+    use nexus_pull_requests::badge::Badge;
+    let badge = Badge::of(pull);
+    let icon = match badge {
+        Badge::Approved => Lucide::GitPullRequest,
         badge => pull_icon(badge),
     };
-    Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
+    let dot = checks_dot(pull).map(|dot| {
+        // A 6px dot on a 14px icon, inside a 1.5px ring of the ground.
+        let inner = (size * 3. / 7.).round();
+        let ring = 1.5;
+        let outer = inner + ring * 2.;
+        let core = div().size(px(inner)).rounded_full();
+        let core = match dot {
+            ChecksDot::Failing => core.bg(pull_color(Badge::Closed, palette)),
+            ChecksDot::Running => core.bg(ground).border(px(1.5)).border_color(palette.icon),
+        };
+        let holder = div()
+            .absolute()
+            .right(px(-ring - 1.))
+            .bottom(px(-ring - 1.))
+            .size(px(outer))
+            .p(px(ring))
+            .rounded_full()
+            .bg(ground)
+            .child(core);
+        if dot == ChecksDot::Running && !reduce_motion {
+            holder
+                .with_animation(
+                    SharedString::from(format!("{id}-checks")),
+                    Animation::new(std::time::Duration::from_millis(3200))
+                        .repeat()
+                        .with_max_fps(motion::LOOP_FPS),
+                    |holder, delta| holder.opacity(0.35 + 0.65 * (delta * std::f32::consts::PI).cos().abs()),
+                )
+                .into_any_element()
+        } else {
+            holder.into_any_element()
+        }
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(glyph(icon, pull_color(badge, palette)).size(px(size)))
+        .children(dot)
+        .into_any_element()
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
@@ -1634,7 +1737,57 @@ pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Pale
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, delete_title};
+    use super::{ChecksDot, DELETE_BODY, checks_dot, delete_title};
+    use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
+
+    fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {
+        PullRequestStatus {
+            number: 42,
+            title: "Sample".into(),
+            url: "https://github.com/example/repo/pull/42".into(),
+            draft: false,
+            state: state.into(),
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(ix, state)| Check {
+                    name: format!("check-{ix}"),
+                    state: (*state).into(),
+                    url: None,
+                })
+                .collect(),
+            review_decision: None,
+            reviews: vec![],
+            mergeable: mergeable.into(),
+            host: nexus_workbench::source_host::Host::GitHub,
+            head_branch: String::new(),
+            base_branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn the_checks_dot_shows_running_or_failing_checks_on_open_pull_requests_only() {
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &[])), None);
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &["success", "skipped"])), None);
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["success", "pending"])),
+            Some(ChecksDot::Running)
+        );
+        // A failure wins over checks still running.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["pending", "failure"])),
+            Some(ChecksDot::Failing)
+        );
+        // A conflict with the base fails it too, checks or not.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "CONFLICTING", &["success"])),
+            Some(ChecksDot::Failing)
+        );
+        // Merged or closed: the checks no longer matter.
+        assert_eq!(checks_dot(&pull("MERGED", "MERGEABLE", &["failure"])), None);
+        assert_eq!(checks_dot(&pull("CLOSED", "CONFLICTING", &["pending"])), None);
+    }
 
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {
