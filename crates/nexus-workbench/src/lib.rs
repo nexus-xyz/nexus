@@ -5282,7 +5282,7 @@ impl Workbench {
                         return Err(self.refuse_halted(&thread_id, halt));
                     }
                     if !idle_result {
-                        self.store().set_idle_reaped(&thread_id, false)?;
+                        self.store().clear_idle_reaped(&thread_id)?;
                     }
                     lives.insert(thread_id.clone(), live.clone());
                 }
@@ -5365,7 +5365,7 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
-            this.run_ended(&thread_id, &live, None);
+            this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
             written.map(|()| false)
         };
@@ -6150,7 +6150,7 @@ impl Workbench {
                 }
                 if first {
                     if live.start_turn == StartTurn::IdleResult {
-                        self.store().set_idle_reaped(thread_id, false)?;
+                        self.store().clear_idle_reaped(thread_id)?;
                     }
                     self.change(thread_id, |record| {
                         record.native_started = true;
@@ -6717,6 +6717,7 @@ impl Workbench {
             None
         };
         let mut reseeded = None;
+        let mut idle_reaped = false;
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
         let mid_turn = spawned && (!turns.is_empty() || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
@@ -6745,10 +6746,11 @@ impl Workbench {
             }
             if stop == Some(StopReason::Idle) {
                 let state = live.state();
-                if state.stop == Some(StopReason::Idle)
-                    && let Err(error) = self.store().set_idle_reaped(thread_id, true)
-                {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                if state.stop == Some(StopReason::Idle) {
+                    match self.store().mark_idle_reaped(thread_id) {
+                        Ok(marked) => idle_reaped = marked,
+                        Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
+                    }
                 }
             }
             for row in ended {
@@ -6859,7 +6861,7 @@ impl Workbench {
             {
                 self.cancel_result_resume(thread_id, seq);
             }
-            self.run_ended(thread_id, live, retry_result);
+            self.run_ended(thread_id, live, retry_result, idle_reaped);
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {

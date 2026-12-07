@@ -65,6 +65,23 @@ async fn a_reaped_parent_resumes_for_a_report() {
 }
 
 #[tokio::test]
+async fn a_report_during_the_idle_shutdown_resumes_the_parent_without_a_sweep() {
+    let s = reaper_setup("report-during-idle-shutdown");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench.reap_idle();
+    assert!(s.workbench.is_live(&lead.id), "the idle shutdown still has to finish");
+    s.workbench.report_to_parent(&c.id, "Plan changed").expect("report");
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
+    assert_resumed_with_result(&s, &lead.id, &c.id, "Plan changed");
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
 async fn a_reaped_parent_resumes_for_an_owed_turn() {
     let s = reaper_setup("reaped-parent-turn");
     let lead = root(&s, new_root(&s.project, "Coordinate")).await;
@@ -131,7 +148,68 @@ async fn a_stopped_parent_reads_its_report_on_the_next_person_message() {
 }
 
 #[tokio::test]
-async fn the_sweep_retries_a_report_after_launch_refusal() {
+async fn interrupting_a_reaped_parent_leaves_the_report_for_the_person() {
+    let s = reaper_setup("interrupted-reaped-parent");
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+    s.workbench.interrupt(&lead.id).expect("interrupt parent");
+
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_reaped_parent_in_a_paused_tree_waits_for_the_person() {
+    let limits = Limits {
+        max_auto_turns: Some(1),
+        ..bounded()
+    };
+    let s = setup_with("reaped-paused-parent", limits, true, |mut config| {
+        config.idle_after = Duration::ZERO;
+        config
+    });
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    assert!(thread(&s.workbench, &lead.id).crew_paused);
+    s.workbench.reap_idle();
+    until_stopped(&s.workbench, &lead.id).await;
+
+    s.workbench
+        .report_to_parent(&c.id, "The build is blocked")
+        .expect("report");
+    s.workbench.reap_idle();
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_failed_resume_leaves_the_report_for_the_person() {
     let limits = Limits {
         max_auto_turns: Some(2),
         ..bounded()
@@ -149,7 +227,7 @@ async fn the_sweep_retries_a_report_after_launch_refusal() {
 
     s.host.refuse_next_launch.store(true, Ordering::SeqCst);
     s.workbench
-        .report_to_parent(&c.id, "Retry this report")
+        .report_to_parent(&c.id, "The build is blocked")
         .expect("report");
     wait_for(&s.workbench, &lead.id, |e| {
         e.iter().any(|row| matches!(row.event, WbEvent::QueueCancel { .. }))
@@ -162,8 +240,26 @@ async fn the_sweep_retries_a_report_after_launch_refusal() {
         Some(1)
     );
 
-    s.workbench.reap_idle();
-    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 4).await;
+    for _ in 0..2 {
+        s.workbench.reap_idle();
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        s.host
+            .launches
+            .lock()
+            .expect("launches")
+            .iter()
+            .filter(|launch| launch.thread_id == lead.id)
+            .count(),
+        2
+    );
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&lead.id, "What happened?")
+        .await
+        .expect("person resumes");
+    let events = answered(&s.workbench, &lead.id, "What happened?").await;
     assert_eq!(
         turn_ends(&events),
         [
@@ -185,7 +281,23 @@ async fn the_sweep_retries_a_report_after_launch_refusal() {
             .iter()
             .any(|row| matches!(row.event, WbEvent::Read { seq } if seq == cancelled))
     );
-    assert_eq!(users(&events).iter().filter(|(_, sender)| sender.is_none()).count(), 1);
+    assert_eq!(users(&events).iter().filter(|(_, sender)| sender.is_none()).count(), 2);
+    assert_eq!(
+        s.host
+            .launches
+            .lock()
+            .expect("launches")
+            .iter()
+            .filter(|launch| launch.thread_id == lead.id)
+            .count(),
+        3
+    );
+    assert!(
+        batches(&s.workbench, &lead.id)
+            .last()
+            .expect("report batch")
+            .contains("The build is blocked")
+    );
     no_pending(&s, &lead.id, &c.id).await;
     cross::done(s).await;
 }
@@ -221,7 +333,9 @@ async fn stop_session_revokes_a_reaped_parents_automatic_resume() {
         .send(&parent.id, "What happened?")
         .await
         .expect("person resumes");
-    answered(&s.workbench, &parent.id, "What happened?").await;
+    let events = answered(&s.workbench, &parent.id, "What happened?").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed; 3]);
+    assert_eq!(users(&events).len(), 4);
     no_pending(&s, &parent.id, &leaf.id).await;
     assert_eq!(batches(&s.workbench, &parent.id).len(), 2);
     cross::done(s).await;

@@ -21,8 +21,8 @@ impl Reader {
         })
     }
 
-    /// Idle-reaped sessions with a queued report or a child turn beyond its delivery cursor.
-    /// The result view checks whether the turn is owed.
+    /// Idle-reaped parents with a queued report or a possible owed turn.
+    /// The result view checks the sender, rewinds and background holds.
     pub(crate) fn idle_reaped_parents_with_results(&self, scope: &str) -> Result<Vec<String>> {
         self.with(|db| {
             let mut query = db
@@ -32,9 +32,20 @@ impl Reader {
                        and exists (
                          select 1 from threads c where c.parent_thread_id = p.id and (
                            exists (select 1 from linked_reports r where r.thread_id = c.id)
-                           or exists (
-                             select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
-                               and json_extract(e.body, '$.kind') = 'turnEnd'
+                           or (
+                             (c.delivered_seq = 0
+                               or exists (select 1 from linked_subscriptions s where s.thread_id = c.id)
+                               or exists (select 1 from rewound_linked_results w where w.thread_id = c.id and w.seq > c.delivered_seq)
+                               or exists (
+                                 select 1 from events m indexed by events_session_messages
+                                 where m.thread_id = c.id and m.seq > c.delivered_seq
+                                   and json_extract(m.body, '$.kind') = 'user'
+                                   and json_extract(m.body, '$.from.kind') = 'session'
+                               ))
+                             and exists (
+                               select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
+                                 and json_extract(e.body, '$.kind') = 'turnEnd'
+                             )
                            )
                          )
                        )",
@@ -56,7 +67,8 @@ impl Reader {
                     from parents join threads t on t.id = parents.id where t.handoff_from is not null
                 )
                 select exists (
-                    select 1 from events m where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
+                    select 1 from events m indexed by events_session_messages
+                    where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
                       and json_extract(m.body, '$.kind') = 'user'
                       and json_extract(m.body, '$.from.kind') = 'session'
                       and exists (
@@ -148,12 +160,22 @@ impl Reader {
 }
 
 impl Store {
-    pub(crate) fn set_idle_reaped(&self, id: &str, reaped: bool) -> Result<()> {
+    pub(crate) fn mark_idle_reaped(&self, id: &str) -> Result<bool> {
         self.db
             .execute(
-                "update threads set idle_reaped = ?2
-                 where id = ?1 and idle_reaped != ?2 and (?2 = 0 or halt is null)",
-                params![id, reaped],
+                "update threads set idle_reaped = 1 where id = ?1 and halt is null and archived = 0
+                 and exists (select 1 from threads c where c.parent_thread_id = ?1)",
+                [id],
+            )
+            .map(|rows| rows != 0)
+            .map_err(sql)
+    }
+
+    pub(crate) fn clear_idle_reaped(&self, id: &str) -> Result<()> {
+        self.db
+            .execute(
+                "update threads set idle_reaped = 0 where id = ?1 and idle_reaped = 1",
+                [id],
             )
             .map(|_| ())
             .map_err(sql)

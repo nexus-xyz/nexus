@@ -1240,7 +1240,7 @@ impl Workbench {
             let this = self.clone();
             let id = id.clone();
             tokio::spawn(async move {
-                if let Err(error) = this.resume_results(&id, results).await {
+                if let Err(error) = this.resume_results(&id).await {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }
             });
@@ -1255,21 +1255,31 @@ impl Workbench {
             && self.reader().was_idle_reaped(&parent.summary.id)?)
     }
 
-    async fn resume_results(&self, id: &str, results: Vec<SessionResult>) -> crate::Result<()> {
+    async fn resume_results(&self, id: &str) -> crate::Result<()> {
+        let gate = self.creation_gate(&super::halts::message_gate(id));
+        let _serial = gate.lock().await;
         let _activity = UpdateActivity::begin(self)?;
         let _sending = Sending::hold(self, id, false)?;
         let parent = self.record(id)?;
         if self.is_live(id) || !self.can_resume_results(&parent)? {
             return Ok(());
         }
-        if let Some(mut batch) = self.reserve_result_turn(&parent, results)? {
+        let mut ready = Vec::new();
+        for view in self.unread_children(id)? {
+            ready.extend(self.pending_of(&view)?);
+        }
+        if let Some(mut batch) = self.reserve_result_turn(&parent, ready)? {
             let mut say = batch.log()?;
             if let (Some(seed), Say::User { text, .. }) = (&parent.seed, &mut say)
                 && !parent.native_started
             {
                 *text = format!("{seed}{text}");
             }
-            batch.begun = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await?;
+            let started = self.start(parent, say, batch.row, StartTurn::IdleResult, None).await;
+            if !matches!(started, Ok(true)) {
+                self.store().clear_idle_reaped(id)?;
+            }
+            batch.begun = started?;
         }
         Ok(())
     }
@@ -1584,14 +1594,20 @@ impl Workbench {
 
     /// The session's run ended (its process exited, or its launch failed): what was on its way to it goes back, and as
     /// a child it is done.
-    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>) {
+    pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, idle_reaped: bool) {
         self.cut_ways_except(thread_id, resend);
         if self.unregister(thread_id, live) {
             self.child_moved(thread_id);
+            if idle_reaped {
+                self.offer_results(thread_id);
+            }
         }
     }
 
     pub(crate) fn cancel_result_resume(&self, id: &str, seq: i64) {
+        if let Err(error) = self.store().clear_idle_reaped(id) {
+            eprintln!("nexus-workbench: {id}: {error}");
+        }
         if let Err(error) = self.append(id, WbEvent::QueueCancel { seq }) {
             eprintln!("nexus-workbench: {id}: {error}");
         }

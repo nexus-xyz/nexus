@@ -141,7 +141,7 @@ impl Workbench {
                 if let Some(live) = self.live(id) {
                     self.stop_live(&live, StopReason::Stop, None);
                 }
-                marked = marked.and(self.store().set_idle_reaped(id, false));
+                marked = marked.and(self.store().clear_idle_reaped(id));
             }
             self.stop_one(id, record);
         }

@@ -820,8 +820,12 @@ impl Store {
         session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
-        db.execute_batch("create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;")
-            .map_err(sql)?;
+        db.execute_batch(
+            "create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;
+             create index if not exists events_session_messages on events (thread_id, seq)
+             where json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from.kind') = 'session';",
+        )
+        .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
