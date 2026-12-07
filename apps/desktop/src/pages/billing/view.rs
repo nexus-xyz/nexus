@@ -101,32 +101,21 @@ impl BillingPage {
             );
         }
         if free_start_used_up(billing) {
-            let pick_plan = self.offers_plans;
             let granted = billing
                 .free_start
                 .as_ref()
                 .map(|(granted, _)| money(granted))
                 .unwrap_or_else(|| "$1".into());
+            // The plan cards are on this page: the banner points to them, and its action sets up paying as you go.
+            let text = if self.offers_plans() && billing.trial.is_none() {
+                format!("Your free start of {granted} is used up. Pick a plan below, or set up billing to keep going.")
+            } else {
+                format!("Your free start of {granted} is used up. Set up billing to keep going.")
+            };
             banners.push(
-                banner(
-                    "billing-free-used",
-                    false,
-                    format!("Your free start of {granted} is used up. Set up billing to keep going."),
-                    if pick_plan {
-                        "Pick a plan to keep going"
-                    } else {
-                        words::SET_UP_BILLING
-                    },
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if pick_plan {
-                        this.ctx.open_web("settings/billing#plans", cx);
-                    } else {
-                        this.open_panel(Panel::Setup, window, cx);
-                    }
-                }))
-                .into_any_element(),
+                banner("billing-free-used", false, text, words::SET_UP_BILLING, palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_panel(Panel::Setup, window, cx)))
+                    .into_any_element(),
             );
         } else if let Some((text, fix)) = topup_off_notice(billing) {
             let action = match fix {
@@ -228,24 +217,29 @@ impl BillingPage {
             (None, None) => ("No card".into(), "Added on Stripe's page".into()),
         };
         let stripe = self.busy == Some(Busy::Stripe);
-        let allowances = billing.allowance.as_ref().map(|allowance| {
-            v_flex().child(ui::section_head("Monthly allowances", palette)).child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(10.))
-                    .children(allowance.cloud.map(|(used, left)| {
-                        cell("Cloud hours", format!("{left:.2} h left"), format!("{used:.2} h used"))
-                    }))
-                    .children(allowance.ai.as_ref().map(|(used, left)| {
-                        cell(
-                            "AI allowance",
-                            format!("{} left", money(left)),
-                            format!("{} used", money(used)),
-                        )
-                    }))
-                    .child(cell("Resets", cutoff(&allowance.reset_at), "Monthly".into())),
-            )
-        });
+        // During a free period its card shows the allowances, so they are not said twice.
+        let allowances = billing
+            .allowance
+            .as_ref()
+            .filter(|_| billing.trial.is_none())
+            .map(|allowance| {
+                v_flex().child(ui::section_head("Monthly allowances", palette)).child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .children(allowance.cloud.map(|(used, left)| {
+                            cell("Cloud hours", format!("{left:.2} h left"), format!("{used:.2} h used"))
+                        }))
+                        .children(allowance.ai.as_ref().map(|(used, left)| {
+                            cell(
+                                "AI allowance",
+                                format!("{} left", money(left)),
+                                format!("{} used", money(used)),
+                            )
+                        }))
+                        .child(cell("Resets", cutoff(&allowance.reset_at), "Monthly".into())),
+                )
+            });
         v_flex()
             .child(
                 h_flex()
@@ -255,11 +249,6 @@ impl BillingPage {
                         h_flex()
                             .mt(px(14.))
                             .gap(px(8.))
-                            .when(self.offers_plans, |row| {
-                                row.child(ui::ghost_button("billing-plans", "View plans ↗", palette).on_click(
-                                    cx.listener(|this, _, _, cx| this.ctx.open_web("settings/billing#plans", cx)),
-                                ))
-                            })
                             .when(billing.test_mode, |row| {
                                 row.child(ui::badge("Stripe test mode", palette))
                             })
@@ -439,21 +428,8 @@ impl Render for BillingPage {
                     ui::button("billing-retry", "Try again", palette).on_click(cx.listener(|this, _, _, cx| {
                         if matches!(this.me, Load::Failed(_)) {
                             // The page asks who you are again, then billing.
-                            let ctx = this.ctx.clone();
                             this.me = Load::Loading;
-                            super::super::read(
-                                cx,
-                                ctx.gateway.query(nexus_client::account::TENANT.into()),
-                                |this, answer, cx| {
-                                    this.me = match answer {
-                                        Ok(answer) => Load::Ready(parse_me(&answer)),
-                                        Err(error) => Load::Failed(error.into()),
-                                    };
-                                    if matches!(&this.me, Load::Ready(me) if me.owner) {
-                                        this.reload(cx);
-                                    }
-                                },
-                            );
+                            this.read_me(cx);
                         } else {
                             this.billing = Load::Loading;
                             this.reload(cx);
@@ -464,7 +440,14 @@ impl Render for BillingPage {
             }
             (Load::Ready(me), _) if !me.owner => {
                 let navigate = self.ctx.navigate.clone();
-                return page.child(
+                let me = me.clone();
+                // A member reads the free period's card and their seat; the rest is the owners'.
+                let free_period = self
+                    .member_billing
+                    .as_ref()
+                    .and_then(|billing| self.render_free_period(billing, true, palette, cx));
+                let seats = self.render_seats(&me, None, palette, cx);
+                return page.children(free_period).children(seats).child(
                     ui::empty_state(
                         Lucide::Lock,
                         "Only owners see billing",
@@ -492,6 +475,12 @@ impl Render for BillingPage {
         let Some(billing) = self.billing().cloned() else {
             return page;
         };
+        let me = self.me_ready();
+        let free_period = self.render_free_period(&billing, false, palette, cx);
+        let plans = self.render_plans(&billing, palette, cx);
+        let seats = me
+            .as_ref()
+            .and_then(|me| self.render_seats(me, Some(&billing), palette, cx));
         page.children(self.stale.as_ref().map(|error| {
             h_flex()
                 .gap(px(10.))
@@ -502,11 +491,15 @@ impl Render for BillingPage {
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
         }))
+        .children(free_period)
         .child(self.render_banners(&billing, &org, palette, cx))
             .children(outcome(&self.top_note, palette))
             .child(self.render_summary(&billing, palette, cx))
+            .children(plans)
+            .children(seats)
             .child(self.render_pays(&billing, &org, palette, cx))
             .children(self.panel.map(|panel| self.render_panel(&billing, &org, panel, palette, cx)))
+            .child(self.render_methods(&billing, &org, palette, cx))
             .child(self.render_receipts(palette, cx))
             .child(ui::note(words::DATES_IN_UTC, palette).pt(px(8.)))
             .child(ui::section_head("Billing details", palette))
@@ -524,7 +517,6 @@ impl Render for BillingPage {
 }
 
 /// A confirm panel's figures: a label and its amount per line.
-
 pub(super) fn facts(rows: Vec<(&'static str, String)>, palette: Palette) -> Div {
     v_flex().gap(px(4.)).children(rows.into_iter().map(|(label, value)| {
         h_flex()

@@ -13,6 +13,13 @@ fn the_page_never_names_gateway() {
         include_str!("actions.rs"),
         include_str!("view.rs"),
         include_str!("panel.rs"),
+        include_str!("plans.rs"),
+        include_str!("plans_view.rs"),
+        include_str!("seats.rs"),
+        include_str!("seats_view.rs"),
+        include_str!("free_period.rs"),
+        include_str!("free_period_view.rs"),
+        include_str!("methods.rs"),
     ]
     .join("\n");
     let named: Vec<&str> = code

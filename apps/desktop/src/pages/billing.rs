@@ -1,9 +1,12 @@
 //! Settings › Billing (the web app's billing page): the organization's balance,
-//! how it pays, its receipts and its payment method. Owners only (`org.billing`). A free account spends its one-time
-//! free start, then pays as it goes: prepaid credits (with auto top-up), paying after the fact on the card up to a
-//! monthly usage limit, or both. Cards and billing details live on Stripe's pages (Checkout, the customer portal), which
-//! open in the browser; the card or the payment reaches Gateway through Stripe's webhook, so the page asks again every
-//! few seconds until it shows, as the desktop app's web page does. Plans are dormant on the web too, so none show here.
+//! how it pays, its plan and seats, its receipts and its payment methods. Owners only (`org.billing`); a member sees
+//! the seats and, when Gateway lets them read it, the free period. A free account spends its one-time free start, then
+//! pays as it goes: prepaid credits (with auto top-up), paying after the fact on the card up to a monthly usage limit,
+//! or both. Where Gateway sells Pricing v3 plans, the plan cards subscribe (Stripe Checkout) or switch plans with a
+//! prorated preview; a company buys seats and gives them to members, and in a free period chooses the plan after it.
+//! Cards and billing details live on Stripe's pages (Checkout, the customer portal), which open in the browser; the
+//! card, the plan or the payment reaches Gateway through Stripe's webhook, so the page asks again every few seconds
+//! until it shows, as the desktop app's web page does.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -67,14 +70,26 @@ mod words {
 }
 
 mod actions;
+mod free_period;
+mod free_period_view;
+mod methods;
 mod model;
 mod panel;
+#[cfg(test)]
+mod plan_tests;
+mod plans;
+mod plans_view;
+mod seats;
+mod seats_view;
 mod state;
 #[cfg(test)]
 mod tests;
 mod view;
+use free_period_view::TrialDesk;
 use model::Deferred;
 use model::*;
+use plans_view::PlanPicker;
+use seats_view::SeatDesk;
 use state::*;
 pub(super) use view::build_locked;
 use view::*;
