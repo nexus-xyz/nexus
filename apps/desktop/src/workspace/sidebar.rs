@@ -1789,6 +1789,13 @@ impl Workspace {
                     },
                 )),
             )
+            // The web's account page, where Google, Apple and the email code connect: two clicks from the sidebar.
+            .when(self.account_gateway().is_some(), |menu| {
+                menu.child(
+                    menu_row("menu-sign-in-methods", Lucide::KeyRound, tr("Sign-in methods"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx))),
+                )
+            })
             .child(
                 menu_row("menu-docs", Lucide::BookOpen, tr("Docs"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.open_docs(String::new(), cx))),

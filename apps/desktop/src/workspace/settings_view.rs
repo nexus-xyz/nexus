@@ -924,6 +924,28 @@ impl Workspace {
                     .text_color(palette.strong)
                     .child(ctx.map_or_else(|| "–".into(), |ctx| gateway_label(ctx.gateway.url()))),
             );
+        // Google, Apple and the email code connect on the web's account page: this app signs in through the web.
+        let manage = if ctx.is_none() {
+            ui::disabled_button("settings-sign-in-methods", "Manage sign-in methods", palette)
+        } else {
+            ui::button("settings-sign-in-methods", "Manage sign-in methods", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx)))
+        };
+        let methods = h_flex()
+            .min_h(px(48.))
+            .px(px(16.))
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                ui::setting_lines(
+                    "Sign-in methods",
+                    "Google, Apple and email code. Opens in your browser.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .child(manage);
         v_flex()
             .child(
                 v_flex()
@@ -938,7 +960,8 @@ impl Workspace {
                             .child(who)
                             .child(sign_out),
                     )
-                    .child(gateway),
+                    .child(gateway)
+                    .child(methods),
             )
             .child(
                 ui::setting_detail("Signing out also signs out the Nexus app on this computer.", palette)
