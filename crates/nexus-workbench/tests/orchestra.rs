@@ -6,6 +6,8 @@
 
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/session_choice.rs"]
+mod session_choice;
 mod support;
 
 #[cfg(unix)]
@@ -223,7 +225,10 @@ fn setup_timed(name: &str, timing: Timing) -> Setup {
 /// A root with orchestration on running `prompt`, and the server its run was given. With `relay`, its turn is still
 /// under way; otherwise its first turn has ended and its agent waits for the next message.
 async fn lead_with(name: &str, timing: Timing, prompt: &str) -> Lead {
-    let s = setup_timed(name, timing);
+    lead_from(setup_timed(name, timing), prompt).await
+}
+
+async fn lead_from(s: Setup, prompt: &str) -> Lead {
     let id = if prompt.contains("relay") {
         root_at_work(&s, new_root(&s.project, prompt)).await.id
     } else {
@@ -1470,15 +1475,25 @@ async fn a_start_in_another_project_uses_its_saved_choice() {
         result_data(&post(&lead.at, &start_call("same-project-here")).await)["choice"],
         "here"
     );
+    wb.set_session_start_preference(&lead.s.project, Preference::New)
+        .expect("save New only for the parent project");
 
     let mut stream = open_call(&lead.at, &cross_start("cross-first")).await;
     let choice = pending_choice(&lead).await;
     assert_eq!(choice.workspace, other.path);
+    assert!(choice.cross_project);
+    assert!(choice.can_remember);
+    assert!(
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, true)
+            .expect_err("remembered Here is refused across projects")
+            .contains("only save Do it here")
+    );
+    assert_eq!(wb.session_start_overrides(false), Ok(1));
     wb.answer_session_start(&lead.id, &choice.id, Preference::New, true)
         .expect("remember New for the target project");
     assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "new");
     assert_eq!(wb.session_start_preference(&other.id), Ok(Preference::New));
-    assert_eq!(wb.session_start_preference(&lead.s.project), Ok(Preference::Here));
+    assert_eq!(wb.session_start_preference(&lead.s.project), Ok(Preference::New));
 
     let data = result_data(&post(&lead.at, &cross_start("cross-new")).await);
     assert_eq!(data["choice"], "new", "{data}");
@@ -1486,14 +1501,17 @@ async fn a_start_in_another_project_uses_its_saved_choice() {
     assert_eq!(thread(wb, started).project_id, other.id);
     assert!(thread(wb, &lead.id).start_choices.is_empty());
 
-    wb.set_session_start_preference(&other.id, Preference::Here)
-        .expect("save Here for the target project");
-    let mut stream = open_call(&lead.at, &cross_start("cross-here")).await;
-    let choice = pending_choice(&lead).await;
-    assert_eq!(choice.workspace, other.path);
-    wb.answer_session_start(&lead.id, &choice.id, Preference::Here, false)
-        .expect("continue in the parent session");
-    assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+    for (key, preference) in [("cross-ask", Preference::Ask), ("cross-here", Preference::Here)] {
+        wb.set_session_start_preference(&other.id, preference)
+            .expect("save a choice for the target project");
+        let mut stream = open_call(&lead.at, &cross_start(key)).await;
+        let choice = pending_choice(&lead).await;
+        assert_eq!(choice.workspace, other.path);
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, false)
+            .expect("continue in the parent session");
+        assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+        assert_eq!(wb.session_start_preference(&other.id), Ok(preference));
+    }
     done(lead).await;
 }
 

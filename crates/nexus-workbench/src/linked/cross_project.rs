@@ -3,8 +3,9 @@
 //! spend cap and the depth limit work as for any child. It may start subsessions of its own; depth keeps counting from
 //! the tree's root. It can't hand off yet.
 //!
-//! The agent picks the project, not the person, and the project's setup script runs in the child's worktree. So the
-//! project must be trusted (`claude_trust`), whatever the agent, and the person can turn the feature off in Settings.
+//! The target project must be trusted (`claude_trust`), and the person can turn cross-project starts off in Settings.
+//! A local start uses the person's saved choice for the target project. The card asks when there is no saved choice.
+//! A saved Here also shows the card, since continuing here keeps the session in the parent's project.
 //! Each hop is checked again: a child in project B that names project C is checked against C. A child in B that
 //! starts one in B is an ordinary child of its parent, with `cross_project` false.
 
@@ -110,6 +111,7 @@ impl Workbench {
         &self,
         parent: &ThreadSummary,
         asked: Option<&str>,
+        approved_project: Option<&str>,
         root_project: &str,
     ) -> Result<ChildProject, OrchError> {
         let own = self
@@ -126,25 +128,40 @@ impl Workbench {
             check(&own.project)?;
             Ok(own)
         };
-        let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
-            return stay(own);
-        };
-        if !self.config().cross_project_on {
-            // Only the parent's own project is looked at.
-            return match find_project(std::slice::from_ref(&own.project), asked) {
-                Ok(_) => stay(own),
-                Err(_) => refuse(OrchCode::CrossProjectOff, OFF),
+        let project = if let Some(id) = approved_project {
+            if id == parent.project_id {
+                return stay(own);
+            }
+            if !self.config().cross_project_on {
+                return refuse(OrchCode::CrossProjectOff, OFF);
+            }
+            // The approved ID can never fall back to another project's name.
+            self.store().project(id)?.ok_or_else(|| {
+                project_not_open("The project approved for this start is no longer open.".into(), &[], "")
+            })?
+        } else {
+            let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
+                return stay(own);
             };
-        }
-        let projects = self.store().projects()?;
-        let project = open_project(&projects, asked).map_err(|message| project_not_open(message, &projects, asked))?;
+            if !self.config().cross_project_on {
+                // Only the parent's own project is looked at.
+                return match find_project(std::slice::from_ref(&own.project), asked) {
+                    Ok(_) => stay(own),
+                    Err(_) => refuse(OrchCode::CrossProjectOff, OFF),
+                };
+            }
+            let projects = self.store().projects()?;
+            open_project(&projects, asked)
+                .map_err(|message| project_not_open(message, &projects, asked))?
+                .clone()
+        };
         if project.id == parent.project_id {
             return stay(own);
         }
-        check(project)?;
+        check(&project)?;
         let mode = self.project_defaults(&project.id)?.mode;
         Ok(ChildProject {
-            project: project.clone(),
+            project,
             cross: true,
             mode,
         })
