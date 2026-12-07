@@ -1373,15 +1373,42 @@ impl Workspace {
         )
     }
 
-    /// The usage warning over the composer, on Home and in a session's dock.
-    pub(super) fn render_usage_warning(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The usage warning the composer shows now, if any, and who pays. None when it is not low, the session's
+    /// usage-limit stop already says so, or the person dismissed it (`usage_warning.rs`).
+    fn usage_warning(
+        &self,
+        now: i64,
+    ) -> Option<(
+        nexus_workbench::allowance::Source,
+        nexus_workbench::allowance::Allowance<'_>,
+    )> {
         use nexus_workbench::allowance::{self, Reading};
         let (source, Reading::Read(Some(remaining)), limited) = self.composer_allowance()? else {
             return None;
         };
-        if !allowance::warns(Some(&remaining), limited) {
-            return None;
-        }
+        (allowance::warns(Some(&remaining), limited) && !self.plan_probe.warnings.hides(source, &remaining, now))
+            .then_some((source, remaining))
+    }
+
+    /// Hide the warning on screen until its limit resets.
+    fn dismiss_usage_warning(&mut self, cx: &mut Context<Self>) {
+        let now = crate::code::now_ms();
+        let Some(dismissal) = self
+            .usage_warning(now)
+            .map(|(source, remaining)| nexus_workbench::allowance::Dismissal::of(source, &remaining))
+        else {
+            return;
+        };
+        self.plan_probe.warnings.dismiss(dismissal, now);
+        cx.notify();
+    }
+
+    /// The usage warning over the composer, on Home and in a session's dock, with Dismiss and View usage.
+    pub(super) fn render_usage_warning(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::code_dock::action_button;
+        use nexus_workbench::allowance;
+        let now = crate::code::now_ms();
+        let (source, remaining) = self.usage_warning(now)?;
         Some(
             h_flex()
                 .w_full()
@@ -1393,19 +1420,21 @@ impl Workspace {
                 .bg(palette.raised)
                 .text_size(px(12.))
                 .child(Icon::new(Lucide::CircleAlert).size(px(15.)))
-                .child(v_flex().flex_1().child(allowance::warning(source, &remaining)).child(
-                    div().text_color(palette.muted).child(allowance::reset_text(
-                        &remaining,
-                        crate::code::now_ms(),
-                        &chrono::Local,
-                    )),
-                ))
                 .child(
-                    super::code_dock::action_button("plan-view-usage", None, "View usage", false, palette).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_native(crate::pages::PageId::Subscriptions, window, cx)
-                        }),
+                    v_flex().flex_1().child(allowance::warning(source, &remaining)).child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(allowance::reset_text(&remaining, now, &chrono::Local)),
                     ),
+                )
+                .child(
+                    action_button("plan-dismiss-usage", None, "Dismiss", false, palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_usage_warning(cx))),
+                )
+                .child(
+                    action_button("plan-view-usage", None, "View usage", false, palette).on_click(cx.listener(
+                        |this, _, window, cx| this.open_native(crate::pages::PageId::Subscriptions, window, cx),
+                    )),
                 )
                 .into_any_element(),
         )
