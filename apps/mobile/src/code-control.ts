@@ -500,6 +500,12 @@ export class CodeControlSession {
     if (sent.sent) this.linkIds[slot] = { key, id };
     try {
       const result = await sent.done;
+      if (result.state === "rejected" && result.reason === "uncertain") {
+        // The computer can't say whether the first send with this id still runs: it may have. The id stays, so the
+        // same action again cannot run twice.
+        if (!signal.aborted) this.set(slot, { kind: "unconfirmed", id, action });
+        return;
+      }
       // A result: the computer ran it or refused it, so a new send is a new command.
       if (this.linkIds[slot]?.id === id) this.linkIds[slot] = undefined;
       if (!signal.aborted) this.set(slot, { kind: result.state, id, action });

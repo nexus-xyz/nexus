@@ -810,6 +810,21 @@ describe("over a live device link", () => {
     session.attachLink(undefined, undefined);
   });
 
+  it("keeps the id when the computer can't tell whether the first send still runs", async () => {
+    const { session } = await setup();
+    let answer: () => Promise<{ state: "completed" | "rejected"; reason?: string }> = async () => ({ state: "rejected", reason: "uncertain" });
+    const fake = fakeLinks(() => answer() as Promise<{ state: "completed" | "rejected" }>, { claim: false });
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    await session.submit({ kind: "send", text: "Once" });
+    expect(session.snapshot().delivery).toMatchObject({ kind: "unconfirmed", id: "link-command" });
+    answer = async () => ({ state: "completed" });
+    await session.submit({ kind: "send", text: "Once" });
+    expect(fake.commands[1]).toMatchObject({ id: "link-command" });
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
   it("calls a command failed only when nothing went out, or the computer refused it", async () => {
     const { session } = await setup();
     const unsent = fakeLinks(async () => { throw new LinkError("closed"); }, { claim: false, sent: false });
