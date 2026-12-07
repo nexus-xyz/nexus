@@ -876,8 +876,7 @@ fn claude_subscription_runs_on_its_own_login_and_reports_usage_to_the_session() 
     assert!(agent.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
     assert!(agent.contains("\n\nNexus pages and boards: answer in chat by default."));
     assert_eq!(line(agent, "CLAUDE_CODE_ENABLE_TELEMETRY"), "1");
-    // The git the agent runs reads the commit trailer hook: the person is one of Nexus's own. The agent is
-    // told, so it leaves the trailer alone.
+    // The git the agent runs reads the commit trailer hook. The agent is told, so it leaves the trailer alone.
     assert_eq!(line(agent, "COMMIT_HOOK"), "commit-msg");
     assert!(agent.contains("Nexus co-author: when a commit you make"), "{agent}");
     assert_eq!(
@@ -2378,13 +2377,12 @@ fn a_skill_the_account_no_longer_has_goes_with_its_folder_and_nothing_else_does(
     assert!(!home.exists("claude/skills/changelog"));
     assert!(!home.exists(&format!("{}/usr_ada.json", home.state("claude"))));
     assert_eq!(home.read("claude/skills/hand-made/SKILL.md").expect("kept"), b"mine");
-    // Nothing delivered and nothing listed: no question about who the person is for skills (the commit trailer's is
-    // the one), and no line.
+    // Nothing delivered and nothing listed: no question about who the person is, and no line.
     let nothing = run_in(&home, CLAUDE, CLAUDE_HOME, with(Skills::of("usr_ada", &[])));
     let asked = requests(&nothing);
     assert_eq!(
         asked.iter().filter(|r| *r == "GET /v1/tenants/me").count(),
-        1,
+        0,
         "{asked:?}"
     );
     assert!(!nothing.err.contains("Skills:"), "{}", nothing.err);
@@ -2836,16 +2834,31 @@ fn a_lock_whose_launch_has_ended_is_taken_over_at_once() {
 }
 
 #[test]
+fn a_person_who_turned_the_trailer_off_gets_no_hook_and_no_word_of_it() {
+    let home = Home::new();
+    home.write(".gitconfig", b"[hook \"nexus-commit-trailer\"]\n\tenabled = false\n");
+    for argv in [CLAUDE, &["codex", "--subscription", "exec", "hi"][..]] {
+        let run = run_in(&home, argv, &[("HOME", "{home}")], Setup::default());
+        assert_eq!(run.code, 3, "{}", run.err);
+        let agent = run.agent.as_deref().expect("the agent ran");
+        assert_eq!(line(agent, "COMMIT_HOOK"), "", "{argv:?}");
+        assert!(!agent.contains("GIT_CONFIG_PARAMETERS"), "{argv:?}: {agent}");
+        assert!(!agent.contains("Nexus co-author"), "{argv:?}: {agent}");
+    }
+}
+
+#[test]
 fn a_gateway_with_no_skills_and_a_key_with_no_person_start_the_agent_as_before() {
     let none = run(CLAUDE, &[], Setup::default());
     assert_eq!(none.code, 3, "{}", none.err);
     assert!(!none.err.contains("Skills:"), "{}", none.err);
     assert!(none.seen.iter().all(|seen| seen.path != "/v1/skill-loads"));
-    // Only the commit trailer asks who the person is: someone outside Nexus gets no hook.
-    assert_eq!(requests(&none).iter().filter(|r| *r == "GET /v1/tenants/me").count(), 1);
+    // Someone outside Nexus gets the commit trailer hook and its instructions too, and the launch never asks who they
+    // are for it.
+    assert_eq!(requests(&none).iter().filter(|r| *r == "GET /v1/tenants/me").count(), 0);
     let agent = none.agent.as_deref().expect("the agent ran");
-    assert_eq!(line(agent, "COMMIT_HOOK"), "");
-    assert!(!agent.contains("Nexus co-author"), "{agent}");
+    assert_eq!(line(agent, "COMMIT_HOOK"), "commit-msg");
+    assert!(agent.contains("Nexus co-author: when a commit you make"), "{agent}");
     let keyless = run(
         CLAUDE,
         &[],

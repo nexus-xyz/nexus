@@ -69,7 +69,7 @@ const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nex
 - Spend: budgets, a limit for each person, and a record of every call. [spend]\n\
 - Pages: a file published as a private page, a design canvas or a slide deck, then shared. [pages, design]\n\
 - Chat sessions with any model the organization allows. [chat]\n\
-- Coding agents, billing routes and shared memory. [coding-agents, plan-agents, shared-memory]\n\
+- Coding agents, billing routes, shared memory and commits. [coding-agents, plan-agents, shared-memory, commits]\n\
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
 skills, desktop, desktop-sessions, assistant, slack-and-inbox, errands]\n\
