@@ -560,6 +560,15 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Open in Workbench":
+  es: "Abrir en Workbench"
+  pt-BR: "Abrir no Workbench"
+"Open in default app":
+  es: "Abrir en la app predeterminada"
+  pt-BR: "Abrir no app padrão"
+"More actions":
+  es: "Más acciones"
+  pt-BR: "Mais ações"
 "Images, CSV, JSON, text and Excel files":
   es: "Imágenes y archivos CSV, JSON, de texto y de Excel"
   pt-BR: "Imagens e arquivos CSV, JSON, de texto e do Excel"

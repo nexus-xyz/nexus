@@ -91,6 +91,17 @@ impl Workspace {
         Some(FileChips::new(handler, place, palette, local))
     }
 
+    /// Opens a sent message's file in the Workbench's Files tool (`sent_files.rs`). The path is absolute on the
+    /// session's computer, so Files reads it there, outside the session's folder too.
+    pub(super) fn sent_file_opener(&self, cx: &Context<Self>) -> super::sent_files::OpenFile {
+        let this = cx.entity().downgrade();
+        std::rc::Rc::new(move |path, window, cx| {
+            if let Err(error) = this.update(cx, |this, cx| this.open_in_files(path, None, window, cx)) {
+                log::warn!("a sent file's window is gone: {error}");
+            }
+        })
+    }
+
     /// The open Code session's folder on this computer; None for a server's session or a draft.
     pub(super) fn reference_folder(&self) -> Option<PathBuf> {
         let View::Code(view) = &self.view else {
