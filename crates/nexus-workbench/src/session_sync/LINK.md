@@ -48,7 +48,8 @@ Authentication on every WebSocket route, checked before the upgrade and again at
 - `Authorization: Bearer <token>` — the caller (person + tenant), as today.
 - `x-nexus-device-id: <deviceId>` and `x-nexus-link-proof: <base64 Ed25519 signature>` over the UTF-8 bytes of
   `"nexus-link-gateway-v1\n" + role + "\n" + gatewayOrigin + "\n" + computerId + "\n" + deviceId + "\n" + issuedAt`
-  where `role` is `host` or `connect`, `gatewayOrigin` is the scheme+host the client used (e.g. `https://gw.example`),
+  where `role` is `host` or `connect`, `gatewayOrigin` is the origin of the Gateway base URL the client used (section
+  4; e.g. `https://gw.example`),
   and `issuedAt` (RFC 3339, also sent as `x-nexus-link-issued-at`) is within ±60 s of Gateway's clock (clients use the
   existing `serverTime` offset). The device must be the caller's, trusted, not revoked, with that signing key.
 - `host` routes: the computer row (from `GET /v1/computers` data, read only) must belong to the caller and its
@@ -59,10 +60,14 @@ Authentication on every WebSocket route, checked before the upgrade and again at
 Gateway keeps which of its copies holds each computer's host connection, refreshed every minute, and forwards a leg
 that lands on another copy. That record is Gateway-internal and is not written per message.
 
-## 3. Direct path (no Gateway at all)
+## 3. Direct path (no Gateway in the data path)
 
-- The link host listens on `ws://<addr>:<port>/v1/link` on every non-loopback private interface: RFC 1918 IPv4,
-  100.64.0.0/10 (Tailscale/CGNAT), IPv6 ULA and link-local. Port: random once, persisted in the computer's store.
+- While Remote control is on (and the content policy allows it), the link host listens on `ws://<addr>:<port>/v1/link`
+  on every non-loopback private interface: RFC 1918 IPv4, 100.64.0.0/10 (Tailscale/CGNAT), IPv6 ULA and link-local.
+  With Remote control off no port is open. Port: random once, persisted in the computer's store.
+- The direct path carries traffic without Gateway, but identity needs the directory: a new handshake verifies the
+  phone, and a linked phone is checked again every 60 s. While Gateway cannot be reached, the computer uses the last
+  directory it verified for up to 10 min; after that it fails closed (drops the link, refuses new handshakes).
 - Same handshake and messages as the relay path (sections 4–5). An unauthenticated peer gets the handshake failure
   and nothing else; the listener caps half-open connections (16) and handshakes per remote address (10/min).
 - Its URLs go to the phone inside the encrypted `hello` (`direct`). The phone remembers the last direct URL that
@@ -76,11 +81,14 @@ that lands on another copy. That record is Gateway-internal and is not written p
 Each WebSocket binary frame is exactly one Noise message (≤ 65 535 bytes). Text frames are never used on the link.
 
 - Prologue (bytes): `"nexus-link-v1\n" + gatewayOrigin + "\n" + tenantId + "\n" + personId + "\n" + computerId`.
-  Both sides must use the same Gateway origin string (the computer's configured Gateway base URL, origin only).
+  Both sides must use the same Gateway origin string: the browser's origin of the Gateway base URL (lowercase scheme
+  and host, no userinfo, no path, no default port: `https://GW.example:443/api` → `https://gw.example`;
+  `http://127.0.0.1:8080` stays). Shared cases: `packages/kit/src/link/origin-v1.fixture.json`.
 - Message 1, phone → computer: `-> e`, empty payload.
 - Message 2, computer → phone: `<- e, ee`, empty payload.
 - Then both sides take the handshake hash `h` (32 bytes, the final Noise `h`).
-- First transport message each way is `auth` (JSON, section 5 framing):
+- First transport message each way is `auth` (JSON, section 5 framing). The phone sends its own right after message
+  2; the computer reads and verifies it before it sends its own, so a peer that does not verify learns nothing:
   - phone: `{"type":"auth","device":"<phoneDeviceId>","sig":"<b64>"}`
   - computer: `{"type":"auth","device":"<runnerDeviceId>","computer":"<computerId>","sig":"<b64>"}`
   - `sig` = Ed25519 over `"nexus-link-auth-v1\n" + role + "\n"` (UTF-8) followed by the 32 raw bytes of `h`,
@@ -88,11 +96,13 @@ Each WebSocket binary frame is exactly one Noise message (≤ 65 535 bytes). Tex
 - Verification:
   - Computer: the phone device must be a verified holder in its trust directory (same rules the code-command path
     uses today, including the per-phone grant under approvals trust: `control_allows_in`). Unknown device → refresh
-    the directory once, then refuse.
+    the directory once, then refuse. Those refreshes are limited per source (a remote address, a relay stream's
+    device), so one peer cannot spend another's.
   - Phone: the device must be the computer's runner device from the computer's signed record (verified as today)
     and trusted; `computer` must equal the computer id it dialed.
-  - Nothing but `auth` is accepted before both verify; deadline 10 s from the WebSocket open. Failure: send
-    `{"type":"error","code":"auth_failed"}` if possible and close 1008.
+  - Nothing but `auth` is accepted before both verify; deadline 10 s from the WebSocket open. Failure: close 1008.
+    The computer sends a peer that did not verify nothing on the link; the phone may send
+    `{"type":"error","code":"auth_failed"}` before it closes.
 - Transport keys: Noise split. Nonces are the implicit counters. Close and re-handshake after 2^32 messages or 24 h.
 - Test vectors: both implementations pass the cacophony test vector for `Noise_NN_25519_ChaChaPoly_SHA256`
   (fixed ephemerals, prologue, payloads) and the shared fixture `packages/kit/src/link/handshake-v1.fixture.json`
@@ -115,7 +125,8 @@ compatibility); unknown fields → ignore.
 - Computer requests (projects, branches, start, settings, changes, compact, handoff, describe…):
   `{"type":"request","id":"<uuid>","request":<the same JSON the phone seals today for /v1/computers/{id}/requests>}`
   → `{"type":"reply","id","reply":<the same JSON the computer seals today as the reply>}`.
-  Same handling code, same policy checks; the link replaces seal+sign+mailbox.
+  Same handling code, same policy checks; the link replaces seal+sign+mailbox. Every `reply.reply` carries
+  `requestId` and `computerId` copied from the request whenever the request's `id` is readable, refusals included.
 - Code commands (send, stop, approve):
   `{"type":"command","id":"<uuid>","threadId","action":<the same action JSON as today's sealed command>}`
   → `{"type":"command.state","id","state":"claimed"|"completed"|"rejected","reason"?}`.
@@ -127,7 +138,11 @@ compatibility); unknown fields → ignore.
   `{"type":"unwatch","threadId"}`.
 - Control state (replaces leases): `{"type":"control","threadId","enabled":bool,"reason"?}` sent on `watch` and
   whenever it changes (run ended, control turned off, policy refused).
-- `{"type":"error","id"?,"code","message"}`.
+- `{"type":"error","id"?,"threadId"?,"code","message"}`. Every error about a watch carries its `threadId`
+  (`unknown_thread`, `content_stays`, `watch_ended` for a watch that has to end): the phone drops that watch and
+  follows the thread from Gateway's stream.
+- Nothing the computer sends is dropped: each message waits for room in the link's bounded outbox, and a watch that has
+  to end sends its `error` first.
 
 The computer records, locally, which phone device is linked and when (for "Controlled from …" and the phones' "last
 seen" on the Devices page). The phone no longer sends its own presence heartbeat to Gateway.
@@ -172,6 +187,12 @@ WebRTC/ICE/STUN/TURN hole punching, PC-controls-PC, push notifications.
 `tests/vectors.rs` checks the cacophony vector, and `tests/fixture.rs` writes and checks the shared fixture.
 
 `crates/nexus-workbench/src/device_link/` is the computer's side.
+The host answers a thread only when its `Computer` owns it: the desktop app and `nexus devices serve` own every session
+in their store, a `nexus claude` / `nexus codex` run hosting the link only its own (the CLI's session log holds every
+run's). Any other thread goes to the attached run that owns it. An attached run's answers go through the host one at a
+time: the host reads the next only once the last is on the phone's link, so a run's watch waits instead of dropping.
+When `nexus devices serve` finds a run hosting, it asks it to hand over (`{"type":"yield"}` on the socket); the run
+stops hosting and attaches to the new host.
 `Api::run_device_link_until_shutdown` hosts the link for the desktop app, its service, `nexus-host` and
 `nexus devices serve`; `run_computer_control_until_shutdown` starts it.
 The lock and the socket live in `link/` beside the computer's store.

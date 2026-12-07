@@ -42,7 +42,7 @@ impl Binding {
     }
 }
 
-/// The origin of a Gateway base URL, as a browser writes it (LINK.md, Review decisions): lowercase scheme and host, no
+/// The origin of a Gateway base URL, as a browser writes it (LINK.md, section 4): lowercase scheme and host, no
 /// userinfo, no path, and no port when it is the scheme's default (`https://GW.example:443/api` is
 /// `https://gw.example`; `http://127.0.0.1:8080` stays).
 pub fn origin(base: &str) -> String {

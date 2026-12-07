@@ -1,4 +1,4 @@
-//! The shared Gateway origin cases (`packages/kit/src/link/origin-v1.fixture.json`, LINK.md, Review decisions): the
+//! The shared Gateway origin cases (`packages/kit/src/link/origin-v1.fixture.json`, LINK.md, section 4): the
 //! prologue and the relay proof bind the browser's origin of Gateway's base URL. This test checks the committed file
 //! (`NEXUS_LINK_WRITE_FIXTURE=1` writes it) and that `auth::origin` gives each case's origin.
 
