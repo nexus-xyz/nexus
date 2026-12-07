@@ -1,6 +1,7 @@
 //! Session-scoped PTYs shared with the person and the active agent. Commands have real process exit statuses.
 //! Each command gets its own PTY; terminal input addresses that process, never an unrelated provider-owned shell.
 mod api;
+mod attribution;
 pub(crate) mod leftover;
 #[cfg(feature = "opencode")]
 pub(crate) use api::{lease_write_tools, stages_command_tool};
@@ -249,6 +250,7 @@ struct Registry {
     /// This sign-in's commands carry the commit trailer hook. Only a yes is kept: an unavailable Gateway answers no.
     marks_commits: bool,
     routing_failures: HashMap<(String, String), String>,
+    pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
     /// Evicting output never makes an old execution request runnable again.
     seen: HashMap<(String, String), (uuid::Uuid, String)>,
@@ -417,6 +419,7 @@ impl Terminals {
         }
         entries.seen.clear();
         entries.routing_failures.clear();
+        entries.pending_parents.clear();
         entries.watch_budget.clear();
     }
 
@@ -430,6 +433,7 @@ impl Terminals {
         }
         registry.seen.clear();
         registry.routing_failures.clear();
+        registry.pending_parents.clear();
         registry.watch_budget.clear();
         registry.marks_commits = false;
         registry.scope = scope.into();
@@ -468,6 +472,7 @@ impl Terminals {
             }
         }
         registry.watch_budget.remove(thread);
+        registry.pending_parents.retain(|pending| pending.thread != thread);
     }
 
     fn find(&self, scope: &str, thread: &str, id: &str) -> Result<Arc<Execution>, String> {
@@ -585,6 +590,7 @@ impl Terminals {
                 .ok_or("terminal_limit: Close a terminal before starting another.")?;
             entries.remove(at);
         }
+        let pending_parent = registry.pending_parent(thread, &key);
         let entry = Arc::new(Execution {
             scope: scope.into(),
             thread: thread.into(),
@@ -622,7 +628,7 @@ impl Terminals {
                     restored: false,
                     route: workbench_route(),
                     provider_call_id: None,
-                    parent_agent_id: None,
+                    parent_agent_id: pending_parent.map(|index| registry.pending_parents[index].parent.clone()),
                     bypass_code: None,
                     bypass_reason: None,
                     permission_mode: None,
@@ -660,6 +666,9 @@ impl Terminals {
                     },
                     &entry.info(),
                 )?;
+        }
+        if let Some(index) = pending_parent {
+            registry.pending_parents.remove(index);
         }
         registry.entries.push(entry.clone());
         registry
