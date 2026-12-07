@@ -10,8 +10,8 @@ use super::{Setup, git, new_root, root, setup_with};
 pub const PROJECT_FOLDER_TEXT: &str = "Instructions from the project folder.";
 pub const PULL_REQUEST_TEXT: &str = "Instructions from the pull request.";
 
-/// A workbench that makes review worktrees and allows cross-project starts.
-pub fn setup_reviews(name: &str, limits: Limits) -> Setup {
+/// A workbench that makes review worktrees, with cross-project starts on or off.
+pub fn setup_reviews(name: &str, limits: Limits, cross_project: bool) -> Setup {
     setup_with(name, limits, true, |config| {
         let fixture = config
             .worktrees
@@ -21,7 +21,7 @@ pub fn setup_reviews(name: &str, limits: Limits) -> Setup {
             .to_path_buf();
         Config {
             reviews: Some(fixture.join("reviews")),
-            cross_project_on: true,
+            cross_project_on: cross_project,
             ..config
         }
     })

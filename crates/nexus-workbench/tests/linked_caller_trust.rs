@@ -7,7 +7,7 @@ use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary};
 use nexus_workbench::linked::cloud::ChildTransport;
 use nexus_workbench::schedules::When;
 use nexus_workbench::schedules::agents::AgentSchedule;
-use nexus_workbench::{HandOff, Limits, OrchCode, OrchError, StartChild};
+use nexus_workbench::{HandOff, Limits, OrchCode, OrchError};
 use support::cross::*;
 use support::*;
 
@@ -191,7 +191,10 @@ const REVIEW_PROJECT: &str = "A review session starts subsessions only in its ow
 /// What a review session may not start or schedule, and why.
 async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
     let other = trusted_repo(s, &case.replace(' ', "-"));
-    for start in [into(&other.id, "Review elsewhere"), into(&other.path, "Review elsewhere")] {
+    for start in [
+        into(&other.id, "Review elsewhere"),
+        into(&other.path, "Review elsewhere"),
+    ] {
         let (code, message) = refused(s, &lead.id, start).await;
         assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
         assert_eq!(message, REVIEW_PROJECT, "{case}");
@@ -231,10 +234,7 @@ async fn review_refused(s: &Setup, lead: &ThreadSummary, case: &str) {
     assert!(!thread(&s.workbench, &lead.id).archived, "{case}");
     assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(0), "{case}");
     assert!(
-        s.workbench
-            .cloud_children(&lead.id)
-            .expect("cloud children")
-            .is_empty(),
+        s.workbench.cloud_children(&lead.id).expect("cloud children").is_empty(),
         "{case}"
     );
     assert!(
@@ -254,7 +254,7 @@ fn review_refusal<T>(result: Result<T, OrchError>, expected: &str) {
 
 #[tokio::test]
 async fn a_review_session_starts_only_on_its_own_pull_request() {
-    let s = setup_reviews("caller-review", Limits::default());
+    let s = setup_reviews("caller-review", Limits::default(), true);
     let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
     assert!(lead.worktree.as_ref().and_then(|w| w.review.as_ref()).is_some());
     review_refused(&s, &lead, "review").await;
@@ -263,7 +263,7 @@ async fn a_review_session_starts_only_on_its_own_pull_request() {
 
 #[tokio::test]
 async fn a_review_session_in_a_project_never_answered_starts_nothing() {
-    let s = setup_reviews("caller-unanswered-review", Limits::default());
+    let s = setup_reviews("caller-unanswered-review", Limits::default(), true);
     let project = repo(&s, "unanswered");
     let lead = review_session(&s, &project.id, PermissionMode::AcceptEdits).await;
     let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Review here")).await;
@@ -274,7 +274,7 @@ async fn a_review_session_in_a_project_never_answered_starts_nothing() {
 
 #[tokio::test]
 async fn a_fork_of_a_review_is_still_a_review_session() {
-    let s = setup_reviews("caller-review-fork", Limits::default());
+    let s = setup_reviews("caller-review-fork", Limits::default(), true);
     let lead = review_session(&s, &s.project, PermissionMode::AcceptEdits).await;
     s.workbench.changes(&lead.id, None).await.expect("review checkpoint");
     let fork = s.workbench.fork_thread(&lead.id, None).await.expect("fork review");
@@ -285,7 +285,11 @@ async fn a_fork_of_a_review_is_still_a_review_session() {
     review_refused(&s, &fork, "review fork").await;
     let child = finished_child(&s, &fork.id, child(SessionAgent::Claude, "Review the fork")).await;
     assert_eq!(
-        child.worktree.as_ref().and_then(|w| w.review.as_ref()).map(|r| r.number),
+        child
+            .worktree
+            .as_ref()
+            .and_then(|w| w.review.as_ref())
+            .map(|r| r.number),
         Some(17)
     );
     done(s).await;

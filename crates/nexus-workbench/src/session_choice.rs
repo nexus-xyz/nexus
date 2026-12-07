@@ -61,9 +61,23 @@ pub struct StartChoice {
     pub can_remember: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cross_project: bool,
+    /// The pull request whose review the child joins: the card says so, and no saved answer skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<u64>,
 }
 
 impl StartChoice {
+    /// Where the child works, as the start card says it.
+    pub fn place(&self) -> String {
+        match self.review {
+            Some(number) => format!(
+                "Subsession of the review of pull request #{number}, in {}",
+                self.workspace
+            ),
+            None => format!("New worktree in {}", self.workspace),
+        }
+    }
+
     /// Who pays, as the start card says it: "your ChatGPT plan" or "Nexus". None from an older host.
     pub fn payer(&self) -> Option<String> {
         match self.via? {
@@ -115,6 +129,7 @@ mod shortcut_tests {
             workspace: "/repo".into(),
             can_remember: true,
             cross_project: false,
+            review: None,
         };
         let plan = |agent| format!("your {} plan", crate::accounts::plan(agent));
         assert_eq!(
@@ -438,6 +453,7 @@ impl Workbench {
             &self.config().orchestration,
             ChildAdmission::Preview,
         )?;
+        let review = checkout.review_number();
         let project = checkout.project;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
@@ -458,6 +474,8 @@ impl Workbench {
                 Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
             }
         };
+        // A review session's child always asks: the pull request's text may have asked for it.
+        let preference = if review.is_some() { Preference::Ask } else { preference };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
@@ -478,8 +496,9 @@ impl Workbench {
                         model: preview.summary.model,
                         permission_mode: preview.summary.permission_mode,
                         workspace: project.path,
-                        can_remember: identity.is_some(),
+                        can_remember: identity.is_some() && review.is_none(),
                         cross_project,
+                        review,
                     },
                     answer,
                 },

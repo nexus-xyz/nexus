@@ -380,6 +380,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn tool_path(&self) -> String {
+        agent_env(&self.shell).remove("PATH").unwrap_or_default()
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }

@@ -41,6 +41,9 @@ const NO_REVIEW_AGENT: &str = "A review session starts only Claude or OpenCode s
 const NO_REVIEW_AGENT: &str = "A review session starts only Claude subsessions. \
                                Only Claude starts without the pull request's project settings.";
 
+pub(super) const OWN_TREE_ONLY: &str = "This session reaches only sessions in its own tree: its parent and its subsessions. \
+                                        It is a review session, or its project is not trusted.";
+
 /// What a caller may start: anything, or only a review of its own pull request.
 pub(crate) enum CallerTrust {
     Free,
@@ -48,14 +51,6 @@ pub(crate) enum CallerTrust {
 }
 
 impl CallerTrust {
-    /// The pull request a review caller's children check out.
-    pub(crate) fn review(&self) -> Option<&NewReview> {
-        match self {
-            Self::Free => None,
-            Self::ReviewContained { review, .. } => Some(review),
-        }
-    }
-
     /// Checks a project id already resolved for discovery or admission.
     pub(super) fn check_project(&self, project_id: &str) -> Result<(), OrchError> {
         match self {
@@ -112,6 +107,12 @@ impl Workbench {
             }
         }
         Ok(self.review_containment(caller, &project.id))
+    }
+
+    /// Whether the caller may reach only the sessions of its own tree (message, list and subscribe to peers). A
+    /// review session, and a session whose project is not trusted or whose trust can't be read, may not reach others.
+    pub(crate) fn confined_to_tree(&self, caller: &ThreadRecord) -> bool {
+        !matches!(self.caller_trusted(caller), Ok(CallerTrust::Free))
     }
 
     /// `ReviewContained` for a session whose worktree checks out a pull request, else `Free`.

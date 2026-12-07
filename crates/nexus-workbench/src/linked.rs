@@ -39,6 +39,13 @@ pub(crate) struct ChildCheckout {
     worktree: NewWorktree,
 }
 
+impl ChildCheckout {
+    /// The pull request the child's worktree checks out, for a review child.
+    pub(crate) fn review_number(&self) -> Option<u64> {
+        self.worktree.review.as_ref().map(|review| review.number)
+    }
+}
+
 /// `ThreadSummary::spawned_by` for a session its parent's agent started (`start_session`).
 pub const SPAWNED_BY_AGENT: &str = "agent";
 /// `ThreadSummary::spawned_by` for a session the person started in a crew. The desktop apps no longer start crews
@@ -506,7 +513,11 @@ impl Workbench {
     /// It sends the child's prompt from the parent.
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
-    /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
+    /// A parent that reviews a pull request ([`CallerTrust::ReviewContained`]) starts only local Claude or OpenCode
+    /// children in its own project, each in a review worktree of the same pull request at the commit the parent
+    /// reviews (`project_untrusted` otherwise).
+    ///
+    /// Refused: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
     /// (`off`), blocked by [`Self::caller_trusted`] (`project_not_open` or `project_untrusted`), or in Plan only (`plan_mode`);
     /// a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)

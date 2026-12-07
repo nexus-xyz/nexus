@@ -132,6 +132,10 @@ impl ServeHost {
 }
 
 impl Host for ServeHost {
+    fn tool_path(&self) -> String {
+        self.env.get("PATH").cloned().unwrap_or_default()
+    }
+
     fn computer_choices(
         &self,
         agents: Vec<SessionAgent>,
