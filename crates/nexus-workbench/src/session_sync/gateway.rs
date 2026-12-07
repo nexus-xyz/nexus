@@ -935,6 +935,17 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/private"));
+        Box::pin(async move {
+            self.client
+                .put(&path?, json!({ "private": true }))
+                .await
+                .map_err(|error| refusal(&error))?;
+            Ok(())
+        })
+    }
+
     fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
         Box::pin(async move {
