@@ -729,6 +729,8 @@ impl Workbench {
     }
 
     fn view(&self, record: ThreadRecord) -> crate::Result<View> {
+        // Read before the run's lock: the terminals' locks never nest under it.
+        let watched = self.watch_wake_pending(&record.summary.id, record.halt.is_some());
         let (live, finished_live, background, approval) = match self.live(&record.summary.id) {
             None => (false, true, false, false),
             Some(live) => {
@@ -736,12 +738,8 @@ impl Workbench {
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 let agents = state.book.agents_running();
                 let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
-                (
-                    true,
-                    idle && !agents && !owed,
-                    idle && (agents || owed),
-                    !state.pending.is_empty(),
-                )
+                let held = agents || owed || watched;
+                (true, idle && !held, idle && held, !state.pending.is_empty())
             }
         };
         let starting = !live && record.summary.status == ThreadStatus::Starting;

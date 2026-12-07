@@ -407,11 +407,17 @@ impl Workbench {
             _ => return Err("terminal_invalid_operation".into()),
         }
         entry.persist(&state, op)?;
-        Ok(json!(if human {
+        let view = json!(if human {
             state.info.clone()
         } else {
             state.info.for_agent()
-        }))
+        });
+        drop(state);
+        if op == "decline" {
+            // A declined command never exits, so no notice will come for it.
+            self.watch_settled(thread);
+        }
+        Ok(view)
     }
 }
 

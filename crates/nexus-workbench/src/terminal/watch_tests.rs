@@ -342,6 +342,75 @@ fn closing_a_session_cancels_its_notices_and_forgets_its_budget() {
     assert!(!terminals.watch_budget(|budget| budget.tracks("t")));
 }
 
+/// Whether a notice can still wake session `thread` in the default budget.
+fn pending(terminals: &Terminals, thread: &str) -> bool {
+    terminals.has_pending_watch_notice("", thread, WatchNoticeLimit::default())
+}
+
+#[test]
+fn a_notice_is_pending_from_the_run_until_it_is_sent_or_can_not_come() {
+    let terminals = Terminals::default();
+    let entry = staged(&terminals, "t");
+    entry.state().info.status = "running".into();
+    assert!(pending(&terminals, "t"));
+    assert!(!pending(&terminals, "other"));
+
+    // Exited: due, so it is on its way until the delivery ends.
+    assert!(end(&entry));
+    assert!(pending(&terminals, "t"));
+    assert!(entry.take_watch_exit().is_some());
+    assert!(pending(&terminals, "t"), "claimed, not yet sent");
+    entry.state().watch.delivered();
+    assert!(!pending(&terminals, "t"));
+}
+
+#[test]
+fn no_notice_is_pending_when_none_can_come() {
+    let terminals = Terminals::default();
+    // The agent read the end, or a read waits on it.
+    let read = staged(&terminals, "read");
+    read.state().info.status = "running".into();
+    assert!(pending(&terminals, "read"));
+    read.state().watch.saw_end();
+    assert!(!pending(&terminals, "read"));
+    let waiting = staged(&terminals, "waiting");
+    waiting.state().watch.readers = 1;
+    waiting.state().info.status = "running".into();
+    assert!(!end(&waiting));
+    assert!(!pending(&terminals, "waiting"));
+    // The person declined it, or Plan mode denied it: it never exits.
+    for status in ["declined", "denied"] {
+        let entry = staged(&terminals, status);
+        entry.state().info.status = status.into();
+        assert!(!pending(&terminals, status), "{status}");
+    }
+    // Not a watched command.
+    let plain = staged(&terminals, "plain");
+    plain.state().info.status = "running".into();
+    plain.state().watch.requested = false;
+    assert!(!pending(&terminals, "plain"));
+    // The session is deleted.
+    let closed = staged(&terminals, "closed");
+    closed.state().info.status = "running".into();
+    terminals.close_thread("closed");
+    assert!(!pending(&terminals, "closed"));
+}
+
+#[test]
+fn no_notice_is_pending_once_the_session_budget_is_spent() {
+    let terminals = Terminals::default();
+    let entry = staged(&terminals, "t");
+    entry.state().info.status = "running".into();
+    let one = WatchNoticeLimit::try_from(Some(1)).expect("valid cap");
+    assert!(terminals.has_pending_watch_notice("", "t", one));
+    terminals.watch_budget(|budget| budget.try_take("t", one));
+    assert!(!terminals.has_pending_watch_notice("", "t", one));
+    assert!(terminals.has_pending_watch_notice("", "t", WatchNoticeLimit::UNLIMITED));
+    // The person's message gives the budget back.
+    terminals.reset_watch_budget("t");
+    assert!(terminals.has_pending_watch_notice("", "t", one));
+}
+
 #[test]
 fn a_notice_reads_back_as_the_command_and_how_it_ended() {
     let cases = [

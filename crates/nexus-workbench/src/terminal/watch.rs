@@ -41,11 +41,26 @@ pub(super) struct Watch {
     readers: usize,
     /// An agent read or retry returned the ended status, so the agent knows already.
     seen_end: bool,
+    /// The notice was claimed and is being sent: its turn is not started yet, and may never start.
+    delivering: bool,
 }
 
 impl Watch {
     fn due(&self) -> bool {
         self.requested && self.exited && !self.done && self.readers == 0 && !self.seen_end
+    }
+
+    /// A notice from this command can still wake the agent: it asked for one and is `alive` (staged, starting or
+    /// running; a declined or denied command never exits), or its exit is being delivered. A waiting read returns the
+    /// end itself, so a command that ended under one sends no notice.
+    pub(super) fn pending(&self, alive: bool) -> bool {
+        let coming = if self.exited { self.readers == 0 } else { alive };
+        self.requested && !self.seen_end && (self.delivering || (!self.done && coming))
+    }
+
+    /// The notice is sent, or it was not.
+    pub(super) fn delivered(&mut self) {
+        self.delivering = false;
     }
 
     /// The process exited. True when the notice is due now.
@@ -67,6 +82,7 @@ impl Watch {
     fn claim(&mut self) -> bool {
         let due = self.due();
         self.done |= due;
+        self.delivering |= due;
         due
     }
 }
@@ -167,6 +183,12 @@ impl Budget {
         entry.epoch = entry.epoch.wrapping_add(1);
     }
 
+    /// Whether `thread` can still be sent a notice: [`Budget::try_take`] would take a slot.
+    pub(super) fn has_room(&self, thread: &str, limit: WatchNoticeLimit) -> bool {
+        let sent = self.threads.get(thread).map_or(0, |entry| entry.sent);
+        limit.cap().is_none_or(|cap| sent < cap)
+    }
+
     pub(super) fn remove(&mut self, thread: &str) {
         self.threads.remove(thread);
     }
@@ -200,6 +222,22 @@ impl Terminals {
                 state.watch.requested && !state.watch.done && state.info.runs()
             }
         })
+    }
+}
+
+impl Terminals {
+    /// Whether a notice can still wake session `thread`: a watched command of it runs or is being announced, and the
+    /// session's budget has a slot. While true, an idle session is not done. Once it is false, no notice will come.
+    pub(crate) fn has_pending_watch_notice(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> bool {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.watch_budget.has_room(thread, limit)
+            && registry.entries.iter().any(|entry| {
+                entry.scope == scope && entry.thread == thread && {
+                    let state = entry.state();
+                    let alive = state.info.runs() || state.info.status == "awaitingUser";
+                    !state.info.interactive && state.watch.pending(alive)
+                }
+            })
     }
 }
 
@@ -396,6 +434,30 @@ impl Workbench {
         let Some(exit) = entry.take_watch_exit() else {
             return;
         };
+        self.send_exit_notice(&exit);
+        entry.state().watch.delivered();
+        // A notice that did not start a turn leaves an idle linked session finished: its parent hears it now.
+        self.watch_settled(&exit.thread);
+    }
+
+    /// A watched command's notice can no longer wake `thread_id` (or just did): shows its summary again and lets its
+    /// parent offer the result of a session that was held for the notice.
+    pub(crate) fn watch_settled(&self, thread_id: &str) {
+        self.emit_summary(thread_id);
+        self.child_moved(thread_id);
+    }
+
+    /// Whether a watch notice can still wake `thread_id`, so an idle linked session is still at work. A halted
+    /// session refuses notices, so none can wake it.
+    pub(crate) fn watch_wake_pending(&self, thread_id: &str, halted: bool) -> bool {
+        !halted
+            && self
+                .inner
+                .terminals
+                .has_pending_watch_notice(&self.config().scope, thread_id, self.watch_notice_limit())
+    }
+
+    fn send_exit_notice(&self, exit: &WatchExit) {
         if exit.scope != self.config().scope || !self.has_thread(&exit.thread) {
             return;
         }
@@ -406,15 +468,15 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: no Tokio runtime, so the exit notice of watched command {} was not sent",
                 exit.id
             );
-            self.note_watch(thread_id, undelivered_notice(&exit));
+            self.note_watch(thread_id, undelivered_notice(exit));
             return;
         }
-        if catch_unwind(AssertUnwindSafe(|| self.send_watch(&exit))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| self.send_watch(exit))).is_err() {
             eprintln!(
                 "nexus-workbench: {thread_id}: sending the exit notice of watched command {} panicked",
                 exit.id
             );
-            self.note_watch(thread_id, undelivered_notice(&exit));
+            self.note_watch(thread_id, undelivered_notice(exit));
         }
     }
 
