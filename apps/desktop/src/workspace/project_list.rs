@@ -1,7 +1,7 @@
 //! The sidebar's one list of projects. The pinned Code projects come first. Then every project, Code or
 //! plain, by when it was added, the newest first. What agents do never moves a project. Plain projects have no pin.
 //!
-//! Once the person drags a project, the list keeps their order (`project_groups.rs`), by each project's [`Entry::key`].
+//! Once the person drags a project, the list keeps their order (`workspace/project_groups.rs`), by each project's [`Entry::key`].
 //! Pinned projects stay above the others, and a project the order does not name yet shows on top of its part.
 
 use super::repo_groups::RepoGroup;

@@ -59,7 +59,7 @@ impl Facts {
 /// A spot in a project's or a section's list: before or after one of its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Spot {
-    /// The list's order key: a project's lead's id, or a section's `project_groups::section_key` (`project_groups.rs`).
+    /// The list's order key: a project's lead's id, or a section's `project_groups::section_key` (`workspace/project_groups.rs`).
     pub project: String,
     /// The section the list is, if it is one: it takes any session.
     pub section: Option<String>,

@@ -52,6 +52,7 @@ mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
 mod kept_chats;
+pub(crate) mod key_bindings;
 mod launch_motion;
 mod live_chat;
 #[cfg(test)]
@@ -72,8 +73,10 @@ mod permission_queue;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
+pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
+pub(crate) mod project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
@@ -124,8 +127,10 @@ mod agent_switch;
 mod base_pick;
 mod code_picker;
 pub(crate) use code_picker::takes_auto;
+mod attached_files;
 mod docs_view;
 mod feedback_dialog;
+mod file_card;
 mod file_chips;
 mod file_open;
 mod file_peek;

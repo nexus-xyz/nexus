@@ -429,7 +429,7 @@ impl Look {
         let dark = palette.dark;
         // The board's colors for the ground and the card. Opaque draws them solid, so
         // the white card stands off a grey window as it does on Frost. Fills inside are ink at a low alpha
-        // (`palette.rs`), so they keep their contrast on either.
+        // (`ui/palette.rs`), so they keep their contrast on either.
         let (veil, panel) = if dark {
             (0x1C1C1E, 0x2C2C2E)
         } else {

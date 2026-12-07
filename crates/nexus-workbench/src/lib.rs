@@ -55,6 +55,7 @@ pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
@@ -237,6 +238,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// The PATH the machine's agents and tools run with, as `Machine::tool_path` gives it. A review child's checkout
+    /// uses it for the git that completes a shallow history.
+    fn tool_path(&self) -> String {
+        std::env::var("PATH").unwrap_or_default()
+    }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
@@ -538,6 +544,10 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
+    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
+    /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
+    /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
+    pub legacy_mailbox: bool,
 }
 
 impl Default for Config {
@@ -569,6 +579,7 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
+            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
         }
     }
 }
@@ -643,6 +654,9 @@ pub struct NewReview {
     pub base: String,
     /// The machine's tool PATH, for the git that completes a shallow project's history.
     pub tool_path: String,
+    /// The commit to check out, with no fetch. A review session's child sets the commit its parent reviews, so both
+    /// read the same code however the author pushes meanwhile.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3280,10 +3294,22 @@ impl Workbench {
             .config()
             .reviews
             .ok_or_else(|| "Review sessions aren't available here.".to_string())?;
+        // Reviews of the same project share checkout names and fetch refs.
+        let gate = self.creation_gate(&format!("review:{}", project.path));
+        let guard = gate.lock_owned().await;
         let repo = PathBuf::from(&project.path);
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             let (path, branch) = review_place(&root, &repo, review.number);
-            git::add_review_worktree(&repo, &path, &branch, review.number, &review.base, &review.tool_path)?;
+            git::add_review_worktree(
+                &repo,
+                &path,
+                &branch,
+                review.number,
+                &review.base,
+                &review.tool_path,
+                review.commit.as_deref(),
+            )?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -5867,6 +5893,9 @@ impl Workbench {
                 }
             }
             Out::Event(event) => {
+                self.inner
+                    .terminals
+                    .observe_command_parent(&live.scope, &live.identity, thread_id, &event);
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
@@ -6375,7 +6404,7 @@ impl Workbench {
                     self.forward_due_name(thread_id, live);
                     // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
                     if settles && status == TurnStatus::Completed {
-                        self.remind_leftover_commands(thread_id);
+                        self.remind_leftover_commands(thread_id, live);
                     }
                 }
                 recorded?;

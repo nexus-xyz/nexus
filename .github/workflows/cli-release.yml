@@ -87,7 +87,8 @@ jobs:
     outputs:
       # dry_run, sign or release.
       mode: ${{ steps.plan.outputs.mode }}
-      commit: ${{ steps.plan.outputs.commit }}
+      # The commit the run builds, named as in release.yml.
+      candidate: ${{ steps.plan.outputs.candidate }}
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -173,7 +174,7 @@ jobs:
           [[ "$mode" != release ]] || publish=true
           {
             echo "mode=$mode"
-            echo "commit=$sha"
+            echo "candidate=$sha"
             echo "version=$version"
             echo "channel=$channel"
             echo "publish=$publish"
@@ -194,7 +195,7 @@ jobs:
 
   # darwin-arm64 and darwin-x64 on one macOS runner, linux-x64 and linux-arm64 static (musl) on one Linux runner with
   # cargo-zigbuild, and win32-x64 on Windows. Windows may fail alone: no install path requires it yet.
-  # The build checks out the plan's commit. `rehearse` and `release` run the release scripts and read the keys at the
+  # The build checks out the plan's candidate. `rehearse` and `release` run the release scripts and read the keys at the
   # commit the run is on: on main, the job that holds the signing key runs only main's scripts and main's keys, even
   # for an older `sha` whose keys may predate a key rotation.
   build:
@@ -219,15 +220,17 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      COMMIT: ${{ needs.plan.outputs.commit }}
+      COMMIT: ${{ needs.plan.outputs.candidate }}
       OUT: ${{ github.workspace }}/cli-out
       ZIG_VERSION: 0.15.2
       CARGO_ZIGBUILD_VERSION: 0.24.0
     steps:
+      # The candidate is main's head, or a `sha` that plan checked is on main. Only a dry run builds a commit off main,
+      # and it runs on that branch, so it never writes to main's cache.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ needs.plan.outputs.candidate }}
       # The binary reports <VERSION>+<sha7> (build/version.rs).
       - name: Build settings
         run: |
@@ -349,7 +352,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
-          COMMIT: ${{ needs.plan.outputs.commit }}
+          COMMIT: ${{ needs.plan.outputs.candidate }}
         run: |
           node apps/cli/release/cli-sign.mjs self-test
           apps/cli/release/stage.sh "$RUNNER_TEMP/cli" "$RUNNER_TEMP/cli" "$VERSION" "$CHANNEL" "$COMMIT"
@@ -399,7 +402,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
-      COMMIT: ${{ needs.plan.outputs.commit }}
+      COMMIT: ${{ needs.plan.outputs.candidate }}
       TAG: ${{ needs.plan.outputs.tag }}
       CLI_BUCKET: ${{ vars.CLI_BUCKET }}
       CLI_SIGNING_KEY: ${{ vars.CLI_SIGNING_KEY }}

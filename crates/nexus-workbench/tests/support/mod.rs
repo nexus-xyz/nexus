@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod cross;
+pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;

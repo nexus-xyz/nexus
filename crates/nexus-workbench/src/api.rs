@@ -1948,6 +1948,7 @@ impl Api {
                     url: info.url,
                     base: info.base,
                     tool_path,
+                    commit: None,
                 })
             }
             None => None,
