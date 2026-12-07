@@ -31,8 +31,6 @@ impl Workbench {
             // The agent process ended, or never ran: its terminal commands may still run.
             return list(terminals, Vec::new(), false);
         };
-        let halted = self.halt(thread_id).ok().flatten().is_some();
-        let watched = self.watch_wake_pending(thread_id, halted);
         let state = live.state();
         let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
         if !idle && !state.done {
@@ -40,11 +38,7 @@ impl Workbench {
         }
         let agent = if idle { agent_running(&state) } else { Vec::new() };
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
-        list(
-            terminals,
-            agent,
-            idle && (state.book.agents_running() || owed || watched),
-        )
+        list(terminals, agent, idle && (state.book.agents_running() || owed))
     }
 
     /// Whether any session's shared-terminal command still runs: the computer stays awake for it.

@@ -162,6 +162,9 @@ pub struct Running {
     pub session_id: String,
     /// Its turn is over, but a background sub-agent of its own (or the turn its agent owes after one) holds it.
     pub background: bool,
+    /// The watched command whose exit notice holds it, when that is why: the parent can Stop it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watching: Option<String>,
 }
 
 /// Why a covered child goes nowhere until someone acts.
@@ -218,8 +221,11 @@ impl WaitAnswer {
             lines.extend(self.results.iter().map(SessionResult::frame));
         }
         lines.extend(self.running.iter().map(|running| {
+            let watching = running.watching.as_ref().map_or_else(String::new, |command| {
+                format!(" waiting_on_watched_command=\"{}\"", escape(command))
+            });
             format!(
-                "<nexus-session-running session=\"{}\" background=\"{}\"/>",
+                "<nexus-session-running session=\"{}\" background=\"{}\"{watching}/>",
                 escape(&running.session_id),
                 running.background
             )
@@ -256,6 +262,10 @@ pub struct ChildInfo {
     pub cost_usd: f64,
     /// Its last result is newer than what the parent read.
     pub has_result: bool,
+    /// The watched command its exit notice is awaited for: it is held for that, not for a sub-agent. The parent can
+    /// Stop it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
     /// Where it runs. Absent: on this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<super::cloud::ChildTransport>,
@@ -388,6 +398,15 @@ struct End {
     after: i64,
 }
 
+/// What a live session's run says now ([`Workbench::view`]).
+struct Snapshot {
+    /// No turn, nothing queued.
+    idle: bool,
+    /// A background sub-agent runs, or its agent owes a turn.
+    held: bool,
+    approval: bool,
+}
+
 /// A linked session as its parent sees it now.
 struct View {
     record: ThreadRecord,
@@ -396,8 +415,10 @@ struct View {
     starting: bool,
     /// No turn, nothing queued, no background sub-agent and no turn its agent owes.
     finished: bool,
-    /// Its turn is over, and a background sub-agent or an owed turn holds it.
+    /// Its turn is over, and a background sub-agent, an owed turn or a watched command's notice holds it.
     background: bool,
+    /// The watched command its notice is awaited for, by name.
+    watching: Option<String>,
     approval: bool,
     end: Option<End>,
     reply_end: Option<End>,
@@ -460,6 +481,20 @@ pub fn cut_message(text: &str) -> String {
         end = at + ch.len_utf8();
     }
     format!("{}{CUT_MARK}", &text[..end])
+}
+
+/// The answers of the held turns, `earlier` newest first, then `last`, oldest first and one blank line apart. The
+/// newest answers stay when all do not fit in [`MAX_MESSAGE`]: `last` is what the session ended on.
+pub(super) fn join_held(earlier: Vec<String>, last: String) -> String {
+    let mut parts = vec![last];
+    for text in earlier {
+        let joined = format!("{text}\n\n{}", parts.join("\n\n"));
+        if !fits_result_message(&joined) {
+            break;
+        }
+        parts.insert(0, text);
+    }
+    parts.join("\n\n")
 }
 
 /// A batch of results as one message's text.
@@ -729,17 +764,34 @@ impl Workbench {
     }
 
     fn view(&self, record: ThreadRecord) -> crate::Result<View> {
-        // Read before the run's lock: the terminals' locks never nest under it.
-        let watched = self.watch_wake_pending(&record.summary.id, record.halt.is_some());
-        let (live, finished_live, background, approval) = match self.live(&record.summary.id) {
-            None => (false, true, false, false),
-            Some(live) => {
+        let id = &record.summary.id;
+        // The run's state, read and released before the terminals' locks: those never nest under it.
+        let snapshot = || {
+            self.live(id).map(|live| {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
-                let agents = state.book.agents_running();
-                let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
-                let held = agents || owed || watched;
-                (true, idle && !held, idle && held, !state.pending.is_empty())
+                Snapshot {
+                    idle: !state.done && state.turns.is_empty() && state.unsent.is_empty(),
+                    held: state.book.agents_running() || owed,
+                    approval: !state.pending.is_empty(),
+                }
+            })
+        };
+        let mut snap = snapshot();
+        // Only an idle session with nothing else holding it can be held for a notice.
+        let mut watching = None;
+        if snap.as_ref().is_some_and(|snap| snap.idle && !snap.held) {
+            watching = self.watch_hold(id, record.halt.is_some());
+            if watching.is_none() {
+                // A notice that just went out has started its turn by now: look again.
+                snap = snapshot();
+            }
+        }
+        let (live, finished_live, background, approval) = match &snap {
+            None => (false, true, false, false),
+            Some(snap) => {
+                let held = snap.held || watching.is_some();
+                (true, snap.idle && !held, snap.idle && held, snap.approval)
             }
         };
         let starting = !live && record.summary.status == ThreadStatus::Starting;
@@ -757,6 +809,7 @@ impl Workbench {
             starting,
             finished,
             background,
+            watching: watching.filter(|_| background),
             approval,
             end,
             reply_end,
@@ -885,6 +938,7 @@ impl Workbench {
                 .unwrap_or_default(),
             None => String::new(),
         };
+        let text = self.with_held_turns(&view.record, end, text)?;
         Ok(SessionResult {
             session_id: summary.id.clone(),
             title: summary.title.clone(),
@@ -895,6 +949,28 @@ impl Workbench {
             branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
             seq: end.seq,
         })
+    }
+
+    /// `last`, the answer of the turn that ends at `end`, after the answers of the turns held before it. A turn that no
+    /// parent message started (a watched command's notice did) belongs to the turn before it, since the parent read
+    /// neither: back to the turn its message started, and no further back than the last result it read.
+    fn with_held_turns(&self, record: &ThreadRecord, end: &End, last: String) -> crate::Result<String> {
+        let Some(parent) = &record.summary.parent_thread_id else {
+            return Ok(last);
+        };
+        let id = &record.summary.id;
+        let mut earlier = Vec::new();
+        let (mut this, mut before) = (end.seq, end.after);
+        while before > record.delivered_seq && !self.reader().has_parent_message(id, parent, before, this)? {
+            let Some(held) = self.turn_end_through(id, before)?.filter(|held| held.seq == before) else {
+                break;
+            };
+            if let Some(text) = self.reader().last_text(id, held.after, held.seq)? {
+                earlier.push(text);
+            }
+            (this, before) = (held.seq, held.after);
+        }
+        Ok(join_held(earlier, last))
     }
 
     /// The id of the root of the session's tree.
@@ -1843,6 +1919,7 @@ impl Workbench {
                     running.push(Running {
                         session_id: child.clone(),
                         background: view.background,
+                        watching: view.watching.clone(),
                     });
                 }
             }
@@ -2079,6 +2156,7 @@ impl Workbench {
                 depth: summary.depth,
                 cost_usd: summary.cost_usd,
                 has_result: view.unread(),
+                waiting_on: view.watching.clone(),
                 location: None,
             });
         }
@@ -2164,6 +2242,17 @@ mod tests {
     }
 
     #[test]
+    fn held_turns_join_oldest_first_and_the_newest_survive_the_cap() {
+        let all = join_held(vec!["second".into(), "first".into()], "last".into());
+        assert_eq!(all, "first\n\nsecond\n\nlast");
+        assert_eq!(join_held(vec![], "last".into()), "last");
+        // An older answer that does not fit beside the newer ones is left out.
+        let big = "x".repeat(MAX_MESSAGE - 5);
+        let joined = join_held(vec!["newer".into(), big], "last".into());
+        assert_eq!(joined, "newer\n\nlast");
+    }
+
+    #[test]
     fn a_last_message_is_cut_at_8_kib_as_framed() {
         let short = "fine";
         assert_eq!(cut_message(short), short);
@@ -2191,6 +2280,7 @@ mod tests {
                 .map(|n| Running {
                     session_id: format!("t_{:032}", n),
                     background: false,
+                    watching: None,
                 })
                 .collect(),
             blocked: vec![],
@@ -2209,6 +2299,7 @@ mod tests {
             running: vec![Running {
                 session_id: "t_b".into(),
                 background: true,
+                watching: None,
             }],
             blocked: vec![Blocked {
                 session_id: "t_c".into(),
@@ -2251,10 +2342,12 @@ mod tests {
             Running {
                 session_id: "t_b".into(),
                 background: false,
+                watching: None,
             },
             Running {
                 session_id: "t_c".into(),
                 background: false,
+                watching: None,
             },
         ];
         // Meanwhile b ended, and offer carried it into the open slot.
@@ -2271,6 +2364,7 @@ mod tests {
             [Running {
                 session_id: "t_c".into(),
                 background: false,
+                watching: None,
             }]
         );
         assert!(!answer.superseded && answer.receipt == "r_7");

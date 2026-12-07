@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary, WbEvent};
-use nexus_workbench::{Config, NewThread, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
+use nexus_workbench::{Config, NewThread, StartChild, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
 use serde_json::json;
 use support::watch::*;
 use support::*;
@@ -63,12 +63,56 @@ async fn lead_and_child(s: &Setup) -> (ThreadSummary, ThreadSummary) {
     (lead, child)
 }
 
-/// The child's turn is over and no result went to the lead: it is at work in the background.
-async fn assert_held(s: &Setup, lead: &str, child: &str) {
-    until("the child shows as at work in the background", || {
-        shown(s, child).is_some_and(|summary| summary.in_background)
+/// As [`lead_and_child`], with the child in `mode`: below Full access, its commands wait for the person.
+async fn lead_and_child_in(s: &Setup, mode: PermissionMode) -> (ThreadSummary, ThreadSummary) {
+    let lead = root_at_work(
+        s,
+        NewThread {
+            permission_mode: PermissionMode::BypassPermissions,
+            ..new_root(&s.project, "slow Lead")
+        },
+    )
+    .await;
+    let child = s
+        .workbench
+        .start_child(
+            &lead.id,
+            StartChild {
+                title: Some("Runner".into()),
+                permission_mode: Some(mode),
+                ..child(SessionAgent::Claude, "relay Build")
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &child.id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
     })
     .await;
+    (lead, child)
+}
+
+/// A watched command the child's mode leaves for the person to approve, and the child's turn ended on it.
+async fn staged_watch(s: &Setup) -> (ThreadSummary, ThreadSummary, String) {
+    let (lead, child) = lead_and_child_in(s, PermissionMode::AcceptEdits).await;
+    let staged = s
+        .workbench
+        .terminal(
+            &child.id,
+            "run",
+            json!({"command": gated(&gate(s), "exit 0"), "request_id": "w1", "watch": true}),
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(staged["status"], "awaitingUser", "{staged}");
+    let id = staged["id"].as_str().unwrap_or_default().to_string();
+    end_relay(s, &child.id).await;
+    (lead, child, id)
+}
+
+/// The child's turn is over and no result went to the lead: it is at work in the background.
+async fn assert_held(s: &Setup, lead: &str, child: &str) {
     assert!(!has_result(&s.workbench, lead, child), "no result is owed yet");
     let answer = wait_on(s, lead, child, Duration::from_secs(1)).await;
     assert!(answer.timed_out && answer.results.is_empty(), "{answer:?}");
@@ -76,6 +120,29 @@ async fn assert_held(s: &Setup, lead: &str, child: &str) {
         answer.running.iter().any(|r| r.session_id == child && r.background),
         "{answer:?}"
     );
+    // The parent can tell a held command from a sub-agent, and decide to stop it.
+    let named = |watching: &Option<String>| watching.as_deref().is_some_and(|name| name.starts_with("while "));
+    assert!(
+        answer
+            .running
+            .iter()
+            .any(|r| r.session_id == child && named(&r.watching)),
+        "{answer:?}"
+    );
+    let listed = s.workbench.list_children(lead).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        listed
+            .sessions
+            .iter()
+            .any(|c| c.session_id == child && named(&c.waiting_on)),
+        "{listed:?}"
+    );
+}
+
+/// How many times the app was shown session `id`'s summary.
+fn summaries_of(s: &Setup, id: &str) -> usize {
+    let summaries = s.host.summaries.lock().unwrap_or_else(|p| p.into_inner());
+    summaries.iter().filter(|summary| summary.id == id).count()
 }
 
 fn gate(s: &Setup) -> std::path::PathBuf {
@@ -114,10 +181,6 @@ async fn the_turn_a_watch_notice_starts_delivers_the_result() {
         "{:?}",
         answer.results[0].last_message
     );
-    until("the child no longer shows as working", || {
-        shown(&s, &child.id).is_some_and(|summary| !summary.in_background)
-    })
-    .await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -194,4 +257,136 @@ fn last_end(s: &Setup, id: &str) -> i64 {
     turn_end_seqs(&s.workbench.events(id, 0).unwrap_or_default())
         .pop()
         .unwrap_or_else(|| panic!("{id} ended no turn"))
+}
+
+/// A command that waits for the person's approval holds the child, by name, until the person answers: a decline
+/// sends no notice, so the result goes at once.
+#[tokio::test]
+async fn declining_a_staged_watched_command_releases_the_child() {
+    let s = linked_setup("wake-decline");
+    let (lead, child, command) = staged_watch(&s).await;
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(1)).await;
+    assert!(answer.timed_out && answer.results.is_empty(), "{answer:?}");
+    let held = answer.running.iter().find(|r| r.session_id == child.id);
+    let name = held.and_then(|r| r.watching.clone()).unwrap_or_default();
+    assert!(name.ends_with("(awaiting approval)"), "{answer:?}");
+
+    let shown_before = summaries_of(&s, &child.id);
+    s.workbench
+        .terminal(&child.id, "decline", json!({"id": command}), true)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The answer is shown at once, and not at the reaper's next sweep.
+    until("the child is shown again", || {
+        summaries_of(&s, &child.id) > shown_before
+    })
+    .await;
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person's Stop of a staged watched command also ends the wait for its notice.
+#[tokio::test]
+async fn stopping_a_staged_watched_command_releases_the_child() {
+    let s = linked_setup("wake-stop-staged");
+    let (lead, child, command) = staged_watch(&s).await;
+    let shown_before = summaries_of(&s, &child.id);
+    s.workbench
+        .terminal(&child.id, "stop", json!({"id": command}), true)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The answer is shown at once, and not at the reaper's next sweep.
+    until("the child is shown again", || {
+        summaries_of(&s, &child.id) > shown_before
+    })
+    .await;
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person's Interrupt halts the child, which refuses notices: it is no longer held for one.
+#[tokio::test]
+async fn interrupting_a_child_held_for_a_notice_releases_it() {
+    let s = linked_setup("wake-interrupt");
+    let (lead, child) = lead_and_child(&s).await;
+    watched_gate(&s, &child.id, "w1", &gate(&s)).await;
+    end_relay(&s, &child.id).await;
+    assert_held(&s, &lead.id, &child.id).await;
+
+    s.workbench.interrupt(&child.id).unwrap_or_else(|e| panic!("{e}"));
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert!(!answer.timed_out, "{answer:?}");
+    assert!(answer.running.is_empty(), "{answer:?}");
+    open(&gate(&s));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// With two watched commands, the notices wake the child twice: the parent gets both turns' answers, oldest first.
+#[tokio::test]
+async fn two_watched_commands_report_every_held_turn() {
+    let s = linked_setup("wake-two");
+    let (lead, child) = lead_and_child(&s).await;
+    let (first, second) = (s.root.join("gate-1"), s.root.join("gate-2"));
+    watched_gate(&s, &child.id, "w1", &first).await;
+    watched_gate(&s, &child.id, "w2", &second).await;
+    end_relay(&s, &child.id).await;
+
+    open(&first);
+    wait_for(&s.workbench, &child.id, |e| turn_ends(e).len() == 2).await;
+    assert!(
+        !has_result(&s.workbench, &lead.id, &child.id),
+        "the second command still holds it"
+    );
+    open(&second);
+    wait_for(&s.workbench, &child.id, |e| turn_ends(e).len() == 3).await;
+
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    let message = &answer.results[0].last_message;
+    let (one, two) = (message.find("Message 2"), message.find("Message 3"));
+    assert!(one.is_some() && two.is_some() && one < two, "{message:?}");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A command the agent kept running for the person (a server) never holds the child.
+#[tokio::test]
+async fn a_kept_running_watched_command_does_not_hold_the_child() {
+    let s = linked_setup("wake-kept");
+    let (lead, child) = lead_and_child(&s).await;
+    s.workbench
+        .terminal(
+            &child.id,
+            "run",
+            json!({"command": gated(&gate(&s), "exit 0"), "request_id": "w1", "watch": true, "keep_running": true}),
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    end_relay(&s, &child.id).await;
+
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    open(&gate(&s));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A root session with a watched command running is not marked as holding a background sub-agent: the hold is a
+/// linked session's, for its parent's wait.
+#[tokio::test]
+async fn a_root_with_a_watched_command_shows_no_background_agent() {
+    let s = linked_setup("wake-root");
+    let root = idle_session(&s).await;
+    run_watched(&s.workbench, &root.id, "w1", &gated(&gate(&s), "exit 0")).await;
+    let summary = thread(&s.workbench, &root.id);
+    assert!(!summary.in_background, "{summary:?}");
+    open(&gate(&s));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }

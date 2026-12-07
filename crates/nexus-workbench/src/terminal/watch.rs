@@ -50,12 +50,13 @@ impl Watch {
         self.requested && self.exited && !self.done && self.readers == 0 && !self.seen_end
     }
 
-    /// A notice from this command can still wake the agent: it asked for one and is `alive` (staged, starting or
-    /// running; a declined or denied command never exits), or its exit is being delivered. A waiting read returns the
-    /// end itself, so a command that ended under one sends no notice.
-    pub(super) fn pending(&self, alive: bool) -> bool {
+    /// A notice from this command can still wake the agent. One being delivered counts whatever the budget says: its
+    /// slot is taken before its turn exists. Otherwise the command asked for one, the session's budget has `room`, and
+    /// the command is `alive` (staged, starting or running, and not kept running for the person; a declined or denied
+    /// command never exits). A waiting read returns the end itself, so a command that ended under one sends no notice.
+    pub(super) fn pending(&self, alive: bool, room: bool) -> bool {
         let coming = if self.exited { self.readers == 0 } else { alive };
-        self.requested && !self.seen_end && (self.delivering || (!self.done && coming))
+        self.requested && !self.seen_end && (self.delivering || (room && !self.done && coming))
     }
 
     /// The notice is sent, or it was not.
@@ -226,18 +227,31 @@ impl Terminals {
 }
 
 impl Terminals {
-    /// Whether a notice can still wake session `thread`: a watched command of it runs or is being announced, and the
-    /// session's budget has a slot. While true, an idle session is not done. Once it is false, no notice will come.
-    pub(crate) fn has_pending_watch_notice(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> bool {
+    /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
+    /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
+    /// can, an idle linked session is still at work ([`Watch::pending`]).
+    pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        registry.watch_budget.has_room(thread, limit)
-            && registry.entries.iter().any(|entry| {
-                entry.scope == scope && entry.thread == thread && {
-                    let state = entry.state();
-                    let alive = state.info.runs() || state.info.status == "awaitingUser";
-                    !state.info.interactive && state.watch.pending(alive)
-                }
+        let room = registry.watch_budget.has_room(thread, limit);
+        registry.entries.iter().find_map(|entry| {
+            if entry.scope != scope || entry.thread != thread {
+                return None;
+            }
+            let state = entry.state();
+            let alive = (state.info.runs() || state.info.status == "awaitingUser") && !state.keep_running;
+            if state.info.interactive || !state.watch.pending(alive, room) {
+                return None;
+            }
+            let name = match notice_name(&state.info.for_agent().name).as_str() {
+                "" => state.info.id.clone(),
+                name => name.to_string(),
+            };
+            Some(if state.info.status == "awaitingUser" {
+                format!("{name} (awaiting approval)")
+            } else {
+                name
             })
+        })
     }
 }
 
@@ -447,14 +461,22 @@ impl Workbench {
         self.child_moved(thread_id);
     }
 
-    /// Whether a watch notice can still wake `thread_id`, so an idle linked session is still at work. A halted
-    /// session refuses notices, so none can wake it.
-    pub(crate) fn watch_wake_pending(&self, thread_id: &str, halted: bool) -> bool {
-        !halted
-            && self
-                .inner
-                .terminals
-                .has_pending_watch_notice(&self.config().scope, thread_id, self.watch_notice_limit())
+    /// The watched command a notice of which can still wake `thread_id`, so an idle linked session is still at work
+    /// ([`Terminals::pending_watch`]). A halted session refuses notices, so none can wake it.
+    pub(crate) fn watch_hold(&self, thread_id: &str, halted: bool) -> Option<String> {
+        if halted {
+            return None;
+        }
+        let terminals = &self.inner.terminals;
+        terminals.pending_watch(&self.config().scope, thread_id, self.watch_notice_limit())
+    }
+
+    /// A lowered wake-up limit can leave a session with no notice to wait for: every running session shows it again
+    /// and offers its result.
+    pub(crate) fn watch_limit_changed(&self) {
+        for (id, _) in self.all_live() {
+            self.watch_settled(&id);
+        }
     }
 
     fn send_exit_notice(&self, exit: &WatchExit) {

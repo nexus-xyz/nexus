@@ -198,6 +198,7 @@ impl Workbench {
                 depth: view.child.depth,
                 cost_usd: 0.0,
                 has_result: view.result().is_some(),
+                waiting_on: None,
                 location: Some(super::ChildTransport::Gateway),
             });
         }
@@ -295,6 +296,7 @@ impl Workbench {
                     running.push(Running {
                         session_id: id.clone(),
                         background: false,
+                        watching: None,
                     });
                 }
             }

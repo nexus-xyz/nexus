@@ -192,7 +192,10 @@ impl Workbench {
                 if !human {
                     self.check_terminal_launch(thread, self.record(thread)?.summary.permission_mode)?;
                 }
-                process::start(&entry, human, &self.config().shell, None, marked)?;
+                self.settle_failed_start(
+                    thread,
+                    process::start(&entry, human, &self.config().shell, None, marked),
+                )?;
             }
             return Ok(json!(entry.view(human)));
         }
@@ -291,7 +294,10 @@ impl Workbench {
             if !valid() {
                 return Err("terminal_not_found".into());
             }
-            process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked)?;
+            self.settle_failed_start(
+                thread,
+                process::start(&entry, true, &self.config().shell, args["command"].as_str(), marked),
+            )?;
             return Ok(json!(entry.info()));
         }
         let mut state = entry.state();
@@ -374,6 +380,8 @@ impl Workbench {
                     "stop" => {
                         drop(state);
                         entry.stop();
+                        // A staged command stops at once, without an exit: no notice will come for it.
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     "take" => state.info.owner = "user".into(),
@@ -399,6 +407,7 @@ impl Workbench {
                         state.info.closed = true;
                         drop(state);
                         entry.stop();
+                        self.watch_settled(thread);
                         return Ok(json!(entry.info()));
                     }
                     _ => return Err("terminal_invalid_state".into()),
@@ -418,6 +427,14 @@ impl Workbench {
             self.watch_settled(thread);
         }
         Ok(view)
+    }
+
+    /// A command that failed to start never exits, so no notice will come for it.
+    fn settle_failed_start<T, E>(&self, thread: &str, started: Result<T, E>) -> Result<T, E> {
+        if started.is_err() {
+            self.watch_settled(thread);
+        }
+        started
     }
 }
 
