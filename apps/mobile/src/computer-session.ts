@@ -97,6 +97,20 @@ export class ComputerSession {
   constructor(private readonly options: { core: CoreClient; scope: ComputerScope; computerId: string; threadId?: string; sender: { deviceId: string; holder: DeviceKey }; journal: ComputerJournal; links?: ComputerLinks }) {}
   /** A live device link to this computer: requests go over it, and nothing is polled. */
   private linked() { return !!this.options.links?.live(this.options.computerId); }
+  /**
+   * The held presence may be out of date: a link just went live (the computer may have restarted or toggled Remote
+   * control, which gives it a new generation), or the computer refused a request. One read of `GET /v1/computers` per
+   * such event; nothing is polled.
+   */
+  private presenceStale = true;
+  /** Whether the presence must be read before going on: no link, nothing held yet, or held presence out of date. */
+  private needsPresence() {
+    const held = this.state.computers.find((each) => each.computerId === this.options.computerId);
+    if (!this.linked() || !held || !this.directory.length || this.presenceStale) return true;
+    // The computer's hello names its generation: a different one means a new presence on Gateway.
+    const hello = this.options.links?.hello(this.options.computerId);
+    return !!hello && hello.generation !== held.generation;
+  }
   get computerId() { return this.options.computerId; }
   snapshot = (): ComputerState => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
@@ -179,7 +193,15 @@ export class ComputerSession {
     this.unlink?.();
     this.unlink = undefined;
     // The link coming up or going away is a reason to check now: describe over it, or fall back to the mailbox.
-    if (active && this.options.links) this.unlink = this.options.links.subscribe(this.options.computerId, () => { if (this.active) void this.check(); });
+    if (active && this.options.links) {
+      let live = this.linked();
+      this.unlink = this.options.links.subscribe(this.options.computerId, () => {
+        // A link that just went live may be to a computer that restarted: read its presence once.
+        if (!live && this.linked()) this.presenceStale = true;
+        live = this.linked();
+        if (this.active) void this.check();
+      });
+    }
     this.follow();
     if (active) void this.check();
   }
@@ -269,6 +291,7 @@ export class ComputerSession {
     }
     if (signal?.aborted) return;
     keepComputers(core, computers, listed.serverTime);
+    this.presenceStale = false;
     this.directory = directory.devices;
     this.trust = trust;
     this.serverTime = listed.serverTime;
@@ -285,8 +308,7 @@ export class ComputerSession {
     const generation = this.generation;
     try {
       // On a live link, the computer and the devices read once are enough: nothing is read again per check.
-      const known = this.state.computers.some((each) => each.computerId === this.options.computerId) && this.directory.length > 0;
-      if (!(this.linked() && known)) await this.refresh(controller.signal);
+      if (this.needsPresence()) await this.refresh(controller.signal);
       if (controller.signal.aborted || !this.active) return;
       if (this.state.created && !this.state.created.ready) {
         const created = this.state.created;
@@ -396,8 +418,7 @@ export class ComputerSession {
     const generation = ++this.generation;
     this.update({ notice: "Checking computer…", error: undefined, preparing: true });
     try {
-      const known = this.state.computers.some((each) => each.computerId === this.options.computerId) && this.directory.length > 0;
-      if (!(this.linked() && known)) await this.refresh();
+      if (this.needsPresence()) await this.refresh();
       const listed = this.state.computers.find((c) => c.computerId === this.options.computerId);
       // Gateway lists the computer's link host, but this phone's link is not up yet: wait for it, briefly. The mailbox
       // is no way round: it refuses a computer whose presence is old, as a link computer's is.
@@ -477,7 +498,11 @@ export class ComputerSession {
   private async overLink(computer: ComputerPresence, operation: ComputerOperation, generation: number) {
     const links = this.options.links!;
     const now = this.now();
-    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true });
+    const reads = operation.kind === "describeProjects" || operation.kind === "describeBranches" || operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "readSessionChanges";
+    // The same change again after one was cut off keeps its id: the computer runs a request id at most once.
+    const key = JSON.stringify(operation);
+    const kept = !reads && this.cutOff?.key === key ? this.cutOff.id : undefined;
+    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true, ...(kept ? { id: kept } : {}) });
     if (generation !== this.generation) return;
     this.update({ notice: operation.kind === "startSession" ? "Starting on the computer…" : "Waiting for the computer…" });
     let reply: unknown;
@@ -485,17 +510,29 @@ export class ComputerSession {
       reply = await links.request(this.options.computerId, payload, { id });
     } catch (e) {
       if (generation !== this.generation) return;
-      const reads = operation.kind === "describeProjects" || operation.kind === "describeBranches" || operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "readSessionChanges";
-      if (e instanceof LinkReplyError) this.update({ notice: undefined, error: e.message });
-      else if (reads) { this.needsDescription = true; this.update({ notice: undefined, error: "Couldn't reach the computer. Try again." }); }
-      else this.update({ notice: "The connection to the computer dropped before it answered. The action may already have run. Check your history before trying again.", error: undefined });
+      if (e instanceof LinkReplyError) {
+        this.cutOff = undefined;
+        // The computer would not take it, maybe because it changed (a restart, Remote control): read its presence again.
+        if (e.code === "refused" || e.code === "unavailable") this.presenceStale = true;
+        this.update({ notice: undefined, error: e.message });
+      } else if (reads) { this.needsDescription = true; this.update({ notice: undefined, error: "Couldn't reach the computer. Try again." }); }
+      else {
+        this.cutOff = { key, id };
+        this.update({ notice: "The connection to the computer dropped before it answered. The action may already have run. Check your history before trying again.", error: undefined });
+      }
       return;
     }
     if (generation !== this.generation) return;
+    this.cutOff = undefined;
     const result = readLinkComputerReply({ id, computerId: this.options.computerId, runnerDeviceId, senderDeviceId: this.options.sender.deviceId }, reply);
+    // A refusal may mean the computer changed since its presence was read (a new generation): read it once more.
+    if (result.kind === "refused") this.presenceStale = true;
     this.update({ notice: undefined });
     await this.applyResult(operation.kind, result);
+    if (this.presenceStale && this.active) setTimeout(() => void this.check(), 0);
   }
+  /** A change whose answer never came on the link: the same change again reuses its id. */
+  private cutOff?: { key: string; id: string };
   /** A computer's result, from the mailbox (`pending`) or the link (none). */
   private async applyResult(kind: ComputerOperation["kind"], result: ComputerResult, pending?: NonNullable<ComputerState["pending"]>) {
     if (kind === "readSessionChanges" && result.kind !== "sessionChanges" && result.kind !== "refused" && result.kind !== "uncertain") {
