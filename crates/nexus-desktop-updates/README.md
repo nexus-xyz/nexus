@@ -13,6 +13,8 @@ The desktop host supplies time and a feed, then publishes snapshots to every win
 `ChannelChoice` is the person's Stable or Beta choice, and `Keys` picks the key that checks each feed.
 The `net` feature adds the network side. `access` decides the channel from the session.
 `http` reads a feed and downloads a file. The host's reqwest features supply TLS.
+Every request to a feed carries `User-Agent: nexus-desktop/<version> (<os>-<arch>; <channel>)`: the installed version,
+the platform as the feed names it, and the channel of the feed it goes to. Nothing else is in it.
 
 Run `cargo test --locked -p nexus-desktop-updates --features net` from the repository root.
 The tests use fake clocks and feeds, and a local fake HTTP feed.
