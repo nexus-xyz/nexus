@@ -385,7 +385,8 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
-        self.caller_trusted(parent)?;
+        self.caller_trusted(parent)?
+            .require_free("A review session can't start cloud subsessions.")?;
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
         let mode = self.mode_ceiling(&chain).unwrap_or(parent.summary.permission_mode);

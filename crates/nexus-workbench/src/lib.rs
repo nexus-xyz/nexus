@@ -238,6 +238,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// The PATH the machine's agents and tools run with, as `Machine::tool_path` gives it. A review child's checkout
+    /// uses it for the git that completes a shallow history.
+    fn tool_path(&self) -> String {
+        std::env::var("PATH").unwrap_or_default()
+    }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
@@ -649,6 +654,9 @@ pub struct NewReview {
     pub base: String,
     /// The machine's tool PATH, for the git that completes a shallow project's history.
     pub tool_path: String,
+    /// The commit to check out, with no fetch. A review session's child sets the commit its parent reviews, so both
+    /// read the same code however the author pushes meanwhile.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3286,10 +3294,22 @@ impl Workbench {
             .config()
             .reviews
             .ok_or_else(|| "Review sessions aren't available here.".to_string())?;
+        // Reviews of the same project share checkout names and fetch refs.
+        let gate = self.creation_gate(&format!("review:{}", project.path));
+        let guard = gate.lock_owned().await;
         let repo = PathBuf::from(&project.path);
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             let (path, branch) = review_place(&root, &repo, review.number);
-            git::add_review_worktree(&repo, &path, &branch, review.number, &review.base, &review.tool_path)?;
+            git::add_review_worktree(
+                &repo,
+                &path,
+                &branch,
+                review.number,
+                &review.base,
+                &review.tool_path,
+                review.commit.as_deref(),
+            )?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
