@@ -712,11 +712,11 @@ mod tests {
     #[test]
     fn every_tool_is_an_operation_of_the_contract_and_only_a_read_is_read_only() {
         let tools = tools();
-        // The docs' tables give these counts: 46 read tools and 36 write tools, two of them the page tools Nexus for
-        // desktop's Code sessions publish with.
+        // The docs' tables give these counts: 47 read tools and 37 write tools, two of them the page tools Nexus for
+        // desktop's Code sessions publish with, and one the page tool that moves a page to Trash and back.
         let reads = |t: &&Tool| t.method == Method::GET || t.read_only;
-        assert_eq!(tools.iter().filter(reads).count(), 46);
-        assert_eq!(tools.len(), 82);
+        assert_eq!(tools.iter().filter(reads).count(), 47);
+        assert_eq!(tools.len(), 84);
         let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
         for (tool, listed) in tools.iter().zip(list(&tools)) {
             let method = tool.method.as_str().to_lowercase();
@@ -932,12 +932,46 @@ mod tests {
         );
     }
 
+    /// An agent moves a page to Trash and back, which the person can undo; it never deletes one for good: that stays
+    /// the person's, in Nexus UI.
+    #[test]
+    fn a_page_goes_to_trash_and_back_but_is_never_purged() {
+        let tools = tools();
+        let trash = tools
+            .iter()
+            .find(|t| t.name == "changePageTrash")
+            .expect("changePageTrash");
+        assert_eq!(
+            annotations(trash),
+            json!({ "readOnlyHint": false, "idempotentHint": true })
+        );
+        assert!(tools.iter().all(|t| t.name != "purgePageTrash"));
+        let seen = RefCell::new(Vec::new());
+        let send = |method: Method, path: &str, _: Vec<(String, String)>, body: Option<Value>| -> Result<Value> {
+            seen.borrow_mut().push((method, path.to_string(), body));
+            Ok(Value::Null)
+        };
+        for trashed in [true, false] {
+            let answer = call(trash, &json!({ "id": "pag_1", "body": { "trashed": trashed } }), &send);
+            assert_eq!(answer.get("isError"), None, "{answer}");
+        }
+        assert_eq!(
+            *seen.borrow(),
+            [true, false].map(|trashed| (
+                Method::PUT,
+                "/v1/pages/pag_1/trash".to_string(),
+                Some(json!({ "trashed": trashed }))
+            ))
+        );
+    }
+
     #[test]
     fn the_page_read_tools_are_reads_and_a_source_comes_back_as_text() {
         let tools = tools();
         let tool = |name: &str| tools.iter().find(|t| t.name == name).expect("tool").clone();
         for name in [
             "listPages",
+            "listPageTrash",
             "getPage",
             "getPageSource",
             "listPageComments",

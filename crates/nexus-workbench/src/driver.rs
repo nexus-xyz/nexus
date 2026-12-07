@@ -763,6 +763,7 @@ mod tests {
             .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
             .collect();
         let expected = BTreeSet::from([
+            "nexus__changePageTrash",
             "nexus__checkPage",
             "nexus__createPage",
             "nexus__getDesignSystem",
