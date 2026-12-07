@@ -14,7 +14,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
-use crate::channel::{self, Opened, Responder, Verifier};
+use crate::channel::{self, Accepted, Responder, Verifier};
 
 /// The path the listener answers on.
 pub const PATH: &str = "/v1/link";
@@ -157,7 +157,7 @@ pub trait Direct: Send + Sync + 'static {
     /// Checks the phones that dial from `from`: an unknown device's directory reads are limited per address.
     fn verifier(&self, from: SocketAddr) -> Arc<dyn Verifier>;
     /// A phone linked directly.
-    fn linked(&self, opened: Opened, from: SocketAddr);
+    fn linked(&self, accepted: Accepted, from: SocketAddr);
 }
 
 /// Listens until `stop` turns true. `port` is the stored port; when another program holds it, a new one is chosen and
@@ -259,7 +259,7 @@ fn only_link_path(request: &Request, response: Response) -> Result<Response, Err
     }
 }
 
-async fn handshake(stream: TcpStream, from: SocketAddr, direct: &dyn Direct) -> Option<Opened> {
+async fn handshake(stream: TcpStream, from: SocketAddr, direct: &dyn Direct) -> Option<Accepted> {
     let _ = stream.set_nodelay(true);
     let responder = direct.responder()?;
     let upgrade = tokio_tungstenite::accept_hdr_async(stream, only_link_path);

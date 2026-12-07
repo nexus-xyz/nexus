@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod local;
 pub mod message;
 pub mod noise;
+pub mod session;
 
 /// Done when `stop` turns true or its sender is gone. A unit future, so a `select!` arm holds no watch guard and the
 /// task stays `Send`.
