@@ -108,7 +108,7 @@ pub fn enabled() -> bool {
 /// [`enabled`], with the global config that `env` names (its `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`). Without
 /// git, or with no global config, it is on. It runs `git config` and waits for it.
 pub fn enabled_in(env: &HashMap<String, String>) -> bool {
-    let off = global_config(env)
+    let off = global_config(env, Access::Read)
         .args(["--type=bool", "--get", ENABLED])
         .output()
         .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"false");
@@ -124,7 +124,7 @@ pub fn set_enabled(on: bool) -> std::io::Result<()> {
 
 /// [`set_enabled`], in the global config that `env` names.
 pub fn set_enabled_in(env: &HashMap<String, String>, on: bool) -> std::io::Result<()> {
-    let mut git = global_config(env);
+    let mut git = global_config(env, Access::Write);
     if on {
         git.args(["--unset", ENABLED]);
     } else {
@@ -148,7 +148,7 @@ pub fn set_enabled_in(env: &HashMap<String, String>, on: bool) -> std::io::Resul
 
 /// The global config file that sets [`ENABLED`], as `git config --show-origin` names it.
 fn still_off_in(env: &HashMap<String, String>) -> Option<String> {
-    let out = global_config(env)
+    let out = global_config(env, Access::Read)
         .args(["--show-origin", "--get", ENABLED])
         .output()
         .ok()?;
@@ -157,8 +157,19 @@ fn still_off_in(env: &HashMap<String, String>) -> Option<String> {
     Some(origin.strip_prefix("file:").unwrap_or(origin).to_string())
 }
 
-/// `git config --global`, reading the global config that `env` names and no other.
-fn global_config(env: &HashMap<String, String>) -> Command {
+/// How [`global_config`] is used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Reads both global files, as a commit does. `git config --global` reads `$XDG_CONFIG_HOME/git/config` only
+    /// while `~/.gitconfig` does not exist, so a read runs without `--global`. It skips the system file and,
+    /// through a `GIT_DIR` that does not exist, any repository's own config.
+    Read,
+    /// `git config --global`: changes `~/.gitconfig`, or the XDG file when `~/.gitconfig` does not exist.
+    Write,
+}
+
+/// `git config`, on the global config that `env` names and no other.
+fn global_config(env: &HashMap<String, String>, access: Access) -> Command {
     let mut git = Command::new("git");
     for name in GLOBAL_CONFIG {
         match env.get(name) {
@@ -171,7 +182,16 @@ fn global_config(env: &HashMap<String, String>) -> Command {
         use std::os::windows::process::CommandExt;
         git.creation_flags(0x0800_0000); // CREATE_NO_WINDOW.
     }
-    git.args(["config", "--global"]);
+    if access == Access::Read {
+        git.env("GIT_CONFIG_NOSYSTEM", "1");
+        git.env(
+            "GIT_DIR",
+            std::env::temp_dir().join("nexus-commit-trailer-no-repository"),
+        );
+        git.arg("config");
+    } else {
+        git.args(["config", "--global"]);
+    }
     git
 }
 
