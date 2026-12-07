@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -189,8 +189,8 @@ impl Workspace {
     }
 
     /// Whether the Artifacts tab can open here with nothing made yet: in a started session or a chat, signed in. The
-    /// Workbench's overview, its "+" and the tab's key then offer it, on its empty state (`artifact_list.rs`).
-    pub(super) fn offers_empty_artifacts(&self) -> bool {
+    /// Workbench's overview, its "+" and the tab's key then offer it, on the Library page (`artifact_list.rs`).
+    pub(super) fn offers_artifacts_page(&self) -> bool {
         let scope = match &self.view {
             View::Code(view) => !view.is_draft(),
             View::Chat => true,
@@ -199,83 +199,22 @@ impl Workspace {
         scope && !self.is_local() && !self.library_reading() && self.account_gateway().is_some()
     }
 
-    /// Note that the person opened the Artifacts tab here: with nothing to show, it stays on its empty state.
-    pub(super) fn mark_empty_artifacts(&mut self) {
-        self.side.artifacts_empty = self.offers_empty_artifacts().then(|| self.artifact_scope_key());
+    /// Note that the person opened the Artifacts tab here: with nothing of the session's to show, it stays on the
+    /// Library page.
+    pub(super) fn mark_artifacts_page(&mut self) {
+        self.side.artifacts_page = self.offers_artifacts_page().then(|| self.artifact_scope_key());
     }
 
-    /// Whether the Artifacts tab shows its empty state: nothing open, nothing made, and the person opened it here.
-    pub(super) fn shows_empty_artifacts(&self) -> bool {
+    /// Whether the Artifacts tab shows the Library page though the session made nothing: the person opened it here.
+    pub(super) fn shows_artifacts_page(&self) -> bool {
         self.page.is_none()
             && !self.side.lists_artifacts()
             && self
                 .side
-                .artifacts_empty
+                .artifacts_page
                 .as_ref()
                 .is_some_and(|key| *key == self.artifact_scope_key())
-            && self.offers_empty_artifacts()
-    }
-
-    /// The empty state, as the design draws it (pag_1S62tcgfJcx7, L4): the tab's icon on a 40px raised tile, what has
-    /// not happened yet, what the tab will list, and an underlined link to every artifact. 12px apart, centred.
-    pub(super) fn render_empty_artifacts(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.shows_empty_artifacts() {
-            return None;
-        }
-        let title = if matches!(self.view, View::Chat) {
-            "This chat has made no artifacts yet"
-        } else {
-            "This session has made no artifacts yet"
-        };
-        Some(
-            v_flex()
-                .debug_selector(|| "artifacts-empty".into())
-                .size_full()
-                .flex_1()
-                .min_h(px(0.))
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .p(px(40.))
-                .child(
-                    div()
-                        .debug_selector(|| "artifacts-empty-tile".into())
-                        .size(px(40.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(crate::tokens::radius::MODAL))
-                        .bg(palette.raised)
-                        .child(
-                            Icon::new(gpui_kit::assets::IconName::FileText)
-                                .size(px(20.))
-                                .text_color(palette.icon),
-                        ),
-                )
-                .child(div().text_size(px(15.)).text_color(palette.foreground).child(title))
-                .child(
-                    div()
-                        .max_w(px(300.))
-                        .text_center()
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(palette.faint)
-                        .child("Pages the agent writes, and the images and videos it saves, are listed here."),
-                )
-                .child(
-                    div()
-                        .id("artifacts-empty-library")
-                        .debug_selector(|| "artifacts-empty-library".into())
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .underline()
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(palette.foreground))
-                        .child("Open all artifacts")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))),
-                )
-                .into_any_element(),
-        )
+            && self.offers_artifacts_page()
     }
 
     /// Whether `artifact` is what the Artifacts tab shows.

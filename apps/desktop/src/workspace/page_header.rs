@@ -92,9 +92,12 @@ impl Workspace {
             })
     }
 
-    /// Whether the header leads with ‹, back to the session's list of artifacts (`artifact_list.rs`).
+    /// Whether the header leads with ‹, back to the Artifacts tab's Library page (`artifact_list.rs`): in any session
+    /// the tab is offered in.
     pub(super) fn has_artifact_list_back(&self) -> bool {
-        matches!(self.view, View::Code(_) | View::Chat) && !self.library_reading() && self.side.lists_artifacts()
+        matches!(self.view, View::Code(_) | View::Chat)
+            && !self.library_reading()
+            && (self.side.lists_artifacts() || self.offers_artifacts_page())
     }
 
     /// ‹, back to all artifacts: an icon only, so the title keeps the header's room.

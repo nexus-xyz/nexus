@@ -371,11 +371,11 @@ pub(super) struct SidePane {
     had_page: bool,
     /// The other scopes' artifacts, while `Workspace::page` holds the shown scope's (`artifact_slots.rs`).
     pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
-    /// The session's artifacts, which the Artifacts tab lists while none is open (`artifact_list.rs`).
-    pub(super) artifact_list: Option<super::artifact_list::ListSlot>,
-    /// The scope (`Scope::artifact_key`) whose Artifacts tab the person opened with nothing in it: the tab stays, on its
-    /// empty state, until they leave it (`artifact_list.rs`).
-    pub(super) artifacts_empty: Option<String>,
+    /// The session's artifacts, which This session filters the Artifacts tab's Library page to (`artifact_list.rs`).
+    pub(super) artifact_list: Option<super::artifact_list::SessionRead>,
+    /// The scope (`Scope::artifact_key`) whose Artifacts tab the person opened with no artifact of its own: the tab
+    /// stays, on the Library page, until they leave it (`artifact_list.rs`).
+    pub(super) artifacts_page: Option<String>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -508,7 +508,7 @@ impl SidePane {
             had_page: false,
             artifacts: Default::default(),
             artifact_list: None,
-            artifacts_empty: None,
+            artifacts_page: None,
             _changes: None,
             _save: None,
         }
@@ -1540,7 +1540,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_empty_artifacts(),
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_artifacts_page(),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -2059,7 +2059,7 @@ impl Workspace {
             return;
         }
         if tool == Tool::Artifacts {
-            self.mark_empty_artifacts();
+            self.mark_artifacts_page();
         }
         self.show_tool(tool, true, window, cx);
     }
@@ -2663,13 +2663,13 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                // With no artifact open, the session's list, when it made any, or its empty state while the person has
-                // it chosen (`artifact_list.rs`).
+                // With no artifact open, the Library page: when the session made any, or while the person has the tab
+                // chosen (`artifact_list.rs`).
                 Tool::Artifacts => {
                     (self.account_gateway().is_some()
                         && (self.page.is_some() || self.side.lists_artifacts())
                         && !self.library_reading())
-                        || (self.side.tool == Tool::Artifacts && self.shows_empty_artifacts())
+                        || (self.side.tool == Tool::Artifacts && self.shows_artifacts_page())
                 }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
@@ -2861,10 +2861,10 @@ impl Workspace {
                 }
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
-                Tool::Artifacts => self
-                    .render_page(palette, 44., pane_width, cx)
-                    .or_else(|| self.side.artifact_list.as_ref().and_then(|slot| slot.element()))
-                    .or_else(|| self.render_empty_artifacts(palette, cx)),
+                Tool::Artifacts => self.render_page(palette, 44., pane_width, cx).or_else(|| {
+                    (self.side.lists_artifacts() || self.shows_artifacts_page())
+                        .then(|| self.render_library(pane_width, palette, true, cx).into_any_element())
+                }),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
@@ -3146,15 +3146,18 @@ impl Workspace {
     /// only while the tab is chosen or under the pointer, as Zed's and Linear's tabs, so at rest every tab looks alike;
     /// its slot is kept so the tab doesn't change width.
     /// `compact`: the pane is too narrow for every name, so this tab shows its icon only unless it is chosen.
-    /// Read the session's artifacts into the Artifacts tab's list (`artifact_list.rs`) when the scope or its transcript
-    /// changed. No list is made until a screen could show one.
-    fn sync_artifact_list(&mut self, scope: &Scope, window: &mut Window, cx: &mut Context<Self>) {
+    /// Read the session's artifacts, for the Artifacts tab's This session (`artifact_list.rs`), when the scope or its
+    /// transcript changed; and the Library's lists, the first time the tab shows its Library page.
+    fn sync_artifact_list(&mut self, scope: &Scope, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.showing(Tool::Artifacts) && self.page.is_none() {
+            self.read_library_once(cx);
+        }
         let key = super::artifact_list::read_key(scope.artifact_key(), &self.view, self.open_chat.entries().len());
         if !self
             .side
             .artifact_list
             .as_ref()
-            .map_or(key.is_some(), |slot| slot.stale(&key))
+            .map_or(key.is_some(), |read| read.stale(&key))
         {
             return;
         }
@@ -3163,16 +3166,14 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let mut slot = match self.side.artifact_list.take() {
-            Some(slot) => slot,
-            None => super::artifact_list::ListSlot::new(window, cx),
-        };
-        slot.read(key, rows, window, cx);
-        self.side.artifact_list = Some(slot);
+        self.side
+            .artifact_list
+            .get_or_insert_with(Default::default)
+            .set(key, rows);
     }
 
     /// Whether `tool`'s tab has ×. The Artifacts tab only while an artifact is open: × closes it, back to the
-    /// session's list (`artifact_list.rs`), and the list has nothing to close.
+    /// Library page (`artifact_list.rs`), which has nothing to close.
     fn side_tab_closable(&self, tool: Tool) -> bool {
         match tool {
             Tool::Terminal => !self.side.shows_commands(),

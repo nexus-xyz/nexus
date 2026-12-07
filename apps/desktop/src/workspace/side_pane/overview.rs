@@ -102,7 +102,7 @@ impl Workspace {
         let available = match tool {
             Tool::Changes | Tool::Files => self.side.has_folder(),
             // A started session or a chat can open it with nothing made yet, on its empty state (`artifact_list.rs`).
-            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts() || self.offers_empty_artifacts(),
+            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts() || self.offers_artifacts_page(),
             Tool::Agents => matches!(self.view, View::Code(_)),
             Tool::Terminal | Tool::Browser => true,
         };

@@ -1,11 +1,13 @@
-//! The Artifacts tab lists the session's artifacts while none is open (`artifact_list.rs`).
+//! The Artifacts tab shows the Library page while no artifact is open, with This session on in a session that made
+//! artifacts (`artifact_list.rs`).
 
 // Not `super::*`: GPUI Kit's glob brings its own `test` attribute.
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-use super::{Item, items, matching};
+use super::{Line, session_count, session_lines};
 use crate::code::Block;
 use crate::gateway::ChatText;
+use crate::library::{Kind, Lists, Open, Row, Tab};
 use crate::workspace::artifact_switcher::SessionArtifact;
 use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
@@ -22,66 +24,101 @@ fn page_block(id: &str, title: &str, seq: i64) -> Block {
     }
 }
 
-fn page(id: &str, title: &str) -> SessionArtifact {
+fn page(id: &str, title: &str, format: Option<&str>) -> SessionArtifact {
     SessionArtifact::Page {
         id: id.into(),
         title: title.into(),
-        format: None,
+        format: format.map(str::to_string),
         version: None,
     }
 }
 
-#[test]
-fn the_filter_matches_titles_and_kinds_in_any_case() {
+fn media(path: &str) -> SessionArtifact {
+    SessionArtifact::Media { path: path.into() }
+}
+
+/// A draft of page `id`, as My drafts and All list it.
+fn draft(id: &str, title: &str, format: &str) -> Row {
+    Row {
+        key: format!("page:{id}"),
+        page: true,
+        mine: true,
+        owned_page: Some(id.into()),
+        source_page: Some(id.into()),
+        link: None,
+        title: title.into(),
+        sub: "Doc".into(),
+        format: Some(format.into()),
+        shared_by: "You".into(),
+        author_email: String::new(),
+        shares: Vec::new(),
+        audience: "Only you".into(),
+        kind: "Page",
+        version: "v1".into(),
+        updated_at: String::new(),
+        outside: false,
+        revoked: false,
+        path: format!("/pages/{id}"),
+        open: Open::Page(id.into()),
+    }
+}
+
+fn lists() -> Lists {
     let rows = vec![
-        page("pag_a", "Launch plan"),
-        page("pag_b", "Pricing table"),
-        SessionArtifact::Media {
-            path: ".nexus/artifacts/login.png".into(),
-        },
+        draft("pag_a", "Launch plan", "md"),
+        draft("pag_other", "Another session's plan", "md"),
     ];
-    assert_eq!(matching(&rows, ""), vec![0, 1, 2]);
-    assert_eq!(matching(&rows, "  "), vec![0, 1, 2], "blank is no filter");
-    assert_eq!(matching(&rows, "PLAN"), vec![0]);
-    assert_eq!(matching(&rows, "login"), vec![2], "a file by its name");
-    assert_eq!(matching(&rows, "image"), vec![2], "and by its kind");
-    assert!(matching(&rows, "roadmap").is_empty());
+    Lists {
+        all: rows.clone(),
+        pages: rows,
+        ..Lists::default()
+    }
+}
+
+fn keys(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| match line {
+            Line::Row(row) => row.key.clone(),
+            Line::Made(artifact) => artifact.key().to_string(),
+        })
+        .collect()
 }
 
 #[test]
-fn each_kind_has_its_heading_and_filtering_counts_what_is_left() {
-    let rows = vec![
-        page("pag_a", "Launch plan"),
-        page("pag_b", "Pricing table"),
-        SessionArtifact::Media {
-            path: ".nexus/artifacts/plan.png".into(),
-        },
+fn this_session_keeps_the_library_rows_of_its_pages_then_what_the_lists_lack_then_its_media() {
+    let lists = lists();
+    let made = vec![
+        page("pag_a", "Launch plan", Some("md")),
+        page("pag_new", "Pricing table", None),
+        media(".nexus/artifacts/login.png"),
     ];
     assert_eq!(
-        items(&rows, &[0, 1, 2], false),
-        vec![
-            Item::Heading("Pages · 2".into()),
-            Item::Row(0),
-            Item::Row(1),
-            Item::Heading("Images and videos · 1".into()),
-            Item::Row(2),
-        ]
-    );
-    // "plan" leaves one page and the image: the cursor's indexes are into the matches.
-    assert_eq!(
-        items(&rows, &[0, 2], true),
-        vec![
-            Item::Heading("Pages · 1 of 2".into()),
-            Item::Row(0),
-            Item::Heading("Images and videos · 1 of 1".into()),
-            Item::Row(1),
-        ]
+        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::All, "")),
+        ["page:pag_a", "pag_new", ".nexus/artifacts/login.png"],
+        "the Library's row for pag_a, not another session's; pag_new before the lists hold it; then the image"
     );
     assert_eq!(
-        items(&rows, &[1], true),
-        vec![Item::Heading("Pages · 1 of 2".into()), Item::Row(0)],
-        "a kind with nothing left has no heading"
+        keys(&session_lines(None, &made, Tab::All, Kind::All, "")),
+        ["pag_a", "pag_new", ".nexus/artifacts/login.png"],
+        "while the lists are read, the session's own lines"
     );
+    assert!(
+        session_lines(Some(&lists), &made, Tab::With, Kind::All, "").is_empty(),
+        "Shared with me holds none of the session's drafts, and no media"
+    );
+    assert_eq!(
+        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::Doc, "")),
+        ["page:pag_a"],
+        "a kind leaves out the media"
+    );
+    assert_eq!(
+        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::All, "LOGIN")),
+        [".nexus/artifacts/login.png"],
+        "the search finds a file by its name"
+    );
+    assert_eq!(session_count(Some(&lists), &made, Tab::Pages, Kind::All), "3");
+    assert_eq!(session_count(Some(&lists), &made, Tab::By, Kind::All), "0");
 }
 
 fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -107,27 +144,24 @@ fn show_session(workspace: &Entity<Workspace>, id: &str, blocks: Vec<Block>, cx:
     });
 }
 
-fn listed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    workspace.read_with(cx, |workspace, cx| {
+/// The session's artifacts, as the tab read them.
+fn made(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, _| {
         workspace
             .side
-            .artifact_list
-            .as_ref()
-            .filter(|slot| slot.has_rows)
-            .map(|slot| {
-                slot.list
-                    .read(cx)
-                    .shown_keys()
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .made()
+            .iter()
+            .map(|artifact| artifact.key().to_string())
+            .collect()
     })
 }
 
+fn filter_on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| workspace.session_filter_on())
+}
+
 #[gpui_kit::test]
-fn a_session_lists_its_own_artifacts_while_none_is_open(cx: &mut TestAppContext) {
+fn a_session_that_made_artifacts_opens_its_tab_on_them_and_x_shows_everything(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace(cx);
     show_session(
         &workspace,
@@ -135,19 +169,28 @@ fn a_session_lists_its_own_artifacts_while_none_is_open(cx: &mut TestAppContext)
         vec![page_block("pag_a", "Plan", 1), page_block("pag_b", "Pricing", 2)],
         cx,
     );
-    assert_eq!(listed(&workspace, cx), ["pag_b", "pag_a"], "newest first");
+    assert_eq!(made(&workspace, cx), ["pag_b", "pag_a"], "newest first");
     assert!(
         workspace.read_with(cx, |workspace, _| workspace.side.lists_artifacts()),
         "the Artifacts tab shows with no artifact open"
     );
+    assert!(filter_on(&workspace, cx), "This session is on");
 
-    show_session(&workspace, "b", vec![Block::Text("Hello".into())], cx);
-    assert!(listed(&workspace, cx).is_empty(), "B made nothing: not A's list");
-    assert!(!workspace.read_with(cx, |workspace, _| workspace.side.lists_artifacts()));
+    workspace.update(cx, |workspace, cx| workspace.set_session_filter(false, cx));
+    assert!(!filter_on(&workspace, cx), "× shows everything");
+
+    show_session(&workspace, "b", vec![page_block("pag_c", "Roadmap", 1)], cx);
+    assert!(filter_on(&workspace, cx), "another session starts on its own artifacts");
+    show_session(&workspace, "a", vec![page_block("pag_a", "Plan", 1)], cx);
+    assert!(!filter_on(&workspace, cx), "A stays cleared");
+
+    show_session(&workspace, "c", vec![Block::Text("Hello".into())], cx);
+    assert!(made(&workspace, cx).is_empty(), "C made nothing: not A's");
+    assert!(!filter_on(&workspace, cx), "and has no This session");
 }
 
 #[gpui_kit::test]
-fn the_list_grows_as_the_session_writes(cx: &mut TestAppContext) {
+fn the_session_read_grows_as_it_writes(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace(cx);
     show_session(&workspace, "a", vec![page_block("pag_a", "Plan", 1)], cx);
     workspace.update_in(cx, |workspace, window, cx| {
@@ -156,25 +199,25 @@ fn the_list_grows_as_the_session_writes(cx: &mut TestAppContext) {
         }
         workspace.sync_side(window, cx);
     });
-    assert_eq!(listed(&workspace, cx), ["pag_c", "pag_a"]);
+    assert_eq!(made(&workspace, cx), ["pag_c", "pag_a"]);
 }
 
-/// The Artifacts tab on show, and whether it is on its empty state.
+/// The Artifacts tab on show, and whether it is on the Library page though the session made nothing.
 fn artifacts_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
     workspace.read_with(cx, |workspace, _| {
         (
             workspace.side.showing(Tool::Artifacts),
-            workspace.shows_empty_artifacts(),
+            workspace.shows_artifacts_page(),
         )
     })
 }
 
 #[gpui_kit::test]
-fn a_session_that_made_nothing_still_offers_its_artifacts_on_their_empty_state(cx: &mut TestAppContext) {
+fn a_session_that_made_nothing_still_offers_its_artifacts_on_the_library_page(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace(cx);
     show_session(&workspace, "b", vec![Block::Text("Hello".into())], cx);
     assert!(
-        workspace.read_with(cx, |workspace, _| workspace.offers_empty_artifacts()),
+        workspace.read_with(cx, |workspace, _| workspace.offers_artifacts_page()),
         "the overview, + and the tab's key offer Artifacts"
     );
     assert_eq!(
@@ -189,32 +232,36 @@ fn a_session_that_made_nothing_still_offers_its_artifacts_on_their_empty_state(c
     assert_eq!(
         artifacts_tab(&workspace, cx),
         (true, true),
-        "picked: its empty state, not another tool"
+        "picked: the Library page, not another tool"
     );
 
-    // Drawn as the design's L4: the 40px tile, then the title, the line and the link, each under the one before.
+    // Drawn as the design's L8: the Library page, with no This session.
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
     cx.run_until_parked();
-    let tile = cx
-        .debug_bounds("artifacts-empty-tile")
-        .expect("the empty state draws its tile");
-    assert_eq!((f32::from(tile.size.width), f32::from(tile.size.height)), (40., 40.));
-    let link = cx
-        .debug_bounds("artifacts-empty-library")
-        .expect("and its link to every artifact");
-    assert!(link.top() > tile.bottom(), "the link sits under the tile");
-    let centre = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| f32::from(bounds.center().x);
-    assert!((centre(tile) - centre(link)).abs() < 1., "both centred in the tab");
+    assert!(
+        cx.debug_bounds("library-workbench").is_some(),
+        "the Library page draws in the tab"
+    );
+    assert!(
+        cx.debug_bounds("library-session").is_none(),
+        "with no This session: the session made nothing"
+    );
 
-    // The first artifact the session makes replaces the empty state with the list.
+    // The first artifact the session makes brings This session, on.
     workspace.update_in(cx, |workspace, window, cx| {
         if let View::Code(view) = &mut workspace.view {
             view.blocks.push(page_block("pag_a", "Plan", 2));
         }
         workspace.sync_side(window, cx);
+        cx.notify();
     });
     assert_eq!(artifacts_tab(&workspace, cx), (true, false));
-    assert_eq!(listed(&workspace, cx), ["pag_a"]);
+    assert!(filter_on(&workspace, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("library-session").is_some(),
+        "This session leads the second row"
+    );
 
     // Another session that made nothing: the tab was not opened there, so it gives way.
     show_session(&workspace, "c", vec![Block::Text("Hi".into())], cx);
@@ -222,7 +269,7 @@ fn a_session_that_made_nothing_still_offers_its_artifacts_on_their_empty_state(c
 }
 
 #[gpui_kit::test]
-fn back_from_an_artifact_shows_the_list_on_its_row(cx: &mut TestAppContext) {
+fn back_from_an_artifact_shows_the_library_page(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace(cx);
     show_session(
         &workspace,
@@ -248,15 +295,8 @@ fn back_from_an_artifact_shows_the_list_on_its_row(cx: &mut TestAppContext) {
         None,
         "the artifact closed"
     );
-    assert_eq!(listed(&workspace, cx), ["pag_b", "pag_a"], "and the list shows");
-
-    // The keys land on the row the person came back from.
-    let cursor = workspace.update(cx, |workspace, cx| {
-        let list = workspace.side.artifact_list.as_ref().expect("the list").list.clone();
-        list.update(cx, |list, cx| {
-            list.select("pag_a", cx);
-            list.cursor_key().map(str::to_string)
-        })
-    });
-    assert_eq!(cursor.as_deref(), Some("pag_a"));
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.side.lists_artifacts()),
+        "and the tab stays, on the Library page"
+    );
 }
