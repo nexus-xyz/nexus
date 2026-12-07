@@ -53,11 +53,29 @@ export function keepDevices(core: object, list: DeviceList, at = Date.now()) {
   held.entry = { at, list };
 }
 
-/** A trust change (a registration, an approval, a removal): the next read goes to Gateway. */
+/**
+ * A trust change (a registration, an approval, a removal): the next read goes to Gateway, the computers verified with
+ * the old list are forgotten, and whoever listens (the device links) hears it.
+ */
 export function forgetDevices(core: object) {
   const held = state(core);
   held.generation++;
   held.entry = undefined;
+  verified.delete(core);
+  for (const listener of [...trustListeners.get(core) ?? []]) listener();
+}
+
+const trustListeners = new WeakMap<object, Set<() => void>>();
+
+/** Hears each trust change on this client (`forgetDevices`). Returns the unsubscribe. */
+export function onTrustChange(core: object, listener: () => void): () => void {
+  let listeners = trustListeners.get(core);
+  if (!listeners) {
+    listeners = new Set();
+    trustListeners.set(core, listeners);
+  }
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
 
 /**

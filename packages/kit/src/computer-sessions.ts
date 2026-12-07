@@ -141,13 +141,14 @@ export async function computerRequestPayload(input: RequestInput & { online?: bo
 
 /**
  * The computer's `reply` on the link: the same object it seals for the mailbox (`kind` `computerReply`, with `result`).
- * Its routing fields must name this request; its result reads as a mailbox reply's does.
+ * The link already matched it to this request by `id`, so a routing field may be missing (a refusal the computer made
+ * before it read the request); one that is there must name this request. Its result reads as a mailbox reply's does.
  */
 export function readLinkComputerReply(request: { id: string; computerId: string; runnerDeviceId: string; senderDeviceId: string }, value: unknown): ComputerResult {
   const reply = object(value);
-  if (reply.kind !== "computerReply" || reply.requestId !== request.id || reply.computerId !== request.computerId
-    || (reply.runnerDeviceId !== undefined && reply.runnerDeviceId !== request.runnerDeviceId)
-    || (reply.recipientDeviceId !== undefined && reply.recipientDeviceId !== request.senderDeviceId)) throw protocolError();
+  const names = (field: unknown, expected: string) => field === undefined || field === expected;
+  if (reply.kind !== "computerReply" || !names(reply.requestId, request.id) || !names(reply.computerId, request.computerId)
+    || !names(reply.runnerDeviceId, request.runnerDeviceId) || !names(reply.recipientDeviceId, request.senderDeviceId)) throw protocolError();
   return readComputerResult(reply.result);
 }
 

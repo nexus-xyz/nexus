@@ -368,7 +368,10 @@ export function openLinkTransport(options: TransportOptions): Promise<LinkTransp
   return ready;
 }
 
-/** What a watch hears: events (plaintext objects with `seq`), the session's summary, and its control state. */
+/**
+ * What a watch hears: events (plaintext objects with `seq`), the session's summary, and its control state. `error`:
+ * the computer ended the watch (`unknown_thread`, `content_stays`, …); it is no longer in the session.
+ */
 export interface WatchListener {
   events?: (events: Array<Record<string, unknown> & { seq: number }>) => void;
   thread?: (summary: LinkThreadSummary) => void;
@@ -777,9 +780,14 @@ export class LinkSession implements DeviceLink {
         const code = typeof message.code === "string" ? message.code : "error";
         const text = typeof message.message === "string" ? message.message : "";
         if (id && this.waiters.has(id)) return this.finish(id, { error: new LinkReplyError(code, text) });
+        // An error about a watch names its thread (section 10.8): the computer no longer serves it, so the watch ends
+        // here too (a resume will not send it again), and its listeners decide what follows (watch again, or Gateway).
         const threadId = typeof message.threadId === "string" ? message.threadId : undefined;
         const watch = threadId ? this.watches.get(threadId) : undefined;
-        if (watch) for (const listener of [...watch.listeners]) listener.error?.(code, text);
+        if (!watch || !threadId) return;
+        this.watches.delete(threadId);
+        this.changedWatches.delete(threadId);
+        for (const listener of [...watch.listeners]) listener.error?.(code, text);
         return;
       }
       default:

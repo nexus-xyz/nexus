@@ -108,6 +108,10 @@ describe("computer request and reply interoperability", () => {
     expect(() => readLinkComputerReply(route, { ...reply, requestId: "0192f3a4-0000-7000-8000-0000000000bb" })).toThrow();
     expect(() => readLinkComputerReply(route, { ...reply, recipientDeviceId: "dev_other" })).toThrow();
     expect(() => readLinkComputerReply(route, reply.result)).toThrow();
+    // A refusal the computer made before it read the request names nothing: the link matched it by id.
+    expect(readLinkComputerReply(route, { version: 1, kind: "computerReply", result: { kind: "refused", code: "no_host", message: "Run `nexus devices serve` on this computer." } }))
+      .toEqual({ kind: "refused", code: "no_host", message: "Run `nexus devices serve` on this computer." });
+    expect(() => readLinkComputerReply(route, { version: 1, kind: "computerReply", computerId: "0192f3a4-0000-7000-8000-0000000000cc", result: { kind: "refused", code: "x", message: "y" } })).toThrow();
   });
 
   it("keeps start admission short and the requested project inside recipient-only ciphertext", async () => {

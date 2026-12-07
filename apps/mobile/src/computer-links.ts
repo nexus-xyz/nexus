@@ -56,6 +56,8 @@ export interface ComputerLinksDeps {
   /** Gateway's clock now, for the proof's `issuedAt`. */
   gatewayNow(): number;
   verify: TransportOptions["verify"];
+  /** Whether direct addresses may be dialled (`ws://` on a private network). Off: the relay only. On by default. */
+  direct?: boolean;
   /** Tests: the transport opener, and the jitter's randomness. */
   open?: typeof openLinkTransport;
   random?: () => number;
@@ -326,6 +328,20 @@ export class ComputerLinks {
     this.slots.clear();
   }
 
+  /**
+   * A trust change on this phone: every link session ends, and the computers in use open again, each only after it
+   * is verified anew (a removed computer is not).
+   */
+  reset() {
+    if (this.closed) return;
+    for (const slot of this.slots.values()) {
+      this.end(slot);
+      slot.problem = undefined;
+      slot.asleep = false;
+      if (slot.users > 0) this.revive(slot);
+    }
+  }
+
   /** A computer request over the live link. Rejects with `LinkError` `closed` when there is none. */
   request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown> {
     const session = this.liveSession(computerId);
@@ -348,6 +364,9 @@ export class ComputerLinks {
     const entry: WatchEntry = { threadId, after, listener };
     slot.watches.add(entry);
     this.attachWatch(slot.session, entry);
+    // Watchers of this thread that a watch error left behind (one with no error handling of its own, such as the
+    // control state's) ride along on the new watch.
+    for (const other of slot.watches) if (other !== entry && other.threadId === threadId && !other.detach) this.attachWatch(slot.session, other);
     return () => {
       slot.watches.delete(entry);
       entry.detach?.();
@@ -372,6 +391,11 @@ export class ComputerLinks {
       events: (events) => {
         for (const event of events) if (event.seq > entry.after) entry.after = event.seq;
         entry.listener.events?.(events);
+      },
+      error: (code, message) => {
+        // The computer ended the watch: it is no longer in the session.
+        entry.detach = undefined;
+        entry.listener.error?.(code, message);
       },
     });
   }
@@ -452,6 +476,13 @@ export class ComputerLinks {
         if ("transport" in result) result.transport.close();
         return;
       }
+      if ("notDestination" in result) {
+        // Not a computer this phone can link to (not verified, or not one of its devices): no point trying again
+        // until something changes (a screen opens it anew, the foreground, Gateway's list, a trust change).
+        slot.stopped = true;
+        this.setStatus(slot, "offline");
+        return;
+      }
       if (!("transport" in result)) {
         const wait = result.error ? this.learn(slot, result.error) : undefined;
         this.setStatus(slot, "offline");
@@ -463,16 +494,18 @@ export class ComputerLinks {
   }
 
   /** Dials the remembered direct address and the relay at once, each asking to resume; the first handshake wins. */
-  private async attempt(slot: Slot, generation: number): Promise<Opened | { error?: LinkError }> {
+  private async attempt(slot: Slot, generation: number): Promise<Opened | { error?: LinkError } | { notDestination: true }> {
     let peer: LinkPeerInfo | undefined;
     try {
       peer = await this.deps.peer(slot.computerId);
     } catch {
+      // Gateway did not answer: try again later.
       return {};
     }
-    if (!peer || generation !== slot.generation) return {};
+    if (!peer) return { notDestination: true };
+    if (generation !== slot.generation) return {};
     const dial = this.dialer(slot, peer);
-    const url = this.deps.remembered.get(slot.computerId);
+    const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
     const tries: Promise<Opened>[] = [];
     if (url) tries.push(dial.direct(url));
     tries.push(dial.relay());
@@ -513,7 +546,7 @@ export class ComputerLinks {
     slot.session.attach(opened.transport);
     this.setStatus(slot, "live");
     this.changed(slot);
-    if (opened.via === "relay" && opened.transport.hello.direct.length) void this.upgrade(slot, opened.transport);
+    if (opened.via === "relay" && opened.transport.hello.direct.length && this.deps.direct !== false) void this.upgrade(slot, opened.transport);
   }
 
   /** On the relay: the first direct address that answers within {@link DIRECT_TRY_MS} takes over, resuming the session. */
@@ -550,7 +583,7 @@ export class ComputerLinks {
     }
     if (!peer || generation !== slot.generation || slot.session.current !== current) return;
     const dial = this.dialer(slot, peer);
-    const url = this.deps.remembered.get(slot.computerId);
+    const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
     const replacement = first([...(url ? [dial.direct(url)] : []), dial.relay()]);
     const probe = current.probe(PROBE_MS);
     const winner = await Promise.race([

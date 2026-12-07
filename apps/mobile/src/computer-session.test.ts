@@ -26,6 +26,8 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
   const order: string[] = [];
   let release: (() => void) | undefined;
   let awake = !asleep;
+  /** The generation the computer's presence on Gateway carries: a restart publishes a new one. */
+  const presenceGeneration = { value: 1 };
   let network = true;
   let synced = false;
   let syncReads = 0;
@@ -35,7 +37,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
     reads.push(path);
     if (path === "/v1/devices") return json({ devices: [fixtureDevice()] });
     if (path === "/v1/computers") {
-      const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: 1, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
+      const unsigned: Omit<ComputerPresence, "signature"> = { version: 1, scope, computerId, runnerDeviceId: FIXTURE.deviceId, name: "Laptop", generation: presenceGeneration.value, issuedAt: Date.now() - (awake ? 0 : 60_000), expiresAt: Date.now() + (awake ? 45_000 : -15_000), enabled: !controlOff, capabilities: settings ? ["projects", "start", "settings"] : ["projects", "start"] };
       return json({ computers: [{ ...unsigned, signature: b64u(await sign(holder, computerPresenceMessage(unsigned))) }], serverTime: Date.now() });
     }
     if (path.endsWith("/requests") && init?.method === "POST") {
@@ -76,7 +78,7 @@ async function setup({ asleep = false, lost = false, failStorage = false, delaye
   const options = { core, scope, computerId, threadId, sender: { deviceId: FIXTURE.deviceId, holder }, journal };
   const session = new ComputerSession(options);
   await session.restore();
-  return { session, options, posts, reads, operations, order, disconnect: () => { network = false; }, reconnect: () => { network = true; }, sleep: () => { awake = false; }, wake: () => { awake = true; }, saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads, reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; }, delayedReady: () => release !== undefined, claim: () => { if (receipt) receipt = { ...receipt, state: "claimed" }; }, release: () => release?.(),
+  return { session, options, posts, reads, presenceGeneration, operations, order, disconnect: () => { network = false; }, reconnect: () => { network = true; }, sleep: () => { awake = false; }, wake: () => { awake = true; }, saved: () => saved, publish: () => { synced = true; }, syncReads: () => syncReads, reopen: async () => { const reopened = new ComputerSession(options); await reopened.restore(); return reopened; }, delayedReady: () => release !== undefined, claim: () => { if (receipt) receipt = { ...receipt, state: "claimed" }; }, release: () => release?.(),
     streaming: () => stream !== undefined, receiptReads: () => receiptReads,
     // Several states arrive in one chunk, as close announcements can.
     announce: (...states: ComputerRequest["state"][]) => stream?.enqueue(new TextEncoder().encode(states.map((state) => `event: request\ndata: ${JSON.stringify({ computerId, id: receipt?.envelope.id, state })}\n\n`).join(""))) };
@@ -705,6 +707,7 @@ describe("over a live device link", () => {
     const links = {
       live: () => live,
       online: () => live,
+      hello: () => undefined,
       subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
       request: async (_computerId: string, payload: Record<string, unknown>) => { requests.push(payload); return reply(payload); },
     } as unknown as ComputerLinks;
@@ -758,6 +761,82 @@ describe("over a live device link", () => {
     expect(session.snapshot().error).toMatch(/couldn't connect to it/);
     expect(fake.requests).toHaveLength(1);
     expect(run.posts).toEqual([]);
+  });
+
+  it("reads the computer's presence again after a restart, even when the link is back before the new presence", async () => {
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId, asleep: true });
+    // What the computer runs as now: a restart gives it a new generation, and it refuses requests for the old one.
+    let running = 1;
+    let live = true;
+    const listeners = new Set<() => void>();
+    const requests: Record<string, unknown>[] = [];
+    const links = {
+      live: () => live,
+      online: () => live,
+      listed: () => true,
+      hello: () => (live ? { generation: running } : undefined),
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      ready: async () => live,
+      request: async (_computerId: string, payload: Record<string, unknown>) => {
+        requests.push(payload);
+        const result = payload.generation === running ? { kind: "sessionSettings", session: sessionSettings } : { kind: "refused", code: "generation_changed", message: "This computer changed. Refresh and try again." };
+        return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result };
+      },
+    } as unknown as ComputerLinks;
+    const session = new ComputerSession({ ...run.options, links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toEqual(sessionSettings));
+    // With the link up and nothing changed, a request reads no presence.
+    const computersRead = () => run.reads.filter((path) => path === "/v1/computers").length;
+    const before = computersRead();
+    await session.describe();
+    expect(computersRead()).toBe(before);
+
+    // The computer restarts: its link drops and comes back before its new presence lands on Gateway.
+    running = 2;
+    live = false;
+    for (const listener of listeners) listener();
+    live = true;
+    for (const listener of listeners) listener();
+    // The link going live reads the presence once (still the old one on Gateway).
+    await vi.waitFor(() => expect(computersRead()).toBe(before + 1));
+    // The hello names generation 2 while the held presence is 1: each request reads the presence first, so the one
+    // after the new presence lands goes through.
+    await session.describe();
+    expect(session.snapshot().error).toMatch(/changed/);
+    run.presenceGeneration.value = 2;
+    await session.describe();
+    expect(session.snapshot().error).toBeUndefined();
+    expect(requests.at(-1)).toMatchObject({ generation: 2 });
+    expect(run.posts).toEqual([]);
+    session.setActive(false);
+  });
+
+  it("keeps the id of a change the link cut off, so a retry cannot run it twice", async () => {
+    const run = await setup({ settings: true, threadId: FIXTURE.threadId });
+    const ids: string[] = [];
+    let cut = true;
+    const fake = fakeLinks((payload) => {
+      ids.push(String(payload.id));
+      if ((payload.operation as { kind: string }).kind === "compactSession" && cut) throw new LinkError("closed");
+      if ((payload.operation as { kind: string }).kind === "compactSession") return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "compacted", threadId: FIXTURE.threadId } };
+      return { version: 1, kind: "computerReply", computerId, requestId: payload.id, result: { kind: "sessionSettings", session: sessionSettings } };
+    });
+    const session = new ComputerSession({ ...run.options, links: fake.links });
+    await session.restore();
+    session.setActive(true);
+    await vi.waitFor(() => expect(session.snapshot().settings).toBeDefined());
+    await session.compact();
+    expect(session.snapshot().notice).toMatch(/may already have run/);
+    cut = false;
+    await session.compact();
+    expect(session.snapshot().notice).toBe("The computer accepted compaction.");
+    expect(ids.at(-1)).toBe(ids.at(-2));
+    // Answered: the next compaction is a new request.
+    await session.compact();
+    expect(ids.at(-1)).not.toBe(ids.at(-2));
+    session.setActive(false);
   });
 
   it("leaves a change uncertain when the link drops before the answer", async () => {

@@ -32,6 +32,9 @@ export const EVENTS_PAGE = 100;
 export const LOCKED_POLL_MS = 15_000;
 /** Timed reads in a row with no new copy before the timer stops: 10 minutes. */
 const LOCKED_POLL_ROUNDS = 40;
+/** A watch the computer does not know yet (`unknown_thread`) is asked for again this often, this many times. */
+export const WATCH_RETRY_MS = 5000;
+export const WATCH_RETRIES = 3;
 /** Titles opened at once on the list. */
 const TITLE_WORKERS = 4;
 
@@ -469,7 +472,18 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   const failedLink = useRef(false);
   if (linkStatus === "live") failedLink.current = false;
   else if (linkStatus === "offline") failedLink.current = true;
-  const mode: "link" | "wait" | "gateway" = linkStatus === "live" ? "link" : linkStatus === "connecting" && !failedLink.current ? "wait" : "gateway";
+  // The computer ended this session's watch for good (section 10.8): Gateway's stream follows it instead.
+  const [refused, setRefused] = useState<{ threadId: string; attempt: number }>();
+  const watchRefused = refused?.threadId === threadId && refused.attempt === attempt;
+  // In the background nothing follows: links close there, and Gateway's stream must not open in their place.
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  useEffect(() => {
+    const listener = AppState.addEventListener("change", (next) => setForeground(next === "active"));
+    return () => listener.remove();
+  }, []);
+  const mode: "link" | "wait" | "gateway" = !foreground ? "wait"
+    : linkStatus === "live" && !watchRefused ? "link"
+      : linkStatus === "connecting" && !failedLink.current && !watchRefused ? "wait" : "gateway";
 
   /**
    * The live part. On a live device link: the computer's watch, after the last event held (it sends the gap), and no
@@ -488,23 +502,42 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
     }
     if (mode === "link" && links && computerId) {
       setLive("live");
-      const unwatch = links.watch(computerId, threadId, lastSeen.current, {
-        events: (fresh) => {
-          const opened = fresh.map(readLinkEvent);
-          for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
-          setEvents((held) => mergeEvents(held, opened));
-        },
-        thread: (summary) => setThread((held) => held && {
-          ...held,
-          ...(summary.status !== undefined ? { status: summary.status as SyncedThread["status"] } : {}),
-          ...(summary.lastSeq !== undefined ? { lastSeq: summary.lastSeq } : {}),
-          ...(typeof summary.model === "string" ? { model: summary.model } : {}),
-          ...(typeof summary.agent === "string" ? { agent: summary.agent } : {}),
-        }),
-      });
+      let unwatch: (() => void) | undefined;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let retries = 0;
+      const watch = () => {
+        unwatch = links.watch(computerId, threadId, lastSeen.current, {
+          events: (fresh) => {
+            const opened = fresh.map(readLinkEvent);
+            for (const event of opened) if (event.seq > lastSeen.current) lastSeen.current = event.seq;
+            setEvents((held) => mergeEvents(held, opened));
+          },
+          thread: (summary) => setThread((held) => held && {
+            ...held,
+            ...(summary.status !== undefined ? { status: summary.status as SyncedThread["status"] } : {}),
+            ...(summary.lastSeq !== undefined ? { lastSeq: summary.lastSeq } : {}),
+            ...(typeof summary.model === "string" ? { model: summary.model } : {}),
+            ...(typeof summary.agent === "string" ? { agent: summary.agent } : {}),
+          }),
+          error: (code) => {
+            if (signal.aborted) return;
+            unwatch?.();
+            unwatch = undefined;
+            // A `nexus claude` run may still be re-attaching to the computer's host: ask again, a few times.
+            if (code === "unknown_thread" && retries < WATCH_RETRIES) {
+              retries++;
+              retry = setTimeout(() => { if (!signal.aborted) watch(); }, WATCH_RETRY_MS);
+              return;
+            }
+            setRefused({ threadId, attempt });
+          },
+        });
+      };
+      watch();
       return () => {
         controller.abort();
-        unwatch();
+        clearTimeout(retry);
+        unwatch?.();
       };
     }
     let release: (() => void) | undefined;
@@ -542,7 +575,7 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
       controller.abort();
       closeFeed();
     };
-  }, [core, threadId, loaded, mode, links, computerId]);
+  }, [core, threadId, loaded, mode, links, computerId, attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 

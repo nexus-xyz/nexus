@@ -243,12 +243,38 @@ describe("ComputerLinks", () => {
     command.done.catch(() => undefined);
   });
 
-  it("opens nothing for a computer that is not a destination", async () => {
+  it("opens nothing for a computer that is not a destination, and does not keep trying", async () => {
+    vi.useFakeTimers();
     const h = harness();
-    h.peer.mockResolvedValueOnce(undefined as never);
+    h.peer.mockResolvedValue(undefined as never);
     h.manager.acquire("c1");
-    await vi.waitFor(() => expect(h.manager.status("c1")).toBe("offline"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.manager.status("c1")).toBe("offline");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.peer).toHaveBeenCalledTimes(1);
     expect(h.sockets).toEqual([]);
+  });
+
+  it("dials no direct address when direct is off (Android), and stays on the relay", async () => {
+    const h = harness({ direct: ["ws://10.0.0.2:5000/v1/link"] });
+    const manager = new ComputerLinks({ ...(h.manager as unknown as { deps: ComputerLinksDeps }).deps, direct: false });
+    h.remembered.set("c1", "ws://10.0.0.9:5000/v1/link");
+    manager.acquire("c1");
+    await vi.waitFor(() => expect(manager.live("c1")).toBe(true));
+    await settle();
+    expect(h.sockets).toEqual(["relay:c1"]);
+  });
+
+  it("closes its links on a trust change, and opens the ones in use again after verifying anew", async () => {
+    const h = harness();
+    h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.live("c1")).toBe(true));
+    h.manager.reset();
+    expect(h.transports[0]!.closed).toBe(true);
+    await vi.waitFor(() => expect(h.transports).toHaveLength(2));
+    // A trust change ends the session: the new link starts afresh, it does not resume the old one.
+    expect(h.transports[1]!.resume).toBeUndefined();
+    expect(h.peer).toHaveBeenCalledTimes(2);
   });
 });
 
