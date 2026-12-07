@@ -823,7 +823,9 @@ impl Store {
         db.execute_batch(
             "create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;
              create index if not exists events_session_messages on events (thread_id, seq, at, body)
-             where json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from.kind') = 'session';",
+             where case when json_valid(body) then
+                 json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from.kind') = 'session'
+             end;",
         )
         .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
@@ -2780,6 +2782,62 @@ mod tests {
                 "session messages fall back to the full event log: {plan}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn session_message_index_skips_malformed_event_bodies() -> Result<()> {
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("parent", "scope"))?;
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some("parent".into());
+        child.delivered_seq = 1;
+        store.insert_thread(&child)?;
+        assert!(store.mark_idle_reaped("parent")?);
+
+        // The lasting-event index validates JSON. Leave the session-message index in place.
+        store
+            .db
+            .execute_batch("drop index events_lasting_rewind")
+            .map_err(sql)?;
+        let append_malformed = |seq: i64| {
+            store
+                .db
+                .execute(
+                    "insert into events (thread_id, seq, at, body) values ('child', ?1, ?1, 'not json')",
+                    [seq],
+                )
+                .map_err(sql)
+        };
+        append_malformed(2)?;
+        store.append(
+            "child",
+            3,
+            &WbEvent::User {
+                text: "check the build".into(),
+                images: vec![],
+                from: Some(crate::event::Sender::Session {
+                    thread_id: "parent".into(),
+                    title: "Parent".into(),
+                }),
+            },
+        )?;
+        append_malformed(4)?;
+        store.append(
+            "child",
+            5,
+            &WbEvent::TurnEnd {
+                turn_id: "turn".into(),
+                status: crate::event::TurnStatus::Completed,
+                cost_usd: None,
+                duration_ms: 0,
+                error: None,
+                cursor: None,
+            },
+        )?;
+        let reader = store.reader();
+        assert!(reader.has_parent_message("child", "parent", 1, 5)?);
+        assert_eq!(reader.idle_reaped_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 

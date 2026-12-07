@@ -21,12 +21,13 @@ where p.scope = ?1 and p.idle_reaped = 1 and p.archived = 0 and p.halt is null
           or exists (
             select 1 from events m
             where m.thread_id = c.id and m.seq > c.delivered_seq
-              and json_extract(m.body, '$.kind') = 'user'
-              and json_extract(m.body, '$.from.kind') = 'session'
+              and case when json_valid(m.body) then
+                  json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session'
+              end
           ))
         and exists (
           select 1 from events e where e.thread_id = c.id and e.seq > c.delivered_seq
-            and json_extract(e.body, '$.kind') = 'turnEnd'
+            and case when json_valid(e.body) then json_extract(e.body, '$.kind') end = 'turnEnd'
         )
       )
     )
@@ -41,14 +42,17 @@ pub(super) const HAS_PARENT_MESSAGE: &str = "with recursive parents(id, until) a
 select exists (
     select 1 from events m
     where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
-      and json_extract(m.body, '$.kind') = 'user'
-      and json_extract(m.body, '$.from.kind') = 'session'
+      and case when json_valid(m.body) then
+          json_extract(m.body, '$.kind') = 'user' and json_extract(m.body, '$.from.kind') = 'session'
+      end
       and exists (
-          select 1 from parents where id = json_extract(m.body, '$.from.threadId') and m.at <= until
+          select 1 from parents
+          where id = case when json_valid(m.body) then json_extract(m.body, '$.from.threadId') end
+            and m.at <= until
       )
       and not exists (
           select 1 from events e where e.thread_id = m.thread_id and e.seq > m.seq
-            and case json_extract(e.body, '$.kind')
+            and case (case when json_valid(e.body) then json_extract(e.body, '$.kind') end)
               when 'queueCancel' then json_extract(e.body, '$.seq') = m.seq
               when 'revert' then json_extract(e.body, '$.turn') < m.seq
               when 'rewind' then json_extract(e.body, '$.before') <= m.seq
