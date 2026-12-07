@@ -1700,6 +1700,24 @@ async fn concurrent_retries_share_one_choice_and_one_child() {
 }
 
 #[tokio::test]
+async fn a_crew_only_grant_cannot_call_tools_after_sign_in_changes() {
+    let lead = lead("crew-only-old-sign-in").await;
+    let listed = rpc(&post(&lead.at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "terminal_run"));
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"list_projects","arguments":{}}
+    });
+    assert_eq!(rpc(&post(&lead.at, &call).await)["result"]["isError"], false);
+    *lead.s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&lead.at, &call).await.status, 401);
+    done(lead).await;
+}
+
+#[tokio::test]
 async fn another_sign_in_cannot_answer_an_old_runs_choice_or_use_its_preference() {
     let lead = lead("choice-identity").await;
     ask(&lead);

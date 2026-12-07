@@ -32,7 +32,8 @@ impl Workbench {
         };
         let scope = &live.scope;
         let identity = live.identity.clone().unwrap_or_default();
-        let native = self.record(thread)?.native_id;
+        let record = self.record(thread)?;
+        let native = record.native_id;
         let key = format!("native:{native}:{}:{call}", parent.as_deref().unwrap_or(""));
         let prior = self.store().terminal_receipt(scope, &identity, thread, &key)?;
         if let WbEvent::ToolResult { is_error, .. } = event {
@@ -79,10 +80,8 @@ impl Workbench {
                 .remove(&(thread.into(), command.into()))
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
-        let mode = self.record(thread)?.summary.permission_mode;
-        let status = self.antigravity_tool_status(live, mode);
         let reason = match code.as_str() {
-            "agent_own_shell" if injected || status.is_some() => {
+            "agent_own_shell" if injected || live.antigravity_launch.is_some() => {
                 format!("{} ran this command in its own shell.", harness.label())
             }
             "agent_own_shell" => format!(
@@ -115,7 +114,7 @@ impl Workbench {
             agent_cursor: 0,
             input_count: 0,
             restored: false,
-            permission_mode: Some(mode),
+            permission_mode: Some(record.summary.permission_mode),
             decision_source: Some("provider".into()),
             created_at: now,
             started_at: Some(now),

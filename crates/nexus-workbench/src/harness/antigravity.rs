@@ -178,7 +178,12 @@ impl LaunchSettings {
             settings.push(("nexus_app tools", self.permission.unwrap_or(mode_id).into()));
         }
         let status = self.tool_status(expected);
-        settings.push(("Terminal tools", "unavailable".into()));
+        settings.push((
+            "Terminal tools",
+            ToolStatus::Available
+                .describe(tools.is_some_and(|tools| tools.terminal))
+                .into(),
+        ));
         if tools.is_some() || status != ToolStatus::Available {
             settings.push((
                 "Subsession tools",
@@ -206,7 +211,10 @@ fn instructions(servers: &AppServers) -> String {
         text = text.replacen(&format!("{}\n\n", crate::driver::SESSIONS_GUIDANCE), "", 1);
         text.push_str("\n\nThis Antigravity run uses its sandbox. It cannot start or manage subsessions. Tell the person when a request needs those tools.");
     }
-    format!("{text}\n\nUse {} for shell commands.", APP_HTTP.shell)
+    if !tools.is_some_and(|tools| tools.terminal) {
+        text = format!("{text}\n\nUse {} for shell commands.", APP_HTTP.shell);
+    }
+    text
 }
 
 pub(crate) const ACP_PROFILE: Profile = Profile {

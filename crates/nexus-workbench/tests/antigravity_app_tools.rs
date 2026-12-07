@@ -282,6 +282,9 @@ async fn live_auto_switch_refuses_crew_until_the_corrected_launch() {
         .approve(&id, &ask, Decision::Allow, None, None, None)
         .expect("approve native command");
     wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    let terminal = recorded(&s, "terminal-attempt");
+    assert_eq!(terminal["error"]["code"], -32602, "{terminal}");
+    assert_eq!(terminal["error"]["message"], "Unknown tool: terminal_run");
     let crew = recorded(&s, "crew-attempt");
     assert_eq!(crew["isError"], true);
     assert!(crew.to_string().contains("restart_required"), "{crew}");

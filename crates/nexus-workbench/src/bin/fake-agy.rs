@@ -462,6 +462,10 @@ fn main() {
                     && std::env::var_os("FAKE_AGY_TRY_CREW").is_some()
                     && let Some(app) = &app_tools
                 {
+                    let terminal = app.request_rpc("tools/call", json!({
+                        "name":"terminal_run","arguments":{"command":"printf ignored","request_id":"terminal-attempt"}
+                    }));
+                    append("terminal-attempt", &terminal.to_string());
                     let crew = app.request("tools/call", json!({
                         "name":"start_session","arguments":{"prompt":"Test that a stale launch cannot start a subsession"}
                     }));
