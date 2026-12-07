@@ -245,9 +245,28 @@ export function sealedBytes(text: string): Uint8Array<ArrayBuffer> | undefined {
 /** nexus-workbench's `Plaintext`, version 1; `undefined` for anything else. */
 export function readPlaintext(bytes: Uint8Array): Pick<Extract<OpenedEvent, { state: "open" }>, "at" | "thread" | "event"> | undefined {
   try {
-    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Record<string, unknown>;
+    return readPlaintextValue(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as Record<string, unknown>);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An event as the computer sends it on the device link (`events`): the same `Plaintext` it seals for history, with its
+ * `seq`, already in the clear inside the link's encryption. `event` as an object is read too. Never throws: an event
+ * that does not read is `unreadable`, as a sealed one is.
+ */
+export function readLinkEvent(value: Record<string, unknown> & { seq: number }): OpenedEvent {
+  const at = typeof value.at === "number" ? value.at : 0;
+  const withJson = typeof value.event_json !== "string" && value.event && typeof value.event === "object" ? { ...value, event_json: JSON.stringify(value.event) } : value;
+  const plaintext = readPlaintextValue({ version: 1, ...withJson });
+  return plaintext ? { seq: value.seq, state: "open", ...plaintext } : { seq: value.seq, at, state: "unreadable" };
+}
+
+function readPlaintextValue(value: Record<string, unknown>): Pick<Extract<OpenedEvent, { state: "open" }>, "at" | "thread" | "event"> | undefined {
+  try {
     const thread = value.thread as Record<string, unknown> | null;
-    if (value.version !== 1 || typeof value.at !== "number" || !thread || typeof value.event_json !== "string") return undefined;
+    if (value.version !== 1 || typeof value.at !== "number" || !thread || typeof thread !== "object" || typeof value.event_json !== "string") return undefined;
     const text = (name: string) => (typeof thread[name] === "string" ? (thread[name] as string) : "");
     const event = JSON.parse(value.event_json) as unknown;
     if (!event || typeof event !== "object" || typeof (event as { kind?: unknown }).kind !== "string") return undefined;
