@@ -3126,7 +3126,14 @@ impl Workspace {
                 .any(|catalog| self.opencode_on_gateway(catalog.agent));
         let blocked = if !calm && lists_gateway {
             let query = self.composer.state(cx).picker.query.clone();
-            self.render_blocked_models(&query, palette, cx)
+            let org = self
+                .org_scope
+                .account(cx)
+                .map(|account| account.org_name.clone())
+                .filter(|org| !org.is_empty())
+                .unwrap_or_else(|| "our organization".into());
+            let fixer = self.fixer(cx);
+            super::blocked_models::render_blocked_models(&self.models, &query, &org, &fixer, palette, cx)
         } else {
             Vec::new()
         };
