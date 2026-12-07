@@ -40,6 +40,8 @@ export interface ComputerLinksDeps {
   /** Gateway's clock now, for the proof's `issuedAt`. */
   gatewayNow(): number;
   verify: OpenLinkOptions["verify"];
+  /** Whether direct addresses may be dialled (`ws://` on a private network). Off: the relay only. On by default. */
+  direct?: boolean;
   /** Tests: the link opener and timers. */
   open?: typeof openDeviceLink;
 }
@@ -220,6 +222,21 @@ export class ComputerLinks {
     this.slots.clear();
   }
 
+  /**
+   * A trust change on this phone: every link closes, and those in use open again, each only after its computer is
+   * verified anew (a removed computer is not).
+   */
+  reset() {
+    if (this.closed) return;
+    for (const slot of this.slots.values()) {
+      this.stop(slot, "idle");
+      if (slot.users > 0) {
+        slot.failures = 0;
+        this.connect(slot);
+      }
+    }
+  }
+
   /** A computer request over the live link. Rejects with `LinkError` `closed` when there is none. */
   request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown> {
     const link = this.liveLink(computerId);
@@ -322,7 +339,13 @@ export class ComputerLinks {
     this.setStatus(slot, "connecting");
     void this.attempt(slot, generation).then((opened) => {
       if (generation !== slot.generation) {
-        opened?.link.close();
+        if (opened && opened !== "not-destination") opened.link.close();
+        return;
+      }
+      if (opened === "not-destination") {
+        // Not a computer this phone can link to (not verified, or not one of its devices): no point trying again
+        // until something changes (a screen opens it anew, the foreground, Gateway's list, a trust change).
+        this.setStatus(slot, "offline");
         return;
       }
       if (!opened) {
@@ -335,16 +358,18 @@ export class ComputerLinks {
   }
 
   /** Direct (the remembered address) and relay at once; the first handshake wins, any later one closes. */
-  private async attempt(slot: Slot, generation: number): Promise<{ link: DeviceLink; via: "direct" | "relay"; url?: string } | undefined> {
+  private async attempt(slot: Slot, generation: number): Promise<{ link: DeviceLink; via: "direct" | "relay"; url?: string } | "not-destination" | undefined> {
     let peer: LinkPeerInfo | undefined;
     try {
       peer = await this.deps.peer(slot.computerId);
     } catch {
+      // Gateway did not answer: try again later.
       return undefined;
     }
-    if (!peer || generation !== slot.generation) return undefined;
+    if (!peer) return "not-destination";
+    if (generation !== slot.generation) return undefined;
     const tries: Promise<{ link: DeviceLink; via: "direct" | "relay"; url?: string }>[] = [];
-    const url = this.deps.remembered.get(slot.computerId);
+    const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
     if (url) tries.push(this.open(slot, peer, () => this.deps.dial(url)).then((link) => ({ link, via: "direct" as const, url })));
     tries.push((async () => {
       const proof = await linkConnectHeaders({ gatewayOrigin: peer.scope.gatewayOrigin, computerId: slot.computerId, deviceId: peer.deviceId, now: this.deps.gatewayNow(), sign: peer.signText });
@@ -378,7 +403,7 @@ export class ComputerLinks {
     if (via === "direct" && url) this.deps.remembered.set(slot.computerId, url);
     for (const entry of slot.watches) this.attach(link, entry);
     this.setStatus(slot, "live");
-    if (via === "relay" && link.hello.direct.length) void this.upgrade(slot, link);
+    if (via === "relay" && link.hello.direct.length && this.deps.direct !== false) void this.upgrade(slot, link);
   }
 
   /** On the relay: the first direct address that answers within {@link DIRECT_TRY_MS} takes over. */
