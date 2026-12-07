@@ -23,6 +23,11 @@ pub const MAXIMIZE_WORKBENCH: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-enter"
 };
 pub const NEW_TERMINAL: &str = "ctrl-shift-`";
+pub const ADD_IDE_SELECTION: &str = if cfg!(target_os = "macos") {
+    "cmd-l"
+} else {
+    "ctrl-shift-l"
+};
 /// The Workbench's tools, in the order of `Tool::ALL`: Ctrl+1 to Ctrl+6 on a Mac, where Cmd+1 to Cmd+9 jump to
 /// sessions, and Ctrl+Alt+1 to 6 elsewhere, where Ctrl is Mod (the Nexus app's `forPlatform`).
 pub const TOOL_KEYS: [&str; 6] = if cfg!(target_os = "macos") {

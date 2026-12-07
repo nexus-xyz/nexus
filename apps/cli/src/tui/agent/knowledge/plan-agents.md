@@ -18,10 +18,10 @@ nexus agy -p "hello"    # arguments go to agy unchanged
 - It does not start while `~/.gemini/antigravity-cli/settings.json` sets `modelProvider`, which selects an API key. Removing that key fixes it.
 - It gets no page instructions and no skills from Nexus.
 
-Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession and Terminal tools.
+Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession tools.
 Antigravity applies its own permission mode to these calls. Nexus passes its approval requests to you.
-Antigravity keeps its own shell and prefers the Terminal tab when the tools are available.
-Nexus withholds subsession and Terminal tools in the sandbox. A subsession can still use `report_to_parent`.
+Antigravity runs shell commands with `run_command`. Terminal tools are unavailable.
+A sandboxed subsession can only use `report_to_parent`.
 
 ## Cursor
 

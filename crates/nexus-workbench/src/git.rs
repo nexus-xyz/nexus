@@ -10,6 +10,8 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod editor;
+
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
     let head = std::fs::read_to_string(git_dir(path)?.join("HEAD")).ok()?;

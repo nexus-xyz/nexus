@@ -13,7 +13,7 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Editor, EditorState, Position};
+use gpui_kit::component::input::{Editor, EditorState, Position, RopeExt as _};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -22,20 +22,46 @@ use nexus_workbench::inline_media::{self, Loaded, MediaKind};
 use nexus_workbench::output_files::{self, Preview, Status};
 
 use super::file_lifetime::{Guard, Lifetime};
+use super::language_server::{Servers, text as server_text};
 use super::{INSET, Place, icon_button};
 use crate::code_media::{self, Media};
 use crate::palette::Palette;
 use crate::web::WebView;
 
+pub(super) mod completion;
+mod editor;
+mod format;
+mod git;
+mod language;
+use editor::{Draft, LocalDocument};
+
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
-actions!(file_view, [SaveFile]);
+actions!(file_view, [SaveFile, FormatDocument]);
+
+pub(crate) fn init_highlighting() {
+    let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+    for (language, highlights) in [
+        ("swift", tree_sitter_swift::HIGHLIGHTS_QUERY),
+        ("csharp", tree_sitter_c_sharp::HIGHLIGHTS_QUERY),
+    ] {
+        if let Some(mut grammar) = registry.language(language) {
+            grammar.highlights = highlights.into();
+            registry.register(language, &grammar);
+        }
+    }
+}
 
 /// What the viewer asks of the Files tool.
 pub enum FileViewEvent {
-    /// Back to the tree.
-    Close,
-    /// A link in a Markdown preview names another file: open it instead.
+    /// Show the file tree, leaving any editor tab open.
+    Browse,
+    /// A link in a Markdown preview names another file.
     Open(String),
+    Definition(String, Position),
+    /// A local file has loaded into an editable buffer.
+    Editable,
+    /// The unsaved indicator changed.
+    DirtyChanged,
 }
 
 /// What the file shows once read.
@@ -54,8 +80,10 @@ enum Body {
         page: Entity<WebView>,
         source: Entity<EditorState>,
     },
-    /// Read-only text.
-    Code(Entity<EditorState>),
+    Code {
+        editor: Entity<EditorState>,
+        local: Option<Box<LocalDocument>>,
+    },
     Pdf(PdfPages),
 }
 
@@ -137,8 +165,29 @@ pub(crate) struct FileViewState {
     pub pdf_page: Option<usize>,
 }
 
+/// File state transferred between presentations, including any unsaved buffer.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SavedFile {
+    view: FileViewState,
+    draft: Option<Box<Draft>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Discard {
+    CloseTab,
+    ReadAgain,
+}
+
 #[cfg(test)]
 type PreviewReply = futures::channel::oneshot::Receiver<Result<(Preview, bool), String>>;
+
+pub(crate) struct CodeSelection {
+    pub path: String,
+    pub language: &'static str,
+    pub first_line: u32,
+    pub last_line: u32,
+    pub text: String,
+}
 
 pub struct FileView {
     lifetime: Lifetime,
@@ -166,13 +215,18 @@ pub struct FileView {
     width: f32,
     _read: Option<Task<()>>,
     line: Option<u32>,
-    /// Back was pressed once over unsaved edits: the next press drops them.
-    leaving: bool,
+    tabbed: Option<Servers>,
+    completion: Option<completion::Binding>,
+    definition: Option<Position>,
+    focus_on_load: bool,
+    /// An action must be repeated to discard unsaved edits.
+    discard: Option<Discard>,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
 
 impl FileView {
+    #[cfg(test)]
     pub fn new(place: Place, path: String, window: &mut Window, cx: &mut Context<Self>) -> FileView {
         Self::restore(
             place,
@@ -197,6 +251,24 @@ impl FileView {
         view.read(window, cx);
         view
     }
+
+    pub(super) fn resume(
+        place: Place,
+        saved: SavedFile,
+        guard: Guard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::unread(place, saved.view, guard);
+        match saved.draft {
+            Some(draft) if view.is_current() && matches!(view.place, Place::Here(Ok(_))) => {
+                view.restore_draft(*draft, window, cx);
+            }
+            _ => view.read(window, cx),
+        }
+        view
+    }
+
     fn unread(place: Place, saved: FileViewState, guard: Guard) -> Self {
         Self {
             lifetime: Lifetime::new(guard),
@@ -219,7 +291,11 @@ impl FileView {
             width: 0.,
             _read: None,
             line: saved.line,
-            leaving: false,
+            tabbed: None,
+            completion: None,
+            definition: None,
+            focus_on_load: false,
+            discard: None,
         }
     }
     #[cfg(test)]
@@ -270,6 +346,56 @@ impl FileView {
     pub(crate) fn is_retired(&self) -> bool {
         self.lifetime.retired()
     }
+    pub(super) fn saved_file(&self, cx: &App) -> SavedFile {
+        SavedFile {
+            view: self.snapshot(),
+            draft: self.draft(cx).map(Box::new),
+        }
+    }
+
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(super) fn workspace_path(&self) -> &str {
+        if let Place::Here(Ok(folder)) = &self.place
+            && let Ok(path) = std::path::Path::new(&self.path).strip_prefix(&folder.path)
+            && let Some(relative) = path.to_str()
+        {
+            return relative;
+        }
+        self.path.strip_prefix("./").unwrap_or(&self.path)
+    }
+
+    pub(super) fn resolved_path(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready { preview, .. } => Some(&preview.path),
+            _ => None,
+        }
+    }
+
+    pub(super) fn editable(&self) -> bool {
+        self.local_document().is_some()
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.local_document().is_some_and(LocalDocument::dirty)
+    }
+
+    pub(super) fn mark_tabbed(
+        &mut self,
+        servers: Servers,
+        completions: Option<Entity<completion::Project>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabbed = Some(servers);
+        if let Some(project) = completions {
+            self.set_completion_project(project, cx);
+        }
+        self.connect_language_server(cx);
+        cx.notify();
+    }
+
     pub(crate) fn snapshot(&self) -> FileViewState {
         let pdf_page = match &self.state {
             State::Ready {
@@ -320,6 +446,142 @@ impl FileView {
         }
         self.line = line;
         self.source = line.is_some();
+        self.definition = None;
+    }
+
+    pub(super) fn jump_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        if !self.is_current() {
+            return;
+        }
+        self.open_line(Some(line));
+        self.place_at_line(cx);
+        cx.notify();
+    }
+
+    pub(super) fn definition_position(&self) -> Option<Position> {
+        self.definition
+    }
+
+    pub(super) fn jump_to_definition(&mut self, position: Position, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_current() {
+            return;
+        }
+        self.open_line(Some(position.line.saturating_add(1)));
+        self.definition = Some(position);
+        self.place_at_line(cx);
+        if self.source_editor().is_some() {
+            self.focus_source(window, cx);
+        } else {
+            self.focus_source_on_load();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn focus_source_on_load(&mut self) {
+        self.focus_on_load = true;
+    }
+
+    pub(super) fn focus_source(&self, window: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.source_editor() {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
+    fn place_at_line(&self, cx: &mut Context<Self>) {
+        let (Some(line), Some(editor)) = (self.line, self.source_editor()) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let fallback = Position::new(line.saturating_sub(1), 0);
+            let position = self
+                .definition
+                .and_then(|position| server_text::editor_position(editor.text(), position))
+                .unwrap_or(fallback);
+            let offset = editor.text().position_to_offset(&position);
+            editor.set_selected_range(offset..offset, cx);
+        });
+    }
+
+    fn source_editor(&self) -> Option<&Entity<EditorState>> {
+        match &self.state {
+            State::Ready {
+                body:
+                    Body::Code { editor, .. } | Body::Markdown { source: editor, .. } | Body::Html { source: editor, .. },
+                ..
+            } => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn visible_editor(&self) -> Option<&Entity<EditorState>> {
+        if self.source
+            || matches!(
+                &self.state,
+                State::Ready {
+                    body: Body::Code { .. },
+                    ..
+                }
+            )
+        {
+            self.source_editor()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn selected_code(&self, window: &Window, cx: &App) -> Option<CodeSelection> {
+        let editor = self.visible_editor()?.read(cx);
+        if !self.is_current() || !editor.focus_handle(cx).contains_focused(window, cx) {
+            return None;
+        }
+        let range = editor.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        let buffer = editor.text();
+        let text = buffer.slice(range.clone()).to_string();
+        if text.trim().is_empty() {
+            return None;
+        }
+        let end = buffer.offset_to_position(range.end);
+        let path = self.workspace_path();
+        Some(CodeSelection {
+            path: path.to_owned(),
+            language: super::files::language_of(path),
+            first_line: buffer.offset_to_position(range.start).line + 1,
+            last_line: end.line + u32::from(end.character > 0),
+            text,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.source_editor()
+            .expect("loaded editor")
+            .update(cx, |editor, cx| editor.replace_all(text, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_select_source(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_editor().expect("loaded editor").update(cx, |editor, cx| {
+            editor.set_selected_range(range, cx);
+            editor.focus(window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_buffer(&self, cx: &App) -> Option<SharedString> {
+        self.source_editor().map(|editor| editor.read(cx).value())
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_caret(&self, cx: &App) -> Option<Position> {
+        self.source_editor().map(|editor| editor.read(cx).cursor_position())
     }
 
     fn remote(&self) -> bool {
@@ -435,8 +697,13 @@ impl FileView {
         }
         let permit = self.lifetime.next();
         self.release_document(cx);
+        let was_dirty = self.dirty();
         self.state = State::Opening;
+        if was_dirty {
+            cx.emit(FileViewEvent::DirtyChanged);
+        }
         self.notice = None;
+        self.discard = None;
         let path = self.path.clone();
         let read = self.preview_read(path, permit.guard(), cx);
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
@@ -453,27 +720,18 @@ impl FileView {
                         if let Body::Pdf(pdf) = &mut body {
                             pdf.page = 1;
                         }
-                        if let Some(line) = this.line {
-                            let editor = match &body {
-                                Body::Code(editor) | Body::Markdown { source: editor, .. } => Some(editor),
-                                _ => None,
-                            };
-                            if let Some(editor) = editor {
-                                editor.update(cx, |editor, cx| {
-                                    editor.set_cursor_position(
-                                        Position {
-                                            line: line.saturating_sub(1),
-                                            character: 0,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
                         State::Ready { preview, body }
                     }
                 };
+                this.place_at_line(cx);
+                if std::mem::take(&mut this.focus_on_load) {
+                    this.focus_source(window, cx);
+                }
+                this.watch_source(window, cx);
+                this.connect_language_server(cx);
+                if this.editable() {
+                    cx.emit(FileViewEvent::Editable);
+                }
                 cx.notify();
             });
         }));
@@ -598,74 +856,38 @@ impl FileView {
         self.editor_fixture = Some(fixture);
     }
 
-    /// The open code's text, when it may be saved here and differs from what was last read or saved.
-    // Compares up to MAX_TEXT on each draw; keep a dirty flag from the editor's Change event if that shows.
-    fn unsaved(&self, cx: &App) -> Option<SharedString> {
-        let State::Ready {
-            preview,
-            body: Body::Code(editor),
-        } = &self.state
-        else {
-            return None;
-        };
-        let text = editor.read(cx).value();
-        (can_save(self.remote(), preview) && preview.text.as_deref() != Some(text.as_ref())).then_some(text)
-    }
-
-    /// Write the edited text over the file, unless it changed on disk since it was read: that fails, and says so.
-    fn save(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_current() {
-            return;
+    fn confirm_discard(&mut self, action: Discard, cx: &mut Context<Self>) -> bool {
+        if !self.is_current() || self.local_document().is_some_and(LocalDocument::saving) {
+            return false;
         }
-        let Some(text) = self.unsaved(cx) else {
-            return;
-        };
-        let (Place::Here(Ok(folder)), State::Ready { preview, .. }) = (&self.place, &self.state) else {
-            return;
-        };
-        let (root, path) = (folder.path.clone(), self.path.clone());
-        let expected = preview.text.clone().unwrap_or_default();
-        let permit = self.lifetime.capture();
-        self.notice = Some("Saving…".into());
-        let written = text.clone();
-        let write = cx
-            .background_executor()
-            .spawn(async move { output_files::write(&root, &path, &expected, &written) });
-        cx.spawn(async move |this, cx| {
-            let result = write.await;
-            let _ = this.update(cx, |this, cx| {
-                if !permit.current() {
-                    return;
-                }
-                this.notice = Some(match result {
-                    Ok(()) => {
-                        if let State::Ready { preview, .. } = &mut this.state {
-                            preview.size = text.len() as u64;
-                            preview.text = Some(text.to_string());
-                        }
-                        this.leaving = false;
-                        "Saved.".into()
-                    }
-                    Err(error) => error.into(),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        if self.has_unsaved_document(cx) && self.discard != Some(action) {
+            self.discard = Some(action);
+            cx.notify();
+            return false;
+        }
+        true
     }
 
-    /// Back to the tree. Over unsaved edits, the first press warns and the second drops them.
+    pub(super) fn confirm_close_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        self.confirm_discard(Discard::CloseTab, cx)
+    }
+
+    pub(super) fn clear_discard_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.discard.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn back(&mut self, cx: &mut Context<Self>) {
-        if !self.is_current() {
-            return;
+        if self.is_current() {
+            cx.emit(FileViewEvent::Browse);
         }
-        if self.unsaved(cx).is_some() && !self.leaving {
-            self.leaving = true;
-            self.notice = Some("Unsaved changes. Save, or press Back again to discard them.".into());
-            return cx.notify();
+    }
+
+    fn read_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm_discard(Discard::ReadAgain, cx) {
+            self.read(window, cx);
         }
-        cx.emit(FileViewEvent::Close);
     }
 
     fn link_opener(
@@ -719,14 +941,7 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
     let Some(text) = preview.text.clone() else {
         return Body::Nothing;
     };
-    let code = cx.new(|cx| {
-        EditorState::new(window, cx)
-            .language(super::files::language_of(&preview.path))
-            .line_number(true)
-            .soft_wrap(false)
-            .searchable(true)
-            .default_value(text.clone())
-    });
+    let code = code_editor(&preview.path, text.clone().into(), window, cx);
     if preview.media_type == "text/markdown" {
         let view = cx.new(|cx| TextViewState::markdown(&text, cx));
         return Body::Markdown { view, source: code };
@@ -735,7 +950,21 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
         let page = cx.new(|cx| WebView::document(&html_url(&text), window, cx));
         return Body::Html { page, source: code };
     }
-    Body::Code(code)
+    Body::Code {
+        editor: code,
+        local: None,
+    }
+}
+
+fn code_editor(path: &str, text: SharedString, window: &mut Window, cx: &mut Context<FileView>) -> Entity<EditorState> {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language(super::files::language_of(path))
+            .line_number(true)
+            .soft_wrap(false)
+            .searchable(true)
+            .default_value(text)
+    })
 }
 
 /// An HTML file's text as the address of its read-only document (`previewHtml`).
@@ -876,7 +1105,7 @@ fn fit(width: u32, height: u32, room: f32) -> (f32, f32) {
     (width * scale, height * scale)
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
@@ -1207,9 +1436,15 @@ impl Render for FileView {
                 _ => None,
             },
         );
-        let saveable =
-            matches!(&self.state, State::Ready { preview, body: Body::Code(_) } if can_save(remote, preview));
-        let unsaved = self.unsaved(cx).is_some();
+        let local = self.local_document();
+        let saveable = local.is_some();
+        let unsaved = local.is_some_and(LocalDocument::dirty);
+        let can_save_now = local.is_some_and(LocalDocument::can_save_now);
+        let title = if saveable {
+            self.workspace_path()
+        } else {
+            file_name(&shown_path)
+        };
         let header = h_flex()
             .flex_none()
             .h(px(36.))
@@ -1226,13 +1461,16 @@ impl Render for FileView {
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .font_family(crate::tokens::CODE_FONT)
                     .text_color(palette.foreground)
-                    .child(file_name(&shown_path).to_string())
-                    .when(unsaved, |title| title.child(" •")),
+                    .when(saveable || self.tabbed.is_none(), |label| {
+                        label
+                            .child(title.to_string())
+                            .when(unsaved && self.tabbed.is_none(), |label| label.child(" •"))
+                    }),
             )
-            .when(unsaved, |header| {
+            .when(can_save_now, |header| {
                 header.child(
                     icon_button("file-save", Lucide::Save, palette)
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Save").build(window, cx))
@@ -1247,6 +1485,8 @@ impl Render for FileView {
                 ),
                 |header| header.child(self.source_toggle(palette, cx)),
             )
+            .children(self.format_button(palette, cx))
+            .children(self.completion_button(palette, cx))
             .child(
                 icon_button("file-copy-path", Lucide::Copy, palette)
                     .tooltip(|window, cx| {
@@ -1256,10 +1496,8 @@ impl Render for FileView {
             )
             .child(
                 icon_button("file-read-again", Lucide::RotateCw, palette)
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Read the file again").build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Read again").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.read_again(window, cx))),
             )
             .when(editable, |header| {
                 header.child(
@@ -1284,7 +1522,7 @@ impl Render for FileView {
                 .flex_none()
                 .px(px(INSET))
                 .pb(px(6.))
-                .text_size(px(11.5))
+                .text_size(px(11.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .child(text)
@@ -1292,7 +1530,10 @@ impl Render for FileView {
         let mut column = v_flex()
             .size_full()
             .when(saveable, |column| {
-                column.key_context("FileView").on_action(cx.listener(Self::save))
+                column
+                    .key_context("FileView")
+                    .on_action(cx.listener(Self::save))
+                    .on_action(cx.listener(Self::format))
             })
             .child(header);
         let preview = match &self.state {
@@ -1309,9 +1550,43 @@ impl Render for FileView {
             State::Video(clip) => return column.child(self.video_view(clip, palette, cx)).into_any_element(),
         };
         let (preview, body) = preview;
-        column = column.child(faint(meta(preview, remote)));
-        if let Some(notice) = &self.notice {
-            column = column.child(faint(notice.to_string()));
+        if !saveable {
+            column = column.child(faint(meta(preview, remote)));
+        }
+        let notice = match self.discard {
+            Some(Discard::CloseTab) => Some("Unsaved changes. Close this tab again to discard them."),
+            Some(Discard::ReadAgain) => Some("Unsaved changes. Select Read again to discard them."),
+            None => self.notice.as_deref(),
+        };
+        if let Some(notice) = notice {
+            column = column.child(faint(notice.into()));
+        }
+        if let Some(notice) = local.and_then(LocalDocument::disk_notice) {
+            column = column.child(faint(notice.into())).child(
+                h_flex()
+                    .flex_none()
+                    .px(px(INSET - 4.))
+                    .pb(px(6.))
+                    .gap(px(4.))
+                    .child(
+                        link_button("file-check-disk", "Check disk", false, palette)
+                            .debug_selector(|| "file-check-disk".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.check_disk(cx))),
+                    )
+                    .when(unsaved, |actions| {
+                        actions.child(
+                            link_button("file-copy-draft", "Copy draft", false, palette)
+                                .debug_selector(|| "file-copy-draft".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_draft(cx))),
+                        )
+                    }),
+            );
+        }
+        if let Some(notice) = self.completion_status(cx) {
+            column = column.child(faint(notice.into()));
+        }
+        if local.is_some_and(|local| local.formatting.is_some()) {
+            column = column.child(faint("Formatting…".into()));
         }
         match preview.status {
             Status::TooLarge => return column.child(message(too_large(remote), palette)).into_any_element(),
@@ -1370,7 +1645,7 @@ impl Render for FileView {
             }
             Body::Markdown { view, source } => {
                 if self.source {
-                    code_view(source, true)
+                    code_view(source, true, palette)
                 } else {
                     scroller("file-markdown")
                         .child(
@@ -1392,12 +1667,12 @@ impl Render for FileView {
             Body::Html { page, source } => {
                 column = column.child(faint("Read-only HTML · embedded assets only".into()));
                 if self.source {
-                    code_view(source, true)
+                    code_view(source, true, palette)
                 } else {
                     div().flex_1().min_h(px(0.)).child(page.clone()).into_any_element()
                 }
             }
-            Body::Code(editor) => code_view(editor, !saveable),
+            Body::Code { editor, .. } => code_view(editor, !saveable, palette),
             Body::Pdf(pdf) => {
                 let (page, pages) = (pdf.page, pdf.pages);
                 let first = pages.is_none() || page == 1;
@@ -1449,16 +1724,29 @@ impl Render for FileView {
                     .into_any_element()
             }
         };
-        column.child(content).into_any_element()
+        column
+            .child(content)
+            .children(local.and_then(|local| local.git.as_ref()?.render(palette)))
+            .into_any_element()
     }
 }
 
-fn code_view(editor: &Entity<EditorState>, readonly: bool) -> AnyElement {
+fn code_view(editor: &Entity<EditorState>, readonly: bool, palette: Palette) -> AnyElement {
     div()
+        .id("file-code")
+        .debug_selector(|| "file-code".into())
         .flex_1()
         .min_h(px(0.))
-        .text_size(px(12.5))
-        .child(Editor::new(editor).readonly(readonly).size_full().appearance(false))
+        .child(
+            Editor::new(editor)
+                .readonly(readonly)
+                .size_full()
+                .appearance(false)
+                .font_family(crate::tokens::CODE_FONT)
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .text_color(palette.foreground),
+        )
         .into_any_element()
 }
 
