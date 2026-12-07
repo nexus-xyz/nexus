@@ -179,6 +179,7 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
+mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod artifact_media;
