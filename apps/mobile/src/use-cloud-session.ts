@@ -8,9 +8,16 @@ const PAGE_SIZE = 100;
 const POLL_MS = 5_000;
 /** How often a session at rest is read: stopped, failed or asleep, only a message wakes it. */
 const REST_POLL_MS = 30_000;
+/** How long to wait before opening a dropped stream again: 1 s, 2 s, 5 s, then 10 s. */
+const STREAM_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000];
+/** A stream open at least this long counts as working: its next drop starts the backoff again. */
+const STREAM_SETTLED_MS = 10_000;
 
 const holds = (session: Session, machineId: string, thread?: string) =>
   session.agent !== "desktop" && session.machine?.id === machineId && (!thread || session.threadId === thread);
+
+/** A session that no longer changes: Gateway ends its stream, and the screen stops reading it. */
+const ended = (session: Pick<Session, "lifecycle">) => session.lifecycle === "failed" || session.lifecycle === "stopped";
 
 /**
  * The session Gateway started on machine `machineId` (a push names the machine), or null for a desktop session's machine.
@@ -27,9 +34,11 @@ export async function ownerOf(core: Pick<CoreClient, "cloudSession" | "cloudSess
 }
 
 /**
- * One cloud session, read again every 5 seconds while its screen is in front and the app is active, and every 30 while
- * it rests. After the first read, a read asks only for the events after the last one held. `id` is a session Gateway
- * started (`cs_…`), or a desktop session's machine (`cm_…`) with its thread (`thread`, else the machine's session).
+ * One cloud session. A session Gateway started (`cs_…`) follows Gateway's live stream while its screen is in front and
+ * the app is active: a `history` event reads the new events, and a `session` event replaces the session. Its poll runs
+ * only while the stream is not open, which is also how an older Gateway (a 404 on the stream) is read: every 5 seconds,
+ * or every 30 while it rests. A desktop session's machine (`cm_…`) polls as it always did. After the first read, a read
+ * asks only for the events after the last one held. `thread` names a desktop machine's thread.
  * `row` is what the list says of it: where it runs, and whether its machine is up.
  */
 export function useCloudSession(core: CoreClient, id: string, thread?: string) {
@@ -50,6 +59,10 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const owner = useRef<string | null | undefined>(id.startsWith("cs_") ? id : undefined);
   const [ownerId, setOwnerId] = useState<string | null | undefined>(owner.current);
   const byMachine = !ownerId;
+  // Gateway said the session failed or stopped: nothing new comes, and its stream stays closed.
+  const over = useRef(false);
+  // The stream follows a session Gateway started. A desktop session's machine has none.
+  const canStream = id.startsWith("cs_");
 
   const showHistory = (next: CloudHistoryEventPage | undefined) => {
     held.current = next;
@@ -64,6 +77,24 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     const { threads } = await core.cloudHistoryThreads(found.id, signal);
     return threads[0]?.threadId ?? null;
   };
+
+  /** Reads the events of `machineId`'s thread `threadId` that the screen does not hold yet. */
+  const readHistory = useCallback(async (signal: AbortSignal, machineId: string | null, threadId: string | null) => {
+    if (!machineId || !threadId) { showHistory(undefined); return; }
+    try {
+      const after = historyAfter(held.current, machineId, threadId);
+      let latest = await core.cloudHistoryEvents(machineId, threadId, after === undefined ? { limit: PAGE_SIZE } : { after, limit: PAGE_SIZE }, signal);
+      // More came than one page holds: the latest page takes the held events' place.
+      if (!signal.aborted && after !== undefined && latest.lastSeq !== null && (latest.events.at(-1)?.seq ?? after) !== latest.lastSeq) {
+        latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
+      }
+      if (!signal.aborted) { updateHistory(latest); setHistoryError(""); }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
+      setHistoryError(cloudError(error, "session"));
+    }
+  }, [core]);
 
   /** Reads the session and its new events. Resolves whether the session rests. */
   const read = useCallback(async (signal: AbortSignal): Promise<boolean> => {
@@ -88,26 +119,14 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
         if (signal.aborted) return false;
         setSession(found);
         resting = cloudResting(found, found.machine);
+        if (ended(found)) over.current = true;
         machineId = found.machine?.id ?? null;
         threadId = found.threadId;
       }
       if (signal.aborted) return false;
       setError("");
       setMissing(false);
-      if (!machineId || !threadId) { showHistory(undefined); return resting; }
-      try {
-        const after = historyAfter(held.current, machineId, threadId);
-        let latest = await core.cloudHistoryEvents(machineId, threadId, after === undefined ? { limit: PAGE_SIZE } : { after, limit: PAGE_SIZE }, signal);
-        // More came than one page holds: the latest page takes the held events' place.
-        if (!signal.aborted && after !== undefined && latest.lastSeq !== null && (latest.events.at(-1)?.seq ?? after) !== latest.lastSeq) {
-          latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
-        }
-        if (!signal.aborted) { updateHistory(latest); setHistoryError(""); }
-      } catch (error) {
-        if (signal.aborted) return false;
-        if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
-        setHistoryError(cloudError(error, "session"));
-      }
+      await readHistory(signal, machineId, threadId);
     } catch (error) {
       if (signal.aborted) return false;
       if (error instanceof CoreError && (error.status === 403 || error.status === 404)) { setSession(undefined); setMachine(undefined); showHistory(undefined); }
@@ -115,7 +134,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       setError(cloudError(error, "session"));
     }
     return resting;
-  }, [core, id, thread]);
+  }, [core, id, thread, readHistory]);
 
   const refresh = useCallback(() => refreshNow.current(), []);
 
@@ -125,28 +144,102 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let running = false;
     let again = false;
+    // The stream is open: its events keep the screen fresh, and the poll waits.
+    let streaming = false;
+    // An older Gateway answers the stream with a 404: this screen polls for the rest of its life.
+    let pollOnly = false;
+    let stream: AbortController | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let step = 0;
+    const active = () => !controller.signal.aborted && AppState.currentState === "active";
+
+    /** One read, then the next one after the poll's delay. A refresh asked for during a read runs right after it. */
     const poll = async () => {
-      if (controller.signal.aborted || AppState.currentState !== "active") return;
-      // A refresh asked for during a read (after Send, Allow or Stop) runs right after it.
+      if (!active()) return;
       if (running) { again = true; return; }
       clearTimeout(timer);
+      timer = undefined;
       running = true;
       let resting = false;
       try { resting = await read(controller.signal); }
       finally {
         running = false;
         if (again) { again = false; void poll(); }
-        else if (!controller.signal.aborted && AppState.currentState === "active") timer = setTimeout(() => void poll(), resting ? REST_POLL_MS : POLL_MS);
+        else if (active() && !streaming) timer = setTimeout(() => void poll(), resting ? REST_POLL_MS : POLL_MS);
       }
     };
+
+    /** Reads now, or right after the read in flight. */
+    const readNow = () => {
+      if (active() && !streaming && !running && timer === undefined) void poll();
+      else if (active() && !streaming && running) again = true;
+    };
+
+    /** The last event held of the session's thread, which is where its stream starts. */
+    const streamAfter = () => {
+      const last = held.current;
+      return last?.lastSeq ?? 0;
+    };
+
+    /** Follows the session's stream until it ends, the app leaves, or Gateway says the session ended. */
+    const follow = async () => {
+      clearTimeout(retry);
+      retry = undefined;
+      if (!active() || streaming || pollOnly || over.current || stream) return;
+      const stop = new AbortController();
+      stream = stop;
+      const onAbort = () => stop.abort();
+      controller.signal.addEventListener("abort", onAbort);
+      let openedAt: number | undefined;
+      try {
+        await core.streamSessionEvents(id, streamAfter(), {
+          session: (next) => {
+            if (stop.signal.aborted) return;
+            setSession(next);
+            setMachine(next.machine ?? undefined);
+            setError("");
+            setMissing(false);
+            // Gateway ends the stream of a session that failed or stopped; the screen stays on its last words.
+            if (ended(next)) { over.current = true; stop.abort(); }
+          },
+          history: (advanced) => { if (!stop.signal.aborted) void readHistory(stop.signal, advanced.machineId, advanced.threadId); },
+        }, stop.signal, () => {
+          openedAt = Date.now();
+          streaming = true;
+          clearTimeout(timer);
+          timer = undefined;
+        });
+      } catch (error) {
+        if (!stop.signal.aborted && error instanceof CoreError && error.status === 404) pollOnly = true;
+      } finally {
+        controller.signal.removeEventListener("abort", onAbort);
+        stream = undefined;
+        streaming = false;
+      }
+      // A stream that was open cleared the poll's timer, so its drop reads once now. One that failed before it
+      // opened leaves the poll running, and the poll reads as it did.
+      const opened = openedAt;
+      if (!active() || pollOnly) { if (active() && opened !== undefined) readNow(); return; }
+      if (over.current) return;
+      if (opened !== undefined) {
+        readNow();
+        // A stream that worked starts its next backoff at 1 s again.
+        if (Date.now() - opened >= STREAM_SETTLED_MS) step = 0;
+      }
+      const wait = STREAM_BACKOFF_MS[Math.min(step, STREAM_BACKOFF_MS.length - 1)];
+      step += 1;
+      retry = setTimeout(() => void follow(), wait);
+    };
+
     refreshNow.current = () => { void poll(); };
     void poll();
+    if (canStream) void follow();
     const listener = AppState.addEventListener("change", () => {
-      if (AppState.currentState === "active") void poll();
-      else clearTimeout(timer);
+      if (AppState.currentState === "active") { void poll(); void follow(); }
+      else { clearTimeout(timer); timer = undefined; clearTimeout(retry); stream?.abort(); }
     });
-    return () => { controller.abort(); clearTimeout(timer); listener.remove(); };
-  }, [read]));
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); };
+  }, [read, readHistory, core, id, canStream]));
 
   const before = page?.events[0]?.seq;
   const more = before !== undefined && page?.firstSeq != null && before > page.firstSeq;

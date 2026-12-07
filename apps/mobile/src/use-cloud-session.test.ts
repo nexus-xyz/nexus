@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // A cloud session's screen reads only the events it does not hold yet, reads a resting session less often, and runs a
-// refresh asked for during a read (after Send, Allow or Stop) right after that read.
+// refresh asked for during a read (after Send, Allow or Stop) right after that read. A session Gateway started follows
+// Gateway's live stream while it is open, and polls only when the stream is not.
 
 vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
@@ -14,14 +15,29 @@ const { ownerOf, useCloudSession } = await import("./use-cloud-session");
 const { CLOUD_OFF } = await import("./cloud-off");
 
 type Query = { after?: number; before?: number; limit?: number };
+type Advanced = { sessionId: string; machineId: string; threadId: string; lastSeq: number };
+type Handlers = { session?: (session: Session) => void; history?: (event: Advanced) => void };
 
-/** A Gateway with one session and its stored events, which the test adds to. */
-function gateway(state: Session["state"] = "running") {
+/**
+ * A Gateway with one session and its stored events, which the test adds to. `stream: "open"` follows a Gateway that has
+ * the live stream; the default is an older Gateway, which answers it with a 404, so the screen polls as it always did.
+ */
+function gateway(state: Session["state"] = "running", { stream: streaming = "older" }: { stream?: "open" | "older" } = {}) {
   let stored: number[] = [];
   let hold: Promise<void> | undefined;
+  let handlers: Handlers | undefined;
+  const streamAfters: number[] = [];
   const session = { id: "cs_1", repo: "acme/app", title: "Fix it", state, threadId: "t_1", updatedAt: "2026-12-01T00:00:00Z", machine: { id: "cm_1", state: "ready" } } as unknown as Session;
   const core = {
     cloudSession: vi.fn(async () => { await hold; return session; }),
+    streamSessionEvents: vi.fn((_id: string, after: number, on: Handlers, _signal?: AbortSignal, onOpen?: () => void) => {
+      streamAfters.push(after);
+      if (streaming === "older") return Promise.reject(new CoreError(404, "no such endpoint", "not_found"));
+      handlers = on;
+      onOpen?.();
+      // A live stream stays open until the screen leaves, as Gateway's does.
+      return new Promise<"closed">(() => undefined);
+    }),
     cloudHistoryEvents: vi.fn(async (machineId: string, threadId: string, query: Query): Promise<CloudHistoryEventPage> => {
       const limit = query.limit ?? 100;
       const picked = query.after !== undefined
@@ -37,6 +53,12 @@ function gateway(state: Session["state"] = "running") {
     core: core as unknown as CoreClient & typeof core,
     add: (from: number, to: number) => { for (let seq = from; seq <= to; seq++) stored = [...stored, seq]; },
     hold: () => { let open!: () => void; hold = new Promise((resolve) => { open = resolve; }); return () => act(async () => { hold = undefined; open(); }); },
+    /** Gateway sends one event on the open stream. */
+    announce: (kind: "session" | "history", value: Session | Advanced) => act(async () => {
+      if (kind === "session") handlers?.session?.(value as Session);
+      else handlers?.history?.(value as Advanced);
+    }),
+    streamAfters: () => streamAfters,
   };
 }
 
@@ -153,4 +175,55 @@ it("finds a push's Gateway session by its machine's id first, and by the list on
   expect(await ownerOf(core, "cm_1", "t_2", signal)).toBeNull();
   expect(await ownerOf(core, "cm_desk", undefined, signal)).toBe("cs_9");
   expect(core.cloudSessions).toHaveBeenCalledTimes(2);
+});
+
+it("follows Gateway's stream: a history event reads the new events, and no poll runs while it is open", async () => {
+  const { core, add, announce, streamAfters } = gateway("running", { stream: "open" });
+  add(1, 3);
+  await render(core);
+  expect(streamAfters()).toEqual([0]);
+  expect(seqs()).toEqual([1, 2, 3]);
+  const reads = core.cloudHistoryEvents.mock.calls.length;
+  const sessionReads = core.cloudSession.mock.calls.length;
+
+  add(4, 5);
+  await announce("history", { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1", lastSeq: 5 });
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 1);
+  expect(queries(core).at(-1)).toEqual({ after: 3, limit: 100 });
+  expect(seqs()).toEqual([1, 2, 3, 4, 5]);
+
+  // The stream keeps the screen fresh: ten seconds of the poll's five pass with no read.
+  await wait(10_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 1);
+  expect(core.cloudSession.mock.calls.length).toBe(sessionReads);
+});
+
+it("replaces the session when the stream says it moved, and reads no more when it ended", async () => {
+  const { core, add, announce } = gateway("running", { stream: "open" });
+  add(1, 1);
+  await render(core);
+  const reads = core.cloudHistoryEvents.mock.calls.length;
+  await announce("session", { id: "cs_1", repo: "acme/app", title: "Fix it", state: "running", lifecycle: "needs-you", threadId: "t_1", updatedAt: "2026-12-01T00:02:00Z", machine: { id: "cm_1", state: "ready" } } as unknown as Session);
+  expect(shown.session?.lifecycle).toBe("needs-you");
+  expect(shown.row?.lifecycle).toBe("needs-you");
+  await announce("session", { id: "cs_1", repo: "acme/app", title: "Fix it", state: "stopped", lifecycle: "stopped", threadId: "t_1", updatedAt: "2026-12-01T00:03:00Z", machine: { id: "cm_1", state: "sleeping" } } as unknown as Session);
+  expect(shown.session?.lifecycle).toBe("stopped");
+  // Nothing more comes: no read now, and none on a poll's delay.
+  await wait(30_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads);
+});
+
+it("polls when an older Gateway answers the stream with a 404, and never tries the stream again", async () => {
+  const { core, add } = gateway("running", { stream: "older" });
+  add(1, 2);
+  await render(core);
+  expect(core.streamSessionEvents).toHaveBeenCalledTimes(1);
+  expect(core.cloudSession).toHaveBeenCalledTimes(1);
+  add(3, 3);
+  await wait(5_000);
+  expect(core.cloudSession).toHaveBeenCalledTimes(2);
+  expect(seqs()).toEqual([1, 2, 3]);
+  await wait(15_000);
+  expect(core.streamSessionEvents).toHaveBeenCalledTimes(1);
+  expect(core.cloudSession).toHaveBeenCalledTimes(5);
 });

@@ -1,10 +1,10 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SessionLifecycle, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
 import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
-import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst } from "./drawer-groups";
+import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst, stateWord } from "./drawer-groups";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 30, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -182,6 +182,30 @@ describe("a cloud session's mark, from its latest event", () => {
     const [row] = cloudRows([], [machine("cm_1", { state: "starting" })]);
     expect(cloudRowState(row!, { kind: "approval" })).toBe("working");
     expect(cloudRowState(row!, { kind: "turnEnd", status: "error" })).toBe("working");
+  });
+
+  it("reads Gateway's lifecycle when it says one: a needs-you session shows Needs you in its row", () => {
+    const [row] = cloudRows([session("cs_1", { state: "running", lifecycle: "needs-you" })], []);
+    expect(row?.lifecycle).toBe("needs-you");
+    expect(cloudRowState(row!, { kind: "text" })).toBe("needsYou");
+    expect(stateWord(cloudRowState(row!, undefined))).toBe("Needs you");
+    // An older Gateway omits it: the row reads its latest event, as it did.
+    const [older] = cloudRows([session("cs_2")], []);
+    expect(older?.lifecycle).toBeNull();
+    expect(cloudRowState(older!, { kind: "text" })).toBe("working");
+    expect(cloudRowState(older!, { kind: "approval" })).toBe("needsYou");
+  });
+
+  it("says each lifecycle in the header's words", () => {
+    const words = (lifecycle: SessionLifecycle) => cloudStatusWord({ failed: false, asleep: false, lifecycle }, { asks: 0, working: true, waking: false, stopped: false });
+    expect((["starting", "running", "needs-you", "idle", "asleep", "failed", "stopped"] as SessionLifecycle[]).map(words))
+      .toEqual(["Starting", "Running", "Needs you", "Idle", "Asleep", "Failed", "Stopped"]);
+    // A message that waits for a sleeping machine's host says Waking, and an open approval says Needs you.
+    expect(cloudStatusWord({ failed: false, asleep: true, lifecycle: "asleep" }, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
+    expect(cloudStatusWord({ failed: false, asleep: false, lifecycle: "running" }, { asks: 1, working: true, waking: false, stopped: false })).toBe("Needs you");
+    // An older Gateway's words come from its state, its machine and the transcript, as before.
+    expect(cloudStatusWord({ failed: false, asleep: false }, { asks: 0, working: true, waking: false, stopped: false })).toBe("Working");
+    expect(cloudStatusWord({ failed: true, asleep: false }, { asks: 0, working: false, waking: false, stopped: false })).toBe("Failed");
   });
 
   it("reads the latest event's kind and status, and nothing from a body that does not read", () => {

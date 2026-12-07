@@ -1,4 +1,4 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session, type SessionLifecycle } from "@nexus/kit";
 import type { RelayApproval } from "@nexus/kit/cloud-relay";
 import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { CLOUD_OFF, cloudOff } from "./cloud-off";
@@ -67,6 +67,8 @@ export interface CloudRow {
   live: boolean;
   starting: "queued" | "creating" | "starting" | null;
   queuedUntil: string | null;
+  /** Gateway's lifecycle, when it says one. Null for a machine's row, and for an older Gateway. */
+  lifecycle: SessionLifecycle | null;
   /** It ended in a failure: the session, or its machine. */
   failed: boolean;
   /** The machine sleeps, or is gone: no host answers until it wakes. */
@@ -113,6 +115,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: (session.state === "running" || session.state === "starting") && !down && !starting,
       starting,
       queuedUntil: machine?.queuedUntil ?? null,
+      lifecycle: session.lifecycle ?? null,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
       asleep: down,
       rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
@@ -134,6 +137,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: !down && !starting,
       starting,
       queuedUntil: machine.queuedUntil ?? null,
+      lifecycle: null,
       failed: machine.state === "failed",
       asleep: down,
       rootId: null,
@@ -176,17 +180,31 @@ export function latestOf(body: string | null | undefined, at?: number): LatestEv
 
 /**
  * A cloud row's mark, as a computer session's (`drawer-groups.ts` `RowState`): its latest event asks you something
- * (an approval or a question), its agent works, it failed, or it rests. The row reads only that one event, as the
- * computer sessions' list does.
+ * (an approval or a question), its agent works, it failed, or it rests. Gateway's lifecycle wins when it says one: the
+ * row then reads only it. An older Gateway's row reads only that one event, as the computer sessions' list does.
  */
-export function cloudRowState(row: Pick<CloudRow, "live" | "failed" | "starting">, latest: LatestEvent | undefined): "working" | "needsYou" | "failed" | "idle" {
+export function cloudRowState(
+  row: Pick<CloudRow, "live" | "failed" | "starting"> & { lifecycle?: SessionLifecycle | null },
+  latest: LatestEvent | undefined,
+): "working" | "needsYou" | "failed" | "idle" {
   if (row.starting) return "working";
+  if (row.lifecycle) return LIFECYCLE_STATES[row.lifecycle];
   if (row.failed) return "failed";
   if (!row.live) return "idle";
   if (latest?.kind === "approval") return "needsYou";
   if (latest?.kind === "turnEnd") return latest.status === "error" ? "failed" : "idle";
   return "working";
 }
+
+/** The row mark of each lifecycle: a session that starts or runs works, and the rest rest. */
+const LIFECYCLE_STATES: Record<SessionLifecycle, "working" | "needsYou" | "failed" | "idle"> = {
+  starting: "working", running: "working", "needs-you": "needsYou", idle: "idle", asleep: "idle", failed: "failed", stopped: "idle",
+};
+
+/** The word of each lifecycle, for a session's header. */
+const LIFECYCLE_WORDS: Record<SessionLifecycle, string> = {
+  starting: "Starting", running: "Running", "needs-you": "Needs you", idle: "Idle", asleep: "Asleep", failed: "Failed", stopped: "Stopped",
+};
 
 /** Whether the agent is in a turn: its last `turnStart` has no `turnEnd` after it. */
 export function turnOpen(events: readonly { kind: string }[]): boolean {
@@ -226,19 +244,25 @@ export function formatCloudRetryTime(queuedUntil: string | null, { locale, timeZ
   return at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", timeZone });
 }
 
-/** The status of a session on its screen. */
+/**
+ * The status word of a session's header. A machine that waits or boots says so first. Then Gateway's lifecycle gives
+ * it when Gateway says one; otherwise it reads the session's state, the machine's and the transcript's. A message that
+ * waits for a sleeping machine's host says "Waking" either way.
+ */
 export function cloudStatusWord(
-  row: Pick<CloudRow, "failed" | "asleep" | "starting" | "queuedUntil">,
+  row: Pick<CloudRow, "failed" | "asleep"> & Partial<Pick<CloudRow, "starting" | "queuedUntil">> & { lifecycle?: SessionLifecycle | null },
   at: { asks: number; working: boolean; waking: boolean; stopped: boolean },
   clock?: RetryClock,
 ): string {
   if (row.starting === "queued") {
-    const retry = formatCloudRetryTime(row.queuedUntil, clock);
+    const retry = formatCloudRetryTime(row.queuedUntil ?? null, clock);
     return retry ? `Waiting for a machine · tries again at ${retry}` : "Waiting for a machine";
   }
   if (row.starting) return "Starting machine";
+  if (row.lifecycle === "failed" || row.lifecycle === "stopped") return LIFECYCLE_WORDS[row.lifecycle];
+  if (at.asks || row.lifecycle === "needs-you") return "Needs you";
+  if (row.lifecycle) return at.waking ? "Waking" : LIFECYCLE_WORDS[row.lifecycle];
   if (row.failed) return "Failed";
-  if (at.asks) return "Needs you";
   if (at.working) return "Working";
   if (at.waking) return "Waking";
   if (row.asleep) return "Asleep";
@@ -249,9 +273,11 @@ export function cloudStatusWord(
  * Whether a cloud session rests: stopped or failed, or its machine asleep or gone. Nothing new comes until a message
  * wakes it, so its screen reads it less often.
  */
-export function cloudResting(session: Pick<Session, "state"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
+export function cloudResting(session: Pick<Session, "state" | "lifecycle"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
   if (machine && MACHINE_DOWN.has(machine.state)) return true;
-  return !!session && session.state !== "running" && session.state !== "starting";
+  if (!session) return false;
+  if (session.lifecycle) return session.lifecycle === "asleep" || session.lifecycle === "failed" || session.lifecycle === "stopped";
+  return session.state !== "running" && session.state !== "starting";
 }
 
 /**
