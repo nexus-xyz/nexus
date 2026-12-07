@@ -1,5 +1,5 @@
 pkgbase = nexus-desktop-bin
-	pkgdesc = Nexus, the open-source AI IDE: run coding agents side by side
+	pkgdesc = Nexus, the open-source multi-model coding agent
 	pkgver = 0.11.2
 	pkgrel = 1
 	url = https://nexus.inc/
