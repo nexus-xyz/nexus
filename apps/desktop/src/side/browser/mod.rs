@@ -270,16 +270,13 @@ impl Browser {
         browser
     }
 
-    /// A Code session's browser on this computer or on a server: its agent may drive it. No tab trusts the agent yet,
-    /// so its first action on a tab asks the person. Another browser (home, a project, a cloud session) has no agent.
+    /// A Code session's browser on this computer or on a server: its agent may drive it, and it starts trusting the
+    /// agent with every tab until the person takes over. The session's permission mode already gates each browser
+    /// tool call (Manual, Accept edits and Plan ask for it, Auto's safety check reviews it, Bypass permissions is the
+    /// person's choice), so a second prompt here would only repeat it. Another browser (home, a project, a cloud
+    /// session) has no agent.
     pub fn allow_agent(&mut self) {
         self.agent_control = true;
-    }
-
-    /// An agent's browser where the person already answered "Always in this session".
-    #[cfg(test)]
-    pub(crate) fn fixture_trusted_agent(&mut self) {
-        self.allow_agent();
         self.tabs.control_all(true);
     }
 
@@ -433,7 +430,7 @@ impl Browser {
                         .flex_1()
                         .min_w(px(0.))
                         .text_color(palette.foreground)
-                        .child(format!("{} wants to use the browser{host}", self.agent_name)),
+                        .child(format!("{} wants the browser back{host}", self.agent_name)),
                 )
                 .child(
                     action("browser-request-allow", "Allow")
@@ -1892,8 +1889,6 @@ mod tests {
             assert!(!browser.aura_lit(cx));
             browser.allow_agent();
             assert!(browser.render_agent_toggle(palette, cx).is_some());
-            // The person trusts every tab ("Always in this session").
-            browser.tabs.control_all(true);
             // Allowed but idle: still no aura.
             assert!(!browser.aura_lit(cx));
             let epoch = browser.tabs.tabs[0].begin("browser_click").unwrap();
