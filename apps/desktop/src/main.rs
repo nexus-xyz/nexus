@@ -337,6 +337,8 @@ fn main() {
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx);
+        // The OS will-sleep notice: the device link says goodbye to its phones.
+        services::will_sleep::start();
         #[cfg(target_os = "macos")]
         if menu_bar_only {
             // No Dock icon and no app menu, as `LSUIElement` gives an app.

@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::glyph;
-use super::session_menu::{pull_color, pull_icon};
+use super::session_menu::{pull_color, pull_mark};
 use crate::{code, palette::Palette};
 
 const REVIEWS_SHOWN: usize = 6;
@@ -15,6 +15,7 @@ const REVIEWS_SHOWN: usize = 6;
 pub(super) fn body(
     watch: &nexus_pull_requests::watch::PullWatch,
     summary: &nexus_pull_requests::summary::Summary,
+    reduce_motion: bool,
     palette: Palette,
 ) -> Option<AnyElement> {
     use nexus_pull_requests::summary::Tone;
@@ -102,7 +103,16 @@ pub(super) fn body(
                         .items_center()
                         .text_color(palette.strong)
                         .font_weight(FontWeight::MEDIUM)
-                        .child(glyph(pull_icon(summary.badge), pull_color(summary.badge, palette)).size(px(12.)))
+                        // The sidebar row's own mark, so the card and the row it hangs from agree.
+                        .child(pull_mark(
+                            "session-peek-pull-mark".into(),
+                            pull,
+                            // The card's other lines draw 14px icons; at 12px the mark's strokes thin out and fade.
+                            14.,
+                            palette.menu,
+                            reduce_motion,
+                            palette,
+                        ))
                         .child(summary.headline),
                 )
                 .child(

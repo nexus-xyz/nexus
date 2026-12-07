@@ -380,6 +380,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn tool_path(&self) -> String {
+        agent_env(&self.shell).remove("PATH").unwrap_or_default()
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -1272,6 +1276,8 @@ mod tests {
     async fn the_signed_in_host_starts_cloud_sessions_on_its_gateway() {
         use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // Gateway's ids are `cs_` and 40 hex digits; the client refuses any other.
+        const SESSION: &str = "cs_1111111111111111111111111111111111111111";
         nexus_client::install_tls();
         let signed_out = HeadlessHost::new(
             None,
@@ -1296,7 +1302,7 @@ mod tests {
                 }
                 request.extend_from_slice(&chunk[..n]);
             }
-            let body = json!({ "id": "cs_1", "state": "starting" }).to_string();
+            let body = json!({ "id": SESSION, "state": "starting" }).to_string();
             let answer = format!(
                 "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -1333,7 +1339,7 @@ mod tests {
             })
             .await
             .expect("started");
-        assert_eq!(session.id, "cs_1");
+        assert_eq!(session.id, SESSION);
         let request = server.await.expect("server").to_lowercase();
         assert!(request.starts_with("post /v1/sessions "), "{request}");
         assert!(request.contains("authorization: bearer nx_test"), "{request}");

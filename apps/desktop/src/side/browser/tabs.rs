@@ -118,8 +118,9 @@ pub struct Tabs {
     pub current: usize,
     /// The addresses of closed tabs, the last closed last.
     pub closed: Vec<String>,
-    /// "Trust all tabs": every tab, a new one too, allows agent control until the person takes over. Only the
-    /// person turns it on ("Always in this session"); a browser starts without it.
+    /// "Trust all tabs": every tab, a new one too, allows agent control until the person takes over. A Code session's
+    /// browser starts trusted (`Browser::allow_agent`); after a take-over, the person turns it back on ("Always in this
+    /// session").
     pub trust_all: bool,
 }
 

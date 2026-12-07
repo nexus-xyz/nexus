@@ -1815,7 +1815,7 @@ impl Workspace {
                 .active(|style| style.opacity(0.7))
         };
         let copy = {
-            let text = text.to_string();
+            let text = shown_text(text);
             live(action(
                 ("user-copy", seq as u64),
                 if copied { Lucide::Check } else { Lucide::Copy },
@@ -2065,10 +2065,16 @@ impl Workspace {
                 match answer {
                     Ok(()) => {
                         view.rewinding = None;
-                        this.put_back(&prompt.0, window, cx);
+                        // As Edit: the files come back as the composer's cards when they are all still here.
+                        let (text, files) = super::attached_files::restorable(&prompt.0, std::path::Path::is_file);
+                        this.put_back(&text, window, cx);
                         crate::attachments::append_restored(
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
+                        );
+                        this.attach(
+                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
+                            cx,
                         );
                         this.refresh_code(cx);
                     }
@@ -2101,6 +2107,8 @@ impl Workspace {
     /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
     /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The files it carried come back as the edit's own cards when they are all still here, not as their paths.
+        let (text, files) = super::attached_files::restorable(&text, std::path::Path::is_file);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -2142,6 +2150,8 @@ impl Workspace {
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
+        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
 
@@ -4335,8 +4345,15 @@ fn words_of(tool: &str) -> String {
     words.trim_end().to_string()
 }
 
-/// The opening prompt and the stored message share the same image and bubble layout. The artifacts it referenced
-/// (`artifact_refs.rs`) show as chips over the bubble, not as the block the agent read; `on_artifact` opens one.
+/// What a sent message shows as its text: without the files list and the artifacts block the agent read
+/// (`attached_files.rs`, `artifact_refs.rs`), which show as cards and chips. Copy copies this.
+pub(super) fn shown_text(text: &str) -> String {
+    crate::artifact_refs::split(&super::attached_files::split(text).0).0
+}
+
+/// The opening prompt and the stored message share the same image and bubble layout. The files it carried
+/// (`attached_files.rs`) show as cards and the artifacts it referenced (`artifact_refs.rs`) as chips over the bubble,
+/// not as the lists the agent read; `on_artifact` opens an artifact.
 pub(super) fn user_prompt(
     text: String,
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
@@ -4344,7 +4361,12 @@ pub(super) fn user_prompt(
     palette: Palette,
     on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
 ) -> Div {
-    let (body, refs) = crate::artifact_refs::split(&text);
+    // The files list is the text's end, after the artifacts block: it comes off first.
+    let files_at = super::attached_files::block_start(&text);
+    let (rest, files) = super::attached_files::split(&text);
+    let (body, refs) = crate::artifact_refs::split(&rest);
+    let files = super::attached_files::without_artifact_sources(files, &refs);
+    let cards = (!files.is_empty()).then(|| super::file_card::sent_files("code-sent", &files, palette));
     let chips = (!refs.is_empty()).then(|| {
         let mut draft = crate::attachments::Draft::default();
         let _ = draft.add_artifacts(
@@ -4362,17 +4384,20 @@ pub(super) fn user_prompt(
             on_artifact,
         ))
     });
-    // Find's marks hold only before the block: the block shows as chips, and text after it moved up.
-    let end = crate::artifact_refs::block_start(&text).unwrap_or(text.len());
+    // Find's marks hold only before the lists: they show as cards and chips, and text after them moved up.
+    let end = crate::artifact_refs::block_start(&rest)
+        .or(files_at)
+        .unwrap_or(text.len());
     let marks: Vec<_> = marks.into_iter().filter(|(range, _)| range.end <= end).collect();
     let text = body;
-    // A message of images only has no bubble.
+    // A message of images or files only has no bubble.
     let bubble = (!text.is_empty()).then(|| user_bubble(text, marks, palette));
     v_flex()
         .w_full()
         .items_end()
         .gap(px(8.))
         .children(images)
+        .children(cards)
         .children(chips)
         .children(bubble)
 }

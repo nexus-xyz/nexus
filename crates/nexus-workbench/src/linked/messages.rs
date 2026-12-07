@@ -124,12 +124,26 @@ impl Workbench {
     /// The sessions `caller_id` may message (`list_sessions` with `all`): every one in this organization, archived
     /// ones and side chats left out, newest first.
     pub fn list_sessions_all(&self, caller_id: &str) -> Result<Vec<SessionInfo>, OrchError> {
-        self.orchestrating_parent(caller_id)?;
+        let caller = self.orchestrating_parent(caller_id)?;
         if !self.peer_owned(caller_id)? {
             return refuse(OrchCode::OrgMismatch, "The caller is unavailable in this account.");
         }
+        let confined_root = if self.tree_limit(&caller).is_some() {
+            Some(self.root_of(&caller)?)
+        } else {
+            None
+        };
         let mut sessions = Vec::new();
         for thread in self.threads()? {
+            if let Some(root) = &confined_root {
+                let in_tree = match self.reader().thread(&thread.id)? {
+                    Some(record) => self.root_of(&record)? == *root,
+                    None => false,
+                };
+                if !in_tree {
+                    continue;
+                }
+            }
             if thread.id != caller_id
                 && !thread.side_chat
                 && !thread.archived
@@ -339,6 +353,11 @@ impl Workbench {
             && self.peer_owned(&caller.summary.id)?
             && self.peer_owned(target_id)?
         {
+            if let Some(limit) = self.tree_limit(caller)
+                && self.root_of(&target)? != self.root_of(caller)?
+            {
+                return refuse(OrchCode::ProjectUntrusted, limit);
+            }
             return Ok(target);
         }
         refuse(
