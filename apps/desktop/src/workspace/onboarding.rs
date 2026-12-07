@@ -236,6 +236,11 @@ impl Workspace {
     fn onboarding_next(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = &self.onboarding.flow else { return };
         let (step, revisit) = (flow.step, flow.revisit);
+        // Project's primary button names the project its rows show as picked ("Open <name>"), so that project opens.
+        // "Start without a project" opens none, even after a click on a row.
+        let open = (step == Step::Project && !skipped)
+            .then(|| self.project_pick())
+            .flatten();
         let mut state = self.onboarding.state.take().unwrap_or_else(State::start);
         let next = if revisit {
             state.revisited(step, skipped);
@@ -247,7 +252,7 @@ impl Workspace {
         self.onboarding.state = Some(state);
         match next {
             Some(next) => self.go_to(next, window, cx),
-            None => self.finish_onboarding(window, cx),
+            None => self.finish_onboarding(open, window, cx),
         }
     }
 
@@ -259,14 +264,14 @@ impl Workspace {
         state.later(step);
         crate::onboarding::save(&state);
         self.onboarding.state = Some(state);
-        self.finish_onboarding(window, cx);
+        self.finish_onboarding(None, window, cx);
     }
 
-    /// The flow ends: the app arrives as after a sign-in, in the picked project when there is one.
-    fn finish_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(flow) = self.onboarding.flow.take() else {
+    /// The flow ends: the app arrives as after a sign-in, on a new session in `open` when Project opened one.
+    fn finish_onboarding(&mut self, open: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.flow.take().is_none() {
             return;
-        };
+        }
         self.onboarding.note = None;
         if self.sidebar.open {
             // The sidebar's own open animation (`render_sidebar`, `render_sidebar_card`), from no width to its width.
@@ -275,7 +280,7 @@ impl Workspace {
         }
         self.onboarding.runs += 1;
         self.onboarding.landing = Some(self.onboarding.runs);
-        if let Some(project) = flow.pick {
+        if let Some(project) = open {
             self.open_new_code_in(project, window, cx);
         }
         cx.notify();
@@ -1266,6 +1271,10 @@ mod layout_tests;
 #[cfg(test)]
 #[path = "onboarding_sidebar_tests.rs"]
 mod sidebar_tests;
+
+#[cfg(test)]
+#[path = "onboarding_project_tests.rs"]
+mod project_tests;
 
 #[cfg(test)]
 #[path = "onboarding_first_run_tests.rs"]
