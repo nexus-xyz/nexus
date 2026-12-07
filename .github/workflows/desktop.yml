@@ -81,8 +81,10 @@ jobs:
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
         run: node --test apps/desktop/packaging/install/install.test.mjs
-      # The release's feed script (packaging/feed.py) and the notice script (packaging/notice.py). The updater crate's
-      # tests read the same sample manifest and the same notice cases.
+      # The release's feed script (packaging/feed.py), the notice script (packaging/notice.py) and the release notes
+      # script (packaging/release_notes.py). The updater crate's tests read the same sample manifest and notice cases.
       - name: Feed and notice script tests
         if: runner.os == 'Linux'
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py
+        run: |
+          python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py \
+            apps/desktop/packaging/test_release_notes.py
