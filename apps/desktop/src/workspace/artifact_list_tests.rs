@@ -192,6 +192,20 @@ fn a_session_that_made_nothing_still_offers_its_artifacts_on_their_empty_state(c
         "picked: its empty state, not another tool"
     );
 
+    // Drawn as the design's L4: the 40px tile, then the title, the line and the link, each under the one before.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    let tile = cx
+        .debug_bounds("artifacts-empty-tile")
+        .expect("the empty state draws its tile");
+    assert_eq!((f32::from(tile.size.width), f32::from(tile.size.height)), (40., 40.));
+    let link = cx
+        .debug_bounds("artifacts-empty-library")
+        .expect("and its link to every artifact");
+    assert!(link.top() > tile.bottom(), "the link sits under the tile");
+    let centre = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| f32::from(bounds.center().x);
+    assert!((centre(tile) - centre(link)).abs() < 1., "both centred in the tab");
+
     // The first artifact the session makes replaces the empty state with the list.
     workspace.update_in(cx, |workspace, window, cx| {
         if let View::Code(view) = &mut workspace.view {

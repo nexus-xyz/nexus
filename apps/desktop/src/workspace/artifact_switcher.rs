@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -216,7 +216,8 @@ impl Workspace {
             && self.offers_empty_artifacts()
     }
 
-    /// The empty state: what the tab will list, and the way to every artifact.
+    /// The empty state, as the design draws it (pag_1S62tcgfJcx7, L4): the tab's icon on a 40px raised tile, what has
+    /// not happened yet, what the tab will list, and an underlined link to every artifact. 12px apart, centred.
     pub(super) fn render_empty_artifacts(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shows_empty_artifacts() {
             return None;
@@ -227,20 +228,53 @@ impl Workspace {
             "This session has made no artifacts yet"
         };
         Some(
-            crate::side::empty_state(
-                Some(gpui_kit::assets::IconName::FileText),
-                Some(title),
-                "Pages the agent writes, and the images and videos it saves, are listed here.",
-                palette,
-            )
-            .debug_selector(|| "artifacts-empty".into())
-            .child(
-                div().mt(px(6.)).child(
-                    crate::side::chip("artifacts-empty-library", "Open all artifacts", false, palette)
+            v_flex()
+                .debug_selector(|| "artifacts-empty".into())
+                .size_full()
+                .flex_1()
+                .min_h(px(0.))
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(40.))
+                .child(
+                    div()
+                        .debug_selector(|| "artifacts-empty-tile".into())
+                        .size(px(40.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(crate::tokens::radius::MODAL))
+                        .bg(palette.raised)
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::FileText)
+                                .size(px(20.))
+                                .text_color(palette.icon),
+                        ),
+                )
+                .child(div().text_size(px(15.)).text_color(palette.foreground).child(title))
+                .child(
+                    div()
+                        .max_w(px(300.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(palette.faint)
+                        .child("Pages the agent writes, and the images and videos it saves, are listed here."),
+                )
+                .child(
+                    div()
+                        .id("artifacts-empty-library")
+                        .debug_selector(|| "artifacts-empty-library".into())
+                        .text_size(px(13.))
+                        .text_color(palette.muted)
+                        .underline()
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.foreground))
+                        .child("Open all artifacts")
                         .on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))),
-                ),
-            )
-            .into_any_element(),
+                )
+                .into_any_element(),
         )
     }
 
