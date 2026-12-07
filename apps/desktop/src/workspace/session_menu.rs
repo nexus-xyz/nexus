@@ -301,10 +301,10 @@ impl Workspace {
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
-        let picked = sb.filter.picked.has(&session.id);
-        let state_mark = if picked {
-            Some(super::sidebar::picked_mark(palette))
-        } else {
+        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
+        let selecting = self.selecting(sb);
+        let picked = selecting && sb.filter.picked.has(&session.id);
+        let state_mark = {
             // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
             let in_local_tree = self.cloud_child_in_local_tree(session);
             match cloud {
@@ -405,6 +405,14 @@ impl Workspace {
         .relative()
         // Session rows sit under a project or group: the indent is inside the row, so its pill runs from x=8.
         .pl(px(indent))
+        // Select mode's round check, in the indent just before the title.
+        .when(selecting, |row| {
+            row.child(super::sidebar_select::row_check(
+                picked,
+                (indent - 22.).max(4.),
+                palette,
+            ))
+        })
         // A pinned session stays at the top of its project (`session_order.rs`); the pin says why it sits there.
         .when(session.pinned, |row| {
             row.child(glyph(Lucide::Pin, palette.faint).size(px(12.)))
@@ -787,6 +795,19 @@ impl Workspace {
                 // and the top bar's own).
                 let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
                 body = body
+                    // Select, first: select mode with this session picked, for the bar's bulk actions
+                    // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no
+                    // checks to pick more with.
+                    .when(!session.archived && !in_title, |body| {
+                        body.child(item("select", None, tr("Select")).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.start_select(&id, cx);
+                            })
+                        }))
+                        .child(sep())
+                    })
                     .child(item("open-editor", None, "Open in editor".into()).on_click({
                         let id = id.clone();
                         cx.listener(move |this, _, _, cx| {
@@ -1411,7 +1432,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
         // A cloud session goes with its machine, so no machine stays behind asleep where nobody sees it.
         if let Some(machine) = self.cloud_machine_for(&id) {
