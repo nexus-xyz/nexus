@@ -1,5 +1,5 @@
 //! One linked phone on the link host: its messages, routed to this computer's handlers or to the attached run that owns
-//! the thread.
+//! the thread. Every send waits for room on the link: a reply, a `command.state` or a watch's backlog is never dropped.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use nexus_link::channel::Opened;
 use nexus_link::message::{CommandState, Hello, Message};
+use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use super::host::Host;
@@ -16,6 +17,14 @@ const LOOK: Duration = Duration::from_secs(5);
 /// Every this many looks (a minute), the phone is checked again against the directory and the switch, and its "last
 /// seen" kept.
 const RECHECK_LOOKS: u32 = 12;
+
+/// A watch's way to the phone on a link: it waits for room in the link's bounded outbox, at most [`super::SEND_WAIT`].
+pub(super) fn link_send(outbox: mpsc::Sender<Message>) -> super::watch::Send {
+    Arc::new(move |message| {
+        let outbox = outbox.clone();
+        Box::pin(async move { outbox.send_timeout(message, super::SEND_WAIT).await.is_ok() })
+    })
+}
 
 impl Host {
     pub(super) async fn serve_peer(self: Arc<Self>, opened: Opened) {
@@ -62,22 +71,23 @@ impl Host {
                     None => break,
                 },
                 _ = look.tick() => {
-                    // The host let this phone go: another account, or Remote control off.
+                    // The host let this phone go: another account, Remote control off, or a link stuck too long.
                     if !self.peers.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&peer) {
                         break;
                     }
                     looks = looks.wrapping_add(1);
                     if looks.is_multiple_of(RECHECK_LOOKS) {
                         seen(&wb);
-                        if self.phone_key(&device).await.is_none() {
-                            // Revoked, or no longer granted: the link ends.
+                        if self.phone_key(&device, None).await.is_none() {
+                            // Revoked, no longer granted, or the directory could not be read for too long: the link
+                            // ends.
                             break;
                         }
                     }
                     continue;
                 }
             };
-            self.route(peer, &device, &state, message, &outbox, &mut watches);
+            self.route(peer, &device, &state, message, &outbox, &mut watches).await;
         }
         for watch in watches.values() {
             watch.abort();
@@ -97,24 +107,19 @@ impl Host {
         }
     }
 
-    fn route(
+    /// Answers one message from the phone on link `peer`. A thread this computer does not answer itself
+    /// ([`super::host::Computer::owns`]) goes to the attached run that owns it.
+    pub(super) async fn route(
         self: &Arc<Self>,
         peer: u64,
         device: &str,
         state: &super::host::State,
         message: Message,
-        outbox: &tokio::sync::mpsc::Sender<Message>,
+        outbox: &mpsc::Sender<Message>,
         watches: &mut HashMap<String, AbortHandle>,
     ) {
         let wb = self.computer.workbench().clone();
         let identity = state.backend.identity().clone();
-        let local = |thread: &str| {
-            wb.store()
-                .control_by_sync(&identity, thread)
-                .ok()
-                .flatten()
-                .map(|target| target.local)
-        };
         match message {
             Message::Request { id, request } => {
                 let (host, outbox, device) = (self.clone(), outbox.clone(), device.to_string());
@@ -125,25 +130,33 @@ impl Host {
             }
             Message::Command(command) => {
                 let thread = command.thread_id.clone();
-                if local(&thread).is_none() {
+                if self.computer.owns(&identity, &thread).is_none() {
                     if !self
                         .hub
                         .forward(&thread, peer, device, Message::Command(command.clone()))
+                        .await
                     {
-                        let _ = outbox.try_send(Message::CommandState(CommandState {
-                            id: command.id,
-                            state: "rejected".into(),
-                            reason: Some("unknown_thread".into()),
-                        }));
+                        let _ = outbox
+                            .send(Message::CommandState(CommandState {
+                                id: command.id,
+                                state: "rejected".into(),
+                                reason: Some("unknown_thread".into()),
+                            }))
+                            .await;
                     }
                     return;
                 }
-                let (backend, outbox, device) = (state.backend.clone(), outbox.clone(), device.to_string());
+                let (backend, device) = (state.backend.clone(), device.to_string());
                 let performer = self.computer.performer();
+                let outbox = outbox.clone();
+                let states = super::in_order(move |message| {
+                    let outbox = outbox.clone();
+                    async move { outbox.send(message).await.is_ok() }
+                });
                 tokio::spawn(async move {
                     let id = command.id.clone();
                     let send = move |state: &str, reason: Option<&str>| {
-                        let _ = outbox.try_send(Message::CommandState(CommandState {
+                        let _ = states.send(Message::CommandState(CommandState {
                             id: id.clone(),
                             state: state.into(),
                             reason: reason.map(String::from),
@@ -158,18 +171,14 @@ impl Host {
                 if let Some(old) = watches.remove(&thread) {
                     old.abort();
                 }
-                let Some(local) = local(&thread) else {
-                    if !self.hub.forward(&thread, peer, device, Message::Watch(watch)) {
-                        let _ = outbox.try_send(Message::error(
-                            None,
-                            "unknown_thread",
-                            Some("This computer has no such session."),
-                        ));
+                let Some(local) = self.computer.owns(&identity, &thread) else {
+                    if !self.hub.forward(&thread, peer, device, Message::Watch(watch)).await {
+                        let error =
+                            Message::watch_error(&thread, "unknown_thread", "This computer has no such session.");
+                        let _ = outbox.send(error).await;
                     }
                     return;
                 };
-                let outbox = outbox.clone();
-                let send: super::watch::Send = Arc::new(move |message| outbox.try_send(message).is_ok());
                 let task = tokio::spawn(super::watch::watch(
                     wb.clone(),
                     state.backend.clone(),
@@ -178,21 +187,17 @@ impl Host {
                     thread.clone(),
                     watch.after,
                     self.computer.performer(),
-                    send,
+                    link_send(outbox.clone()),
                 ));
                 watches.insert(thread, task.abort_handle());
             }
             Message::Unwatch { thread_id } => match watches.remove(&thread_id) {
                 Some(task) => task.abort(),
                 None => {
-                    let _ = self.hub.forward(
-                        &thread_id,
-                        peer,
-                        device,
-                        Message::Unwatch {
-                            thread_id: thread_id.clone(),
-                        },
-                    );
+                    let unwatch = Message::Unwatch {
+                        thread_id: thread_id.clone(),
+                    };
+                    let _ = self.hub.forward(&thread_id, peer, device, unwatch).await;
                 }
             },
             _ => {}

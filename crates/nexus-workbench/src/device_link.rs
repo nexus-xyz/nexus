@@ -10,9 +10,17 @@
 //!
 //! A `request` runs through the mailbox's request code (`computer/link_request.rs`), a `command` through the control
 //! loop's checks (`Workbench::control_direct`), a `watch` reads the local store. Nothing per message reaches Gateway.
+//!
+//! Nothing the computer sends on a link is dropped (LINK.md, section 5): every send waits for room in the link's
+//! bounded outbox, and a watch that has to end says so with an `error` that names its thread.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use nexus_link::message::Message;
+use tokio::sync::mpsc;
 
 use crate::Workbench;
 
@@ -20,6 +28,30 @@ mod host;
 mod peer;
 mod run;
 mod watch;
+
+#[cfg(all(test, unix))]
+mod routing_tests;
+
+/// How long one message may wait for room on a phone's link before the link counts as stuck.
+const SEND_WAIT: Duration = Duration::from_secs(60);
+
+/// A queue that hands messages to `send` one at a time, in order, each after the last one went out: for the
+/// `command.state`s a synchronous callback reports, which must never be dropped.
+fn in_order<F, Fut>(send: F) -> mpsc::UnboundedSender<Message>
+where
+    F: Fn(Message) -> Fut + Send + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    let (queue, mut queued) = mpsc::unbounded_channel::<Message>();
+    tokio::spawn(async move {
+        while let Some(message) = queued.recv().await {
+            if !send(message).await {
+                break;
+            }
+        }
+    });
+    queue
+}
 
 /// The folder beside a store that holds its link host's lock and socket.
 pub const LINK_DIR: &str = "link";

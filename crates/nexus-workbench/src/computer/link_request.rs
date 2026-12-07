@@ -31,18 +31,29 @@ fn refused(code: &str, message: &str) -> Outcome {
     }
 }
 
+/// A refusal before the request could be answered in full. It still names the request (`requestId`) and the computer
+/// (`computerId`) whenever the body says them, so the phone routes it (LINK.md, section 5).
+pub(crate) fn refusal_reply(body: &Value, code: &str, message: &str) -> Value {
+    let mut reply = json!({"version": 1, "kind": "computerReply", "result": refused(code, message)});
+    for (from, to) in [("id", "requestId"), ("computerId", "computerId")] {
+        if let Some(value) = body.get(from).and_then(Value::as_str) {
+            reply[to] = json!(value);
+        }
+    }
+    reply
+}
+
 impl Api {
     /// Answers `body` from `phone`. Returns the reply JSON for the link's `reply`.
     pub(crate) async fn link_request(&self, phone: &str, body: Value) -> Value {
         let Ok(backend) = self.computer_backend() else {
-            return json!({"version": 1, "kind": "computerReply", "result":
-                refused("unavailable", "This computer cannot take requests now.")});
+            return refusal_reply(&body, "unavailable", "This computer cannot take requests now.");
         };
         let request_hash = hash(&serde_json::to_vec(&body).unwrap_or_default());
-        let Ok(body) = serde_json::from_value::<Body>(body) else {
-            return json!({"version": 1, "kind": "computerReply", "result":
-                refused("invalid_request", "The request could not be read.")});
+        let Ok(parsed) = serde_json::from_value::<Body>(body.clone()) else {
+            return refusal_reply(&body, "invalid_request", "The request could not be read.");
         };
+        let body = parsed;
         let outcome = self.link_outcome(&backend, phone, &body, &request_hash).await;
         let runner = bounded(backend.link_device()).await.unwrap_or_default();
         json!({
@@ -130,5 +141,22 @@ impl Api {
         // Its reply goes on the link: nothing waits for the mailbox.
         let _ = wb.store().computer_ack(&identity.scope, &identity.user, &target.id);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_the_request_and_the_computer_when_the_body_does() {
+        let body = json!({"id": "r-1", "computerId": "c-1", "operation": "unreadable"});
+        let reply = refusal_reply(&body, "invalid_request", "The request could not be read.");
+        assert_eq!(reply["requestId"], "r-1");
+        assert_eq!(reply["computerId"], "c-1");
+        assert_eq!(reply["result"]["kind"], "refused");
+        assert_eq!(reply["result"]["code"], "invalid_request");
+        let bare = refusal_reply(&json!("not an object"), "invalid_request", "No.");
+        assert!(bare.get("requestId").is_none() && bare.get("computerId").is_none());
     }
 }
