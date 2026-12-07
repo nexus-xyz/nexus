@@ -48,6 +48,7 @@ mod code_media;
 mod code_nav;
 mod code_pages;
 mod code_recovery;
+mod code_scrollback;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
