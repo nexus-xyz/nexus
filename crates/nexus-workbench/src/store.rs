@@ -214,6 +214,14 @@ create table if not exists events (
 // The queries that run per event or per click, shared with `hot_queries_use_an_index` so it checks the real text.
 /// After the columns are added: a file from before linked sessions has no `parent_thread_id` until then.
 const LINK_INDEX: &str = "create index if not exists threads_parent on threads (parent_thread_id);";
+/// The setup scripts' events, which every start reads (`unfinished_setups`). Without it that read went through every
+/// event's body: seconds on the UI thread for a store of hundreds of megabytes that the disk cache no longer held.
+/// A file from before it fills it once, at its next start.
+const SETUP_INDEX: &str =
+    "create index if not exists events_setup on events (thread_id, seq) where body like '{\"kind\":\"setup\"%';";
+/// Each setup event, by session and in order. Its condition is the index's, word for word, so it reads the index.
+const SETUP_EVENTS: &str =
+    "select thread_id, body from events where body like '{\"kind\":\"setup\"%' order by thread_id, seq";
 /// A session's name is unique among the store's sessions regardless of case (session_name.rs); most sessions have
 /// none. A file from before case mattered has the exact-case `threads_name` index: it goes, and this one replaces it.
 const NAME_INDEX: &str = "drop index if exists threads_name;
@@ -838,6 +846,7 @@ impl Store {
         }
         db.execute_batch(SEARCH_CLEANUP).map_err(sql)?;
         db.execute_batch(crate::page::LASTING_INDEX).map_err(sql)?;
+        db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
         Ok(Store {
             db,
@@ -1792,12 +1801,7 @@ impl Store {
     /// Setup scripts whose last event says they still run: `(thread id, the last event)`. Called at start-up, when
     /// none can be running any more.
     pub fn unfinished_setups(&self) -> Result<Vec<(String, WbEvent)>> {
-        let mut statement = self
-            .db
-            .prepare(
-                "select thread_id, body from events where body like '{\"kind\":\"setup\"%' order by thread_id, seq",
-            )
-            .map_err(sql)?;
+        let mut statement = self.db.prepare(SETUP_EVENTS).map_err(sql)?;
         let rows = statement
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(sql)?;
@@ -2725,6 +2729,25 @@ mod tests {
         assert_eq!(store.project(&second.id)?.ok_or("no second")?.branch, None);
         assert_eq!(store.project("p_missing")?, None);
         let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    /// Every start looks for setup scripts left running. It reads their partial index, not every event's body: on a
+    /// large store that the disk cache no longer held, the full read froze the app's window for seconds.
+    #[test]
+    fn the_start_reads_setup_events_through_their_index() -> Result<()> {
+        let store = Store::in_memory()?;
+        let mut statement = store
+            .db
+            .prepare(&format!("explain query plan {SETUP_EVENTS}"))
+            .map_err(sql)?;
+        let mut rows = statement.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            details.push(row.get::<_, String>(3).map_err(sql)?);
+        }
+        let plan = details.join(" | ");
+        assert!(plan.contains("USING INDEX events_setup"), "{plan}");
         Ok(())
     }
 
