@@ -174,7 +174,7 @@ impl Workspace {
     /// Adds the folder field's folder on the dialog's computer, or opens it when it is a project already; a new
     /// session opens in it.
     fn add_project_folder(&mut self, view: &Entity<ProjectDialog>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.project_scope_ready() {
+        if !self.project_scope_ready(cx) {
             self.project_add_refused("Wait for the workspace to open before adding a folder.", cx);
             return;
         }
@@ -247,7 +247,7 @@ impl Workspace {
                 let Some(view) = current else {
                     return;
                 };
-                let stale = !this.project_scope_ready()
+                let stale = !this.project_scope_ready(cx)
                     || this.code_scope != scope
                     || local_choice.is_some_and(|current| !current());
                 let added = if added.is_ok() && stale {

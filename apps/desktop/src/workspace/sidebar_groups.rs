@@ -46,8 +46,11 @@ pub(super) struct GroupsState {
     /// New session opens again or the person leaves it (`sidebar_sections.rs`).
     pub section_pending: Option<String>,
     /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
-    /// made, however long that takes.
-    pub section_starts: std::collections::HashMap<String, String>,
+    /// made, however long that takes (`sidebar_sections.rs`).
+    pub section_starts: std::collections::HashMap<String, SectionStart>,
+    /// The sections' list in the section chip's menu and the session menu's Move to section page, which scrolls once
+    /// it is long (`section_pick.rs`). One menu shows at a time, so they share it.
+    pub section_scroll: ScrollHandle,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
     /// The name field is in the new session's project menu: Enter makes the project and starts a chat in it.
@@ -63,6 +66,20 @@ pub(super) struct GroupsState {
     unread: bool,
 }
 
+/// A Code session started for a section, until its runner says what it made. The store can list the session before
+/// that: it goes in the section as soon as it shows, so it never shows in its project first.
+pub(super) struct SectionStart {
+    pub section: String,
+    /// The project it starts in; None for a cloud start, whose project the cloud picks.
+    pub project: Option<String>,
+    /// The sessions listed when it started: none of them is the one it makes.
+    pub known: std::collections::HashSet<String>,
+    /// When it started (ms): a session older than that is not the one it makes.
+    pub since: i64,
+    /// The session taken for it once the store listed it, before the runner said.
+    pub claimed: Option<String>,
+}
+
 /// Before an organization's groups read, they hold the default section alone, so the sessions with no folder have
 /// somewhere to show (`project_groups::DEFAULT_SECTION`).
 impl Default for GroupsState {
@@ -73,6 +90,7 @@ impl Default for GroupsState {
             pending: None,
             section_pending: None,
             section_starts: Default::default(),
+            section_scroll: ScrollHandle::new(),
             adding: None,
             adding_in_menu: false,
             folded: Default::default(),
@@ -211,32 +229,75 @@ impl Workspace {
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
     /// the old one.
     pub(super) fn begin_project_rename(&mut self, lead: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_rename(lead, name, None, window, cx);
+    }
+
+    /// Edit Code project `lead`'s name in its row, as a Gateway project's: Enter renames it and its copies (`members`)
+    /// in this computer's list, a click away or Escape keeps the old one. Its folder keeps its own name.
+    pub(super) fn begin_code_project_rename(
+        &mut self,
+        lead: &str,
+        members: Vec<String>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_rename(lead, name, Some(members), window, cx);
+    }
+
+    /// The name field in project `lead`'s row. `members` are a Code project's copies, renamed through their runners;
+    /// None is a Gateway project, renamed on the Gateway.
+    fn open_project_rename(
+        &mut self,
+        lead: &str,
+        name: &str,
+        members: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.overlay.close_project_menu();
         self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
-        if self.projects_offline(cx) {
+        if members.is_none() && self.projects_offline(cx) {
             return;
         }
+        let old = name.to_string();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(name.to_string(), window, cx);
             state
         });
-        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let name = state.read(cx).value().to_string();
-                if let Some(renaming) = this.org_scope.project_ui.renaming.take()
-                    && let Some(id) = super::gateway_groups::gateway_id(&renaming.id)
-                {
-                    this.rename_gateway_project(id, name, cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let name = state.read(cx).value().to_string();
+                    let Some(renaming) = this.org_scope.project_ui.renaming.take() else {
+                        return;
+                    };
+                    match &members {
+                        None => {
+                            if let Some(id) = super::gateway_groups::gateway_id(&renaming.id) {
+                                this.rename_gateway_project(id, name, cx);
+                            }
+                        }
+                        Some(members) => {
+                            let name = name.trim();
+                            // Blank or unchanged keeps the name, as a click away does.
+                            if !name.is_empty() && name != old {
+                                this.rename_code_project(members, name, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
                 }
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                this.org_scope.project_ui.renaming = None;
-                cx.notify();
-            }
-            _ => {}
-        });
+                InputEvent::Blur => {
+                    this.org_scope.project_ui.renaming = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         input.update(cx, |state, cx| state.focus(window, cx));
         self.org_scope.project_ui.renaming = Some(super::gateway_rows::ProjectRenaming {
             id: lead.to_string(),
@@ -396,7 +457,7 @@ impl Workspace {
                                 .children(self.account_gateway().is_some().then(|| {
                                     // The New project dialog, in both modes; off while Gateway mode is offline. Local
                                     // mode is never offline here: its dialog still makes a project on this computer.
-                                    let detail = format!("Repos and people, in {}", self.org_shown());
+                                    let detail = format!("Repos and people, in {}", self.org_shown(cx));
                                     let row = item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
                                     if self.projects_offline(cx) {
                                         return v_flex()
@@ -452,7 +513,7 @@ impl Workspace {
                 .map_err(Clone::clone)
         });
         let (who, mode, gateway) = (
-            self.project_who(),
+            self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -491,7 +552,7 @@ impl Workspace {
         if self.account_gateway().is_none() {
             return;
         }
-        let refused = if !self.project_scope_ready() {
+        let refused = if !self.project_scope_ready(cx) {
             Some("Wait for the workspace to open, then try again.".into())
         } else if self.runner.is_none() {
             Some(self.read_only_note())
@@ -532,10 +593,10 @@ impl Workspace {
         };
         // Local mode has no Gateway list: no project holds a repository, and no folder is in a group.
         if !self.org_scope.projects_mode.read(cx).mode().gateway() {
-            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(), &path);
+            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(cx), &path);
         }
         self.gateway_view(cx)
-            .map(|view| view.import_inputs(self.org_shown(), &path))
+            .map(|view| view.import_inputs(self.org_shown(cx), &path))
             .unwrap_or_default()
     }
 
@@ -547,7 +608,7 @@ impl Workspace {
         };
         let inputs = self.import_inputs(true, cx);
         let (personal_org, mode, gateway) = (
-            self.personal_org(),
+            self.personal_org(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -633,7 +694,7 @@ impl Workspace {
 
     /// The ⋯ menu of Import, while open: Import into the organization, off while offline.
     fn render_import_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         let offline = self.projects_offline(cx);
         self.overlay.local_head_menu().then(|| {
             let on_import = (!offline).then(|| -> OnClick {
@@ -661,7 +722,7 @@ impl Workspace {
 
     /// The one-time offer card, while it shows (`import_offer`).
     fn render_offer_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         self.import_offer(cx).map(|count| {
             let on_review = Box::new(cx.listener(|this, _, window, cx| this.open_import_sheet(window, cx)));
             let on_dismiss = Box::new(cx.listener(|this, _, _, cx| this.dismiss_import_offer(cx)));
@@ -966,7 +1027,7 @@ impl Workspace {
     ) -> AnyElement {
         div()
             .pl(px(super::sidebar::SESSION_INDENT - 8.))
-            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
+            .child(self.render_chat_row(sb, chat, false, false, now, palette, cx))
             .into_any_element()
     }
 

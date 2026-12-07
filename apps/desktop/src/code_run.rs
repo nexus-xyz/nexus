@@ -1820,6 +1820,14 @@ impl CodeRunner {
         });
     }
 
+    /// Rename a project in the list; its folder keeps its name.
+    pub fn rename_project(&self, project_id: String, name: String) {
+        self.run(move |api| async move {
+            api.project_rename(project_id, name).await?;
+            Ok(None)
+        });
+    }
+
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
     pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
         self.run(move |api| async move {
@@ -4098,6 +4106,39 @@ mod tests {
         settings
     }
 
+    /// How long the sweep tests wait for one sweep to finish before they call the runner stuck. It guards against a
+    /// hang only: the tests count sweeps, not seconds ([`within_sweeps`]).
+    const SWEEP_HANG: Duration = Duration::from_secs(300);
+
+    /// Whether `done` holds after one of the runner's next `sweeps` background sweeps: checked as each one finishes
+    /// (Settings' "Last cleanup" changes), false once `sweeps` have finished without it. Counted in sweeps, not in
+    /// seconds: on a stalled machine (Windows CI, where a whole minute of file and process work can run 30 to 100
+    /// times slower) each sweep takes longer, but the rules decide the same. Panics when no sweep finishes within
+    /// [`SWEEP_HANG`].
+    fn within_sweeps(runner: &CodeRunner, sweeps: usize, done: impl Fn() -> bool) -> bool {
+        let projects = runner.projects();
+        let mut seen = projects.last_cleanup().map(|last| last.at);
+        let mut finished = 0;
+        let mut hang = std::time::Instant::now() + SWEEP_HANG;
+        while finished < sweeps {
+            let last = projects.last_cleanup().map(|last| last.at);
+            if last != seen {
+                seen = last;
+                finished += 1;
+                hang = std::time::Instant::now() + SWEEP_HANG;
+                if done() {
+                    return true;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < hang,
+                "no worktree sweep finished within {SWEEP_HANG:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     #[test]
     fn the_worktree_sweep_runs_only_while_this_build_owns_the_store() {
         let scope = format!("{GATEWAY}|org-sweep-gated");
@@ -4130,9 +4171,10 @@ mod tests {
                 .expect("the store opens")
                 .expect("released, so taken");
         assert!(
-            wait_for(Duration::from_secs(10), || !archived.exists()
+            within_sweeps(&runner, 10, || !archived.exists()
                 && removed_held(&runner, "t_archived")),
-            "the sweep removed the archived session's worktree"
+            "the sweep removed the archived session's worktree: {:?}",
+            runner.projects().last_cleanup()
         );
         assert!(in_use.exists() && !removed_held(&runner, "t_in_use"));
         drop(runner);
@@ -4160,12 +4202,12 @@ mod tests {
                 .expect("the store opens")
                 .expect("free, so taken");
         assert!(
-            wait_for(Duration::from_secs(10), || !idle.exists()
-                && removed_held(&runner, "t_idle")),
-            "idle for 30 days with a 7-day rule: removed"
+            within_sweeps(&runner, 10, || !idle.exists() && removed_held(&runner, "t_idle")),
+            "idle for 30 days with a 7-day rule: removed: {:?}",
+            runner.projects().last_cleanup()
         );
-        // A few more sweeps: what stays, stays.
-        std::thread::sleep(tick * 6);
+        // Three more sweeps: what stays, stays.
+        assert!(!within_sweeps(&runner, 3, || false));
         assert!(idle_dirty.exists(), "uncommitted changes keep the worktree");
         assert!(recent.exists(), "idle for 6 days with a 7-day rule: kept");
         assert!(archived.exists(), "the archived rule is off");

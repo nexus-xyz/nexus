@@ -2,7 +2,7 @@ import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
 import { openCloudRelay, relayApprove, relaySend, relayStop, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
-type Core = Pick<CoreClient, "sendCloudSessionMessage" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
+type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
 
 /** How long the phone waits for a woken machine's host: 20 looks, 3 seconds apart. */
@@ -38,6 +38,11 @@ export class CloudSteer {
   }
 
   async approve(target: SteerTarget, approval: RelayApproval): Promise<void> {
+    if (steerRoute("approve", target, approval) === "gateway") {
+      const decision = approval.decision === "deny" ? "deny" : "allow";
+      await this.core.answerCloudSession(target.sessionId!, { requestId: approval.requestId, decision, message: approval.message });
+      return;
+    }
     await relayApprove(await this.host(target), thread(target), approval);
   }
 

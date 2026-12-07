@@ -10,6 +10,7 @@
 //! - With [`GatewayConfig::capacity`], a create past it is queued (202, `state: queued`, `queuedUntil`); it is made at
 //!   boat once a machine is deleted.
 //! - `POST …/{id}/activity` (the host's heartbeat) answers 204.
+//! - [`FakeGateway::refuse_wakes`] refuses each wake, as Gateway does on a plan's limits (429 `cloud_trial_limit`).
 //! - [`FakeGateway::refuse`] answers every call with a refusal, as Gateway does with no boat key (503
 //!   `cloud_unavailable`) or for a role without `cloud.machines.use` (403).
 //! - [`FakeGateway::add_stranger`] accepts another person's token: its list is empty, and the person's machines are
@@ -84,6 +85,7 @@ struct Shared {
     idempotency: Mutex<HashMap<String, String>>,
     calls: Mutex<Vec<GatewayCall>>,
     refusal: Mutex<Option<(u16, String)>>,
+    wake_refusal: Mutex<Option<(u16, String)>>,
     /// Other people's tokens: accepted, and they see none of the person's machines.
     strangers: Mutex<HashSet<String>>,
     /// How long each answer waits.
@@ -150,6 +152,7 @@ impl FakeGateway {
             idempotency: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
             refusal: Mutex::new(None),
+            wake_refusal: Mutex::new(None),
             strangers: Mutex::new(HashSet::new()),
             delay: Mutex::new(None),
             next: AtomicU64::new(1),
@@ -195,6 +198,13 @@ impl FakeGateway {
     /// answers again.
     pub fn refuse(&self, refusal: Option<(u16, &str)>) {
         if let Ok(mut slot) = self.shared.refusal.lock() {
+            *slot = refusal.map(|(status, code)| (status, code.to_string()));
+        }
+    }
+
+    /// From now on every wake is refused with `status` and `code` (429 `cloud_trial_limit`); None wakes again.
+    pub fn refuse_wakes(&self, refusal: Option<(u16, &str)>) {
+        if let Ok(mut slot) = self.shared.wake_refusal.lock() {
             *slot = refusal.map(|(status, code)| (status, code.to_string()));
         }
     }
@@ -467,6 +477,9 @@ async fn route_call(
             };
             let boat = &shared.boat;
             match *action {
+                "wake" if let Some((status, code)) = shared.wake_refusal.lock().ok().and_then(|r| r.clone()) => {
+                    refusal(status, &code, "Gateway's own words for the refused wake.")
+                }
                 "wake" => match boat.wake(&boat_id, None).await {
                     Ok(()) => machine_json(shared, id).await,
                     Err(error) => from_boat(&error),

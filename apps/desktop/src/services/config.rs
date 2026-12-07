@@ -36,6 +36,7 @@ const OFFLINE_STRIP: &str = "NEXUS_DESKTOP_OFFLINE_STRIP";
 const ONBOARDING: &str = "NEXUS_ONBOARDING";
 const OPEN_PAGE: &str = "NEXUS_OPEN_PAGE";
 const PHONE_APP_URL: &str = "NEXUS_PHONE_APP_URL";
+const RESOURCE_LOG: &str = "NEXUS_RESOURCE_LOG";
 pub(crate) const RESTARTED: &str = "NEXUS_RESTARTED";
 const SERVO_HOST: &str = "NEXUS_SERVO_HOST";
 const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
@@ -274,6 +275,11 @@ pub(crate) fn keychain_service() -> Option<String> {
 /// `NEXUS_UI_WATCHDOG=1`: a release build runs the UI stall watchdog too.
 pub(crate) fn ui_watchdog_is_on() -> bool {
     is(UI_WATCHDOG, "1")
+}
+
+/// `NEXUS_RESOURCE_LOG=0`: the app does not write its resource log (`services/resources.rs`).
+pub(crate) fn resource_log_is_off() -> bool {
+    is(RESOURCE_LOG, "0")
 }
 
 // Sign-in and onboarding

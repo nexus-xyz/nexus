@@ -196,14 +196,14 @@ impl Workspace {
             return;
         }
         // The Assistant view open now opens on the new account, and ⌘[ comes back (A24·g).
-        self.before_switch();
+        self.before_switch(cx);
         // The other organization's sessions and account come with `SignedIn`; until then, nothing of this one shows.
         // The account lands the window on its last place there, else New session (`last_place::landing`).
         self.new_chat(window, cx);
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.
         self.leave_org(cx);
-        let leaving = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let leaving = self.org_scope.account(cx).map(|account| account.org.clone());
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,
@@ -376,7 +376,7 @@ impl Workspace {
                     ),
             )
             // Each account's Assistant (A24·f): live for the one on screen, the last read for the others.
-            .children(self.account_badge(org, palette))
+            .children(self.account_badge(org, palette, cx))
             .when(org.current, |row| {
                 row.child(glyph(Lucide::Check, palette.strong).size(px(14.)))
             })

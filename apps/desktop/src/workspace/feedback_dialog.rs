@@ -226,7 +226,7 @@ impl Workspace {
         if self.is_local() {
             return;
         }
-        let email = self.org_scope.account.as_ref().map(|account| account.email.clone());
+        let email = self.org_scope.account(cx).map(|account| account.email.clone());
         let slot = &self.prompts.feedback;
         let open = FeedbackOpen::new(&slot.draft, email, slot.sending, window, cx);
         let entity = open.entity.clone();
@@ -248,10 +248,10 @@ impl Workspace {
     }
 
     /// The screen the person is on, as Nexus UI's route for it (`feedback::screen_of`): never a chat's title or id.
-    fn feedback_screen(&self) -> Option<String> {
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone())?;
+    fn feedback_screen(&self, cx: &App) -> Option<String> {
+        let org = self.org_scope.account(cx).map(|account| account.org.clone())?;
         let path = match &self.view {
-            View::Chat if self.current.is_some() => format!("/app/{org}/sessions/:id"),
+            View::Chat if self.open_chat.id().is_some() => format!("/app/{org}/sessions/:id"),
             View::Chat => format!("/app/{org}"),
             View::Code(_) | View::Pull(_) => format!("/app/{org}/sessions/:id"),
             View::NewCode => format!("/app/{org}/sessions"),
@@ -276,7 +276,7 @@ impl Workspace {
         let Some(gateway) = self.account_gateway() else {
             return;
         };
-        let screen = self.feedback_screen();
+        let screen = self.feedback_screen(cx);
         self.prompts.feedback.sending = true;
         self.prompts.feedback._task = Some(cx.spawn_in(window, async move |this, cx| {
             // The OS version is read once, off the UI thread.

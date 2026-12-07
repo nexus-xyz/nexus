@@ -48,10 +48,12 @@ pub(in crate::workspace) fn fixture_model(
     workspace.auth = Auth::SignedIn;
     workspace.side.open = false;
     workspace.code_scope = Some(format!("{}|org-a", probe.url));
+    // The scope is set by hand, with no store to read: its first read has landed, so the sidebar shows its rows.
+    workspace.code_overview_loaded = true;
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace.gateway_account_authority = Some(crate::backend::ExecutionAuthority::from_read(
         probe.epoch.clone(),
         probe.epoch.load(std::sync::atomic::Ordering::SeqCst),
@@ -143,7 +145,7 @@ fn actual_stream_keeps_its_side_and_partial_but_rebuilds_native_entities_after_p
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("a"));
+        assert_eq!(workspace.open_chat.id(), Some("a"));
         assert_eq!(workspace.chat_turns.asking, Some(a.turn));
         let answer = workspace.open_chat.entries().last().expect("fresh answer");
         assert_eq!(answer.streamed, "before while closed");
@@ -222,7 +224,7 @@ fn unnamed_created_and_asked_receipts_dispatch_queued_follow_up_once_while_no_wi
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.current.as_deref(), Some("new-a"));
+        assert_eq!(workspace.open_chat.id(), Some("new-a"));
         assert_eq!(workspace.chat_turns.asking, Some(b.turn));
         assert_eq!(
             workspace

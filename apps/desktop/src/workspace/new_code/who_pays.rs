@@ -104,8 +104,7 @@ impl Workspace {
         let agent = row.agent;
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_default();
         let plans = form.plans_allowed();

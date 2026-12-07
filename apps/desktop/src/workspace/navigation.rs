@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.org_scope.account.as_ref().map(|account| {
+        let scope = self.org_scope.account(cx).map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),
@@ -236,7 +236,7 @@ impl Workspace {
         if let Some(explicit) = explicit {
             let restoring = self.settings.shell.restoring;
             self.settings.shell.restoring = true;
-            self.visit(explicit.clone());
+            self.visit(explicit.clone(), cx);
             self.settings.shell.restoring = restoring;
             self.open_place(explicit, window, cx);
             if let Some((scope, position)) = explicit_position {
@@ -264,7 +264,6 @@ impl Workspace {
                 self.code_form.plain = form.plain;
                 self.cloud_ui.on = form.cloud;
                 self.code_form.use_project();
-                self.sync_draft(window, cx);
             }
         }
         self.navigation_restoring = false;

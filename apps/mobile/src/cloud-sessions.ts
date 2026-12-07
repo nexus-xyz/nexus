@@ -1,11 +1,12 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import type { RelayApproval } from "@nexus/kit/cloud-relay";
 import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
+import { CLOUD_OFF, cloudOff } from "./cloud-off";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
-export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
-
-export const CLOUD_OFF = "This Gateway does not have Cloud sessions enabled.";
 export const NOT_IN_ORG = "This session isn't in this organization.";
+/** What the lists say when a read of the cloud sessions failed: the rows shown are the last ones read. */
+export const STALE = "Couldn’t refresh cloud sessions.";
 
 /**
  * Gateway's message for a route it does not have: the router's fallback, and every sessions route while the sessions
@@ -37,17 +38,11 @@ export function cloudError(error: unknown, about: "list" | "session" = "list"): 
     if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
     if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
     if (error.code === "budget_exceeded") return LIMIT_REACHED;
-    if (error.status === 404) return about === "session" && sessionMissing(error) ? NOT_IN_ORG : CLOUD_OFF;
+    if (about === "session" && sessionMissing(error)) return NOT_IN_ORG;
+    if (cloudOff(error)) return CLOUD_OFF;
   }
   // Any other words that send the person to pay become a fact (`shown-error.ts`).
   return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";
-}
-
-export function cloudStatus(session: Session): string {
-  if (session.state === "stopped") return "Stopped";
-  if (session.state === "failed" || session.machine?.state === "failed" || session.machine?.state === "gone") return "Failed";
-  if (session.machine?.state === "sleeping" || session.machine?.state === "stopping") return "Sleeping";
-  return session.state === "starting" ? "Starting" : "Running";
 }
 
 /**
@@ -72,6 +67,8 @@ export interface CloudRow {
   failed: boolean;
   /** The machine sleeps, or is gone: no host answers until it wakes. */
   asleep: boolean;
+  /** A subsession: the first session of its tree. Null for a root. */
+  rootId: string | null;
 }
 
 const MACHINE_DOWN: ReadonlySet<CloudMachine["state"]> = new Set(["sleeping", "stopping", "failed", "gone"]);
@@ -90,6 +87,8 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
   const rows: CloudRow[] = [];
   const held = new Set<string>();
   for (const session of sessions) {
+    // A desktop session's machine lease: no repository and no thread of its own. Its machine's row stands for it.
+    if (session.agent === "desktop") continue;
     const machine = session.machine;
     if (machine) held.add(machine.id);
     const down = !!machine && MACHINE_DOWN.has(machine.state);
@@ -104,6 +103,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: (session.state === "running" || session.state === "starting") && !down,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
       asleep: down,
+      rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
     });
   }
   for (const machine of machines) {
@@ -119,9 +119,27 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       live: !MACHINE_DOWN.has(machine.state),
       failed: machine.state === "failed",
       asleep: MACHINE_DOWN.has(machine.state),
+      rootId: null,
     });
   }
   return rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+/** A root cloud session and its subsessions, newest first. */
+export type CloudTree<T extends Pick<CloudRow, "sessionId" | "rootId">> = { row: T; children: T[] };
+
+/**
+ * `rows` as trees: each subsession under its root, in the rows' order. A subsession whose root is not in `rows` (a
+ * local agent session, or a root left out of the list) stays a tree of its own.
+ */
+export function cloudTrees<T extends Pick<CloudRow, "sessionId" | "rootId">>(rows: readonly T[]): CloudTree<T>[] {
+  const trees = rows.map((row): CloudTree<T> => ({ row, children: [] }));
+  const roots = new Map(trees.flatMap((tree) => !tree.row.rootId && tree.row.sessionId ? [[tree.row.sessionId, tree] as const] : []));
+  return trees.filter((tree) => {
+    const root = tree.row.rootId ? roots.get(tree.row.rootId) : undefined;
+    root?.children.push(tree.row);
+    return !root;
+  });
 }
 
 /** The latest event of a session's history, as far as its row cares. */
@@ -163,12 +181,33 @@ export function turnOpen(events: readonly { kind: string }[]): boolean {
 }
 
 /**
- * How the phone steers a cloud session. A message to a session Gateway started goes through Gateway's own route
- * (`POST /v1/sessions/{id}/messages`), which wakes its machine and keeps the message's order. Everything else goes to the
- * machine's host over its stream, as the desktop sends it: a desktop session's message, an approval's answer, and Stop.
+ * How the phone steers a cloud session. For a session Gateway started, a message and a plain Allow or Deny go through
+ * Gateway's own routes (`POST /v1/sessions/{id}/messages` and `/approvals`): Gateway wakes its machine and keeps the
+ * order of its inputs. Everything else goes to the machine's host over its stream, as the desktop sends it: a desktop
+ * session's input, Stop, and an answer Gateway's route does not take (Allow for the session, answers to questions).
  */
-export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">): "gateway" | "host" {
-  return action === "send" && row.sessionId ? "gateway" : "host";
+export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">, approval?: Pick<RelayApproval, "decision" | "answers">): "gateway" | "host" {
+  if (!row.sessionId || action === "stop") return "host";
+  if (action === "approve") return approval && approval.decision !== "allowSession" && !approval.answers ? "gateway" : "host";
+  return "gateway";
+}
+
+/** What the screen says after a message or an answer reached a sleeping session, until its host is online (P-153). */
+export const WAKING = "Waking. Your message waits.";
+
+/** Whether a session that was sent something while asleep still wakes: its host is not online, and its machine is not lost. */
+export function stillWaking(machine: Pick<CloudMachine, "state" | "hostOnline"> | null | undefined): boolean {
+  return !machine?.hostOnline && machine?.state !== "failed" && machine?.state !== "gone";
+}
+
+/** The status word of a session's header. */
+export function cloudStatusWord(row: Pick<CloudRow, "failed" | "asleep">, at: { asks: number; working: boolean; waking: boolean; stopped: boolean }): string {
+  if (row.failed) return "Failed";
+  if (at.asks) return "Needs you";
+  if (at.working) return "Working";
+  if (at.waking) return "Waking";
+  if (row.asleep) return "Asleep";
+  return at.stopped ? "Stopped" : "Idle";
 }
 
 /**

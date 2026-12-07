@@ -181,7 +181,8 @@ impl Backend for Inbox {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
     }
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
+    fn control_watch(&self, wakes: nexus_workbench::session_sync::Wakes) -> BoxFuture<'_, Result<()>> {
+        let wake = wakes.commands;
         self.stream_opens.fetch_add(1, Ordering::SeqCst);
         if self.no_stream.load(Ordering::SeqCst) {
             return Box::pin(async { Err("no live command stream".into()) });
@@ -763,6 +764,80 @@ async fn a_command_the_stream_announces_runs_before_the_next_pass() {
     assert!(started.elapsed() < PASS / 4, "{:?}", started.elapsed());
     assert_eq!(agent.ran(), [(local, "now".to_string())]);
     assert_eq!(backend.streams(), 1, "one stream for the run");
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// While the live stream is open, an idle run reads its inbox about every 15 seconds (the next 2 s tick after it)
+/// instead of every 2: the stream wakes the pass for each command. A command the stream announces still runs at once,
+/// and one it missed waits at most 16 s.
+#[tokio::test(start_paused = true)]
+async fn an_open_stream_slows_the_idle_inbox_poll() {
+    let s = setup("cli-control-stream-backstop", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Arc::new(Recorder::ready());
+    let run = Arc::new(ThreadControl::new(&local));
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    until("the run follows the live stream", || backend.streams() == 1).await;
+    let reads = || backend.thread_reads.lock().expect("thread reads").len();
+    // The stream settles (5 s), then a minute of idle passes.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let before = reads();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let idle = reads() - before;
+    assert!((3..=4).contains(&idle), "{idle} inbox reads in a minute");
+
+    let started = tokio::time::Instant::now();
+    let announced = backend.push(&sync, Action::Send { text: "now".into() });
+    backend.announce();
+    until("the announced command runs", || backend.result(&announced).is_some()).await;
+    assert!(started.elapsed() < PASS / 4, "{:?}", started.elapsed());
+
+    let missed = backend.push(&sync, Action::Send { text: "missed".into() });
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert!(
+        backend.result(&missed).is_some(),
+        "the backstop takes a command the stream missed"
+    );
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Without the live stream, an idle run keeps reading its inbox every 2 seconds.
+#[tokio::test(start_paused = true)]
+async fn without_the_stream_the_idle_poll_stays_at_two_seconds() {
+    let s = setup("cli-control-no-stream-poll", bounded());
+    let backend = Inbox::new();
+    backend.no_stream.store(true, Ordering::SeqCst);
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, _) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Arc::new(Recorder::ready());
+    let run = Arc::new(ThreadControl::new(&local));
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    until("the run tries the live stream", || {
+        backend.stream_opens.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    let reads = || backend.thread_reads.lock().expect("thread reads").len();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let before = reads();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let idle = reads() - before;
+    assert!((29..=31).contains(&idle), "{idle} inbox reads in a minute");
     worker.abort();
     let _ = worker.await;
     s.workbench.shutdown().await;

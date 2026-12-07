@@ -94,7 +94,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -282,6 +282,29 @@ fn a_first_start_with_nothing_saved_shows_skeleton_rows(cx: &mut TestAppContext)
     read(&workspace, account("cold", "p1"), cx);
     assert!(drawn(cx, "projects-loading"));
     answer(&backend, Ok(seeded()), cx);
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
+#[gpui_kit::test]
+fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // The Gateway list is in, but this computer's projects and sessions are still being read: one skeleton, no rows
+    // that show empty and then fill.
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_scope = Some("scope".into());
+        workspace.code_overview_loaded = false;
+        cx.notify();
+    });
+    assert!(drawn(cx, "projects-loading"));
+    assert!(!drawn(cx, "project-gw:pay"));
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_overview_loaded = true;
+        cx.notify();
+    });
     assert!(!drawn(cx, "projects-loading"));
     assert!(drawn(cx, "project-gw:pay"));
 }

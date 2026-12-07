@@ -41,7 +41,7 @@ describe("routes a build leaves out", () => {
     for (const route of ["(app)/(main)/errands.tsx", "(app)/(main)/assistant-project.tsx", "(app)/(drawer)/(chat)/errand/[id].tsx", "guest.tsx", "dev/connect.tsx", "diagnostics/test-crash.tsx"]) {
       expect(blocked(route, production), route).toBe(true);
     }
-    for (const route of ["(app)/(main)/cloud-sessions/index.tsx", "(app)/(main)/cloud-sessions/[id].tsx", "(app)/(main)/chats.tsx", "(app)/(main)/errands-old.tsx", "(app)/(main)/assistant-settings.tsx", "(app)/(drawer)/(chat)/agent.tsx", "guest-x/index.tsx", "index.tsx"]) {
+    for (const route of ["(app)/(main)/cloud-sessions/new.tsx", "(app)/(main)/cloud-sessions/[id].tsx", "(app)/(main)/chats.tsx", "(app)/(main)/errands-old.tsx", "(app)/(main)/assistant-settings.tsx", "(app)/(drawer)/(chat)/agent.tsx", "guest-x/index.tsx", "index.tsx"]) {
       expect(blocked(route, production), route).toBe(false);
     }
     // src/diagnostics.ts and src/guest.ts sit outside src/app.

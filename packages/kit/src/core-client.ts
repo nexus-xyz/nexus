@@ -226,6 +226,7 @@ import type {
   Session,
   SessionList,
   SessionMessage,
+  SessionAnswer,
   VoiceSpeechRequest,
   VoiceToken,
   Whoami,
@@ -818,6 +819,9 @@ export function createCoreClient(options: CoreClientOptions) {
     /** Send a follow-up message to a cloud agent session (wakes a sleeping machine). */
     sendCloudSessionMessage: (id: string, body: SessionMessage, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/messages`, body, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Answer a cloud agent session's open prompt (wakes a sleeping machine). */
+    answerCloudSession: (id: string, body: SessionAnswer, signal?: AbortSignal) =>
+      call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/approvals`, body, undefined, signal),
     /** Stop a running or starting cloud agent session. */
     stopCloudSession: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/stop`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),

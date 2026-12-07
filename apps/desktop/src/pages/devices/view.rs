@@ -1255,6 +1255,7 @@ impl Render for DevicesPage {
                         "Manage them in your browser."
                     },
                     true,
+                    ui::CardEdge::ONLY,
                     p,
                 )
                 .on_click(move |_, _, cx| web.open_web("settings/devices", cx)),
@@ -1301,7 +1302,13 @@ impl Render for DevicesPage {
                 .child(ui::group_head("This device", p))
                 .child(self.render_this_device(&devices, cx))
                 .children(self.outcome_under(Part::ThisDevice, p));
-            column = column.child(self.ctx.settings_fields.field(THIS_DEVICE, this_device, None, cx));
+            column = column.child(self.ctx.settings_fields.card_block_field(
+                THIS_DEVICE,
+                this_device,
+                None,
+                crate::tokens::GROUP_RADIUS,
+                cx,
+            ));
         }
         if trusted_here {
             if let Some(org_key) = self.render_org_key(cx) {

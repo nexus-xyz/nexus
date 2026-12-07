@@ -23,6 +23,7 @@ path = "../nexus-workbench/src/bin/fake-claude.rs"
 test = false
 
 [dependencies]
+nexus-credentials.workspace = true
 # `mcp`: the built-in `nexus` server a server's agents get (`src/mcp.rs`).
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
@@ -34,7 +35,7 @@ nexus-remote = { path = "../nexus-remote" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
 # A cloud machine's outputs (src/outputs.rs): each file streams to its signed storage link. nexus-client's TLS.
@@ -54,6 +55,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.
 sha2 = "=0.11.1"
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

@@ -166,6 +166,7 @@ impl LibraryDialog {
         state.expiry = if newest["expiresAt"].is_string() {
             "current".into()
         } else {
+            // nosemgrep: rust-permissive-default -- a prefill; the Gateway enforces expiry
             expiry_choices(&state.policy)
                 .first()
                 .map(|(value, _)| value.clone())

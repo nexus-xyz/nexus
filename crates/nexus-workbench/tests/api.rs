@@ -775,7 +775,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1253,6 +1253,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_project_update",
             json!({ "projectId": p, "pinned": true, "archived": false }),
         ),
+        ("wb_project_rename", json!({ "projectId": p, "name": "renamed" })),
         (
             "wb_project_links_set",
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
@@ -1750,6 +1751,49 @@ async fn a_project_is_pinned_and_archived_over_the_wire() {
         .err()
         .unwrap_or_default();
     assert_eq!(gone, "That project is no longer open.");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_project_rename` names the project in the list, trimmed, and pushes the list; the folder keeps its name. A blank
+/// name is refused and changes nothing.
+#[tokio::test]
+async fn a_project_is_renamed_over_the_wire() {
+    let s = setup("project-rename");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let p = project["id"].clone();
+    let path = project["path"].clone();
+
+    let renamed = call(
+        &s.api,
+        "wb_project_rename",
+        json!({ "projectId": p, "name": "  Web app " }),
+    )
+    .await;
+    assert_eq!(
+        (renamed["name"].clone(), renamed["path"].clone()),
+        (json!("Web app"), path)
+    );
+    let pushed: Vec<Value> = s
+        .host
+        .emitted
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|emit| serde_json::to_value(Push::new(emit)).unwrap_or_default())
+        .filter(|push| push["event"] == "wb:projects")
+        .collect();
+    assert_eq!(pushed.last().map(|push| push["payload"][0].clone()), Some(renamed));
+
+    let blank = s
+        .api
+        .call("wb_project_rename", json!({ "projectId": p, "name": "   " }))
+        .await
+        .err()
+        .unwrap_or_default();
+    assert_eq!(blank, "A project needs a name.");
+    let overview = call(&s.api, "wb_overview", json!({})).await;
+    assert_eq!(overview["projects"][0]["name"], json!("Web app"));
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

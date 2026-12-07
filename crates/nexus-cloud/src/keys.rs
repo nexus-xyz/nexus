@@ -90,9 +90,12 @@ async fn protect(private: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(private, std::fs::Permissions::from_mode(0o600))
-            .await
-            .map_err(|e| Error::Other(format!("Could not protect {}: {e}", private.display())))?;
+        tokio::fs::set_permissions(
+            private,
+            std::fs::Permissions::from_mode(nexus_credentials::PRIVATE_FILE_MODE),
+        )
+        .await
+        .map_err(|e| Error::Other(format!("Could not protect {}: {e}", private.display())))?;
     }
     #[cfg(not(unix))]
     let _ = private;

@@ -22,7 +22,7 @@ use crate::workspace::session_keys::{
 };
 use crate::workspace::{
     FindInChat, GoBack, GoForward, NewChat, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
-    ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    SideTool7, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -80,7 +80,7 @@ fn defaults(id: &str) -> Option<rules::Shortcut> {
 }
 
 /// The shortcuts a person can change here, in the Nexus app's order and groups.
-pub const REBINDABLE: [Rebindable; 30] = [
+pub const REBINDABLE: [Rebindable; 31] = [
     Rebindable {
         id: "new-session",
         label: "New session",
@@ -190,6 +190,12 @@ pub const REBINDABLE: [Rebindable; 30] = [
         bind: |keys, context| KeyBinding::new(keys, SideTool6, Some(context)),
     },
     Rebindable {
+        id: "tool-side-chat",
+        label: "Side chat",
+        group: "Workbench",
+        bind: |keys, context| KeyBinding::new(keys, SideTool7, Some(context)),
+    },
+    Rebindable {
         id: "toggle-terminal",
         label: "Show or hide the terminal",
         group: "Workbench",
@@ -267,7 +273,7 @@ pub const REBINDABLE: [Rebindable; 30] = [
 pub fn fixed_keys() -> Vec<(String, Key)> {
     vec![
         ("Show or hide the sidebar".to_string(), Key::mod_key("b")),
-        ("Open the Assistant".to_string(), Key::mod_key("j")),
+        ("Open Nexus".to_string(), Key::mod_key("j")),
         ("Stash the draft".to_string(), Key::mod_key("s")),
         ("Show or hide the chat browser".to_string(), Key::mod_key("b").shift()),
         ("New terminal".to_string(), Key::at("`", "Backquote").shift().ctrl()),
@@ -784,6 +790,12 @@ mod tests {
         for (keys, tool) in crate::shortcut_label::TOOL_KEYS.iter().zip(tools) {
             assert_eq!(runs(&none, keys, false), Some(intern(format!("workspace::{tool}"))));
         }
+        let side_chat = if cfg!(target_os = "macos") {
+            "ctrl-7"
+        } else {
+            "ctrl-alt-7"
+        };
+        assert_eq!(runs(&none, side_chat, false), Some("workspace::SideTool7"));
         assert_eq!(
             rebindable("open-browser").map(Rebindable::action_name),
             Some("workspace::SideTool3")

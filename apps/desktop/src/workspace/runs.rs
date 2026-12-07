@@ -584,6 +584,17 @@ impl Runs {
         }
     }
 
+    pub fn rename_project(&self, project_id: String, name: String) {
+        match self {
+            Runs::Here(runner) => runner.rename_project(project_id, name),
+            Runs::There(relay) => relay.run(
+                "wb_project_rename",
+                json!({ "projectId": project_id, "name": name }),
+                |_| None,
+            ),
+        }
+    }
+
     /// Make a session and send its first message. On a server, a new worktree's branch takes this computer's branch
     /// prefix, which a host does not keep.
     pub fn create(&self, draft: String, mut new: NewSession) {

@@ -112,10 +112,10 @@ pub(super) fn greeting(name: &str) -> [String; 2] {
 impl Workspace {
     /// The chat the panel shows, for its next window (`panel.rs`): `None` on a new chat.
     pub(crate) fn panel_chat(&self) -> Option<SessionSummary> {
-        let id = self.current.clone()?;
+        let id = self.open_chat.id().map(String::from)?;
         Some(SessionSummary {
             id,
-            title: self.title.to_string(),
+            title: self.open_chat.title().to_string(),
             day: None,
             at_ms: None,
         })
@@ -158,7 +158,7 @@ impl Workspace {
     fn movable(&self) -> Option<&SessionSummary> {
         movable(
             self.main_chat.as_ref(),
-            self.current.as_deref(),
+            self.open_chat.id(),
             self.chat_turns.asking.is_some(),
         )
     }
@@ -385,7 +385,7 @@ impl Workspace {
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .when(signed_in && self.org_scope.account.is_some(), |head| {
+            .when(signed_in && self.org_scope.account(cx).is_some(), |head| {
                 head.child(self.render_panel_org(palette, cx))
             })
             .child(
@@ -429,7 +429,7 @@ impl Workspace {
 
     /// The organization pill (`OrgSwitcher variant="pill"`): its mark and name; a click opens the switcher under it.
     fn render_panel_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, mark) = self.org_mark(palette);
+        let (name, mark) = self.org_mark(palette, cx);
         div()
             .relative()
             .min_w(px(0.))
@@ -614,8 +614,7 @@ impl Workspace {
                     .child(fact("Gateway", format!("{}{gateway_note}", self.gateway.url()).into()))
                     .children(
                         self.org_scope
-                            .account
-                            .as_ref()
+                            .account(cx)
                             .map(|account| fact("Organization", account.org_name.clone().into())),
                     )
                     .children(
@@ -657,8 +656,7 @@ impl Workspace {
     fn render_panel_empty(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.name.as_str())
             .unwrap_or("");
         let [first, second] = greeting(name);

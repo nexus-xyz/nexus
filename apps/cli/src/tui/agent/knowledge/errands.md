@@ -23,7 +23,7 @@ Read this page when the person asks about errands, the Errands view, or errands 
 - In Nexus UI, the person can file an errand in a project: drag its sidebar row onto the project, or use ⋯ › Move to project.
 - In Nexus for desktop, ⋯ › Move to project files it. There is no drag yet.
 - A project lists its errands under it in the sidebar. Its page has "Ask Nexus about <project>", which starts an errand there.
-- A project holds one organization's errands only. The sidebar shows the loose errands under the Assistant and "N in projects".
+- A project holds one organization's errands only. The sidebar shows the loose errands under Nexus and "N in projects".
 - A project can be a Gateway project, which groups repositories and people. The person sees only the projects they are in.
 - A project of errands only has a name. When a Gateway project has the same name, the person can link them.
 - A note in memory can belong to a project. Only an errand filed in that project reads it.

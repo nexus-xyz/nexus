@@ -151,7 +151,7 @@ impl Workspace {
             .edit(cx, |composer, _| composer.empty = draft.text.trim().is_empty());
         self.draft.images = draft.images;
         self.draft.files = draft.files;
-        self.replace_diff_comments(draft.comments);
+        self.replace_diff_comments(draft.comments, cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
     }
 
@@ -218,7 +218,7 @@ impl Workspace {
             });
             self.draft.images.clear();
             self.draft.files.clear();
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
         }
         kept
     }

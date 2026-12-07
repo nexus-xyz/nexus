@@ -36,12 +36,15 @@ pub(super) struct RowMenu {
 
 impl Workspace {
     /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
-    /// `session_row`: no age, no state word).
+    /// `session_row`: no age, no state word). `indented`: the row sits under a group's head (the archive, a section),
+    /// set in inside the row as a session's is, so its pill runs the full width.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_chat_row(
         &self,
         sb: &Sidebar,
         session: &SessionSummary,
         archived: bool,
+        indented: bool,
         // Rows carry no age now (the canon's); callers still pass the time they read.
         _now: i64,
         palette: Palette,
@@ -62,7 +65,7 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
-        let selected = matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str());
+        let selected = matches!(self.view, View::Chat) && self.open_chat.is(&session.id);
         let menu_open = self.overlay.row_menu().is_some_and(|menu| menu.id == session.id);
         let open_menu = {
             let id = session.id.clone();
@@ -137,8 +140,8 @@ impl Workspace {
             })
         })
         .relative()
-        // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
+        // Under a group's head the indent sits inside the row, so its pill runs the full width.
+        .when(indented, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
@@ -352,7 +355,7 @@ impl Workspace {
                     Some(Ok(chats)) => rows.extend(
                         chats
                             .iter()
-                            .map(|session| self.render_chat_row(sb, session, true, now, palette, cx)),
+                            .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
                 rows.extend(self.archived_code.iter().map(|session| {
@@ -369,11 +372,10 @@ impl Workspace {
                     )
                 }));
             });
-            rows.extend(
-                self.archived_projects
-                    .iter()
-                    .map(|project| self.render_archived_project(project, palette, cx)),
-            );
+            rows.extend(self.archived_projects.iter().map(|project| {
+                let asking = sb.project_delete.as_deref() == Some(project.id.as_str());
+                self.render_archived_project(project, asking, palette, cx)
+            }));
             if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
                 && self.archived_projects.is_empty()
@@ -424,6 +426,7 @@ impl Workspace {
     fn render_archived_project(
         &self,
         project: &code::ArchivedProject,
+        asking_delete: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -439,6 +442,27 @@ impl Workspace {
             cx.stop_propagation();
             this.update_project(id.clone(), None, Some(false), cx);
         }));
+        if asking_delete {
+            return div()
+                .pl(px(24.))
+                .text_size(px(ROW_TEXT))
+                .child(self.render_project_delete(&project.name, std::slice::from_ref(&project.id), palette, cx))
+                .into_any_element();
+        }
+        let delete = {
+            let id = project.id.clone();
+            small_button(
+                SharedString::from(format!("archived-project-delete-{}", project.id)),
+                Lucide::Trash,
+                palette,
+            )
+            .debug_selector(|| "archived-project-delete".into())
+            .tooltip(|window, cx| Tooltip::new("Delete project").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.ask_delete_project(&id, cx);
+            }))
+        };
         h_flex()
             .id(SharedString::from(format!("archived-project-{}", project.id)))
             .debug_selector(|| "archived-project".into())
@@ -454,6 +478,7 @@ impl Workspace {
             .child(glyph(Lucide::Folder, palette.icon).flex_none().size(px(14.)))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
             .child(unarchive)
+            .child(delete)
             .into_any_element()
     }
 }

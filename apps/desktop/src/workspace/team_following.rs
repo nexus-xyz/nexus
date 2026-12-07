@@ -59,7 +59,7 @@ fn owner<'a>(members: impl Iterator<Item = &'a Member>, person: &str) -> String 
 impl Workspace {
     pub(super) fn render_following(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let team = &self.org_scope.team_presence;
-        if self.team_scope().is_none() || !team.sessions || team.disabled || team.following.is_empty() {
+        if self.team_scope(cx).is_none() || !team.sessions || team.disabled || team.following.is_empty() {
             return None;
         }
         let members = || team.own.iter().chain(team.members.iter());

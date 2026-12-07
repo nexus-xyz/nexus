@@ -50,6 +50,7 @@ struct FakeBackend {
     /// Phone control: inbox reads, and the control loop's wake-up while its live stream is open.
     inbox_reads: AtomicUsize,
     watch_wake: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    watch_sessions: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The device list names Gateway's trust.
     gateway_trust: AtomicBool,
     /// The commands in this device's inbox, the ones it refuses, and the threads of the commands claimed (each claim
@@ -64,6 +65,11 @@ struct FakeBackend {
     hindrance: Mutex<Option<super::control::Hindrance>>,
     /// The other trusted devices whose commands this computer opens.
     controllers: Mutex<Vec<String>>,
+    /// Gateway's archive of each synced thread it lists, by synced id. None: a Gateway before archives.
+    archives: Mutex<Option<HashMap<String, bool>>>,
+    /// The archive calls made, and whether the next one fails.
+    archive_calls: Mutex<Vec<(String, bool)>>,
+    archive_failure: AtomicBool,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -89,6 +95,7 @@ impl FakeBackend {
             key_resume: tokio::sync::Notify::new(),
             inbox_reads: AtomicUsize::new(0),
             watch_wake: Mutex::new(None),
+            watch_sessions: Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
             inbox: Mutex::new(Vec::new()),
             refused: Mutex::new(Vec::new()),
@@ -97,6 +104,9 @@ impl FakeBackend {
             lacking: Mutex::new(Vec::new()),
             hindrance: Mutex::new(None),
             controllers: Mutex::new(Vec::new()),
+            archives: Mutex::new(None),
+            archive_calls: Mutex::new(Vec::new()),
+            archive_failure: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -140,8 +150,9 @@ impl Backend for FakeBackend {
         self.claims.lock().expect("claims").push(thread.to_string());
         Box::pin(async { Ok(false) })
     }
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
-        *self.watch_wake.lock().expect("wake") = Some(wake);
+    fn control_watch(&self, wakes: super::Wakes) -> BoxFuture<'_, Result<()>> {
+        *self.watch_wake.lock().expect("wake") = Some(wakes.commands);
+        *self.watch_sessions.lock().expect("sessions") = Some(wakes.sessions);
         Box::pin(futures::future::pending())
     }
     fn identity(&self) -> &Identity {
@@ -252,6 +263,23 @@ impl Backend for FakeBackend {
             }
         })
     }
+    fn archives(&self) -> BoxFuture<'_, Result<Option<HashMap<String, bool>>>> {
+        let archives = self.archives.lock().expect("archives").clone();
+        Box::pin(async { Ok(archives) })
+    }
+    fn set_archived(&self, thread: &str, archived: bool) -> BoxFuture<'_, Result<()>> {
+        self.archive_calls
+            .lock()
+            .expect("calls")
+            .push((thread.to_string(), archived));
+        if self.archive_failure.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("offline archive".into()) });
+        }
+        if let Some(archives) = self.archives.lock().expect("archives").as_mut() {
+            archives.insert(thread.to_string(), archived);
+        }
+        Box::pin(async { Ok(()) })
+    }
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut server = self.server.lock().expect("server");
@@ -317,6 +345,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
         .map_err(|_| "cannot open".to_string())?;
     serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
 }
+#[path = "tests/archive.rs"]
+mod archive;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]
@@ -327,9 +357,44 @@ mod presence;
 mod shared_inbox;
 
 struct TestHost(Mutex<Option<Arc<FakeBackend>>>);
+
+/// The local-children queue as every fixture's host gives it: empty, counting its reads.
+#[derive(Default)]
+struct QueueReads(AtomicUsize);
+static QUEUE_READS: std::sync::LazyLock<Arc<QueueReads>> = std::sync::LazyLock::new(Arc::default);
+impl crate::linked::local_child::LocalChildren for QueueReads {
+    fn queue(
+        &self,
+        _: String,
+    ) -> BoxFuture<'static, std::result::Result<Vec<crate::linked::local_child::Queued>, CloudRefusal>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn take(&self, _: String, _: String) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
+        Box::pin(async { Ok(1) })
+    }
+    fn delivered(
+        &self,
+        _: String,
+        _: crate::linked::local_child::Delivered,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn turn(
+        &self,
+        _: String,
+        _: crate::linked::local_child::Turn,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+use crate::linked::cloud::CloudRefusal;
 impl Host for TestHost {
     fn session_sync(&self) -> Option<Arc<dyn Backend>> {
         self.0.lock().expect("backend").clone().map(|b| b as Arc<dyn Backend>)
+    }
+    fn local_children(&self) -> Option<Arc<dyn crate::linked::local_child::LocalChildren>> {
+        Some(QUEUE_READS.clone())
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         Box::pin(async { Err("no process".into()) })
@@ -931,6 +996,46 @@ async fn deletion_retries_durably_without_resurrecting_the_outbox() {
     assert!(!server.logs.contains_key(&sync_id));
     assert_eq!(server.attempts.len(), 1);
 }
+/// A local session announced live starts a local-children pass at once, well before its poll.
+#[tokio::test(start_paused = true)]
+async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.wb.set_code_control(true).expect("phone control on");
+    let wb = f.wb.clone();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(async move { wb.run_session_sync(stopped).await });
+    async fn until(done: impl Fn() -> bool) {
+        for _ in 0..100_000 {
+            if done() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the local-children pass did not run");
+    }
+    let reads = || QUEUE_READS.0.load(Ordering::SeqCst);
+    until(|| f.backend.watch_sessions.lock().expect("sessions").is_some() && reads() > 0).await;
+    let sessions = f
+        .backend
+        .watch_sessions
+        .lock()
+        .expect("sessions")
+        .clone()
+        .expect("the live stream is open");
+    let before = reads();
+    let started = tokio::time::Instant::now();
+    sessions.notify_one();
+    until(|| reads() > before).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    stop.send(true).expect("stop");
+    worker.await.expect("worker stopped");
+}
+
 /// A command announced live wakes the phone control loop at once, well before its 2 s poll.
 #[tokio::test(start_paused = true)]
 async fn a_live_command_wakes_the_control_loop_before_its_poll() {

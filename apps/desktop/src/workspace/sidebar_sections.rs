@@ -196,6 +196,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A pick on the new session's section chip (`section_pick.rs`): the session goes in section `to` once it is made,
+    /// or, with None, stays in its project.
+    pub(super) fn pick_new_session_section(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.groups.section_pending = to;
+        cx.notify();
+    }
+
+    /// New section on the new session's section chip: a section over the projects, picked for the session, with its
+    /// name to type in its head, as the session menu's New section does (board M2).
+    pub(super) fn new_section_for_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_launch_menu();
+        self.finish_section_rename(false, cx);
+        let id = self
+            .groups
+            .groups
+            .add_section(&tr("New section"), crate::code::now_ms());
+        self.save_groups();
+        self.groups.section_pending = Some(id.clone());
+        self.begin_section_rename(&id, true, window, cx);
+    }
+
     /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
     /// a server that answers.
     pub(super) fn section_lead_project(&self, id: &str) -> Option<String> {
@@ -234,25 +256,98 @@ impl Workspace {
         answers.then(|| project.id.clone())
     }
 
-    /// A Code session `draft` starts from New session: one a section's "+" opened goes in that section once it is
-    /// made (`file_section_start`). One with no project goes in none, as a section lists only projects' sessions.
-    pub(super) fn hold_section_start(&mut self, draft: &str) {
+    /// A Code session `draft` starts from New session in `project` (None for a cloud start): one a section's "+"
+    /// opened goes in that section as soon as the store lists it (`claim_section_starts`), and for sure once the
+    /// runner says it is made (`file_section_start`). One with no project goes in none, as a section lists only
+    /// projects' sessions.
+    pub(super) fn hold_section_start(&mut self, draft: &str, project: Option<&str>) {
         if let Some(section) = self.groups.section_pending.take()
             && !self.code_form.plain
         {
-            self.groups.section_starts.insert(draft.to_string(), section);
+            let project = project.filter(|project| !project.is_empty()).map(str::to_string);
+            let known = self
+                .projects
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .map(|session| session.id.clone())
+                .collect();
+            let start = super::sidebar_groups::SectionStart {
+                section,
+                project,
+                known,
+                since: crate::code::now_ms(),
+                claimed: None,
+            };
+            self.groups.section_starts.insert(draft.to_string(), start);
+        }
+    }
+
+    /// The store was read again: a session a section's start makes can be listed before its runner says it is made.
+    /// It goes in the section at once, so it never shows in its project first. It is the session the person started
+    /// (no agent's), in the start's project, made since, that was not listed when it started.
+    pub(super) fn claim_section_starts(&mut self) {
+        // Remote clocks can run a little behind this computer's.
+        const SKEW_MS: i64 = 60_000;
+        let mut claimed = Vec::new();
+        for start in self.groups.section_starts.values_mut() {
+            if start.claimed.is_some() {
+                continue;
+            }
+            let taken: Vec<&str> = claimed.iter().map(|(id, _): &(String, String)| id.as_str()).collect();
+            let made = self
+                .projects
+                .iter()
+                .filter(|project| start.project.as_ref().is_none_or(|id| *id == project.id))
+                .flat_map(|project| &project.sessions)
+                .filter(|session| {
+                    session.linked.is_none()
+                        && session.parent.is_none()
+                        && session.created_at >= start.since - SKEW_MS
+                        && !start.known.contains(&session.id)
+                        && !taken.contains(&session.id.as_str())
+                        && self.groups.groups.section_of(&session.id).is_none()
+                })
+                .max_by_key(|session| session.created_at);
+            if let Some(session) = made {
+                start.claimed = Some(session.id.clone());
+                claimed.push((session.id.clone(), start.section.clone()));
+            }
+        }
+        let mut filed = false;
+        for (session, section) in claimed {
+            if self.groups.groups.sections().iter().any(|one| one.id == section) {
+                self.groups.groups.file_in_section(&session, Some(&section));
+                filed = true;
+            }
+        }
+        if filed {
+            self.save_groups();
         }
     }
 
     /// Code session `draft` was made as `id`: one started from a section's "+" goes in it, on top of its unpinned
     /// rows, as a session its order does not name yet shows (`session_order::arrange`). A section deleted meanwhile
-    /// takes nothing.
+    /// takes nothing. Another session taken for it before (`claim_section_starts`) goes back to its project.
     pub(super) fn file_section_start(&mut self, draft: &str, id: &str) {
-        let Some(section) = self.groups.section_starts.remove(draft) else {
+        let Some(start) = self.groups.section_starts.remove(draft) else {
             return;
         };
-        if self.groups.groups.sections().iter().any(|one| one.id == section) {
-            self.groups.groups.file_in_section(id, Some(&section));
+        let mut changed = false;
+        if let Some(other) = start.claimed.filter(|claimed| claimed != id)
+            && self
+                .groups
+                .groups
+                .section_of(&other)
+                .is_some_and(|section| section.id == start.section)
+        {
+            self.groups.groups.file_in_section(&other, None);
+            changed = true;
+        }
+        if self.groups.groups.sections().iter().any(|one| one.id == start.section) {
+            self.groups.groups.file_in_section(id, Some(&start.section));
+            changed = true;
+        }
+        if changed {
             self.save_groups();
         }
     }
@@ -786,9 +881,7 @@ impl Workspace {
     ) -> (Vec<AnyElement>, usize) {
         // Stable: chats keep their own order among equal times.
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = |chat: &crate::model::SessionSummary| {
-            matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
-        };
+        let open = |chat: &crate::model::SessionSummary| matches!(self.view, View::Chat) && self.open_chat.is(&chat.id);
         let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
         let (shown, hidden) = super::sessions_list::limited(&keep, all);
         let rows = chats
@@ -796,7 +889,8 @@ impl Workspace {
             .zip(shown)
             .filter(|(_, shown)| *shown)
             .map(|(chat, _)| {
-                let row = self.render_chat_row(sb, chat, false, now_ms, palette, cx);
+                // Set in under the section's head as its sessions are.
+                let row = self.render_chat_row(sb, chat, false, true, now_ms, palette, cx);
                 let open = super::sidebar_filter::Open::Chat(chat.id.clone());
                 self.filter_cursor_mark(sb, row, &open, palette)
             })

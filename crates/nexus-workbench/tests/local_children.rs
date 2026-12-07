@@ -1,4 +1,4 @@
-//! A start that Gateway queues for this computer runs here: a fake Gateway queues a local child, one pass takes it,
+//! A start that Gateway queues for this computer runs here, and its parent messages, waits for and stops it: a fake Gateway queues a local child, one pass takes it,
 //! runs it in a new worktree with the stand-in agent, and confirms the start with its thread. A session that is not
 //! this computer's is confirmed with an error and runs nothing.
 
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use nexus_workbench::event::{PermissionMode, WbEvent};
 use nexus_workbench::linked::cloud::CloudRefusal;
-use nexus_workbench::linked::local_child::{Delivered, LocalChildren, Queued, thread_request_id};
+use nexus_workbench::linked::local_child::{Delivered, LocalChildren, Pass, Queued, Turn, thread_request_id};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -18,13 +18,22 @@ struct FakeGateway {
     queue: Mutex<Vec<Value>>,
     takes: Mutex<Vec<(String, String)>>,
     delivered: Mutex<Vec<(String, Delivered)>>,
+    turns: Mutex<Vec<(String, Turn)>>,
+    /// The queue read's refusal, as a Gateway without the route answers it.
+    refusal: Option<CloudRefusal>,
 }
 
 impl LocalChildren for FakeGateway {
     fn queue(&self, computer: String) -> BoxFuture<'static, Result<Vec<Queued>, CloudRefusal>> {
         assert_eq!(computer, self.computer, "this computer reads its own queue");
         let queue = Value::Array(self.queue.lock().expect("queue").clone());
-        Box::pin(async move { Ok(serde_json::from_value(queue).expect("queue")) })
+        let refusal = self.refusal.clone();
+        Box::pin(async move {
+            match refusal {
+                Some(refusal) => Err(refusal),
+                None => Ok(serde_json::from_value(queue).expect("queue")),
+            }
+        })
     }
     fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
         self.takes.lock().expect("takes").push((session, computer));
@@ -42,6 +51,10 @@ impl LocalChildren for FakeGateway {
         }
         queue.retain(|entry| entry["inputs"].as_array().is_some_and(|inputs| !inputs.is_empty()));
         self.delivered.lock().expect("delivered").push((session, delivered));
+        Box::pin(async { Ok(()) })
+    }
+    fn turn(&self, session: String, turn: Turn) -> BoxFuture<'static, Result<(), CloudRefusal>> {
+        self.turns.lock().expect("turns").push((session, turn));
         Box::pin(async { Ok(()) })
     }
 }
@@ -120,4 +133,142 @@ async fn a_start_from_gateway_runs_here_in_a_worktree_and_is_confirmed_once() {
     assert_eq!(again.1.thread_id.as_deref(), Some(thread.as_str()));
     let threads = s.workbench.threads().expect("threads");
     assert_eq!(threads.iter().filter(|t| t.id == thread).count(), 1);
+}
+
+fn input(id: &str, computer: &str, seq: i64, kind: &str, text: Option<&str>) -> Value {
+    json!({"session": session(id, computer), "inputs": [{"seq": seq, "kind": kind, "text": text}]})
+}
+
+/// Runs passes until `done` holds, for up to 20 s.
+async fn passes_until(s: &support::Setup, what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        s.workbench.local_children_once().await;
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn the_parent_messages_waits_for_and_stops_a_local_child_through_gateway() {
+    let s = support::setup("local-child-io", support::bounded());
+    let repo = s.root.join("repo");
+    support::git(&repo, &["remote", "add", "origin", "https://github.com/Acme/Site.git"]);
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    let turns = |gateway: &FakeGateway| gateway.turns.lock().expect("turns").clone();
+
+    // Start: its first turn's result goes back to Gateway, where the parent waits for it.
+    gateway
+        .queue
+        .lock()
+        .expect("queue")
+        .push(start("cs_child", &computer, "Write the login tests."));
+    passes_until(&s, "the first turn", || !turns(&gateway).is_empty()).await;
+    let first = turns(&gateway)[0].1.clone();
+    assert_eq!((first.fencing_token, first.status.as_str()), (41, "completed"));
+    assert!(!first.text.is_empty(), "the turn's last answer: {first:?}");
+    let thread = format!("t_{}", thread_request_id("cs_child"));
+
+    // A message: the thread's next turn, confirmed, and its result reported with a higher seq.
+    gateway.queue.lock().expect("queue").push(input(
+        "cs_child",
+        &computer,
+        2,
+        "message",
+        Some("Now the logout tests."),
+    ));
+    passes_until(&s, "the second turn", || turns(&gateway).len() >= 2).await;
+    let events = s.workbench.events(&thread, 0).expect("events");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "Now the logout tests."))
+    );
+    let second = turns(&gateway)[1].1.clone();
+    assert!(second.seq > first.seq, "each turn reports once, newest after");
+    let confirmed = |seq: i64| {
+        gateway
+            .delivered
+            .lock()
+            .expect("delivered")
+            .iter()
+            .any(|(id, d)| id == "cs_child" && d.seq == seq && d.error.is_none())
+    };
+    assert!(confirmed(2), "the message is confirmed");
+
+    // No new turn: nothing more is reported.
+    s.workbench.local_children_once().await;
+    assert_eq!(turns(&gateway).len(), 2);
+
+    // Stop: confirmed, and the agent no longer runs.
+    gateway
+        .queue
+        .lock()
+        .expect("queue")
+        .push(input("cs_child", &computer, 3, "stop", None));
+    s.workbench.local_children_once().await;
+    assert!(confirmed(3), "the stop is confirmed");
+    support::until_stopped(&s.workbench, &thread).await;
+
+    // A message for a session that never started here is confirmed with an error.
+    gateway
+        .queue
+        .lock()
+        .expect("queue")
+        .push(input("cs_unknown", &computer, 1, "message", Some("Hello?")));
+    s.workbench.local_children_once().await;
+    let unknown = gateway
+        .delivered
+        .lock()
+        .expect("delivered")
+        .last()
+        .cloned()
+        .expect("answered");
+    assert_eq!(unknown.0, "cs_unknown");
+    assert!(unknown.1.error.is_some());
+}
+
+#[tokio::test]
+async fn a_gateway_without_the_queue_route_is_read_again_only_every_five_minutes() {
+    let s = support::setup("local-child-not-offered", support::bounded());
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let refused = |status: u16, code: Option<&str>| {
+        Arc::new(FakeGateway {
+            computer: computer.clone(),
+            refusal: Some(CloudRefusal {
+                status,
+                code: code.map(str::to_string),
+                message: "refused".into(),
+            }),
+            ..FakeGateway::default()
+        })
+    };
+    let pass = |gateway: Arc<FakeGateway>| {
+        *s.host.local_children.lock().expect("host") = Some(gateway);
+        s.workbench.local_children_once()
+    };
+
+    assert_eq!(pass(refused(405, Some("method_not_allowed"))).await, Pass::NotOffered);
+    assert_eq!(pass(refused(404, Some("not_found"))).await, Pass::NotOffered);
+    assert_eq!(Pass::NotOffered.wait(false), std::time::Duration::from_secs(300));
+    assert_eq!(Pass::NotOffered.wait(true), std::time::Duration::from_secs(300));
+    assert_eq!(
+        pass(refused(404, Some("computer_not_found"))).await,
+        Pass::Offered,
+        "a computer Gateway does not know is not a missing route"
+    );
+    assert_eq!(pass(refused(503, None)).await, Pass::Offered, "an outage polls on");
+    assert_eq!(Pass::Offered.wait(false), std::time::Duration::from_secs(10));
+    assert_eq!(
+        Pass::Offered.wait(true),
+        std::time::Duration::from_secs(15),
+        "the live stream wakes each pass, so the poll only backs it up"
+    );
 }

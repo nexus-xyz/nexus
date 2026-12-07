@@ -321,7 +321,7 @@ impl SubsessionsPage {
         let detail = if self.service_restart_needed {
             "Restart the Nexus background service to apply this choice."
         } else {
-            "A project can keep its own choice."
+            "A project's saved choice applies to all starts into that project, including requests from agents in other projects."
         };
         let count = self
             .overrides
@@ -477,8 +477,13 @@ impl Render for SubsessionsPage {
             |settings, on| settings.subsessions = Some(on),
             cx,
         );
+        // The card's first row, and its only one while the rows under it are folded.
         let main_switch = match &self.device {
-            Some(device) => device.settings_fields.field("subsessions", main_switch, None, cx),
+            Some(device) => {
+                device
+                    .settings_fields
+                    .card_field("subsessions", main_switch, None, ui::CardEdge::ONLY.above(open), cx)
+            }
             None => main_switch,
         };
         let other_agents = self.on_off(

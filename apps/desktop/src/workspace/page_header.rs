@@ -337,8 +337,7 @@ impl Workspace {
     fn render_page_share(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let admin = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
         let item = self.page_item()?;
         if !item.actions(admin).contains(&Action::Share) {

@@ -167,6 +167,12 @@ impl SideChat {
                         ),
                 ),
             );
+        } else if self.editing.is_some() {
+            // While a message is edited, the editor is the one place to type.
+            let composer = self.render_message_composer(window, p, cx).into_any_element();
+            dock = dock
+                .children(self.render_queued(p, cx))
+                .child(crate::workspace::message_editor::quiet(composer));
         } else {
             dock = dock
                 .children(self.render_queued(p, cx))

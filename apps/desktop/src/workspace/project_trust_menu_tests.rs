@@ -444,3 +444,67 @@ fn sidebar_memory_row_opens_its_choices_and_hides_failed_reads(cx: &mut TestAppC
     answer_read(&rpc, Err("Request failed".into()));
     assert_eq!(drawn(cx, "project-memory"), None);
 }
+
+/// A Code project's menu has Rename, before Archive. It edits the name in the row; Enter renames the project
+/// and its copies, and an unchanged name sends nothing.
+#[gpui_kit::test]
+fn rename_edits_a_code_projects_name_in_its_row(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    let enter = |cx: &mut VisualTestContext| {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    };
+    let rename = |name: &str, cx: &mut VisualTestContext| {
+        open(&workspace, cx);
+        rpc.0.lock().unwrap().clear();
+        let rename = drawn(cx, "project-rename").expect("Rename");
+        let archive = drawn(cx, "project-archive").expect("Archive");
+        assert!(rename.bottom() <= archive.top(), "Rename comes before Archive");
+        click(cx, "project-rename");
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.overlay.project_menu().is_none(), "the menu closes");
+            let renaming = workspace
+                .org_scope
+                .project_ui
+                .renaming
+                .as_ref()
+                .expect("the name field");
+            assert_eq!(renaming.id, "local");
+            assert_eq!(renaming.input.read(cx).value(), "local");
+            renaming
+                .input
+                .update(cx, |input, cx| input.set_value(name.to_string(), window, cx));
+        });
+        enter(cx);
+    };
+
+    rename("local", cx);
+    assert!(rpc.0.lock().unwrap().is_empty(), "an unchanged name sends nothing");
+
+    rename("  Web app ", cx);
+    let sent: Vec<_> = rpc
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| (request.name, request.args.clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("wb_project_rename", json!({ "projectId": "local", "name": "Web app" })),
+            ("wb_project_rename", json!({ "projectId": "remote", "name": "Web app" })),
+        ]
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.org_scope.project_ui.renaming.is_none())
+    });
+}

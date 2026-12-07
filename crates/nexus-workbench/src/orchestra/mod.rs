@@ -29,7 +29,7 @@ pub use grant::{Grant, Toolsets};
 /// refuses a server of its own under it.
 pub const SERVER: &str = "nexus_app";
 /// The variable that carries the run's token to the agent. Never in its arguments.
-pub const TOKEN_VAR: &str = "NEXUS_APP_MCP_TOKEN";
+pub const TOKEN_VAR: &str = nexus_credentials::loopback_grant::ORCHESTRA_ENV;
 /// What a host that serves these tools says in its hello (`HostInfo::features`).
 pub const FEATURE: &str = "orchestration";
 /// What a core that sends the crew's controls says beside [`FEATURE`]: each session's halt, its crew's pause, its
@@ -331,6 +331,7 @@ impl Workbench {
             crate::output_media::FEATURE.to_string(),
             crate::PROJECT_PIN_ARCHIVE.to_string(),
             crate::side_chat::FEATURE.to_string(),
+            crate::side_chat::READ_ONLY_FEATURE.to_string(),
             crate::moving::FEATURE.to_string(),
         ];
         if self.config().terminal {

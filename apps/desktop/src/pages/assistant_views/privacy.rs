@@ -502,7 +502,7 @@ impl Render for PrivacyPage {
                 .gap(px(0.))
                 .pt(px(2.))
                 .child(switch_row(
-                    "Pause the Assistant",
+                    "Pause Nexus",
                     "Every errand, watch, brief and message stops at once. Nothing is deleted.",
                     pause,
                     palette,

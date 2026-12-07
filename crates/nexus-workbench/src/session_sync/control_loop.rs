@@ -191,12 +191,18 @@ impl Workbench {
         let commands = async {
             let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = Instant::now();
             loop {
-                // A command queued for this computer wakes the pass at once. The tick stays the backstop.
-                tokio::select! {
-                    _ = ticks.tick() => {},
-                    () = wake.notified() => {},
+                // A command queued for this computer wakes the pass at once. The tick stays the backstop, slower while
+                // the live stream is open ([`super::LIVE_BACKSTOP`]).
+                let ticked = tokio::select! {
+                    _ = ticks.tick() => true,
+                    () = wake.notified() => false,
+                };
+                if ticked && self.command_backstop_waits(last) {
+                    continue;
                 }
+                last = Instant::now();
                 self.control_thread_commands_once(control, performer).await;
             }
         };
@@ -215,7 +221,7 @@ impl Workbench {
         loop {
             open(true).await;
             tokio::select! {
-                () = self.watch_control(wake.clone()) => {},
+                () = self.watch_control(super::Wakes { commands: wake.clone(), ..Default::default() }) => {},
                 () = open(false) => {},
             }
         }

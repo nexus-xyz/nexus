@@ -722,6 +722,39 @@ async fn a_slash_command_starts_a_new_session_and_resumes_a_stopped_one() {
     reopened.shutdown().await;
 }
 
+/// The project's folder was deleted (a folder under /tmp, after a restart): the message fails naming the folder, not
+/// Claude Code, which is still installed.
+#[tokio::test]
+async fn a_deleted_project_folder_is_named_when_the_agent_cannot_start() {
+    let s = setup("folder-gone");
+    let created = s.workbench.create_thread(new_thread(&s.project, "First")).await;
+    let id = created.map(|t| t.id).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.shutdown().await;
+    let repo = s.root.join("repo");
+    std::fs::remove_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+    let reopened = open(&s.host, &s.db);
+    let _ = reopened.send(&id, "Next").await;
+    let events = wait_for(&reopened, &id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::Error { .. }))
+    })
+    .await;
+    let (text, detail) = events
+        .iter()
+        .find_map(|e| match &e.event {
+            WbEvent::Error { text, detail } => Some((text.clone(), detail.clone())),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(text.starts_with("Could not start "), "{text}");
+    assert!(text.ends_with(&format!(" in {}.", repo.display())), "{text}");
+    assert_eq!(
+        detail.as_deref(),
+        Some(format!("The folder {} does not exist.", repo.display()).as_str())
+    );
+    reopened.shutdown().await;
+}
+
 #[tokio::test]
 async fn runs_a_turn_and_numbers_its_events() {
     let s = setup("turn");
@@ -4677,7 +4710,7 @@ fn raise(mode: PermissionMode) -> nexus_workbench::ThreadPatch {
 }
 
 #[tokio::test]
-async fn a_side_chat_forks_the_session_in_its_folder_with_its_permissions() {
+async fn a_side_chat_forks_the_session_in_its_folder_in_plan_only() {
     let s = setup("side-chat");
     let (workbench, project) = forking_bench(&s);
     let repo = s.root.join("repo");
@@ -4694,9 +4727,9 @@ async fn a_side_chat_forks_the_session_in_its_folder_with_its_permissions() {
     assert_eq!(side.source_thread_id.as_deref(), Some(session.id.as_str()));
     assert_eq!(side.worktree, None);
     assert!(thread(&workbench, &side.id).side_chat);
-    // It works in the session's folder, with the session's permissions.
+    // It reads the session's folder in Plan only, whatever the session's mode.
     assert_eq!(workbench.folder(&side.id).ok(), Some(repo.clone()));
-    assert_eq!(side.permission_mode, PermissionMode::BypassPermissions);
+    assert_eq!(side.permission_mode, PermissionMode::Plan);
     // It starts with what the session knows.
     let copied = workbench.events(&side.id, 0).unwrap_or_default();
     assert_eq!(texts(&copied), vec!["Message 1 of this session.".to_string()]);
@@ -4715,23 +4748,82 @@ async fn a_side_chat_forks_the_session_in_its_folder_with_its_permissions() {
     let args = last_args(&s);
     assert_eq!(arg_after(&args, "--resume"), Some(native));
     assert!(args.iter().any(|a| a == "--fork-session"));
-    assert_eq!(
-        arg_after(&args, "--permission-mode").as_deref(),
-        Some("bypassPermissions")
-    );
+    assert_eq!(arg_after(&args, "--permission-mode").as_deref(), Some("plan"));
     assert_eq!(launch_cwd(&s), Some(repo.clone()));
     // It keeps no checkpoints: restoring the shared folder would undo the session's work.
     assert!(workbench.changed_turns(&side.id).await.unwrap_or_default().is_empty());
-    // Its own composer's mode holds from then on.
-    let lowered = workbench
-        .update(&side.id, raise(PermissionMode::Default))
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert!(lowered.permission_mode == PermissionMode::Default || lowered.pending.is_some());
+    // Its mode can't change.
+    for mode in [PermissionMode::Default, PermissionMode::BypassPermissions] {
+        let refused = workbench.update(&side.id, raise(mode)).err().unwrap_or_default();
+        assert_eq!(refused, nexus_workbench::side_chat::MODE_REFUSED);
+    }
+    assert_eq!(thread(&workbench, &side.id).permission_mode, PermissionMode::Plan);
     // The session is untouched.
     assert_eq!(
         turn_ends(&workbench.events(&session.id, 0).unwrap_or_default()).len(),
         1
     );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_side_chat_refuses_every_ask_at_once_and_never_waits_for_the_person() {
+    let s = setup("side-chat-ask");
+    let (workbench, project) = forking_bench(&s);
+    let session = workbench
+        .create_thread(new_thread(&project, "write it"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 1).await;
+    let side = workbench.side_chat(&session.id).await.unwrap_or_else(|e| panic!("{e}"));
+
+    // The fake agent asks to run Bash for a message about a tool.
+    workbench
+        .send(&side.id, "use a tool")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &side.id, |e| turn_ends(e).len() == 2).await;
+    let refused = format!("denied: {}", nexus_workbench::side_chat::ASK_REFUSED);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, WbEvent::ToolResult { output, is_error: true, .. } if *output == refused))
+    );
+    // Nobody was asked: no approval was logged, and the side chat never waited.
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Approval { .. })));
+    assert_ne!(thread(&workbench, &side.id).status, ThreadStatus::Approval);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_side_chat_saved_in_its_sessions_mode_runs_in_plan_only() {
+    let s = setup("side-chat-old");
+    let (workbench, project) = forking_bench(&s);
+    let session = workbench
+        .create_thread(new_thread(&project, "write it"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 1).await;
+    let side = workbench.side_chat(&session.id).await.unwrap_or_else(|e| panic!("{e}"));
+    // A side chat made before side chats were read-only kept its session's mode.
+    let store = Store::open(&s.root.join("fork.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let mut old = store
+        .thread(&side.id)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("no side chat"));
+    old.summary.permission_mode = PermissionMode::BypassPermissions;
+    store.save_thread(&old).unwrap_or_else(|e| panic!("{e}"));
+    drop(store);
+
+    workbench
+        .send(&side.id, "why that file?")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&workbench, &side.id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(arg_after(&last_args(&s), "--permission-mode").as_deref(), Some("plan"));
+    assert_eq!(thread(&workbench, &side.id).permission_mode, PermissionMode::Plan);
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

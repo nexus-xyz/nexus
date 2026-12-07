@@ -3444,14 +3444,15 @@
     },
     {
       "name": "agent",
-      "usage": "nexus agent <ask|chat|pause|resume> [options]",
+      "usage": "nexus agent <ask|chat|pause|resume|trust> [options]",
       "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
       "flags": [],
       "examples": [
         "nexus agent ask \"What did I decide about the launch?\"",
         "nexus agent ask --conversation <id> \"And the date?\"",
         "nexus agent chat",
-        "nexus agent ask \"Summarize my week\" --json"
+        "nexus agent ask \"Summarize my week\" --json",
+        "nexus agent trust set ana@example.com replies"
       ],
       "subcommands": [
         {
@@ -3503,6 +3504,19 @@
           "description": "Resume Nexus for you in this organization",
           "flags": [],
           "examples": []
+        },
+        {
+          "name": "agent trust",
+          "usage": "nexus agent trust [list]",
+          "description": "List how freely Nexus may message each colleague for you, and the most your organization allows",
+          "flags": [],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus agent trust set <person> <never|ask_first|replies|trusted>",
+              "description": "Set how freely Nexus may message a colleague (an email or user id) for you"
+            }
+          ]
         }
       ]
     },

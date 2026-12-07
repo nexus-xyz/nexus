@@ -5,16 +5,17 @@
 
 use gpui_kit::{Keystroke, Modifiers};
 
+use super::mac_keys;
 use super::protocol::{KeyInput, KeyKind};
 
 // `cef_event_flags_t`.
-const SHIFT: u32 = 1 << 1;
+pub(super) const SHIFT: u32 = 1 << 1;
 pub(super) const CONTROL: u32 = 1 << 2;
-const ALT: u32 = 1 << 3;
+pub(super) const ALT: u32 = 1 << 3;
 pub(super) const LEFT_BUTTON: u32 = 1 << 4;
 pub(super) const MIDDLE_BUTTON: u32 = 1 << 5;
 pub(super) const RIGHT_BUTTON: u32 = 1 << 6;
-const COMMAND: u32 = 1 << 7;
+pub(super) const COMMAND: u32 = 1 << 7;
 /// A scroll in exact pixels (a touchpad): Chromium moves the page by it at once. Without it, Chromium animates each
 /// event as a wheel notch, and a touchpad's stream of small events turns into animations that fight each other.
 pub(super) const PRECISE_SCROLL: u32 = 1 << 14;
@@ -41,16 +42,14 @@ pub(super) fn flags(modifiers: &Modifiers) -> u32 {
 pub(super) fn key_down(keystroke: &Keystroke) -> Vec<KeyInput> {
     let down = KeyInput {
         kind: KeyKind::RawDown,
-        modifiers: flags(&keystroke.modifiers),
-        code: key_code(&keystroke.key),
-        character: 0,
+        ..key_up(keystroke)
     };
     // Text, unless a shortcut: Ctrl+C copies, it does not type "c".
     let shortcut = keystroke.modifiers.control || keystroke.modifiers.platform;
     let typed = match keystroke.key_char.as_deref() {
+        // Enter types a carriage return, as in a browser, which submits a form. GPUI on macOS says "\n".
+        _ if keystroke.key == "enter" => (!shortcut).then(|| "\r".to_string()),
         Some(text) if !shortcut => Some(text.to_string()),
-        // Enter types a newline, as in a browser.
-        None if keystroke.key == "enter" && !shortcut => Some("\r".into()),
         _ => None,
     };
     std::iter::once(down)
@@ -63,12 +62,19 @@ pub(super) fn key_down(keystroke: &Keystroke) -> Vec<KeyInput> {
         .collect()
 }
 
+/// A key release. On macOS it carries AppKit's key code and character, as the press does (`mac_keys.rs`).
 pub(super) fn key_up(keystroke: &Keystroke) -> KeyInput {
+    let (native, character) = if cfg!(target_os = "macos") {
+        mac_keys::appkit(keystroke)
+    } else {
+        (0, 0)
+    };
     KeyInput {
         kind: KeyKind::Up,
         modifiers: flags(&keystroke.modifiers),
         code: key_code(&keystroke.key),
-        character: 0,
+        native,
+        character,
     }
 }
 
@@ -167,5 +173,27 @@ mod tests {
             ..Keystroke::parse("ctrl-c").unwrap()
         };
         assert_eq!(key_down(&keystroke).len(), 1);
+    }
+
+    #[test]
+    fn enter_types_a_carriage_return() {
+        // GPUI on macOS gives Enter the text "\n"; a page submits a form on "\r".
+        let keystroke = Keystroke {
+            key_char: Some("\n".into()),
+            ..Keystroke::parse("enter").unwrap()
+        };
+        let events = key_down(&keystroke);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, KeyKind::Char);
+        assert_eq!(events[1].character, '\r' as u16);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_key_down_carries_appkit_code_and_character() {
+        // CEF on macOS reads a down event with no character as a modifier change: Backspace never reached the page.
+        let down = key_down(&Keystroke::parse("backspace").unwrap());
+        assert_eq!(down.len(), 1);
+        assert_eq!((down[0].native, down[0].character), (0x33, 0x7F));
     }
 }

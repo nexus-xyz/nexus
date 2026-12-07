@@ -139,24 +139,28 @@ impl Workspace {
     }
 
     /// Move a running view into memory, keeping its request and queue alive.
-    pub(super) fn detach_live_chat(&mut self) -> bool {
+    pub(super) fn detach_live_chat(&mut self, cx: &App) -> bool {
         if self.detach_gateway_chat() {
             return true;
         }
         let Some(turn) = self.chat_turns.asking else {
             return false;
         };
-        let choices = self.chat_choices();
-        let queue_key = self.current.clone().unwrap_or_else(|| format!("pending-chat:{turn}"));
-        if self.current.is_none() {
+        let choices = self.chat_choices(cx);
+        let queue_key = self
+            .open_chat
+            .id()
+            .map(String::from)
+            .unwrap_or_else(|| format!("pending-chat:{turn}"));
+        if self.open_chat.id().is_none() {
             self.chat_queue.queues.rename("", &queue_key);
         }
         self.chat_queue.editing = None;
         let run = DetachedChat {
             turn,
             draft: self.detach_draft(),
-            id: self.current.clone(),
-            title: self.title.clone(),
+            id: self.open_chat.id().map(String::from),
+            title: self.open_chat.title().clone(),
             entries: self.open_chat.take_entries(),
             model: self.model.clone(),
             choices,
@@ -176,7 +180,7 @@ impl Workspace {
         if self.gateway_chat_answering(id) {
             return true;
         }
-        (self.chat_turns.asking.is_some() && self.current.as_deref() == Some(id))
+        (self.chat_turns.asking.is_some() && self.open_chat.is(id))
             || self
                 .chat_turns
                 .detached
@@ -189,7 +193,7 @@ impl Workspace {
         if self.cancel_gateway_chat(id) {
             return;
         }
-        if self.current.as_deref() == Some(id)
+        if self.open_chat.is(id)
             && let Some(turn) = self.chat_turns.asking.take()
         {
             if let Some(account) = self.account_gateway() {
@@ -330,8 +334,7 @@ impl Workspace {
         if run.id.is_none() {
             self.chat_queue.queues.rename(&run.queue_key, "");
         }
-        self.current = run.id;
-        self.title = run.title;
+        self.open_chat.show(run.id, run.title);
         self.open_chat.set_entries(run.entries);
         self.chat_turns.asking = run.running.then_some(turn);
         self.model = run.model;

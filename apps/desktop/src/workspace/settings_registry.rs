@@ -354,7 +354,7 @@ impl Dest {
             Dest::Billing => "Billing",
             Dest::Data => "Data",
             Dest::Account => "Account",
-            Dest::Assistant => "Assistant",
+            Dest::Assistant => "Nexus",
         }
     }
 

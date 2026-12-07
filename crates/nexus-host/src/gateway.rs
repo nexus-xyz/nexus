@@ -257,17 +257,11 @@ impl SignIn {
 }
 
 impl HeadlessHost {
-    /// What a repository's `.agents/resume` runs with: what an agent starts with (the host's environment, and the
-    /// person's credentials from `agent.env`). None while `agent.env` has none, so the hook waits for the person's
-    /// credentials and `.agents/setup` (which runs without them) never races them.
+    /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
+    /// Returns `None` until `agent.env` contains an allowed pair.
+    /// The filter keeps plan sign-ins out of the hook environment and provides no OS-level isolation.
     pub fn resume_env(&self) -> Option<Vec<(String, String)>> {
-        let personal = self.files.agent_env();
-        if personal.is_empty() {
-            return None;
-        }
-        let mut env = agent_env(&self.shell);
-        env.extend(personal);
-        Some(env.into_iter().collect())
+        self.files.hook_env(|| agent_env(&self.shell))
     }
 
     /// `on_server`: a remote server, not the desktop app's own service ([`HeadlessHost::on_server`]).
@@ -1002,6 +996,32 @@ fn host_binary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
+        let dir = tempfile::tempdir().expect("create resume test directory");
+        let host = HeadlessHost::new(
+            None,
+            dir.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        assert!(host.resume_env().is_none());
+        nexus_client::config::write_private(&dir.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("write plan-only agent.env");
+        let env = host.resume_env().expect("a plan sign-in makes resume ready");
+        let hooks = dir.path().join(".agents");
+        std::fs::create_dir(&hooks).expect("create hook directory");
+        process::write_fake_script(
+            &hooks.join("resume"),
+            "#!/bin/sh\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" && : > ran\n",
+        );
+        nexus_workbench::clone::run_agents_resume(dir.path(), dir.path(), &env, Duration::from_secs(10))
+            .expect("run resume without the plan key");
+        assert!(dir.path().join("ran").exists());
+    }
 
     #[test]
     fn local_launch_keeps_subscriptions_with_a_sign_in_and_keeps_providers_signed_out() {

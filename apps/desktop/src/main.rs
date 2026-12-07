@@ -216,6 +216,7 @@ fn main() {
         .or_else(nexus_desktop_mcp::launch::serve)
         .or_else(service::serve)
         .or_else(record::cli)
+        .or_else(services::resources::cli)
     {
         std::process::exit(code);
     }
@@ -250,6 +251,8 @@ fn main() {
             None
         }
     };
+    // What the app, its agents and their tools use, every 5 s to `resources.jsonl` (`services/resources.rs`).
+    services::resources::start();
     // What a later launch brings: its `nexus://` prompt links, or nothing (`services/links.rs`).
     let (arrive, arrivals) = futures::channel::mpsc::unbounded();
     if let Some(instance) = instance {

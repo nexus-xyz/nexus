@@ -127,7 +127,7 @@ impl Config {
 
 /// `NEXUS_CONFIG`, else `~/.nexus/factory/config.json`.
 pub fn default_config_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(path) = env("NEXUS_CONFIG") {
+    if let Some(path) = env(nexus_credentials::machine_key::CLI_CONFIG_ENV) {
         return PathBuf::from(path);
     }
     home_dir(env).join(".nexus").join("factory").join("config.json")

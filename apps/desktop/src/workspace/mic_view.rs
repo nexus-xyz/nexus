@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::mic::{BARS, Mic, MicState};
+use super::mic::{BARS, Field, Mic, MicState};
 use crate::microphones::{Choice, Kind, Microphones};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
@@ -41,6 +41,8 @@ pub(super) struct MicActions {
 
 /// The dictation as one composer shows it.
 pub(super) struct MicLook {
+    /// The field that draws it: a view with a composer and an editor keeps each one's pill and menu motion apart.
+    pub field: Field,
     /// The dictation is this composer's, and listens or starts: the pill shows here.
     pub listening: bool,
     /// This composer's last try was refused: the button turns red until the next one.
@@ -55,19 +57,30 @@ pub(super) struct MicLook {
 }
 
 impl MicState {
-    /// The dictation as the composer whose dictation `mine` says it is shows it, with its menu `menu_open`.
-    pub(super) fn look(&self, mine: bool, menu_open: bool) -> MicLook {
+    /// The dictation as `field` shows it, in the side chat `chat` or, with None, in the session. `menu_open` says
+    /// whether that view's microphone menu is open; it shows at the field that opened it.
+    pub(super) fn look(&self, chat: Option<EntityId>, field: Field, menu_open: bool) -> MicLook {
+        let mine = self.owns(chat, field);
         MicLook {
+            field,
             listening: mine && self.busy(),
             refused: mine && self.mic == Mic::Refused,
             starting: self.mic == Mic::Starting,
-            menu_open,
+            menu_open: menu_open && self.menu_field == field,
             id: self.id,
             levels: self.levels.clone(),
             started: self.started,
             choice: self.choice.clone(),
             microphones: self.microphones.clone(),
         }
+    }
+}
+
+/// The key of the motion `name` as `field` draws it, so the composer's and the editor's never share one.
+fn motion_key(field: Field, name: &'static str) -> SharedString {
+    match field {
+        Field::Composer => name.into(),
+        Field::Editor => format!("edit-{name}").into(),
     }
 }
 
@@ -93,7 +106,7 @@ pub(super) fn render_mic<V: 'static>(
     palette: Palette,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let phase = motion::presence("mic-pill", look.listening, cx);
+    let phase = motion::presence(motion_key(look.field, "mic-pill"), look.listening, cx);
     let leaving = matches!(phase, Some(motion::Phase::Leaving { .. }));
     if look.listening || leaving {
         return render_pill(look, actions, leaving, palette);
@@ -184,10 +197,13 @@ fn render_split<V: 'static>(
         .relative()
         .flex_none()
         .child(split)
-        .when_some(motion::presence("mic-menu", open, cx), |frame, phase| {
-            let menu = phase.menu("mic-menu", 4., render_menu(look, actions, palette));
-            frame.child(super::code_dock::menu_layer(menu, Anchor::BottomRight))
-        })
+        .when_some(
+            motion::presence(motion_key(look.field, "mic-menu"), open, cx),
+            |frame, phase| {
+                let menu = phase.menu("mic-menu", 4., render_menu(look, actions, palette));
+                frame.child(super::code_dock::menu_layer(menu, Anchor::BottomRight))
+            },
+        )
         .into_any_element()
 }
 

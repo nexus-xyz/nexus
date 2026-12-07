@@ -291,6 +291,17 @@ impl KeepAwakePage {
         }
     }
 
+    /// `field` for a row of a card, at `edge` of it.
+    fn card_field(&self, anchor: &'static str, row: Div, edge: ui::CardEdge, cx: &mut Context<Self>) -> AnyElement {
+        match &self.device {
+            Some(device) => device
+                .settings_fields
+                .card_field(anchor, row, None, edge, cx)
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+
     fn now_card(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let status = &self.status;
         let now = nexus_workbench::now_ms();
@@ -346,7 +357,7 @@ impl Render for KeepAwakePage {
 
         let general = ui::group(
             [
-                Some(self.field(
+                Some(self.card_field(
                     "keep-awake",
                     ui::setting_row(
                         "Keep this computer awake while agents work",
@@ -354,9 +365,10 @@ impl Render for KeepAwakePage {
                         self.switch("keep-awake-switch", master, locked, |s, on| s.keep_awake = Some(on), cx),
                         palette,
                     ),
+                    ui::CardEdge::TOP,
                     cx,
                 )),
-                Some(self.field(
+                Some(self.card_field(
                     "keep-awake-display",
                     ui::setting_row(
                         "Keep the display on",
@@ -374,6 +386,7 @@ impl Render for KeepAwakePage {
                         ),
                         palette,
                     ),
+                    ui::CardEdge::BOTTOM,
                     cx,
                 )),
             ],
