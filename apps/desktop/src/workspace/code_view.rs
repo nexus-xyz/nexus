@@ -1401,7 +1401,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fade under the title, the minimap, the find bar and the jump to the
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and the jump to the
     /// latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // Scrolled up from the end: the list stopped following it.
@@ -1423,6 +1423,7 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .child(transcript::bottom_fade(palette))
             .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))

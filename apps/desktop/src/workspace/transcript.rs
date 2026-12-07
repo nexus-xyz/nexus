@@ -1084,6 +1084,26 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
         ))
 }
 
+/// The same fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
+/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
+/// than 24px of room under its last line, so the newest text is never dimmed at rest. Opaque windows only, as
+/// `top_fade`.
+pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
+    let ground = crate::frost::Look::now(&palette).veil;
+    div()
+        .when(ground.a < 1., |fade| fade.invisible())
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(24.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(ground.opacity(0.), 0.),
+            linear_color_stop(ground, 1.),
+        ))
+}
+
 #[cfg(test)]
 mod prose_tests {
     use gpui_kit::component::text::{TextView, TextViewState};
