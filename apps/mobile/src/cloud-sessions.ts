@@ -203,7 +203,7 @@ const LIFECYCLE_STATES: Record<SessionLifecycle, "working" | "needsYou" | "faile
 
 /** The word of each lifecycle, for a session's header. */
 const LIFECYCLE_WORDS: Record<SessionLifecycle, string> = {
-  starting: "Starting", running: "Running", "needs-you": "Needs you", idle: "Idle", asleep: "Asleep", failed: "Failed", stopped: "Stopped",
+  starting: "Starting", running: "Working", "needs-you": "Needs you", idle: "Idle", asleep: "Asleep", failed: "Failed", stopped: "Stopped",
 };
 
 /** Whether the agent is in a turn: its last `turnStart` has no `turnEnd` after it. */

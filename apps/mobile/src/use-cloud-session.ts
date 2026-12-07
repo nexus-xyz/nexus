@@ -16,7 +16,10 @@ const STREAM_SETTLED_MS = 10_000;
 const holds = (session: Session, machineId: string, thread?: string) =>
   session.agent !== "desktop" && session.machine?.id === machineId && (!thread || session.threadId === thread);
 
-/** A session that no longer changes: Gateway ends its stream, and the screen stops reading it. */
+/**
+ * A session that no longer changes: Gateway ends its stream, and the screen waits for a read or an event that shows the
+ * session open again, as a message continues a stopped one.
+ */
 const ended = (session: Pick<Session, "lifecycle">) => session.lifecycle === "failed" || session.lifecycle === "stopped";
 
 /**
@@ -52,17 +55,40 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const refreshNow = useRef<() => void>(() => undefined);
+  // Follows the session again once it is open after it stopped: set while the screen is in front.
+  const followNow = useRef<() => void>(() => undefined);
   // The page shown, for the next read's `after`. Set with the page, so a read right after another sees it.
   const held = useRef<CloudHistoryEventPage | undefined>(undefined);
+  // The session shown, and when Gateway last changed it: a read that started before a stream event keeps that event.
+  const shown = useRef<Session | undefined>(undefined);
+  // A history read is in flight: an announcement that comes during it asks for one more read after it.
+  const reading = useRef(false);
+  const asking = useRef<{ signal: AbortSignal; machineId: string | null; threadId: string | null } | undefined>(undefined);
   // A push names a machine and its thread. When Gateway started that session, it is read as the session (`cs_…`), so a
   // message goes through Gateway's route; `owner` is looked for once.
   const owner = useRef<string | null | undefined>(id.startsWith("cs_") ? id : undefined);
   const [ownerId, setOwnerId] = useState<string | null | undefined>(owner.current);
   const byMachine = !ownerId;
-  // Gateway said the session failed or stopped: nothing new comes, and its stream stays closed.
+  // Gateway said the session failed or stopped: nothing new comes. A read or an event that shows it open follows it again.
   const over = useRef(false);
   // The stream follows a session Gateway started. A desktop session's machine has none.
   const canStream = id.startsWith("cs_");
+
+  /**
+   * Shows a session unless a newer one is already shown: the newer `updatedAt` wins, so a read that started before a
+   * stream event keeps that event. Follows the session again when a read or an event shows it open after it ended.
+   */
+  const showSession = useCallback((next: Session) => {
+    const last = shown.current;
+    if (last && Date.parse(next.updatedAt) < Date.parse(last.updatedAt)) return false;
+    shown.current = next;
+    setSession(next);
+    setMachine(next.machine ?? undefined);
+    const endedBefore = over.current;
+    over.current = ended(next);
+    if (endedBefore && !over.current) followNow.current();
+    return true;
+  }, []);
 
   const showHistory = (next: CloudHistoryEventPage | undefined) => {
     held.current = next;
@@ -79,7 +105,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   };
 
   /** Reads the events of `machineId`'s thread `threadId` that the screen does not hold yet. */
-  const readHistory = useCallback(async (signal: AbortSignal, machineId: string | null, threadId: string | null) => {
+  const readEvents = async (signal: AbortSignal, machineId: string | null, threadId: string | null) => {
     if (!machineId || !threadId) { showHistory(undefined); return; }
     try {
       const after = historyAfter(held.current, machineId, threadId);
@@ -94,6 +120,23 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
       setHistoryError(cloudError(error, "session"));
     }
+  };
+
+  /**
+   * Reads the new events, one read at a time: Gateway announces each append, so a working turn asks many times in a
+   * tick. A request that comes during a read runs after it, as the poll does.
+   */
+  const readHistory = useCallback(async (signal: AbortSignal, machineId: string | null, threadId: string | null) => {
+    asking.current = { signal, machineId, threadId };
+    if (reading.current) return;
+    reading.current = true;
+    try {
+      while (asking.current) {
+        const ask = asking.current;
+        asking.current = undefined;
+        if (!ask.signal.aborted) await readEvents(ask.signal, ask.machineId, ask.threadId);
+      }
+    } finally { reading.current = false; }
   }, [core]);
 
   /** Reads the session and its new events. Resolves whether the session rests. */
@@ -117,9 +160,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       } else {
         const found = await core.cloudSession(owner.current, signal);
         if (signal.aborted) return false;
-        setSession(found);
+        showSession(found);
         resting = cloudResting(found, found.machine);
-        if (ended(found)) over.current = true;
         machineId = found.machine?.id ?? null;
         threadId = found.threadId;
       }
@@ -134,7 +176,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       setError(cloudError(error, "session"));
     }
     return resting;
-  }, [core, id, thread, readHistory]);
+  }, [core, id, thread, readHistory, showSession]);
 
   const refresh = useCallback(() => refreshNow.current(), []);
 
@@ -195,12 +237,11 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
         await core.streamSessionEvents(id, streamAfter(), {
           session: (next) => {
             if (stop.signal.aborted) return;
-            setSession(next);
-            setMachine(next.machine ?? undefined);
+            const applied = showSession(next);
             setError("");
             setMissing(false);
             // Gateway ends the stream of a session that failed or stopped; the screen stays on its last words.
-            if (ended(next)) { over.current = true; stop.abort(); }
+            if (applied && ended(next)) stop.abort();
           },
           history: (advanced) => { if (!stop.signal.aborted) void readHistory(stop.signal, advanced.machineId, advanced.threadId); },
         }, stop.signal, () => {
@@ -232,14 +273,15 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     };
 
     refreshNow.current = () => { void poll(); };
+    followNow.current = () => { void follow(); };
     void poll();
     if (canStream) void follow();
     const listener = AppState.addEventListener("change", () => {
       if (AppState.currentState === "active") { void poll(); void follow(); }
       else { clearTimeout(timer); timer = undefined; clearTimeout(retry); stream?.abort(); }
     });
-    return () => { controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); };
-  }, [read, readHistory, core, id, canStream]));
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); followNow.current = () => undefined; };
+  }, [read, readHistory, showSession, core, id, canStream]));
 
   const before = page?.events[0]?.seq;
   const more = before !== undefined && page?.firstSeq != null && before > page.firstSeq;

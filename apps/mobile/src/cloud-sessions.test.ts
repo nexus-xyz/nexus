@@ -196,10 +196,10 @@ describe("a cloud session's mark, from its latest event", () => {
     expect(cloudRowState(older!, { kind: "approval" })).toBe("needsYou");
   });
 
-  it("says each lifecycle in the header's words", () => {
+  it("says each lifecycle in the header's words, as a row and the web do", () => {
     const words = (lifecycle: SessionLifecycle) => cloudStatusWord({ failed: false, asleep: false, lifecycle }, { asks: 0, working: true, waking: false, stopped: false });
     expect((["starting", "running", "needs-you", "idle", "asleep", "failed", "stopped"] as SessionLifecycle[]).map(words))
-      .toEqual(["Starting", "Running", "Needs you", "Idle", "Asleep", "Failed", "Stopped"]);
+      .toEqual(["Starting", "Working", "Needs you", "Idle", "Asleep", "Failed", "Stopped"]);
     // A message that waits for a sleeping machine's host says Waking, and an open approval says Needs you.
     expect(cloudStatusWord({ failed: false, asleep: true, lifecycle: "asleep" }, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
     expect(cloudStatusWord({ failed: false, asleep: false, lifecycle: "running" }, { asks: 1, working: true, waking: false, stopped: false })).toBe("Needs you");
