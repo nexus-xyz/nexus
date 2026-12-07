@@ -4640,7 +4640,7 @@ impl Workspace {
                     // A row opened from the list fills the main view, in place of the list.
                     self.render_library_reader(width, palette, cx)
                 } else {
-                    self.render_library(width, palette, cx).into_any_element()
+                    self.render_library(width, palette, false, cx).into_any_element()
                 }
             }
             View::Settings(section) => {
