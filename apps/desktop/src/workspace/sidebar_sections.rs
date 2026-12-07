@@ -701,9 +701,32 @@ impl Workspace {
                     .opacity(value)
             },
         );
+        // Search shows a partial list; renaming keeps the input free of drag handlers.
+        let slot = (!filtering && self.org_scope.project_ui.section_renaming.is_none()).then(|| {
+            super::project_drag::ProjectSlot {
+                key: key.clone(),
+                pinned: false,
+                listed: self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .map(|section| section_key(&section.id))
+                    .collect(),
+            }
+        });
+        let head = if let Some(slot) = &slot {
+            self.project_drag_source(head, slot, &section.name, palette, cx)
+        } else {
+            head
+        };
         let body = v_flex().child(head).child(sessions).into_any_element();
         let lit = self.drop_lit(sb, body, &place, section.id.clone(), palette, cx);
-        div().mt(px(HEAD_GAP)).child(lit).into_any_element()
+        let block = div().mt(px(HEAD_GAP)).child(lit).into_any_element();
+        match slot {
+            Some(slot) => self.project_drop_target(sb, block, slot, palette, cx),
+            None => block,
+        }
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
