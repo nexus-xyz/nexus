@@ -1,5 +1,6 @@
-//! A device that joins the person's trusted devices gets no key copy from this computer until the person allows it
-//! here (`holder_notice`). These tests run the engine against a Gateway that lists the devices and stores copies.
+//! On a computer that follows Gateway's device list, a device that joins the person's trusted devices gets no key copy
+//! from this computer until the person allows it here (`holder_notice`). Under approvals its approval allows it. These
+//! tests run the engine against a Gateway that lists the devices and stores copies.
 use super::*;
 use crate::session_sync::holder_notice::{self, AnswerError, Choice};
 use crate::session_sync::{ContentPolicy, keystore::KeyStore};
@@ -58,6 +59,30 @@ fn row(id: &str, name: &str, key: &DeviceKey) -> Value {
         "encryptionKey": e2e::b64u(&key.encryption_key()), "signingKey": e2e::b64u(&key.signing_key()),
         "approvedBy": null, "approvalSignature": null,
     })
+}
+
+/// A device row under approvals; `approver` signs it as Gateway lists an approval.
+fn approved_row(id: &str, name: &str, key: &DeviceKey, approver: Option<(&str, &DeviceKey)>) -> Value {
+    let signature = approver.map(|(_, by)| {
+        let message = e2e::approval_message(id, &key.encryption_key(), &key.signing_key()).expect("message");
+        e2e::b64u(&by.sign(&message))
+    });
+    json!({
+        "id": id, "name": name, "kind": "device", "state": "trusted",
+        "encryptionKey": e2e::b64u(&key.encryption_key()), "signingKey": e2e::b64u(&key.signing_key()),
+        "approvedBy": approver.map(|(by, _)| by), "approvalSignature": signature,
+        "approvedAt": "2026-11-26T00:00:00Z",
+    })
+}
+
+fn holder_of(id: &str, key: &DeviceKey) -> trust::Holder {
+    trust::Holder {
+        id: id.into(),
+        keys: trust::Keys {
+            encryption: key.encryption_key(),
+            signing: Some(key.signing_key()),
+        },
+    }
 }
 
 fn code(key: &DeviceKey) -> String {
@@ -129,19 +154,23 @@ impl Fixture {
 
     /// A runner on the laptop, opened on the key store file: a second call stands for the app started again.
     async fn runner(&self) -> GatewayBackend {
-        let keys = self.keys();
-        let backend = GatewayBackend::connect(
-            Client::new(ClientOptions::new(&self.url)),
-            "scope".into(),
-            DeviceKey::from_secret_bytes(&self.laptop),
-            keys,
-            true,
-        )
-        .await
-        .expect("runner");
+        let backend = self.runner_under_approvals().await;
         // The person trusted Gateway's list on this laptop, so the phone is a holder with no approval.
         backend.keys.trust_gateway(&backend.owner).expect("opted in");
         backend
+    }
+
+    /// A runner on the laptop that never opted in to Gateway's list: it follows approvals.
+    async fn runner_under_approvals(&self) -> GatewayBackend {
+        GatewayBackend::connect(
+            Client::new(ClientOptions::new(&self.url)),
+            "scope".into(),
+            DeviceKey::from_secret_bytes(&self.laptop),
+            self.keys(),
+            true,
+        )
+        .await
+        .expect("runner")
     }
 
     fn copied(&self) -> Vec<String> {
@@ -477,7 +506,13 @@ fn a_device_that_holds_a_copy_from_an_earlier_build_is_not_asked_about() {
     )
     .expect("stored");
     let admitted = keys
-        .admit("owner", "dev_laptop", &[holder, tablet], &Default::default())
+        .admit(
+            "owner",
+            "dev_laptop",
+            &[holder, tablet],
+            &Default::default(),
+            DeviceTrust::Gateway,
+        )
         .expect("admitted");
     assert_eq!(
         admitted,
@@ -488,4 +523,71 @@ fn a_device_that_holds_a_copy_from_an_earlier_build_is_not_asked_about() {
         waiting.iter().map(|notice| notice.id.as_str()).collect::<Vec<_>>(),
         ["dev_tablet"]
     );
+}
+
+#[tokio::test]
+async fn under_approvals_an_approved_device_gets_keys_with_no_notice_and_a_refusal_here_stands() {
+    let (laptop, phone) = (DeviceKey::generate(), DeviceKey::generate());
+    let fixture = Fixture::new(&laptop, &[]).await;
+    // Under approvals: the phone approved the laptop, and the person confirmed the phone's code on the laptop.
+    *fixture.store.devices.lock().expect("devices") = json!({ "devices": [
+        approved_row("dev_phone", "Ada's phone", &phone, None),
+        approved_row("dev_laptop", "Laptop", &laptop, Some(("dev_phone", &phone))),
+    ]});
+    let runner = fixture.runner_under_approvals().await;
+    runner
+        .keys
+        .confirm_approver(&runner.owner, "dev_laptop", &holder_of("dev_phone", &phone))
+        .expect("confirmed");
+    runner
+        .prepare(&thread(), None, ContentPolicy::UserOnly)
+        .await
+        .expect("synced");
+    // The approval is the person's answer: the phone gets its copy on the first pass, and nothing waits.
+    assert_eq!(fixture.copies_for("dev_phone"), 1);
+    assert_eq!(runner.device_trust(), DeviceTrust::Approvals);
+    assert!(
+        holder_notice::waiting(&runner.keys, &runner.owner)
+            .expect("waiting")
+            .is_empty()
+    );
+    // A refusal made here stands under approvals too.
+    holder_notice::answer(&runner.keys, &runner.owner, "dev_phone", &code(&phone), false).expect("refused");
+    runner
+        .prepare(&thread(), None, ContentPolicy::UserOnly)
+        .await
+        .expect("synced");
+    assert_eq!(fixture.copies_for("dev_phone"), 1);
+}
+
+#[test]
+fn under_approvals_a_new_holder_or_new_keys_count_as_allowed_and_a_refusal_stands() {
+    let keys = KeyStore::in_memory().expect("store");
+    let (phone, tablet, other) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let admit = |holders: &[trust::Holder], trust: DeviceTrust| {
+        keys.admit("owner", "dev_laptop", holders, &Default::default(), trust)
+            .expect("admitted")
+    };
+    let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+    // Gateway's trust: both wait. Then the person refuses the tablet.
+    let both = [holder_of("dev_phone", &phone), holder_of("dev_tablet", &tablet)];
+    assert_eq!(admit(&both, DeviceTrust::Gateway), ids(&["dev_laptop"]));
+    assert!(
+        keys.answer_holder("owner", &both[1], Choice::Refused)
+            .expect("answered")
+    );
+    // Back on approvals, each holder carries an approval: the waiting phone is allowed, the refused tablet is not.
+    assert_eq!(admit(&both, DeviceTrust::Approvals), ids(&["dev_laptop", "dev_phone"]));
+    // The tablet again, with other keys its approval verified: the refusal was for the old keys.
+    let renewed = [holder_of("dev_phone", &phone), holder_of("dev_tablet", &other)];
+    assert_eq!(
+        admit(&renewed, DeviceTrust::Approvals),
+        ids(&["dev_laptop", "dev_phone", "dev_tablet"])
+    );
+    // What approvals allowed stays allowed if the person later opts in to Gateway's list.
+    assert_eq!(
+        admit(&renewed, DeviceTrust::Gateway),
+        ids(&["dev_laptop", "dev_phone", "dev_tablet"])
+    );
+    assert!(holder_notice::waiting(&keys, "owner").expect("waiting").is_empty());
 }

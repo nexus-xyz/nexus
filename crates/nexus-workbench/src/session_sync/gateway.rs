@@ -286,18 +286,28 @@ impl GatewayBackend {
         self
     }
 
-    /// The holders that may get copies, after the person's answers. Tests that stand for a person who allows every
-    /// device answer each waiting one first.
-    fn admit(&self, trusted: &Trusted, answer: &Value) -> std::result::Result<BTreeSet<String>, String> {
+    /// The holders that may get copies, after the person's answers. Under approvals each holder's approval is the
+    /// person's answer ([`KeyStore::admit`]). Tests that stand for a person who allows every device answer each waiting
+    /// one first.
+    fn admit(
+        &self,
+        trusted: &Trusted,
+        answer: &Value,
+        trust: DeviceTrust,
+    ) -> std::result::Result<BTreeSet<String>, String> {
         let names = listed_names(answer);
-        let admitted = self.keys.admit(&self.owner, &trusted.me.id, &trusted.holders, &names)?;
+        let admitted = self
+            .keys
+            .admit(&self.owner, &trusted.me.id, &trusted.holders, &names, trust)?;
         #[cfg(test)]
         if self.allow_every_holder {
             for holder in trusted.holders.iter().filter(|holder| !admitted.contains(&holder.id)) {
                 self.keys
                     .answer_holder(&self.owner, holder, super::keystore::Choice::Accepted)?;
             }
-            return Ok(self.keys.admit(&self.owner, &trusted.me.id, &trusted.holders, &names)?);
+            return Ok(self
+                .keys
+                .admit(&self.owner, &trusted.me.id, &trusted.holders, &names, trust)?);
         }
         Ok(admitted)
     }
@@ -449,7 +459,8 @@ impl GatewayBackend {
             .and_then(|devices| serde_json::from_value(devices).ok())
             .ok_or(INVALID_ANSWER)?;
         let mut memory = self.keys.memory(&self.owner)?;
-        let verified = match self.note_trust(answer) {
+        let trust = self.note_trust(answer);
+        let verified = match trust {
             // Gateway vouches for the person's devices: no approval chain, approver or handover.
             DeviceTrust::Gateway => trust::verify_gateway(&listed, &self.me, &mut memory),
             DeviceTrust::Approvals => {
@@ -471,7 +482,7 @@ impl GatewayBackend {
             hindrance(error, listed_here)
         });
         let admitted = match verified.as_ref() {
-            Ok(trusted) => Some(self.admit(trusted, answer)?),
+            Ok(trusted) => Some(self.admit(trusted, answer, trust)?),
             Err(_) => None,
         };
         self.note_holders(verified.as_ref().ok().zip(admitted.as_ref()));

@@ -1,9 +1,11 @@
 //! The notice a person sees before this computer gives a new device their session keys.
 //!
 //! When a device joins the person's trusted devices, session sync would lock a copy of every synced session's key for
-//! it. Before the first copy, this computer records the device as waiting and copies nothing. Each shell (the desktop's
-//! Settings › Devices, `nexus devices share`) shows the device's name and code. The person allows it, and the next
-//! sync pass gives it every key. Or the person refuses it, and it gets nothing from this computer.
+//! it. On a computer that follows Gateway's device list, this computer records the device as waiting before the first
+//! copy, and copies nothing. Each shell (the desktop's Settings › Devices, `nexus devices share`) shows the device's
+//! name and code. The person allows it, and the next sync pass gives it every key. Or the person refuses it, and it gets
+//! nothing from this computer. Under approvals the device's approval, made after comparing its code, allows it: no
+//! notice shows.
 //!
 //! The code is computed here from the device's keys ([`e2e::short_code`]), the same code that device shows for
 //! itself. Gateway's name for the device is only a label. An answer counts only for the keys the person saw: a

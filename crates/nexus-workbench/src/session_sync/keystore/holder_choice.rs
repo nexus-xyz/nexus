@@ -1,18 +1,24 @@
-//! The person's answer, on this computer, for each device that would get their session keys from it. Before this
-//! computer locks the first copy of a content key for a holder, the person sees the holder's name and code and
-//! allows or refuses it ([`super::super::holder_notice`]). Until they allow it, the holder gets nothing from here.
+//! The person's answer, on this computer, for each device that would get their session keys from it. On a computer
+//! that follows Gateway's device list (`DeviceTrust::Gateway`), the person sees a new holder's name and code before
+//! this computer locks the first copy of a content key for it, and allows or refuses it
+//! ([`super::super::holder_notice`]). Until they allow it, the holder gets nothing from here.
+//!
+//! Under approvals (`DeviceTrust::Approvals`) each holder carries an approval the person made after comparing its code:
+//! that approval is their answer, so the holder counts as allowed with no notice. A refusal made here still stands.
 //!
 //! The answer is kept per person on a Gateway and per holder, with the keys the person saw. A holder that comes back
-//! with other keys is a new holder and waits again. A holder that already holds a copy from this computer, from a
-//! build before these answers, counts as allowed: its first copy is behind it.
+//! with other keys is a new holder: it waits again under Gateway's trust. A holder that already holds a copy from this
+//! computer, from a build before these answers, counts as allowed: its first copy is behind it.
 //!
-//! States: `pending` (shown, no answer), `accepted` and `refused`. A sync pass writes only `pending`, for a holder
-//! it has not seen, or one whose keys changed. Only the person's answer writes `accepted` or `refused`.
+//! States: `pending` (shown, no answer), `accepted` and `refused`. A sync pass writes `pending` under Gateway's trust,
+//! for a holder it has not seen or one whose keys changed, and `accepted` under approvals, for a holder with no
+//! refusal. Only the person's answer writes `refused`.
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{FAILED, KeyStore, check};
+use crate::session_sync::DeviceTrust;
 use crate::session_sync::trust::{Holder, Keys};
 
 pub(super) const SCHEMA: &str = "
@@ -76,6 +82,26 @@ fn keys_of(encryption: Vec<u8>, signing: Option<Vec<u8>>) -> Result<Keys, &'stat
     })
 }
 
+/// The answer for a holder listed with the keys its row recorded. Under approvals the holder's approval answers a
+/// waiting one. A refusal stands in either trust.
+fn recorded_under(recorded: Choice, trust: DeviceTrust) -> Choice {
+    match (recorded, trust) {
+        (Choice::Pending, DeviceTrust::Approvals) => Choice::Accepted,
+        (Choice::Pending, DeviceTrust::Gateway) => Choice::Pending,
+        (Choice::Accepted, DeviceTrust::Approvals | DeviceTrust::Gateway) => Choice::Accepted,
+        (Choice::Refused, DeviceTrust::Approvals | DeviceTrust::Gateway) => Choice::Refused,
+    }
+}
+
+/// The answer for a holder with no row, or listed with other keys than its row: under approvals its approval allows
+/// it; under Gateway's trust it waits, unless it holds a copy from an earlier build (`held`, for a holder with no row).
+fn new_under(trust: DeviceTrust, held: bool) -> Choice {
+    match (trust, held) {
+        (DeviceTrust::Approvals, _) | (DeviceTrust::Gateway, true) => Choice::Accepted,
+        (DeviceTrust::Gateway, false) => Choice::Pending,
+    }
+}
+
 /// Whether a stored content key lists `id` as a holder: this computer already locked a copy for it.
 fn holds_a_copy(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool, &'static str> {
     let quoted = serde_json::to_string(id).map_err(|_| FAILED)?;
@@ -92,14 +118,16 @@ fn holds_a_copy(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool, &'stat
 
 impl KeyStore {
     /// The holders, of `holders`, that may get copies from this computer for `owner`: `me` and every one the person
-    /// allowed with the keys listed now. A holder not seen before, or listed with other keys, is recorded as pending
-    /// under Gateway's name for it (`names`), and gets nothing.
+    /// allowed with the keys listed now. Under Gateway's trust a holder not seen before, or listed with other keys, is
+    /// recorded as pending under Gateway's name for it (`names`), and gets nothing. Under approvals it is recorded as
+    /// allowed: `trust` verified its approval. A holder the person refused here gets nothing in either trust.
     pub(crate) fn admit(
         &self,
         owner: &str,
         me: &str,
         holders: &[Holder],
         names: &HashMap<String, String>,
+        trust: DeviceTrust,
     ) -> Result<BTreeSet<String>, &'static str> {
         let mut db = self.lock();
         // Read then write: immediate, so the app and the background service never interleave (see `add_holders`).
@@ -118,14 +146,13 @@ impl KeyStore {
             let choice = match row {
                 Some((encryption, signing, choice)) => {
                     if keys_of(encryption, signing)? == holder.keys {
-                        Choice::parse(&choice)?
+                        recorded_under(Choice::parse(&choice)?, trust)
                     } else {
                         // Other keys under a known id: the person's answer was for the old keys.
-                        Choice::Pending
+                        new_under(trust, false)
                     }
                 }
-                None if holds_a_copy(&tx, &holder.id)? => Choice::Accepted,
-                None => Choice::Pending,
+                None => new_under(trust, trust == DeviceTrust::Gateway && holds_a_copy(&tx, &holder.id)?),
             };
             check(tx.execute(
                 "insert into sync_holder_choices (owner, device_id, encryption, signing, name, choice)
