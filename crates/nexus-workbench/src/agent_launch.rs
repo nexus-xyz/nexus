@@ -763,7 +763,14 @@ pub async fn launch(
     } else {
         None
     };
-    nexus_client::commit_trailer::mark(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
+    // The person's switch is a `git config` run: read on a blocking thread, not on the launch's.
+    let probe = options.env.clone();
+    if tokio::task::spawn_blocking(move || nexus_client::commit_trailer::enabled_in(&probe))
+        .await
+        .unwrap_or(false)
+    {
+        nexus_client::commit_trailer::add(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
+    }
     if agent == nexus_agents::Agent::Codex {
         crate::mcp_servers::codex_memory::configure(&mut options.args, &options.env);
     }

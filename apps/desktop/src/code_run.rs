@@ -2584,7 +2584,7 @@ impl Host for GpuiHost {
             // Nexus's own agent is no coding agent: it runs the nexus CLI.
             if request.agent.coding().is_none() {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
-                let mut env = commit_environment(agent_env());
+                let mut env = commit_environment(agent_env()).await;
                 if request.memory_sharing == nexus_agent_memory::Sharing::Off
                     || nexus_agent_memory::Store::local()
                         .and_then(|store| store.enabled())
@@ -3456,9 +3456,16 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
 
 // What follows is nexus-host's `gateway.rs`, as it is: the same agent lookup, model choice and prices.
 
-/// The shared hook, unless the person turned it off. It reaches Codex before its shell policy is prepared.
-fn commit_environment(mut env: HashMap<String, String>) -> HashMap<String, String> {
-    commit_trailer::mark(&mut env, Surface::Desktop);
+/// The shared hook, unless the person turned it off. It reaches Codex before its shell policy is prepared. The switch
+/// is a `git config` run: read on a blocking thread, not on the async start.
+async fn commit_environment(mut env: HashMap<String, String>) -> HashMap<String, String> {
+    let probe = env.clone();
+    if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+        .await
+        .unwrap_or(false)
+    {
+        commit_trailer::add(&mut env, Surface::Desktop);
+    }
     env
 }
 
@@ -3676,23 +3683,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_desktop_hook_reaches_codex_before_its_shell_configuration_unless_turned_off() {
+    #[tokio::test]
+    async fn the_desktop_hook_reaches_codex_before_its_shell_configuration_unless_turned_off() {
         let original = HashMap::from([("GIT_CONFIG_PARAMETERS".into(), "'user.name=Existing Person'".into())]);
-        // Turned off in the person's global git config: nothing is added.
-        let home = std::env::temp_dir().join(format!("nexus-co-author-off-{}", std::process::id()));
-        std::fs::create_dir_all(&home).expect("home");
+        // Turned off in the person's global git config: nothing is added. The folder goes when `home` drops.
+        let home = tempfile::tempdir().expect("home");
         std::fs::write(
-            home.join(".gitconfig"),
+            home.path().join(".gitconfig"),
             "[hook \"nexus-commit-trailer\"]\n\tenabled = false\n",
         )
         .expect("config");
         let mut off = original.clone();
-        off.insert("HOME".into(), home.display().to_string());
-        assert_eq!(commit_environment(off.clone()), off);
-        let _ = std::fs::remove_dir_all(&home);
+        off.insert("HOME".into(), home.path().display().to_string());
+        assert_eq!(commit_environment(off.clone()).await, off);
         for route in [Route::Gateway, Route::Subscription] {
-            let env = commit_environment(original.clone());
+            let env = commit_environment(original.clone()).await;
             let hook = env[commit_trailer::VARIABLE].clone();
             assert!(hook.starts_with("'user.name=Existing Person'"));
             assert!(hook.contains(Surface::Desktop.trailer()));

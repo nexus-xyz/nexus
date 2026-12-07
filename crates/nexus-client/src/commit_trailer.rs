@@ -86,10 +86,16 @@ pub fn parameters(existing: Option<&str>, surface: Surface) -> String {
 }
 
 /// Adds the hook to an agent's environment, unless the person turned it off ([`enabled_in`] that environment).
+/// It runs `git config` and waits for it: async code checks [`enabled_in`] on a blocking thread and calls [`add`].
 pub fn mark(env: &mut HashMap<String, String>, surface: Surface) {
-    if !enabled_in(env) {
-        return;
+    if enabled_in(env) {
+        add(env, surface);
     }
+}
+
+/// Adds the hook to an agent's environment without reading the person's switch: for a caller that read
+/// [`enabled_in`] itself.
+pub fn add(env: &mut HashMap<String, String>, surface: Surface) {
     let value = parameters(env.get(VARIABLE).map(String::as_str), surface);
     env.insert(VARIABLE.into(), value);
 }
@@ -100,7 +106,7 @@ pub fn enabled() -> bool {
 }
 
 /// [`enabled`], with the global config that `env` names (its `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`). Without
-/// git, or with no global config, it is on.
+/// git, or with no global config, it is on. It runs `git config` and waits for it.
 pub fn enabled_in(env: &HashMap<String, String>) -> bool {
     let off = global_config(env)
         .args(["--type=bool", "--get", ENABLED])
@@ -110,7 +116,8 @@ pub fn enabled_in(env: &HashMap<String, String>) -> bool {
 }
 
 /// Turns the trailer on or off for every Nexus session of this computer's person. Off writes `false` to their global
-/// git config; on removes the setting, so the default holds.
+/// git config; on removes the setting, so the default holds. Git reads two global files (`~/.gitconfig` and
+/// `$XDG_CONFIG_HOME/git/config`) but changes one: when the other still says `false`, on fails and names that file.
 pub fn set_enabled(on: bool) -> std::io::Result<()> {
     set_enabled_in(&std::env::vars().collect(), on)
 }
@@ -125,12 +132,29 @@ pub fn set_enabled_in(env: &HashMap<String, String>, on: bool) -> std::io::Resul
     }
     let out = git.output()?;
     // 5: `--unset` found nothing to remove.
-    if out.status.success() || (on && out.status.code() == Some(5)) {
-        return Ok(());
+    if !(out.status.success() || (on && out.status.code() == Some(5))) {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
     }
-    Err(std::io::Error::other(
-        String::from_utf8_lossy(&out.stderr).trim().to_string(),
-    ))
+    if on && !enabled_in(env) {
+        return Err(std::io::Error::other(format!(
+            "{ENABLED} is still false in {}. Remove it there.",
+            still_off_in(env).as_deref().unwrap_or("your global git config")
+        )));
+    }
+    Ok(())
+}
+
+/// The global config file that sets [`ENABLED`], as `git config --show-origin` names it.
+fn still_off_in(env: &HashMap<String, String>) -> Option<String> {
+    let out = global_config(env)
+        .args(["--show-origin", "--get", ENABLED])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let (origin, _) = line.trim().split_once('\t')?;
+    Some(origin.strip_prefix("file:").unwrap_or(origin).to_string())
 }
 
 /// `git config --global`, reading the global config that `env` names and no other.

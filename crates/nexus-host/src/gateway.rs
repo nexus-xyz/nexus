@@ -651,8 +651,15 @@ impl Host for HeadlessHost {
                         request.memory_sharing.as_str().into(),
                     );
                 }
-                // Every signed-in person's commits name Nexus as a co-author, unless they turned it off.
-                commit_trailer::mark(&mut env, Surface::Desktop);
+                // Every signed-in person's commits name Nexus as a co-author, unless they turned it off. The switch
+                // is a `git config` run: read on a blocking thread, as `marks_commits` does.
+                let probe = env.clone();
+                if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+                    .await
+                    .unwrap_or(false)
+                {
+                    commit_trailer::add(&mut env, Surface::Desktop);
+                }
                 env.extend(fence_env.iter().cloned());
                 // The `nexus` its own shell commands run, signed in as the agent is.
                 files.nexus_cli(&gateway, &token, &mut env);

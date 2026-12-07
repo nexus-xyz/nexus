@@ -398,3 +398,31 @@ fn a_person_s_own_git_settings_still_apply() {
     assert!(out.status.success());
     assert_eq!(repo.trailers("HEAD"), marks);
 }
+
+#[test]
+fn turning_it_on_names_the_other_global_file_that_keeps_it_off() {
+    use nexus_client::commit_trailer::{enabled_in, set_enabled_in};
+    use std::collections::HashMap;
+
+    // A home with both global files, no GIT_CONFIG_GLOBAL: git reads both and `--unset` changes `~/.gitconfig` only.
+    let Some(repo) = Repo::new(None) else { return };
+    let home = repo.dir.join("home");
+    let xdg = home.join("xdg");
+    std::fs::create_dir_all(xdg.join("git")).unwrap_or_else(|e| panic!("{e}"));
+    let off = "[hook \"nexus-commit-trailer\"]\n\tenabled = false\n";
+    std::fs::write(home.join(".gitconfig"), off).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(xdg.join("git").join("config"), off).unwrap_or_else(|e| panic!("{e}"));
+    let person = HashMap::from([
+        ("HOME".to_string(), home.display().to_string()),
+        ("XDG_CONFIG_HOME".to_string(), xdg.display().to_string()),
+    ]);
+    assert!(!enabled_in(&person));
+
+    let error = set_enabled_in(&person, true).expect_err("the XDG file still turns it off");
+    let message = error.to_string();
+    assert!(message.replace('\\', "/").contains("xdg/git/config"), "{message}");
+    assert!(!enabled_in(&person));
+    std::fs::write(xdg.join("git").join("config"), "").unwrap_or_else(|e| panic!("{e}"));
+    assert!(enabled_in(&person), "~/.gitconfig lost the setting");
+    set_enabled_in(&person, true).unwrap_or_else(|e| panic!("{e}"));
+}
