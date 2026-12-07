@@ -437,6 +437,7 @@ async fn check_feed(
                 http::Feed {
                     client: client.clone(),
                     app: App::Desktop,
+                    channel: served,
                     endpoint: served.feed(App::Desktop).to_string(),
                     target: target.clone(),
                     installed: installed.to_string(),
@@ -743,6 +744,7 @@ mod tests {
             let feed = http::Feed {
                 client: http::client().expect("client"),
                 app: App::Desktop,
+                channel: nexus_desktop_updates::Channel::Stable,
                 endpoint: format!("{}/latest.json", folder.address),
                 target: "test".into(),
                 installed: "0.1.2".into(),
