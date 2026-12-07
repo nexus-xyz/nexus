@@ -1166,7 +1166,8 @@ impl Workspace {
                 })
             });
             let org = self.session_pick_org(cx);
-            let pick = self.code_form.start_session_pick(agent, pair, mode);
+            // The mode is this session's alone: only a model pick carries over to New session.
+            let pick = self.code_form.start_session_pick(agent, pair);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
                 let answer = answer.await.unwrap_or_else(|_| {

@@ -201,7 +201,16 @@ async fn mode_switch_restarts_an_idle_session_when_launch_args_change() {
         loads.lines().collect::<Vec<_>>(),
         ["fake-agy-session", "fake-agy-session"]
     );
-    assert_eq!(notices(&events), [ACCOUNT_POLICY_NOTICE]);
+    // Each mode change is marked where it happened.
+    assert_eq!(
+        notices(&events),
+        [
+            "Mode: Auto",
+            ACCOUNT_POLICY_NOTICE,
+            "Mode: Auto-accept edits",
+            "Mode: Ask first"
+        ]
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -312,7 +321,8 @@ async fn switch_to_full_access_leaves_the_waiting_ask_to_the_person() {
     .await;
     assert_eq!(modes(&s), ["accept-edits", "plan"]);
     let events = allow_and_finish(&s, &created.id, &ask).await;
-    assert_eq!(notices(&events), Vec::<String>::new());
+    // Only the mode markers: nothing explains the ask away.
+    assert_eq!(notices(&events), ["Mode: Full access", "Mode: Plan only"]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -5315,10 +5315,13 @@ impl Workbench {
                 this.append(&thread_id, WbEvent::Error { text, detail })?;
                 let _status = live.status_lock();
                 let changes = live.state().newer_changes(changes);
-                this.change(&thread_id, |record| {
+                let mut mode_was = None;
+                let summary = this.change(&thread_id, |record| {
                     record.summary.status = ThreadStatus::Error;
+                    mode_was = Some(record.summary.permission_mode);
                     changes.into_iter().for_each(|change| change.apply(record));
                 })?;
+                this.mark_mode(&thread_id, mode_was, summary.permission_mode)?;
                 Ok(())
             })();
             // Nothing could be saved (a full disk): the screen still learns the session failed.
@@ -6771,14 +6774,17 @@ impl Workbench {
             // was saved already.
             let _status = live.status_lock();
             let changes = live.state().newer_changes(changes);
-            self.change(thread_id, |record| {
+            let mut mode_was = None;
+            let summary = self.change(thread_id, |record| {
                 if let Some(unwritten) = unwritten {
                     unwritten.apply(record);
                 }
                 record.summary.status = status;
                 record.summary.cost_usd = total;
+                mode_was = Some(record.summary.permission_mode);
                 changes.into_iter().for_each(|change| change.apply(record));
             })?;
+            self.mark_mode(thread_id, mode_was, summary.permission_mode)?;
             if let Some(resend) = &resend {
                 reseeded = Some(self.restart_unresumed(thread_id, resend.seq())?);
             }
@@ -6950,7 +6956,12 @@ impl Workbench {
             {
                 let _status = live.status_lock();
                 if live.state().newer(n, &Change::Mode(mode)) {
-                    self.change(thread_id, |record| record.summary.permission_mode = mode)?;
+                    let mut was = None;
+                    self.change(thread_id, |record| {
+                        was = Some(record.summary.permission_mode);
+                        record.summary.permission_mode = mode;
+                    })?;
+                    self.mark_mode(thread_id, was, mode)?;
                 }
             }
             // A switch down takes every descendant down with it.
@@ -6991,12 +7002,31 @@ impl Workbench {
                     Change::Mode(_) => state.connection.permissions = None,
                 }
             }
-            self.change(thread_id, |record| change.apply(record))?;
+            let mut was = None;
+            let summary = self.change(thread_id, |record| {
+                was = Some(record.summary.permission_mode);
+                change.apply(record)
+            })?;
             self.publish_connection(thread_id, live)?;
             drop(status);
+            self.mark_mode(thread_id, was, summary.permission_mode)?;
             if let Some(mode) = mode {
                 self.allow_pending(thread_id, live, mode)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Marks a saved mode change in the transcript, in one line ([`connection_view::mode_notice`]). Nothing when the
+    /// saved mode stayed the same.
+    fn mark_mode(&self, thread_id: &str, was: Option<PermissionMode>, now: PermissionMode) -> Result<()> {
+        if was.is_some_and(|was| was != now) {
+            self.append(
+                thread_id,
+                WbEvent::Notice {
+                    text: connection_view::mode_notice(now),
+                },
+            )?;
         }
         Ok(())
     }
@@ -7547,7 +7577,9 @@ impl Workbench {
         let snoozing =
             matches!(patch.snoozed_until, Some(Some(until)) if until > now_ms()) && !snooze::snoozed(&before, now_ms());
         let settling = patch.settled == Some(true) && before.aside.settled_at.is_none();
+        let mut mode_was = None;
         let summary = self.change_at(thread_id, !only_marks, |record| {
+            mode_was = Some(record.summary.permission_mode);
             if let Some(title) = patch.title.filter(|t| !t.trim().is_empty()) {
                 record.summary.title = title.trim().to_string();
                 record.automatic_title = false;
@@ -7603,6 +7635,8 @@ impl Workbench {
                 record.summary.name = name;
             }
         })?;
+        // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
+        self.mark_mode(thread_id, mode_was, summary.permission_mode)?;
         if archiving {
             self.on_archived(&summary);
         }
