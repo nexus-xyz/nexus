@@ -1,16 +1,14 @@
 //! The order of a project's sessions in the sidebar once the person dragged them. The store lists them
-//! pinned first, then by their latest activity. A drag keeps the project's whole order (`project_groups.rs`). A session
+//! pinned first, then by their latest activity. A drag keeps the project's whole order (`workspace/project_groups.rs`). A session
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
 use crate::code::CodeSession;
 
 /// `sessions`, in the store's order, arranged by `order`: pinned first; in each part, the ones `order` does not name
-/// first, as they came, then the named ones in `order`'s order.
+/// first, as they came, then the named ones in `order`'s order. Pinned lead even with no order: a section gathers its
+/// sessions project by project, so the store's pinned-first order holds only inside each project's run of them.
 pub(super) fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) -> Vec<&'a CodeSession> {
-    if order.is_empty() {
-        return sessions;
-    }
     let rank = |session: &CodeSession| order.iter().position(|id| *id == session.id).map_or(0, |at| at + 1);
     // Stable: what `order` does not name keeps the store's order.
     sessions.sort_by_key(|session| (!session.pinned, rank(session)));
@@ -92,6 +90,18 @@ mod tests {
         let (pinned, a, b) = (session("p", true), session("a", false), session("b", false));
         let order = ["b".to_string(), "a".to_string(), "p".to_string()];
         assert_eq!(ids(&arrange(vec![&pinned, &a, &b], &order)), ["p", "b", "a"]);
+    }
+
+    #[test]
+    fn pinned_sessions_lead_with_no_order_too() {
+        // A section's sessions come project by project: one project's unpinned before another's pinned.
+        let (a, b, p, c) = (
+            session("a", false),
+            session("b", false),
+            session("p", true),
+            session("c", false),
+        );
+        assert_eq!(ids(&arrange(vec![&a, &b, &p, &c], &[])), ["p", "a", "b", "c"]);
     }
 
     #[test]

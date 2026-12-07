@@ -19,8 +19,7 @@ impl Workspace {
     fn item_menu(&self, mut menu: PopupMenu, row: &Row, skip: &[Action], cx: &Context<Self>) -> PopupMenu {
         let admin = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
         if row.revoked {
             menu = menu.label("Revoked link");
@@ -131,7 +130,7 @@ impl Workspace {
             }
             None => {
                 self.library.card_share_pending = Some(page_id.to_string());
-                self.reload_library();
+                self.reload_library(cx);
             }
         }
     }
@@ -141,7 +140,7 @@ impl Workspace {
         let Some(page_id) = self.library.card_share_pending.take() else {
             return;
         };
-        match self.card_share(&page_id) {
+        match self.card_share(&page_id, cx) {
             super::super::page_card::CardShare::Mine(_) => self.share_card_page(&page_id, window, cx),
             super::super::page_card::CardShare::NotYours => {
                 self.notice = Some(super::super::page_card::NOT_YOURS.into());
@@ -172,8 +171,7 @@ impl Workspace {
         };
         let admin = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
         if !row.actions(admin).contains(&action) {
             return;
@@ -186,7 +184,7 @@ impl Workspace {
             Action::Browser | Action::Access => {
                 let value = match &row.open {
                     Open::Browser(url) => url.clone(),
-                    _ => self.org_path(&row.path),
+                    _ => self.org_path(&row.path, cx),
                 };
                 if let Some(url) = library::reader_url(&self.gateway.site_url(), &value) {
                     crate::external_link::open(&url, cx);
@@ -214,7 +212,7 @@ impl Workspace {
                         account_gateway.clone(),
                         row.clone(),
                         action,
-                        self.org_scope.account.as_ref().map(|a| a.org_name.clone()),
+                        self.org_scope.account(cx).map(|a| a.org_name.clone()),
                         workspace,
                         fixer,
                         window,

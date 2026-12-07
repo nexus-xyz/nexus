@@ -32,15 +32,15 @@ fn ease_in(t: f32) -> f32 {
 impl Workspace {
     /// The auth changed from `before` to what it is now: the sidebar collapses before the sign-in card, and opens
     /// again after an approved sign-in. The panel has no sidebar.
-    pub(super) fn auth_moved(&mut self, before: &Auth) {
+    pub(super) fn auth_moved(&mut self, before: &Auth, cx: &mut App) {
         if self.panel {
             return;
         }
         let card_before = matches!(before, Auth::SignedOut { .. } | Auth::Waiting { .. } | Auth::Checking);
         match self.auth {
-            Auth::SignedOut { .. } if !card_before => self.collapse_to_sign_in(),
+            Auth::SignedOut { .. } if !card_before => self.collapse_to_sign_in(cx),
             Auth::SignedIn if card_before => {
-                self.sign_in_collapse = None;
+                self.sign_in.view.update(cx, |view, _| view.settle());
                 // A first sign-in goes on to onboarding; the sidebar opens when it ends (`onboarding.rs`).
                 if !self.onboarding_after_sign_in() && self.sidebar.open {
                     // The sidebar's own open animation (`render_sidebar`), from no width to its width.
@@ -48,7 +48,7 @@ impl Workspace {
                 }
             }
             Auth::SignedIn => {
-                self.sign_in_collapse = None;
+                self.sign_in.view.update(cx, |view, _| view.settle());
                 // A slow keychain said the window is signed in: as a launch signed in.
                 if matches!(before, Auth::Restoring) {
                     self.onboarding_at_launch();
@@ -59,18 +59,14 @@ impl Workspace {
     }
 
     /// Start the sidebar's collapse onto the sign-in page. Its mark unfurls again as the sidebar goes (`sign_in.rs`).
-    pub(super) fn collapse_to_sign_in(&mut self) {
+    pub(super) fn collapse_to_sign_in(&mut self, cx: &mut App) {
         if self.panel {
             return;
         }
-        if let Some(form) = &mut self.sign_in_form {
-            form.arrive();
-        }
+        self.sign_in.view.update(cx, |view, _| view.arrive());
         // The welcome mark spins in again (`motion::SpinningMark`); a flow on screen goes, and resumes at the next sign-in.
         self.onboarding.welcome.again();
         self.onboarding.leave();
-        self.sign_in_collapses += 1;
-        self.sign_in_collapse = Some(self.sign_in_collapses);
     }
 
     /// The startup shell: the sidebar at its saved width, its rows still loading, and the empty page beside it.
@@ -116,9 +112,27 @@ impl Workspace {
     /// The sign-in page, with the sidebar collapsing over its left edge when the window just left the workspace or
     /// the startup shell. Reduced motion shows the animation's end at once (`ui/zoom.rs`).
     pub(super) fn render_signed_out(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let page = self.render_sign_in(palette, cx).into_any_element();
-        let Some(run) = self.sign_in_collapse else {
-            return page;
+        let page = self.render_sign_in(cx);
+        // On a first run the sign-in is onboarding's first step: its progress, at the top (`onboarding.rs`).
+        let progress = (self.onboarding.first_run()
+            && !self.panel
+            && !(self.byo_entry() && matches!(self.auth, Auth::SignedOut { .. })))
+        .then(|| {
+            h_flex()
+                .absolute()
+                .top(px(22.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(self.render_onboarding_progress(0, palette))
+        });
+        let Some(run) = self.sign_in.view.read(cx).collapse() else {
+            return div()
+                .relative()
+                .size_full()
+                .child(page)
+                .children(progress)
+                .into_any_element();
         };
         let width = self.sidebar_width();
         let sidebar = self
@@ -136,6 +150,7 @@ impl Workspace {
             .relative()
             .size_full()
             .child(page)
+            .children(progress)
             .when(self.sidebar.open, |stack| stack.child(sidebar))
             .into_any_element()
     }

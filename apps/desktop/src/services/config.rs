@@ -36,6 +36,7 @@ const OFFLINE_STRIP: &str = "NEXUS_DESKTOP_OFFLINE_STRIP";
 const ONBOARDING: &str = "NEXUS_ONBOARDING";
 const OPEN_PAGE: &str = "NEXUS_OPEN_PAGE";
 const PHONE_APP_URL: &str = "NEXUS_PHONE_APP_URL";
+const RESOURCE_LOG: &str = "NEXUS_RESOURCE_LOG";
 pub(crate) const RESTARTED: &str = "NEXUS_RESTARTED";
 const SERVO_HOST: &str = "NEXUS_SERVO_HOST";
 const SHIFT_TAB_MODES: &str = "NEXUS_DESKTOP_SHIFT_TAB_MODES";
@@ -276,6 +277,11 @@ pub(crate) fn ui_watchdog_is_on() -> bool {
     is(UI_WATCHDOG, "1")
 }
 
+/// `NEXUS_RESOURCE_LOG=0`: the app does not write its resource log (`services/resources.rs`).
+pub(crate) fn resource_log_is_off() -> bool {
+    is(RESOURCE_LOG, "0")
+}
+
 // Sign-in and onboarding
 
 /// `NEXUS_ONBOARDING=1` (or `true`): the onboarding flow is shown at launch.
@@ -394,6 +400,10 @@ pub(crate) fn gateway_url() -> Option<String> {
 /// `NEXUS_UPDATER_STABLE_PUBKEY`, compiled in by the release workflow, not read at run time: the stable feed's update
 /// keys, for a build of another channel that also reads the stable feed (`updates.rs`).
 pub(crate) const UPDATER_STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
+
+/// `NEXUS_UPDATER_BETA_PUBKEY`, compiled in by the release workflow, not read at run time: the beta feed's update keys,
+/// for a build of another channel whose person chose the beta in Settings › App (`updates.rs`).
+pub(crate) const UPDATER_BETA_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_BETA_PUBKEY");
 
 /// `NEXUS_WEB_URL`: an address to open in the Artifacts tab at launch, for trying it on any page; unset or empty means
 /// none.

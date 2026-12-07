@@ -32,8 +32,16 @@ pub const AGENT_CHAT_COMMANDS: Rows = &[
         "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
     ),
     ("resume", "Resume Nexus for you in this organization"),
+    (
+        "trust [list]",
+        "List how freely Nexus may message each colleague for you, and the most your organization allows",
+    ),
+    (
+        "trust set <person> <never|ask_first|replies|trusted>",
+        "Set how freely Nexus may message a colleague (an email or user id) for you",
+    ),
 ];
-pub const AGENT_CHAT_VERBS: [&str; 4] = ["ask", "chat", "pause", "resume"];
+pub const AGENT_CHAT_VERBS: [&str; 5] = ["ask", "chat", "pause", "resume", "trust"];
 pub const AGENTS_API_URL_VAR: &str = "NEXUS_AGENTS_API_URL";
 /// `on` asks through Gateway's `/v1/agent/ask`, at the CLI's own Gateway with its own sign-in, and not at
 /// `NEXUS_AGENTS_API_URL`. Unset or anything else: the agent API directly, as before. Gateway's proxy is off in
@@ -214,24 +222,40 @@ pub fn ask(
 /// Pauses or resumes Nexus for the signed-in person in their organization, at `base` and `path` (the agent API's
 /// own, or Gateway's). Answers the API's view.
 pub fn set_paused(base: &str, path: &str, api_key: &str, paused: bool) -> std::result::Result<Value, Failure> {
+    let view = call(base, path, api_key, Some(json!({ "paused": paused })))?;
+    if view["paused"].is_boolean() {
+        Ok(view)
+    } else {
+        Err(unreachable(base, Some(200)))
+    }
+}
+
+/// One JSON call to the agent API at `base` and `path` as the signed-in person: `GET` without a body, `PUT` with one.
+/// Answers the JSON object it returned.
+pub fn call(base: &str, path: &str, api_key: &str, body: Option<Value>) -> std::result::Result<Value, Failure> {
     nexus_client::install_tls();
     let http = reqwest::blocking::Client::builder()
         .user_agent(crate::client::USER_AGENT)
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| unreachable(base, None))?;
-    let response = http
-        .put(format!("{base}{path}"))
+    let url = format!("{base}{path}");
+    let request = match body {
+        Some(body) => http
+            .put(url)
+            .header("content-type", "application/json")
+            .body(body.to_string()),
+        None => http.get(url),
+    };
+    let response = request
         .bearer_auth(api_key)
-        .header("content-type", "application/json")
         .header("x-nexus-client", format!("cli/{VERSION}"))
-        .body(json!({ "paused": paused }).to_string())
         .send()
         .map_err(|_| unreachable(base, None))?;
     let status = response.status().as_u16();
     let payload = response.json::<Value>().ok().filter(Value::is_object);
     match payload {
-        Some(view) if status < 400 && view["paused"].is_boolean() => Ok(view),
+        Some(view) if status < 400 => Ok(view),
         Some(body) if status >= 400 => Err(refusal(status, &body, None)),
         _ => Err(unreachable(base, Some(status))),
     }
@@ -358,6 +382,11 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
     if pausing && !question.is_empty() {
         return usage(format!("Usage: nexus agent {verb}"), Some("It takes no arguments."));
     }
+    let trust = if verb == "trust" {
+        Some(crate::agent_trust::parse(&rest[1..])?)
+    } else {
+        None
+    };
     let (style, json, io) = (cmd.style, cmd.json, &cmd.ctx.io);
     let fail = |failure: Failure| {
         if json {
@@ -377,6 +406,11 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
     let through_gateway = via_gateway(cmd.ctx.var(VIA_GATEWAY_VAR).as_deref());
     let (direct_path, gateway_path) = if pausing {
         (PAUSE_PATH, GATEWAY_PAUSE_PATH)
+    } else if trust.is_some() {
+        (
+            crate::agent_trust::SETTINGS_PATH,
+            crate::agent_trust::GATEWAY_SETTINGS_PATH,
+        )
     } else {
         (ASK_PATH, GATEWAY_ASK_PATH)
     };
@@ -396,6 +430,9 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
         )));
     };
     let api_key = cmd.config.api_key.clone().unwrap_or_default();
+    if let Some(action) = trust {
+        return crate::agent_trust::run(action, cmd, &|body| call(&base, path, &api_key, body), &fail);
+    }
     if pausing {
         let view = match set_paused(&base, path, &api_key, verb == "pause") {
             Ok(view) => view,

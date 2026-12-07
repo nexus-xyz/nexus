@@ -107,12 +107,12 @@ impl<'a> GatewayGroups<'a> {
     /// For a session in a Gateway group: whether it runs on this computer. None outside a Gateway group, where the
     /// session row stays as in Local mode.
     pub(super) fn session_here(&self, session: &str) -> Option<bool> {
-        let project = self
-            .projects
-            .iter()
-            .find(|project| project.sessions.iter().any(|own| own.id == session))?;
+        let (project, own) = self.projects.iter().find_map(|project| {
+            let own = project.sessions.iter().find(|own| own.id == session)?;
+            Some((project, own))
+        })?;
         self.owner(project)?;
-        Some(project.machine.is_none())
+        Some(project.machine.is_none() && own.machine.is_none())
     }
 
     /// Whether a shown Gateway project, the only one to list it, has repository `key` (`host/owner/name`).

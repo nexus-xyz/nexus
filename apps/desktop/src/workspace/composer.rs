@@ -26,7 +26,6 @@ use super::{PLACEHOLDER, View, Workspace};
 use crate::artifact_refs::ArtifactRef;
 use crate::attachments::{self, Draft, Target};
 use crate::code::{self, Status};
-use crate::file_icons::FileIcon;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -49,12 +48,12 @@ pub(super) fn halo_room(scroll: Stateful<Div>) -> Stateful<Div> {
 
 /// The composer's fill: the board's Composer surface, white or
 /// #323236, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
-fn composer_fill(palette: Palette) -> Hsla {
+pub(super) fn composer_fill(palette: Palette) -> Hsla {
     crate::frost::Look::now(&palette).surface
 }
 
 /// The composer's soft shadow, the board's: a 1px drop and a 6px one.
-fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
+pub(super) fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
     let (near, far) = if palette.dark { (0.15, 0.18) } else { (0.05, 0.06) };
     let drop = |alpha: f32, y: f32, blur: f32| BoxShadow {
         color: black().opacity(alpha),
@@ -68,7 +67,7 @@ fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
 
 /// The composer's ring: the board's hairline at rest; focused, or with files dragged over the window, a neutral ink a
 /// few steps stronger. No hue and no glow: the toolbar's pill and Stop's arc say what the session does.
-fn composer_ring(focused: bool, palette: Palette) -> Hsla {
+pub(super) fn composer_ring(focused: bool, palette: Palette) -> Hsla {
     let alpha = if focused { 0.2 } else { 0.06 };
     if palette.dark {
         white().opacity(alpha)
@@ -543,6 +542,7 @@ impl Workspace {
             // The window's subscription keeps the draft first (`Workspace::new`).
             ComposerEvent::Edited => {
                 self.chat_skills_typed(cx);
+                self.slash_recent_typed(cx);
                 // A sleeping cloud machine starts waking at the first key, before the message is sent.
                 let typed = !self.composer.state(cx).empty;
                 self.wake_on_typing(typed, cx);
@@ -950,12 +950,14 @@ impl Workspace {
             .children(slash)
             .children(mention)
             .when(dragging, |frame| {
+                let chat = matches!(self.view, View::Chat);
                 frame.child(drop_overlay(
-                    if matches!(self.view, View::Chat) {
+                    if chat {
                         tr("Drop images or files to attach them")
                     } else {
                         tr("Drop files to attach them")
                     },
+                    drop_hint(if chat { Target::Chat } else { Target::Code }),
                     palette,
                 ))
             });
@@ -1075,10 +1077,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Files dropped on the window or picked: they attach to the composer on screen.
+    /// Files dropped on the window or picked: they attach to the composer on screen, or to the message being edited,
+    /// which is then the one place to type.
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let files = paths.iter().map(|path| attachments::from_path(path)).collect();
-        self.attach(files, cx);
+        let edit: Option<super::message_editor::Slot<Self>> = match self.view {
+            View::Code(_) => Some(super::code_view::edit_attachments),
+            View::Chat => Some(super::chat_rewind::edit_attachments),
+            _ => None,
+        };
+        match edit {
+            Some(slot) if slot(self).is_some() => super::message_editor::attach(self, files, slot, cx),
+            _ => self.attach(files, cx),
+        }
     }
 
     /// Read and prepare `files` off the UI thread, then add what fits to the draft and say what did not, as the
@@ -1129,7 +1140,7 @@ impl Workspace {
                 }
             } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
-            } else if self.current.is_some() {
+            } else if self.open_chat.id().is_some() {
                 tr("Reply")
             } else if self.panel {
                 tr("Ask Nexus")
@@ -1249,15 +1260,15 @@ impl Workspace {
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty())
             && self.composer.state(cx).attaching == 0
-            && !self.start_blocked()
-            && self.budget_line().is_none()
+            && !self.start_blocked(cx)
+            && self.budget_line(cx).is_none()
     }
 
     /// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
     fn render_send(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.composer_send_enabled(cx);
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| {
                 if self.code_running() {
                     tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
@@ -1286,14 +1297,14 @@ impl Workspace {
     fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = (!self.composer.state(cx).empty || !self.draft.is_empty())
             && self.composer.state(cx).attaching == 0
-            && self.budget_line().is_none();
+            && self.budget_line(cx).is_none();
         let now = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {
             "Ctrl+Enter"
         };
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| tr("Queue: sent when this answer ends (Enter). Send now: {keys}").replace("{keys}", now))
             .into();
         h_flex()
@@ -1350,22 +1361,41 @@ impl Workspace {
     }
 }
 
-/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window. The session's
-/// and the side chat's composers draw the same one.
-pub(super) fn drop_overlay(label: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
+/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
+/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
+pub(super) fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
+    let overlay = v_flex()
         .absolute()
         .inset_0()
         .rounded(px(RADIUS))
         .border_1()
         .border_color(palette.foreground)
         .bg(palette.raised.opacity(0.92))
-        .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.5))
-        .text_color(palette.foreground)
-        .child(label.into())
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(palette.foreground)
+                .child(label.into()),
+        )
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
+    motion::fade_in(overlay, "composer-drop")
+}
+
+/// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
+pub(super) fn drop_hint(target: Target) -> SharedString {
+    match target {
+        Target::Chat => tr("Images, CSV, JSON, text and Excel files"),
+        Target::Code => tr("Up to {count} files · {size} each")
+            .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
+            .replace(
+                "{size}",
+                &format::attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES),
+            )
+            .into(),
+    }
 }
 
 /// A row over the composer's text (a note, the queue, the attachments): it opens and closes in height
@@ -1389,12 +1419,11 @@ pub(super) fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoEleme
     motion::reveal_width(id, shown, Some(button))
 }
 
-/// Attachment chips (`.wb-attachment-tray`, brand v5): 26px, radius 6, the strong fill; an image's thumbnail or a file
-/// glyph, the name, the size, and a remove button when `on_remove` is given (the composer's, not a sent question's).
-/// While the draft's files go up in pieces (`Draft::upload`), such a file's chip shows how much has gone, as a percent
-/// and a 2px bar along its foot (`.wb-attachment-percent`, `.wb-attachment-progress`), and its ✕ calls `on_cancel`.
-/// A click on an image's chip calls `on_open` with its place among the draft's images, to show it full size
-/// (`image_viewer.rs`).
+/// Attachment cards (`file_card.rs`): an image's thumbnail or the file's kind ("PDF") on a tile, the name, the kind and
+/// size, and a remove button when `on_remove` is given (the composer's, not a sent question's). While the draft's files
+/// go up in pieces (`Draft::upload`), such a file's card says how much has gone, with a 2 px bar along its foot, and
+/// its ✕ calls `on_cancel`. A click on an image's card calls `on_open` with its place among the draft's images, to show
+/// it full size (`image_viewer.rs`).
 pub(super) fn attachment_chips(
     id: impl Into<SharedString>,
     draft: &Draft,
@@ -1446,21 +1475,10 @@ pub(super) fn artifact_chips(
                     chip.into_any_element()
                 };
             }
-            let glyph = match &attachment.thumbnail {
-                Some(thumbnail) => img(thumbnail.clone())
-                    .size(px(16.))
-                    .rounded(px(3.))
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => img(FileIcon::file(&attachment.name).asset(palette.dark))
-                    .flex_none()
-                    .size(px(14.))
-                    .into_any_element(),
-            };
             let attachment_id = attachment.id;
             let open = on_open.clone().filter(|_| index < images);
             let share = draft.upload.as_ref().and_then(|run| run.share(attachment_id));
-            // A file going up in pieces cancels its send; any other chip removes itself, or has no button while a send runs.
+            // A file going up in pieces cancels its send; any other card removes itself, or has no button while a send runs.
             let action = match share {
                 Some(_) => on_cancel
                     .clone()
@@ -1469,76 +1487,61 @@ pub(super) fn artifact_chips(
                     .clone()
                     .map(|on_remove| ("remove-attachment", tr("Remove"), on_remove)),
             };
-            h_flex()
-                .id(ElementId::NamedInteger(id.clone(), attachment_id))
-                .relative()
-                .h(px(26.))
-                .max_w(px(260.))
-                .pl(px(8.))
-                .pr(px(if action.is_some() { 4. } else { 8. }))
-                .gap(px(6.))
-                .rounded(px(6.))
-                .bg(palette.selected)
-                .text_size(px(12.))
-                .child(
-                    h_flex()
-                        .id(ElementId::NamedInteger("open-attachment".into(), attachment_id))
-                        .h_full()
-                        .min_w(px(0.))
-                        .gap(px(6.))
-                        .child(glyph)
-                        .child(div().min_w(px(0.)).truncate().child(attachment.name.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(palette.muted)
-                                .child(format::attachment_size(attachment.size())),
-                        )
-                        .when_some(open, |name, open| {
-                            name.cursor_pointer()
-                                .tooltip(|window, cx| Tooltip::new(tr("Open full size")).build(window, cx))
-                                .on_click(move |_, window, cx| open(index, window, cx))
-                        }),
+            let button = action.map(|(button, label, action)| {
+                div()
+                    .id(ElementId::NamedInteger(button.into(), attachment_id))
+                    .size(px(20.))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .on_click(move |_, window, cx| action(attachment_id, window, cx))
+                    .child(Icon::new(Lucide::X).size(px(12.)))
+                    .into_any_element()
+            });
+            let kind = super::attached_files::kind(&attachment.name);
+            let word = if attachment.media_type.is_some() {
+                tr("Image")
+            } else {
+                tr(kind.word)
+            };
+            let detail: SharedString = match share {
+                Some(share) => format!("{} · {}%", tr("Uploading"), format::percent_floor(share)).into(),
+                None => super::file_card::detail(&word, attachment.size()).into(),
+            };
+            let card = super::file_card::file_card(
+                super::file_card::FileCard {
+                    id: ElementId::NamedInteger(id.clone(), attachment_id),
+                    name: attachment.name.clone().into(),
+                    label: kind.label.into(),
+                    detail,
+                    thumbnail: attachment.thumbnail.clone(),
+                    progress: share,
+                },
+                button,
+                palette,
+            )
+            .when_some(open, |card, open| {
+                card.cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new(tr("Open full size")).build(window, cx))
+                    .on_click(move |_, window, cx| open(index, window, cx))
+            });
+            // A card dropped in the composer slides in as an artifact's chip does; a sent message's loads still.
+            if arriving {
+                card.with_animation(
+                    ElementId::NamedInteger("file-arrive".into(), attachment_id),
+                    Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
+                    |card, t| card.opacity(t).left(px(8. * (1. - t))),
                 )
-                .when_some(share, |chip, share| {
-                    chip.child(
-                        div()
-                            .flex_none()
-                            .text_color(palette.muted)
-                            .child(format!("{}%", format::percent_floor(share))),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(6.))
-                            .right(px(6.))
-                            .bottom_0()
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(palette.hover)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(share)).bg(palette.muted)),
-                    )
-                })
-                .when_some(action, |chip, (button, label, action)| {
-                    chip.child(
-                        div()
-                            .id(ElementId::NamedInteger(button.into(), attachment_id))
-                            .size(px(18.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.muted)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                            .on_click(move |_, window, cx| action(attachment_id, window, cx))
-                            .child(Icon::new(Lucide::X).size(px(12.))),
-                    )
-                })
                 .into_any_element()
+            } else {
+                card.into_any_element()
+            }
         }))
 }
 

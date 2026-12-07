@@ -46,13 +46,20 @@ impl Store {
             .map_err(sql)?;
         payer.map(|p| serde_json::from_str(&p).map_err(sql)).transpose()
     }
-    pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
+    /// This computer's id, made once and kept: its presence and its queue of local children name it.
+    pub(crate) fn computer_id(&self) -> Result<String> {
         self.db
             .execute(
                 "insert or ignore into computer_identity(id,computer_id,name) values(1,?1,?2)",
                 params![uuid::Uuid::new_v4().to_string(), default_name()],
             )
             .map_err(sql)?;
+        self.db
+            .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
+            .map_err(sql)
+    }
+    pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
+        self.computer_id()?;
         let (computer_id, name) = self
             .db
             .query_row("select computer_id,name from computer_identity where id=1", [], |r| {
@@ -257,6 +264,7 @@ impl Store {
         &self,
         scope: &str,
         owner: &str,
+        trust: crate::session_sync::DeviceTrust,
         before: &InvitationRecord,
         after: &InvitationRecord,
     ) -> Result<bool> {
@@ -275,10 +283,15 @@ impl Store {
             .map_err(sql)?
             == 1;
         // Approving a phone is the person's consent to control from it: Remote control turns on with the approval. In
-        // both flows it takes control from no other trusted device; a restriction the person set stays.
+        // both flows it takes control from no other trusted device, and gives it to no other: with Remote control off,
+        // only the phone gains it. A restriction the person set stays.
         if changed && after.state == "connected" {
             let device = after.accepted.as_deref().ok_or("No device was approved.")?;
-            crate::store::code_control::control_approved_in(&tx, scope, owner, device)?;
+            let identity = crate::session_sync::Identity {
+                scope: scope.into(),
+                user: owner.into(),
+            };
+            self.control_grant_in(&tx, &identity, trust, device)?;
         }
         if changed && (after.state == "connected" || (after.signed_decisions && after.state == "cancelled")) {
             tx.execute(

@@ -5,6 +5,7 @@ import { phoneInvitationMessage, phonePairingDecisionMessage } from "@nexus/kit/
 import { expect, it, vi } from "vitest";
 import { loadDeviceKey } from "./device-key";
 import { connectPhone, type PhonePairingDelivery } from "./phone-connect";
+import { setDeviceTrustOwner, trustGatewayHere } from "./trust-pin";
 
 const storage = vi.hoisted(() => new Map<string, string>());
 vi.mock("./store", () => ({
@@ -165,8 +166,11 @@ it.each(["legacy", "pending", "cancelled"] as const)("handles a pending computer
   expect(mac.approvedBy).toBe(phone.id);
 });
 
-it.each(["gateway", "approvals"] as const)("connects a scanned computer when Gateway vouches for the person's devices (%s trust)", async (trust) => {
+// `waiting`: Gateway offers its trust, and the person has not opted in on this phone: it stays on approvals.
+it.each(["gateway", "waiting", "approvals"] as const)("connects a scanned computer when Gateway vouches for the person's devices (%s trust)", async (trust) => {
   storage.clear();
+  setDeviceTrustOwner("https://gateway.test", `person-${trust}`);
+  if (trust === "gateway") trustGatewayHere();
   const macKey = await generateDeviceKey();
   const phoneKey = await generateDeviceKey();
   vi.mocked(loadDeviceKey).mockResolvedValue(phoneKey);
@@ -189,7 +193,7 @@ it.each(["gateway", "approvals"] as const)("connects a scanned computer when Gat
   const core = createCoreClient({ baseUrl: scope.gateway, apiKey: "test", fetch: async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path === "/v1/tenants/me") return Response.json({ user: { id: scope.personId }, tenant: { id: scope.tenantId } });
-    if (path === "/v1/devices" && init?.method !== "POST") return Response.json({ devices: [phone, mac], ...(trust === "gateway" ? { trust } : {}) });
+    if (path === "/v1/devices" && init?.method !== "POST") return Response.json({ devices: [phone, mac], ...(trust === "approvals" ? {} : { trust: "gateway" }) });
     if (path === "/v1/devices/dev_computer/pairing-requests") {
       if (init?.method !== "POST") return Response.json({ requests });
       const request: PhonePairingRequest = { state: "pending", envelope: JSON.parse(String(init.body)) };
@@ -198,7 +202,7 @@ it.each(["gateway", "approvals"] as const)("connects a scanned computer when Gat
     }
     throw new Error(`Unexpected request ${path}`);
   } });
-  if (trust === "approvals") {
+  if (trust !== "gateway") {
     await expect(connectPhone(core, scope.gateway, invitation, {})).rejects.toThrow("trusted devices");
     expect(requests).toHaveLength(0);
     return;

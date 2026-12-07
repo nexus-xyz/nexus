@@ -263,7 +263,7 @@ pub async fn begin_setup(
             token: token(entry.grant),
         })
         .collect();
-    // `.agents/resume` gets the agent's own environment, once the person's credentials are on the machine.
+    // `.agents/resume` waits until `agent.env` contains an allowed pair.
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
     // A setup check runs the project's saved script, when it has one, and reports how it went.
     server

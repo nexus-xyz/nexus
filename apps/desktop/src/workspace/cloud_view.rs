@@ -313,13 +313,13 @@ impl Workspace {
         };
         self.cloud_ui.repos = None;
         // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         on_runtime(
             window,
             cx,
             async move { cloud.repos(None).await },
-            move |this, repos, _, _| {
-                if this.org_scope.account.as_ref().map(|account| account.org.clone()) == org {
+            move |this, repos, _, cx| {
+                if this.org_scope.account(cx).map(|account| account.org.clone()) == org {
                     this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
                 }
             },
@@ -403,8 +403,7 @@ impl Workspace {
     fn render_cloud_blocked(&self, blocker: &Blocker, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_else(|| "your organization".into());
         let this = cx.entity().downgrade();
@@ -601,13 +600,14 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.title = words::session_title(&new.text).into();
+        self.open_chat.set_title(words::session_title(&new.text).into());
         let mut view = CodeView::pending(new, window, cx);
         if let Some(pending) = &mut view.pending {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
-        self.set_view(View::Code(view));
+        self.hold_section_start(&draft, None);
+        self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true
@@ -893,13 +893,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The cloud machine of the open session, while the session itself is not read yet: a new one coming up, or one
-    /// whose machine sleeps.
+    /// The cloud machine of the open session: a new one coming up, or one whose machine sleeps or wakes. A wake
+    /// Gateway refused shows its words above the composer through it.
     pub(super) fn coming_machine(&self, view: &CodeView) -> Option<CloudView> {
         let session = match view.pending.as_ref().and_then(|pending| pending.cloud.as_ref()) {
             Some(start) => start.machine_session(),
-            None if view.blocks.is_empty() => view.id.clone(),
-            None => return None,
+            None => view.id.clone(),
         };
         self.cloud_machines
             .iter()
@@ -1536,6 +1535,7 @@ mod tests {
                 step: CloudStep::Start,
                 detail: None,
                 error: Some(error.into()),
+                code: None,
             }),
             read: false,
         };

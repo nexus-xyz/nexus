@@ -1,23 +1,24 @@
 import { CoreError, newIdempotencyKey, safeUrl, type Connection, type CreateSession, type ModelEntry } from "@nexus/kit";
 import { cloudAgentForModel, defaultCloudModel, groupCloudModels, isValidRepo, normalizeRepoInput } from "@nexus/kit/cloud-session-helpers";
-import { Redirect, router, Stack, useIsFocused } from "expo-router";
+import { router, Stack, useIsFocused } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
 import { useAuth, useCore } from "@/auth";
-import { CLOUD_ON } from "@/cloud-on";
+import { CLOUD_OFF, cloudOff } from "@/cloud-off";
 import { cloudError } from "@/cloud-sessions";
+import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
 import { haptic } from "@/haptics";
 import { Field, Footnote, Loading, Page, Row, Section } from "@/list";
 import { ProviderMark } from "@/provider-mark";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
-import { useCloudSessions } from "@/use-cloud-sessions";
 import { openWeb } from "@/web-links";
 
-/** Start a cloud session. A build without cloud sessions opens the Inbox instead (`cloud-on.ts`). */
+/**
+ * Start a cloud session. Where this person can't use them, the page says so in place of the form (`cloud-off.ts`).
+ */
 export default function NewCloudSession() {
   const core = useCore();
-  if (!CLOUD_ON) return <Redirect href="/inbox" />;
   return <CloudForm key={clientIdentity(core)} />;
 }
 
@@ -25,7 +26,7 @@ function CloudForm() {
   const core = useCore();
   const { ui } = useAuth();
   const focused = useIsFocused();
-  const availability = useCloudSessions(core, focused);
+  const cloud = useCloud(core, focused);
   const { height } = useWindowDimensions();
   const [catalog, setCatalog] = useState<ModelEntry[]>();
   const [catalogError, setCatalogError] = useState("");
@@ -40,6 +41,8 @@ function CloudForm() {
   const [error, setError] = useState("");
   const [githubAction, setGithubAction] = useState<"connect" | "choose">();
   const [connecting, setConnecting] = useState(false);
+  // Gateway lists cloud sessions for an organization that has them off, and says so only when one starts.
+  const [off, setOff] = useState(false);
   const [accounts, setAccounts] = useState<Connection[]>();
   const [githubAccount, setGithubAccount] = useState<string>();
   const connect = async () => {
@@ -59,7 +62,7 @@ function CloudForm() {
   const last = useRef<{ signature: string; id: string } | null>(null);
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const ready = availability.result?.state === "ready";
+  const ready = cloud.availability === "ready" && !off;
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -103,6 +106,7 @@ function CloudForm() {
       router.replace({ pathname: "/cloud-sessions/[id]", params: { id: session.id } });
     } catch (error) {
       if (!active.current) return;
+      if (cloudOff(error)) { setOff(true); return; }
       setError(cloudError(error));
       haptic("error");
       if (error instanceof CoreError) {
@@ -119,10 +123,10 @@ function CloudForm() {
   };
   return <Page>
     <Stack.Screen options={{ title: "New Cloud session" }} />
-    {!availability.result ? <Loading /> : null}
-    {availability.result?.state === "disabled" ? <Footnote>This Gateway does not have Cloud sessions enabled.</Footnote> : null}
-    {availability.result?.state === "error" ? <Section footer={availability.result.error} footerTone="danger">
-      <Row label="Retry" onPress={availability.refresh} />
+    {cloud.availability === "unknown" ? <Loading /> : null}
+    {cloud.availability === "off" || off ? <Footnote>{CLOUD_OFF}</Footnote> : null}
+    {cloud.availability === "error" && !off ? <Section footer={cloud.error} footerTone="danger">
+      <Row label="Retry" onPress={cloud.refresh} />
     </Section> : null}
     {ready ? <>
       <Section title="GitHub repository">
@@ -157,7 +161,6 @@ function CloudForm() {
         <Row label={submitting ? "Starting…" : "Start in Cloud"} tone="primary" disabled={submitting || connecting || !repo.trim() || !prompt.trim() || !model}
           onPress={() => void submit()} />
       </Section>
-      <Row label="Cloud sessions" href="/cloud-sessions" disabled={submitting || connecting} />
     </> : null}
     <Sheet visible={picker} onClose={() => setPicker(false)}>
       <ScrollView style={{ maxHeight: height * 0.62 }} keyboardShouldPersistTaps="handled">

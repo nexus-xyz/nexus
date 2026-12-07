@@ -113,10 +113,10 @@ impl Workbench {
 
     async fn cloud_view(&self, sessions: &dyn CloudSessions, child: CloudChild) -> Result<CloudView, OrchError> {
         let session = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
-        let turn = match (&session.machine, &session.thread_id) {
+        let turn = match (session.machine_id(), &session.thread_id) {
             (Some(machine), Some(thread)) => {
                 let page = sessions
-                    .history(machine.id.clone(), thread.clone())
+                    .history(machine.to_string(), thread.clone())
                     .await
                     .map_err(refusal_error)?;
                 history::last_turn(&page)
@@ -163,15 +163,17 @@ impl Workbench {
 
     /// Stops cloud child `child_id` (`stop_session`). True when its session was still open.
     ///
-    /// Refused here: the parent's checks (`org_mismatch`, `off`) and a session that is not its cloud child
-    /// (`not_your_session`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub async fn stop_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
-        self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         let sessions = self.sessions()?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
         Ok(!before.state.ended())
     }
@@ -196,6 +198,7 @@ impl Workbench {
                 depth: view.child.depth,
                 cost_usd: 0.0,
                 has_result: view.result().is_some(),
+                waiting_on: None,
                 location: Some(super::ChildTransport::Gateway),
             });
         }
@@ -293,6 +296,7 @@ impl Workbench {
                     running.push(Running {
                         session_id: id.clone(),
                         background: false,
+                        watching: None,
                     });
                 }
             }

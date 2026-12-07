@@ -16,7 +16,7 @@
 //!   for it before the person approves; a prompt left for two minutes denies.
 //! - A start goes through New session's choices: the organization's remembered agent, model, mode and folder or
 //!   worktree, the client's picks over them, and never a permission mode above the remembered one. The Nexus app hands
-//!   its starts to its window because its choices live there; this build keeps them in Rust (`paths.rs`).
+//!   its starts to its window because its choices live there; this build keeps them in Rust (`services/paths.rs`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

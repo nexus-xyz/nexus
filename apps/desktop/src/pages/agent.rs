@@ -25,7 +25,7 @@
 //! centered time line comes before the first message and after 15 quiet minutes or on a new day (`thread_layout.rs`).
 //! Before its first word Nexus types: three pulsing dots in its bubble. A sent bubble rises from the composer, a reply
 //! pops in; under less motion they show in place. A soft sound plays on
-//! send and on a reply (`sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
+//! send and on a reply (`services/sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
 //! its corner (`reactions.rs`).
 //!
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
@@ -89,6 +89,7 @@ mod contact_card;
 mod decisions;
 mod reactions;
 mod remembered;
+mod runs_on;
 mod short_links;
 mod sign_in;
 mod thread_cards;
@@ -143,6 +144,8 @@ pub struct AgentPage {
     composer_empty: bool,
     /// The Auto chip, the `@` and `/` menus and the chips they leave in the box (A24·c, `composer.rs`).
     boxed: composer::ComposerBox,
+    /// The Runs on chip beside the Auto chip (`runs_on.rs`).
+    runs_on: runs_on::RunsOnChip,
     /// The Markdown of each answer, by entry and message, and of the answer being written.
     answers: HashMap<(usize, usize), Entity<TextViewState>>,
     draft: Option<Entity<TextViewState>>,
@@ -168,7 +171,7 @@ pub struct AgentPage {
     /// The Assistant's name: the person's choice, Nexus by default. The header, the thread's own lines and
     /// the notification use it; "Nexus" stays where it names the product.
     name: SharedString,
-    /// The person is looking at this page (`Workspace::sync_assistant`): a reply counts as seen.
+    /// The person is looking at this page (`Workspace::tell_assistant_viewing`): a reply counts as seen.
     viewing: bool,
     /// Nexus's replies since the person last looked.
     unread: u32,
@@ -347,6 +350,7 @@ impl AgentPage {
             composer,
             composer_empty: true,
             boxed: composer::ComposerBox::default(),
+            runs_on: runs_on::RunsOnChip::default(),
             answers: HashMap::new(),
             draft: None,
             asking: None,
@@ -390,6 +394,7 @@ impl AgentPage {
         };
         page.read_brief(window, cx);
         page.load_model(window, cx);
+        page.load_runs_on(window, cx);
         if let Some(call) = read {
             page._reading = Some(page.run(call, Kind::Read, window, cx));
         }
@@ -1428,6 +1433,7 @@ impl Render for AgentPage {
                     .gap(px(12.))
                     // New conversation is in the title bar's ⋯ (A24·c; `workspace/assistant_title.rs`).
                     .children(self.model_chip(palette, cx))
+                    .children(self.runs_on_chip(palette, cx))
                     .child(div().flex_1())
                     // Voice mode (A18): before the send circle, quiet as the attach button. macOS only for now.
                     .when(crate::voice::speaker::BUILT && !busy, |bar| {

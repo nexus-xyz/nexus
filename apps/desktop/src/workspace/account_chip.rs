@@ -66,7 +66,7 @@ impl Workspace {
         if !here || !has_accounts || self.code_form.effective_via() != Via::Subscription {
             return vec![];
         }
-        let Some((_, Ok(plans))) = &self.plan_usage else {
+        let Some(plans) = self.plan_probe.plans() else {
             return vec![];
         };
         let choices = account_choices(plans, agent);
@@ -202,7 +202,7 @@ impl Workspace {
     pub(super) fn pick_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
         let agent = self.code_form.agent;
         self.overlay.close_launch_menu();
-        if let Some((_, Ok(plans))) = &mut self.plan_usage {
+        if let Some(plans) = self.plan_probe.plans_mut() {
             for plan in plans.iter_mut().filter(|plan| plan.agent == agent) {
                 plan.active = plan.account == account;
             }
@@ -218,7 +218,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
-                        this.plan_usage = None;
+                        this.plan_probe.forget();
                         this.probe_plans(cx);
                     }
                 }

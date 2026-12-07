@@ -17,8 +17,27 @@ pub(super) struct Filed<'a> {
 pub(super) type Listed<'a> = Vec<(&'a CodeProject, Vec<&'a CodeSession>)>;
 
 /// Takes the sessions in a section out of `listed`: every section, top first (an empty one too), with its sessions,
-/// and the projects with the rest.
+/// and the projects with the rest. The empty workspace (`CodeProject::empty_workspace`) is no project: its sessions
+/// the person put in no section go to the default one (`project_groups::DEFAULT_SECTION`), and it is not in the rest.
 pub(super) fn split<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, Listed<'a>) {
+    let default = groups.default_section().map(|section| section.id.as_str());
+    let (filed, rest) = split_filed(groups, listed);
+    let Some(default) = default else {
+        return (filed, rest);
+    };
+    let mut filed = filed;
+    let mut projects = Vec::with_capacity(rest.len());
+    for (project, sessions) in rest {
+        if !project.empty_workspace {
+            projects.push((project, sessions));
+        } else if let Some(at) = filed.iter().position(|filed| filed.section.id == default) {
+            filed[at].sessions.extend(sessions);
+        }
+    }
+    (filed, projects)
+}
+
+fn split_filed<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, Listed<'a>) {
     let mut filed: Vec<Filed<'a>> = groups
         .sections()
         .iter()

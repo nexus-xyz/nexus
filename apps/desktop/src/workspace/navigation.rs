@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.org_scope.account.as_ref().map(|account| {
+        let scope = self.org_scope.account(cx).map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),
@@ -111,9 +111,15 @@ impl Workspace {
 
     /// Every change of the main view goes through here. A native page left behind stops with it, and so do
     /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
-    /// between two pages or two Settings sections keeps what the caller just built.
-    pub(super) fn set_view(&mut self, next: View) {
+    /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
+    /// whether the person looks at it (`assistant.rs`).
+    pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
+        // Leaving New session forgets the section its "+" named: a session started later goes to its project.
+        if !matches!(self.view, View::NewCode) {
+            self.groups.section_pending = None;
+        }
+        self.tell_assistant_viewing(cx);
         if !matches!(self.view, View::Page(_)) {
             self.native_page = None;
         }
@@ -230,7 +236,7 @@ impl Workspace {
         if let Some(explicit) = explicit {
             let restoring = self.settings.shell.restoring;
             self.settings.shell.restoring = true;
-            self.visit(explicit.clone());
+            self.visit(explicit.clone(), cx);
             self.settings.shell.restoring = restoring;
             self.open_place(explicit, window, cx);
             if let Some((scope, position)) = explicit_position {
@@ -258,7 +264,6 @@ impl Workspace {
                 self.code_form.plain = form.plain;
                 self.cloud_ui.on = form.cloud;
                 self.code_form.use_project();
-                self.sync_draft(window, cx);
             }
         }
         self.navigation_restoring = false;

@@ -122,7 +122,7 @@ pub(super) fn clone_progress(progress: Option<&(String, Option<u8>)>, palette: P
 
 /// What the form asks of its window.
 pub(super) enum CloneEvent {
-    /// Enter in a field: clone now (`Workspace::start_clone`).
+    /// Enter in a field, or Clone: clone now (`Workspace::start_clone`).
     Submit,
 }
 
@@ -222,7 +222,7 @@ impl CloneForm {
     }
 
     /// Put a folder picked with the system's picker in the Into field.
-    fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
@@ -278,7 +278,7 @@ impl Workspace {
         }
     }
 
-    /// A new clone form. Its Enter clones, and what it shows redraws the window, which draws it.
+    /// A new clone form. Its Enter clones, and what it shows redraws the window, which places it.
     pub(super) fn open_clone_form(&mut self, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| CloneForm::new(in_menu, window, cx));
         let subscriptions = [
@@ -295,13 +295,6 @@ impl Workspace {
         let runner = self.runner.clone();
         if let Some(form) = self.clones.form().cloned() {
             form.update(cx, |form, cx| form.start(runner.as_ref(), read_only, cx));
-        }
-    }
-
-    /// Put a folder picked with the system's picker in the form's Into field.
-    pub(super) fn choose_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = self.clones.form().cloned() {
-            form.update(cx, |form, cx| form.choose_parent(window, cx));
         }
     }
 
@@ -328,23 +321,22 @@ impl Workspace {
         }
     }
 
-    /// The clone form in New session's project menu, while it is open there.
-    pub(super) fn render_menu_clone(&self, palette: Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let form = self
-            .clones
-            .form()
-            .map(|form| form.read(cx))
-            .filter(|form| form.in_menu)?;
-        Some(self.render_clone_body(form, palette, cx).into_any_element())
+    /// The clone form in New session's project menu, while it is open there: the caller places it.
+    pub(super) fn menu_clone(&self, cx: &App) -> Option<Entity<CloneForm>> {
+        self.clones.form().filter(|form| form.read(cx).in_menu).cloned()
     }
+}
 
-    /// Clone a repository: Repository, Into with Choose, git's progress while it runs, why it failed, and Clone.
-    fn render_clone_body(&self, form: &CloneForm, palette: Palette, cx: &Context<Self>) -> Div {
-        let running = form.running.is_some();
+/// Clone a repository: Repository, Into with Choose, git's progress while it runs, why it failed, and Clone. Clone asks
+/// the window, as Enter does ([`CloneEvent::Submit`]).
+impl Render for CloneForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::pages::palette(cx);
+        let running = self.running.is_some();
         let can_clone = !running
             && ready(
-                form.source.read(cx).value().as_ref(),
-                form.parent.read(cx).value().as_ref(),
+                self.source.read(cx).value().as_ref(),
+                self.parent.read(cx).value().as_ref(),
             );
         let field = |label: &'static str, input: &Entity<InputState>| clone_field(label, input, running, palette);
         let choose = div()
@@ -361,7 +353,7 @@ impl Workspace {
                 button
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_clone_parent(window, cx)))
+                    .on_click(cx.listener(|form, _, window, cx| form.choose_parent(window, cx)))
             })
             .child("Choose");
         let clone_button = div()
@@ -379,10 +371,10 @@ impl Workspace {
                 button
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_clone(cx)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CloneEvent::Submit)))
             })
             .child(if running { "Cloning…" } else { "Clone" });
-        let progress = clone_progress(form.progress.as_ref(), palette);
+        let progress = clone_progress(self.progress.as_ref(), palette);
         v_flex()
             .gap(px(8.))
             .p(px(8.))
@@ -394,13 +386,13 @@ impl Workspace {
                     .child(glyph(Lucide::GitBranch, palette.icon).size(px(15.)))
                     .child("Clone a repository"),
             )
-            .child(match &form.picked {
+            .child(match &self.picked {
                 Some(name) => picked_repo(name.clone(), palette),
-                None => field("Repository", &form.source),
+                None => field("Repository", &self.source),
             })
-            .child(field("Into", &form.parent).child(choose))
+            .child(field("Into", &self.parent).child(choose))
             .when(running, |body| body.child(progress))
-            .when_some(form.problem.clone(), |body, problem| {
+            .when_some(self.problem.clone(), |body, problem| {
                 body.child(div().text_xs().text_color(palette.destructive).child(problem))
             })
             .child(h_flex().justify_end().child(clone_button))

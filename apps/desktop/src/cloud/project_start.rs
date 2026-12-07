@@ -223,38 +223,13 @@ fn ended_line(error: Option<String>) -> String {
     }
 }
 
-/// What a refused project start says (Gateway's codes, `handlers/sessions.rs` and the cloud's limits).
+/// What a refused project start says ([`words::refusal`]).
 pub fn refusal(error: &Error) -> String {
-    let Error::Api { status, code, .. } = error else {
-        return match error {
-            Error::NotFound => "This project is gone, or cloud sessions are off on this Nexus.".into(),
-            Error::Network(_) => "Nexus can't be reached, so the session can't start in the cloud.".into(),
-            other => other.to_string(),
-        };
-    };
-    let line = match (status, code.as_str()) {
-        (409, "github_connection_required") => "Connect GitHub in Nexus first, so the cloud can clone the project.",
-        (409, "project_archived") => "This project is archived, so it can't start cloud sessions.",
-        (409, "project_has_no_repos") => "This project has no repositories yet. Add one on its page first.",
-        (409, "repo_setup_unavailable") => "This project's setup can't run in the cloud yet.",
-        (400, "payer_unsupported") => {
-            "This Nexus runs cloud sessions on Nexus credits only. Pick them in the model menu."
-        }
-        (400, "project_id_unsupported") => "Projects are off on this Nexus, so the session can't start from one.",
-        (400, "invalid_agent") | (400, "model_required") | (400, "invalid_model") => {
-            "This agent or model can't run in the cloud. Pick another in the model menu."
-        }
-        (429, "cloud_daily_starts") => "You reached today's limit of cloud starts.",
-        (429, "cloud_machine_limit") => "You have as many cloud machines as your plan allows. End one first.",
-        (429, "cloud_trial_limit") => "Your trial's cloud time is used up.",
-        (429, "cloud_trial_busy") => "Your trial's cloud machine is in use. End that session first.",
-        (402, "payment_past_due") => "Your organization's payment is past due, so cloud sessions are paused.",
-        (403, "cloud_not_enabled") => "Cloud machines are not turned on for this organization.",
-        (403, _) => "Your role in this organization can't use cloud machines.",
-        (503, _) => "Cloud machines are having trouble right now.",
-        _ => return error.to_string(),
-    };
-    line.to_string()
+    match error {
+        Error::NotFound => "This project is gone, or cloud sessions are off on this Nexus.".into(),
+        Error::Network(_) => "Nexus can't be reached, so the session can't start in the cloud.".into(),
+        other => words::refused(other),
+    }
 }
 
 #[cfg(test)]

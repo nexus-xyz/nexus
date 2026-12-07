@@ -92,15 +92,15 @@ _version: 2
 "Reduce motion":
   es: "Reducir movimiento"
   pt-BR: "Reduzir movimento"
-"Assistant sounds":
-  es: "Sonidos del asistente"
-  pt-BR: "Sons do assistente"
+"Nexus sounds":
+  es: "Sonidos de Nexus"
+  pt-BR: "Sons do Nexus"
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
-"Assistant":
-  es: "Asistente"
-  pt-BR: "Assistente"
+"Nexus":
+  es: "Nexus"
+  pt-BR: "Nexus"
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
@@ -119,9 +119,9 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
-"Recents":
-  es: "Recientes"
-  pt-BR: "Recentes"
+"General":
+  es: "General"
+  pt-BR: "Geral"
 "Show {hidden} more":
   es: "Mostrar {hidden} más"
   pt-BR: "Mostrar mais {hidden}"
@@ -182,6 +182,9 @@ _version: 2
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
+"New session in {section}":
+  es: "Nueva sesión en {section}"
+  pt-BR: "Nova sessão em {section}"
 "Unpin project":
   es: "Desfijar proyecto"
   pt-BR: "Desafixar projeto"
@@ -191,6 +194,18 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Delete":
+  es: "Eliminar"
+  pt-BR: "Excluir"
+"Delete project":
+  es: "Eliminar proyecto"
+  pt-BR: "Excluir projeto"
+"Delete this project?":
+  es: "¿Eliminar este proyecto?"
+  pt-BR: "Excluir este projeto?"
+"It leaves your list. Its sessions move to Archived, and its folder stays on disk.":
+  es: "Sale de tu lista. Sus sesiones pasan a Archived y su carpeta se queda en el disco."
+  pt-BR: "Ele sai da sua lista. As sessões vão para Archived, e a pasta fica no disco."
 "Hide on this computer":
   es: "Ocultar en esta computadora"
   pt-BR: "Ocultar neste computador"
@@ -413,12 +428,6 @@ _version: 2
 "Update":
   es: "Actualizar"
   pt-BR: "Atualizar"
-"Add a folder on {server} as a project":
-  es: "Agregar una carpeta de {server} como proyecto"
-  pt-BR: "Adicionar uma pasta de {server} como projeto"
-"New session on {server}":
-  es: "Nueva sesión en {server}"
-  pt-BR: "Nova sessão em {server}"
 "Asleep":
   es: "Dormida"
   pt-BR: "Dormindo"
@@ -539,6 +548,51 @@ _version: 2
 "Open · {name}":
   es: "Abrir · {name}"
   pt-BR: "Abrir · {name}"
+"Open":
+  es: "Abrir"
+  pt-BR: "Abrir"
+"Show in folder":
+  es: "Mostrar en la carpeta"
+  pt-BR: "Mostrar na pasta"
+"Copy path":
+  es: "Copiar ruta"
+  pt-BR: "Copiar caminho"
+"Images, CSV, JSON, text and Excel files":
+  es: "Imágenes y archivos CSV, JSON, de texto y de Excel"
+  pt-BR: "Imagens e arquivos CSV, JSON, de texto e do Excel"
+"Up to {count} files · {size} each":
+  es: "Hasta {count} archivos · {size} cada uno"
+  pt-BR: "Até {count} arquivos · {size} cada"
+"Uploading":
+  es: "Subiendo"
+  pt-BR: "Enviando"
+"Word":
+  es: "Word"
+  pt-BR: "Word"
+"Spreadsheet":
+  es: "Hoja de cálculo"
+  pt-BR: "Planilha"
+"Slides":
+  es: "Diapositivas"
+  pt-BR: "Slides"
+"Text":
+  es: "Texto"
+  pt-BR: "Texto"
+"Data":
+  es: "Datos"
+  pt-BR: "Dados"
+"Video":
+  es: "Video"
+  pt-BR: "Vídeo"
+"Audio":
+  es: "Audio"
+  pt-BR: "Áudio"
+"Code":
+  es: "Código"
+  pt-BR: "Código"
+"File":
+  es: "Archivo"
+  pt-BR: "Arquivo"
 "The account changed before this message was sent. Your draft was kept.":
   es: "La cuenta cambió antes de enviar este mensaje. Se conservó tu borrador."
   pt-BR: "A conta mudou antes de enviar esta mensagem. Seu rascunho foi mantido."

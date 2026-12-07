@@ -66,7 +66,7 @@ impl Workspace {
             // The rows light up in place when they arrive.
             if self.card_item(&page_id).is_none() && self.account_gateway().is_some() {
                 self.library.card_menu_reading = true;
-                self.reload_library();
+                self.reload_library(cx);
             }
             self.open_overlay(Overlay::CardMenu(CardMenu {
                 card,
@@ -126,7 +126,7 @@ impl Workspace {
         // the session menu dims a blocked row, and a line says why. Never a menu of one row.
         let row = self.card_item(&menu.page_id);
         let actions = match &row {
-            Some(row) => card_actions(row, self.org_admin()),
+            Some(row) => card_actions(row, self.org_admin(cx)),
             None => WAITING.to_vec(),
         };
         let mut group = None;
@@ -167,7 +167,7 @@ impl Workspace {
         let Some(row) = self.card_item(page_id) else {
             self.overlay.close_card_menu();
             if action == Action::Browser
-                && let Some(link) = self.card_reader_link(page_id)
+                && let Some(link) = self.card_reader_link(page_id, cx)
             {
                 crate::external_link::open(&link, cx);
             }
@@ -185,8 +185,11 @@ impl Workspace {
     }
 
     /// Page `page_id`'s address in Nexus UI.
-    fn card_reader_link(&self, page_id: &str) -> Option<String> {
-        library::reader_url(&self.gateway.site_url(), &self.org_path(&format!("/pages/{page_id}")))
+    fn card_reader_link(&self, page_id: &str, cx: &App) -> Option<String> {
+        library::reader_url(
+            &self.gateway.site_url(),
+            &self.org_path(&format!("/pages/{page_id}"), cx),
+        )
     }
 
     /// Copy link: the share link on the clipboard, "Copied" on its row, then the menu closes.

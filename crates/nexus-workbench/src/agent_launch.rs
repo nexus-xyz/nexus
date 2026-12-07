@@ -669,6 +669,9 @@ pub struct OpenedSession {
     pub team: Option<String>,
     pub access: Option<String>,
     pub args: Vec<String>,
+    /// The agent's own key for this session, from Gateway. `None` from an older Gateway: the agent then runs on the
+    /// sign-in's key, as before.
+    pub agent_token: Option<String>,
 }
 
 /// Checks the payer and model, then opens the one Gateway session for this launch.
@@ -706,13 +709,33 @@ pub async fn open_session(
         .as_str()
         .filter(|access| ["byok", "nexus", "subscription"].contains(access))
         .map(String::from);
+    // Claude Code and Codex call only the routes the key reaches: their provider's API and the usage report.
+    let agent_token = if matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex) {
+        agent_session_key(client, &session_id).await
+    } else {
+        None
+    };
     Ok(OpenedSession {
         session_id,
         model,
         team,
         access,
         args,
+        agent_token,
     })
+}
+
+/// The agent's own key for `session_id`, so it never holds the sign-in's. `None` when Gateway mints none (an older
+/// Gateway, or no session).
+pub async fn agent_session_key(client: &Client, session_id: &str) -> Option<String> {
+    if session_id.is_empty() {
+        return None;
+    }
+    let answer = client
+        .post(&nexus_client::agent_routes::agent_session_token(session_id), json!({}))
+        .await
+        .ok();
+    nexus_client::agent_routes::agent_session_key(answer.as_ref())
 }
 
 /// The extra plan account a launch starts on: its folder's name, the id `accounts::add` gave it. None: the agent's own

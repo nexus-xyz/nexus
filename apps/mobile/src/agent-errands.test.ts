@@ -141,7 +141,7 @@ describe("an errand as its own thread", () => {
     expect(inProject(row({ project: "Fundraise" }))).toBe("in Fundraise");
     expect(inProject(row({}))).toBeUndefined();
     expect(movedText("Fundraise", row({}))).toBe("Dinner Friday is in Fundraise now.");
-    expect(movedText(null, row({ title: "Nopa" }))).toBe("Nopa is loose again, under the Assistant.");
+    expect(movedText(null, row({ title: "Nopa" }))).toBe("Nopa is loose again, under Nexus.");
     expect(editedText({ project: "Fundraise" })).toBe("The errand is in Fundraise now.");
     expect(historyLine(row({ status: "done", project: "Fundraise" }))).toBe("in Fundraise · Done");
   });

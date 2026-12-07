@@ -10,7 +10,7 @@ impl Workspace {
             self.chat_queue.sent = None;
             self.chat_queue.editing = None;
             self.chat_edits.edit_sent = None;
-            if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
+            if let Some(entry) = self.open_chat.entries_mut().last_mut().filter(|entry| entry.streaming) {
                 entry.streaming = false;
                 entry.writing_page = false;
                 entry.searching_web = false;

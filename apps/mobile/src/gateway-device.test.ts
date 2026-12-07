@@ -1,9 +1,10 @@
 import type { DeviceList, E2eDevice, RegisterDeviceRequest } from "@nexus/kit";
 import { b64u, generateDeviceKey, type DeviceKey } from "@nexus/kit/e2e";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneKeys } from "./gateway-device";
+import { gatewayListWaits, setDeviceTrustOwner, trustGatewayHere } from "./trust-pin";
 
-// With `trust` `gateway`, the phone registers at sign-in and Gateway trusts it at once.
+// With `trust` `gateway`, and the person's opt-in on this phone, the phone registers at sign-in and Gateway trusts it at once.
 
 function row(id: string, key: DeviceKey, state: E2eDevice["state"] = "trusted"): E2eDevice {
   return {
@@ -29,7 +30,32 @@ async function phone(held: DeviceKey | undefined, list: DeviceList) {
   return { core, keys, key: () => key };
 }
 
+describe("this phone's device before the person opts in to Gateway's trust", () => {
+  it("registers nothing for a gateway list, and says the list waits for the opt-in", async () => {
+    setDeviceTrustOwner("https://gateway.test", "person-waiting");
+    const computer = row("dev_computer", await generateDeviceKey());
+    const { core, keys } = await phone(undefined, { devices: [computer], trust: "gateway" } as DeviceList);
+    expect((await ensureGatewayDevice(core, keys, "iPhone")).trust).toBe("approvals");
+    expect(gatewayListWaits()).toBe(true);
+    expect(core.registerE2eDevice).not.toHaveBeenCalled();
+    expect(keys.create).not.toHaveBeenCalled();
+  });
+
+  it("follows approvals with no known person, and cannot opt in", async () => {
+    setDeviceTrustOwner("https://gateway.test", undefined);
+    trustGatewayHere();
+    const { core, keys } = await phone(undefined, { devices: [], trust: "gateway" } as DeviceList);
+    expect((await ensureGatewayDevice(core, keys, "iPhone")).trust).toBe("approvals");
+    expect(core.registerE2eDevice).not.toHaveBeenCalled();
+  });
+});
+
 describe("this phone's device when Gateway vouches", () => {
+  beforeEach(() => {
+    setDeviceTrustOwner("https://gateway.test", "person");
+    trustGatewayHere();
+  });
+
   it("registers a new key after sign-in, trusted at once, with no screen", async () => {
     const computer = row("dev_computer", await generateDeviceKey());
     const { core, keys, key } = await phone(undefined, { devices: [computer], trust: "gateway" } as DeviceList);

@@ -12,7 +12,7 @@ This folder makes Nexus Desktop's Linux packages. It is for whoever releases the
 | `nexus-desktop-bin` on the AUR (`aur/render.py`) | Arch Linux, from the tarball | `/opt/nexus-desktop` | pacman, an AUR helper |
 
 - Every system package puts `nexus-desktop-gpui` on `PATH`, adds the menu entry and opens `nexus://` links.
-- None of them ships `install.sh`. Without it beside the binary, the app's own updater stays off (`src/updates/install.rs`, `packaged`), so it never tries to overwrite files owned by the package. The tarball keeps `install.sh` and keeps updating itself.
+- None of them ships `install.sh`. Without it beside the binary, the app's own updater stays off (`src/services/updates/install.rs`, `packaged`), so it never tries to overwrite files owned by the package. The tarball keeps `install.sh` and keeps updating itself.
 - The binary needs glibc 2.35 or later. `nfpm.yaml` lists the libraries the binary and CEF link, as Debian packages and as RPM sonames. The PKGBUILD lists the same libraries as Arch packages.
 
 ## Release

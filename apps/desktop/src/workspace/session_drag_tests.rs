@@ -168,6 +168,78 @@ fn a_session_dropped_among_the_pinned_ones_lands_there_pinned(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_session_dropped_on_a_section_head_lights_the_whole_section_and_the_pin_still_leads(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let mut week = String::new();
+    let (workspace, cx) = fixture_with(cx, |workspace, _| {
+        // "c" is pinned and in the section; "a" comes in over its head.
+        workspace.projects[0].sessions[2].pinned = true;
+        let groups = &mut workspace.groups.groups;
+        week = groups.add_section("Release week", 1);
+        groups.file_in_section("b", Some(&week));
+        groups.file_in_section("c", Some(&week));
+    });
+    let head: &'static str = format!("session-drop-zone-section-head-{week}").leak();
+    let lit: &'static str = format!("session-drop-lit-{week}").leak();
+    // "b" and "c" just left the project for the section: let its rows settle.
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let from = center(cx, "session-drag-a");
+    let to = center(cx, head);
+    drag(cx, from, to);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(
+            workspace
+                .sidebar
+                .state(cx)
+                .session_drag
+                .phase
+                .over()
+                .map(|(_, target)| target.clone()),
+            Some(Target::Section(week.clone()))
+        );
+    });
+    // One light over the head and the rows under it, not the head alone.
+    let whole = cx.debug_bounds(lit).expect("the section is drawn as one");
+    for part in [head, "session-drag-b", "session-drag-c"] {
+        let bounds = cx.debug_bounds(part).unwrap();
+        assert!(
+            whole.top() <= bounds.top() && bounds.bottom() <= whole.bottom(),
+            "{part} is inside the lit section"
+        );
+    }
+    // The light starts at the head: the gap over the section stays outside it.
+    let head_top = cx.debug_bounds(head).unwrap().top();
+    assert_eq!(whole.top(), head_top, "no gap between the light's top and the head");
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    // The rows take their new places when drawn (`sidebar_hold.rs`), then glide there.
+    // A test window runs no frames, so each draw here stands for the frame a moving row asks for.
+    for _ in 0..3 {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.sidebar.edit(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+        cx.run_until_parked();
+    }
+    workspace.update_in(cx, |workspace, _, _| {
+        assert_eq!(
+            workspace.groups.groups.section_of("a").map(|s| s.id.clone()),
+            Some(week.clone())
+        );
+    });
+    // The pointer still rests on the section, so the sidebar holds its rows: the dropped one shows all the same.
+    // Pinned "c" leads the section; "a" lands on top of the unpinned ones.
+    let c = center(cx, "session-drag-c").y;
+    let a = center(cx, "session-drag-a").y;
+    let b = center(cx, "session-drag-b").y;
+    assert!(c < a && a < b, "pinned c leads the dropped a and unpinned b");
+}
+
+#[gpui_kit::test]
 fn an_open_settled_group_takes_a_session_dropped_on_its_rows(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture_with(cx, |workspace, cx| {

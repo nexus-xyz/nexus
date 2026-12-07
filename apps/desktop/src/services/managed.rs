@@ -23,7 +23,13 @@ static POLICY: OnceLock<Policy> = OnceLock::new();
 
 /// This computer's policy, read on first use and kept until the app quits.
 pub fn policy() -> &'static Policy {
-    POLICY.get_or_init(|| nexus_desktop_core::settings::managed().0)
+    POLICY.get_or_init(|| {
+        let policy = nexus_desktop_core::settings::managed().0;
+        for error in &policy.errors {
+            log::warn!("managed policy: {error}");
+        }
+        policy
+    })
 }
 
 /// The Gateway the organization locked this computer to, if it did.

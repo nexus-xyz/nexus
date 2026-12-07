@@ -175,7 +175,7 @@ impl Workspace {
                 }
                 found
             }
-            View::Chat => chat_artifacts(self.entries.iter().filter_map(|entry| entry.page.as_ref())),
+            View::Chat => chat_artifacts(self.open_chat.entries().iter().filter_map(|entry| entry.page.as_ref())),
             _ => Vec::new(),
         }
     }
@@ -277,7 +277,7 @@ impl Workspace {
         }
         crate::web::warm();
         self.page_opening_auto = false;
-        account_gateway.frame_page_version(id.to_string(), version, self.page_path(id));
+        account_gateway.frame_page_version(id.to_string(), version, self.page_path(id, cx));
         cx.notify();
     }
 
@@ -296,8 +296,8 @@ impl Workspace {
     }
 
     /// Nexus UI's address for page `id`, which a signed page address is minted for.
-    pub(super) fn page_path(&self, id: &str) -> String {
-        match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
+    pub(super) fn page_path(&self, id: &str, cx: &App) -> String {
+        match self.org_scope.account(cx).map(|account| account.org.clone()) {
             Some(org) => format!("/app/{org}/pages/{id}"),
             None => format!("/app?next=/pages/{id}"),
         }

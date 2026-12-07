@@ -94,7 +94,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -286,6 +286,29 @@ fn a_first_start_with_nothing_saved_shows_skeleton_rows(cx: &mut TestAppContext)
     assert!(drawn(cx, "project-gw:pay"));
 }
 
+#[gpui_kit::test]
+fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // The Gateway list is in, but this computer's projects and sessions are still being read: one skeleton, no rows
+    // that show empty and then fill.
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_scope = Some("scope".into());
+        workspace.code_overview_loaded = false;
+        cx.notify();
+    });
+    assert!(drawn(cx, "projects-loading"));
+    assert!(!drawn(cx, "project-gw:pay"));
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_overview_loaded = true;
+        cx.notify();
+    });
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
 fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate::machines::CloudView {
     crate::machines::CloudView {
         id: id.into(),
@@ -469,7 +492,7 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
             sidebar.archived_open = true;
             sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     assert!(!drawn(cx, "project-gw:pay"));
     assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
@@ -493,7 +516,7 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 sidebar.archived_open = true;
                 sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             });
-            workspace.archived_chats = Some(Ok(Vec::new()));
+            workspace.chat_sessions.set_archived(Ok(Vec::new()));
             cx.notify();
         });
         for menu in ["gw:web", "l-web"] {

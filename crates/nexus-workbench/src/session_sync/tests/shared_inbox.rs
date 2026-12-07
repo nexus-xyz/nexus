@@ -67,6 +67,8 @@ async fn claims(shares: bool) -> (Vec<String>, String, String) {
         },
     )
     .expect("workbench");
+    // The person turned Remote control on here: Gateway's trust alone leaves it off.
+    wb.set_code_control(true).expect("on");
     wb.store()
         .insert_thread(&record("own", &backend.identity.scope))
         .expect("thread");

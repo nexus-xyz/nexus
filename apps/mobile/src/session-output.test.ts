@@ -1,17 +1,21 @@
 import type { SessionEvent } from "@nexus/kit";
-import type { InlineImage } from "@nexus/kit/synced-timeline";
+import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
+import { syncedTimeline, type InlineImage } from "@nexus/kit/synced-timeline";
 import { describe, expect, it } from "vitest";
 import {
   checksWords,
   forwardedUrl,
   hasOutput,
+  leftOut,
   MAX_SCREENSHOTS,
+  needsEarlier,
   noPullWords,
   outputShown,
   plainSummary,
   serverIn,
   sessionOutput,
   sessionTab,
+  tooLargeWords,
   updatedWords,
 } from "./session-output";
 
@@ -34,7 +38,7 @@ const output = (events: SessionEvent[], images: InlineImage[] = []) => sessionOu
 describe("a session's output", () => {
   it("is empty for a session that only talked", () => {
     const out = output([{ kind: "user", text: "What does this repo do?" }, ...turn(), answer("It parses logs."), end()]);
-    expect(out).toEqual({ summary: null, preview: null, screenshots: [], pr: null, changedFiles: 0 });
+    expect(out).toEqual({ summary: null, preview: null, screenshots: [], pr: null, changedFiles: 0, tooLarge: { screenshots: 0, events: 0 } });
     expect(hasOutput(out)).toBe(false);
   });
 
@@ -185,6 +189,53 @@ describe("screenshots", () => {
     const out = output(turn(...ids.map((id) => call("browser_screenshot", {}, "", { images: [id] }))), ids.map((id) => image(id)));
     expect(out.screenshots).toHaveLength(MAX_SCREENSHOTS);
     expect(out.screenshots[0]!.id).toBe(ids.at(-1));
+  });
+});
+
+describe("what was too large", () => {
+  // A cloud machine's history as Gateway gives it: each event's JSON text, or none when it was over the cap.
+  const history = [
+    { kind: "tool", id: "s1", name: "mcp__nexus_browser__browser_screenshot", input: {} },
+    { kind: "toolResult", id: "s1", output: "", isError: false, truncated: false, images: [{ mediaType: "image/jpeg", data: "kept", name: null }], imagesOmitted: 1 },
+    { kind: "tool", id: "s2", name: "computer", input: { action: "screenshot" } },
+    { kind: "toolResult", id: "s2", output: "", isError: false, truncated: false, imagesOmitted: 2 },
+    { kind: "tool", id: "r1", name: "Read", input: { file_path: "/repo/public/logo.png" } },
+    { kind: "toolResult", id: "r1", output: "", isError: false, truncated: false, imagesOmitted: 1 },
+  ].map((event, index) => ({ seq: index + 1, at: index, body: JSON.stringify(event) }));
+  const read = (events: { seq: number; at: number; body: string | null }[]) => {
+    const converted = cloudEventsToOpened(events);
+    return sessionOutput(syncedTimeline(converted.opened), leftOut(converted));
+  };
+
+  it("counts the screenshots a cloud machine left out, and the events it sent without a body", () => {
+    const out = read([...history, { seq: 7, at: 7, body: null }]);
+    expect(out.tooLarge).toEqual({ screenshots: 3, events: 1 });
+    expect(out.screenshots.map(({ uri }) => uri)).toEqual(["data:image/jpeg;base64,kept"]);
+    expect(tooLargeWords(out.tooLarge)).toBe("3 screenshots and 1 event were too large to show");
+  });
+
+  it("gives the Summary something to show when every screenshot was left out", () => {
+    const out = read(history.slice(2, 4));
+    expect(out.screenshots).toEqual([]);
+    expect(hasOutput(out)).toBe(true);
+    expect(hasOutput(read([{ seq: 1, at: 1, body: null }]))).toBe(false);
+  });
+
+  it("is said in one plain line, or not at all", () => {
+    expect(tooLargeWords({ screenshots: 1, events: 0 })).toBe("1 screenshot was too large to show");
+    expect(tooLargeWords({ screenshots: 2, events: 0 })).toBe("2 screenshots were too large to show");
+    expect(tooLargeWords({ screenshots: 0, events: 3 })).toBe("3 events were too large to show");
+    expect(tooLargeWords({ screenshots: 0, events: 0 })).toBeNull();
+  });
+});
+
+describe("earlier history", () => {
+  it("is read while the loaded events lack the pull request or the last edit", () => {
+    const edit = turn(call("Edit", { file_path: "a.ts" }, "ok"), [answer("Changed a.")]);
+    const pr = bash("gh pr create -t x", "https://github.com/acme/web/pull/1\n");
+    expect(needsEarlier(output([...edit, end(), ...turn(pr)]))).toBe(false);
+    expect(needsEarlier(output([...edit, end()]))).toBe(true);
+    expect(needsEarlier(output(turn(pr)))).toBe(true);
   });
 });
 

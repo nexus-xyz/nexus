@@ -386,8 +386,8 @@ it("names Nexus and where it lives, opens on the profile header, thinks until th
   agent.ask.mockReturnValue(answer.promise);
   state.agent = agent;
   await render();
-  // The canvas's phone header: Nexus over "Personal · Assistant", and the menu's one control.
-  expect(host.querySelector("header")?.textContent).toBe("NexusPersonal · Assistant");
+  // The canvas's phone header: Nexus over "Personal", and the menu's one control.
+  expect(host.querySelector("header")?.textContent).toBe("NexusPersonal");
   expect(host.querySelector('[aria-label="Nexus. Your assistant in Personal"]')?.textContent).toBe("NexusYour assistant in Personal");
   expect(host.querySelector("input")?.getAttribute("placeholder")).toBe("Ask Nexus anything");
   // The answer being written says Thinking until its first words arrive.
@@ -449,13 +449,13 @@ it("shows the step that runs while Nexus thinks, then quick replies that send th
   expect(host.querySelector('[aria-label="Quick replies"]')).toBeNull();
 });
 
-it("opens the menu from the bar's one control, with the Assistant's settings last", async () => {
+it("opens the menu from the bar's one control, with Nexus's settings last", async () => {
   state.agent = client();
   await render();
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   await press("Nexus menu");
-  expect(host.querySelector('[role="dialog"]')?.textContent).toBe("New conversationAssistant settings");
-  await press("Assistant settings");
+  expect(host.querySelector('[role="dialog"]')?.textContent).toBe("New conversationNexus settings");
+  await press("Nexus settings");
   expect(state.push).toHaveBeenCalledWith("/assistant-settings");
 });
 

@@ -1,6 +1,6 @@
 # The toolchain this repository builds with. rustup installs it on first use, so `cargo` here runs Rust 1.97.
-# Keep it equal to the version the workflows install (cli.yml, crates.yml, desktop.yml, release.yml) and the README.
-# Release jobs that build on an older Rust set RUSTUP_TOOLCHAIN, which wins over this file.
+# Keep it equal to the version cli.yml, crates.yml, desktop.yml and the README name. The release builds
+# (cli-release.yml, release.yml) install the toolchain from this file, so a release builds with what the checks test.
 [toolchain]
 channel = "1.97"
 components = ["rustfmt", "clippy"]

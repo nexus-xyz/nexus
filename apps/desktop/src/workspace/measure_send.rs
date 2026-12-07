@@ -60,8 +60,8 @@ impl Workspace {
         };
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
-            || self.org_scope.account.is_none()
-            || !self.sessions_loaded
+            || self.org_scope.account(cx).is_none()
+            || !self.chat_sessions.loaded()
         {
             return;
         }
@@ -73,7 +73,7 @@ impl Workspace {
             let id = made.map(|made| crate::model::text(&made, "id").unwrap_or_default());
             match id {
                 Ok(id) if !id.is_empty() => {
-                    this.current = Some(id);
+                    this.open_chat.made(id);
                     crate::measure::mark(metrics::SEND);
                     this.ask(PROMPT.into(), Default::default(), cx);
                     this.measure = MeasureStep::First {
@@ -129,7 +129,7 @@ impl Workspace {
             }
             MeasureStep::Second { turn: asked, .. } if asked == turn => {
                 self.measure = MeasureStep::Done;
-                let Some(id) = self.current.clone() else {
+                let Some(id) = self.open_chat.id().map(String::from) else {
                     return crate::measure::finish();
                 };
                 if let Some((first, second)) = crate::measure::seeded_sessions() {
@@ -197,7 +197,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(id) = self.current.clone() else {
+        let Some(id) = self.open_chat.id().map(String::from) else {
             return crate::measure::finish();
         };
         let path = nexus_client::chat::session(&id);
@@ -271,15 +271,11 @@ impl Workspace {
 
     /// The sidebar's row for `id`, as a click passes it; a bare one when the list does not have it.
     fn measure_summary(&self, id: String) -> SessionSummary {
-        self.sessions
-            .iter()
-            .find(|session| session.id == id)
-            .cloned()
-            .unwrap_or(SessionSummary {
-                id,
-                title: String::new(),
-                day: None,
-                at_ms: None,
-            })
+        self.chat_sessions.find(&id).cloned().unwrap_or(SessionSummary {
+            id,
+            title: String::new(),
+            day: None,
+            at_ms: None,
+        })
     }
 }

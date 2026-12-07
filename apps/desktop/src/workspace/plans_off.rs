@@ -90,8 +90,7 @@ impl Workspace {
         let agent = self.code_form.agent;
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map_or("", |account| account.org_name.as_str());
         let this = cx.entity().downgrade();
         let plan_only = super::new_code::plan_only(agent);

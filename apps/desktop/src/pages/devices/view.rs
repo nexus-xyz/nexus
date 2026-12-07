@@ -244,12 +244,22 @@ impl DevicesPage {
                     .reason
                     .clone()
                     .filter(|reason| presence.as_ref().is_none_or(|line| !line.contains(reason.as_str())));
+                // Where the device link host stands, while the switch is on.
+                let link = link_note(settings);
                 let note = |text: String| {
                     div()
                         .pl(px(ROW_TEXT_INSET))
                         .pr(px(16.))
                         .pb(px(12.))
                         .child(ui::setting_detail(text, p).text_color(p.waiting()))
+                };
+                let link_row = |(text, trouble): (String, bool)| {
+                    let line = ui::setting_detail(text, p);
+                    div().pl(px(ROW_TEXT_INSET)).pr(px(16.)).pb(px(12.)).child(if trouble {
+                        line.text_color(p.waiting())
+                    } else {
+                        line
+                    })
                 };
                 v_flex()
                     .child(row(
@@ -260,6 +270,7 @@ impl DevicesPage {
                             })
                             .into_any_element(),
                     ))
+                    .when_some(link, |column, link| column.child(link_row(link)))
                     .when_some(presence, |column, presence| column.child(note(presence)))
                     .when_some(pairing, |column, pairing| column.child(note(pairing)))
                     .when_some(reason, |column, reason| column.child(note(reason)))
@@ -611,8 +622,8 @@ impl DevicesPage {
         )
     }
 
-    /// Gateway offers to vouch for every device the person signs in on, and this computer relied on approvals: it keeps
-    /// them until the person opts in here (`trust_pin.rs`).
+    /// Gateway offers to vouch for every device the person signs in on. This computer, a new one too, keeps approvals
+    /// until the person opts in here (`trust_pin.rs`).
     pub(super) fn render_trust_gateway(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.gateway_waits.as_ref()?;
         let p = palette(cx);
@@ -632,14 +643,14 @@ impl DevicesPage {
                             .child(
                                 ui::two_lines(
                                     "Gateway offers to trust your devices",
-                                    "Nexus Gateway now trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
+                                    "Nexus Gateway trusts every device you sign in on, with no approval. This                                      computer keeps asking for approvals until you choose otherwise here.",
                                     p,
                                 )
                                 .flex_1(),
                             ),
                     )
                     .child(actions_footer(
-                        "Then every device Gateway lists can read your synced sessions and control this computer.",
+                        "Then every device Gateway lists can read your synced sessions. Remote control stays off until you turn it on.",
                         h_flex().child(accept),
                         p,
                     )),
@@ -927,9 +938,9 @@ impl DevicesPage {
                 ("Can't control now", p.steel())
             };
             let now = now_ms();
-            let mut detail: Vec<String> = seen_text(self.last_seen.get(&device.id).copied(), now)
-                .into_iter()
-                .collect();
+            // A phone on the device link sends Gateway no presence: its last link here counts as seen.
+            let seen = self.last_seen.get(&device.id).copied().max(controller.last_linked);
+            let mut detail: Vec<String> = seen_text(seen, now).into_iter().collect();
             detail.push(format!("Added {}", ui::day(&device.created_at)));
             detail.extend(last_used(controller.last_used, now));
             if controller.connected_here {
@@ -1255,6 +1266,7 @@ impl Render for DevicesPage {
                         "Manage them in your browser."
                     },
                     true,
+                    ui::CardEdge::ONLY,
                     p,
                 )
                 .on_click(move |_, _, cx| web.open_web("settings/devices", cx)),
@@ -1301,7 +1313,13 @@ impl Render for DevicesPage {
                 .child(ui::group_head("This device", p))
                 .child(self.render_this_device(&devices, cx))
                 .children(self.outcome_under(Part::ThisDevice, p));
-            column = column.child(self.ctx.settings_fields.field(THIS_DEVICE, this_device, None, cx));
+            column = column.child(self.ctx.settings_fields.card_block_field(
+                THIS_DEVICE,
+                this_device,
+                None,
+                crate::tokens::GROUP_RADIUS,
+                cx,
+            ));
         }
         if trusted_here {
             if let Some(org_key) = self.render_org_key(cx) {
@@ -1320,6 +1338,18 @@ impl Render for DevicesPage {
         }
         column.child(recovery)
     }
+}
+
+/// The device link host's line under the Remote control switch, and whether it is trouble: none while the switch is
+/// off, or for a store with no link host.
+fn link_note(settings: &nexus_workbench::session_sync::control::Settings) -> Option<(String, bool)> {
+    use nexus_workbench::device_link::LinkState;
+    if !settings.enabled {
+        return None;
+    }
+    let link = settings.link.as_ref()?;
+    let trouble = matches!(link, LinkState::Off | LinkState::Error { .. });
+    Some((format!("Link: {}", link.describe()), trouble))
 }
 
 /// The devices that can control this computer, in the runner's order, each with the row Gateway lists for it. One
@@ -1427,6 +1457,7 @@ mod tests {
             connected_here: id == "phone",
             allowed: true,
             last_used: None,
+            last_linked: None,
         };
         let controllers = [
             controller("phone"),

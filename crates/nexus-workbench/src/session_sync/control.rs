@@ -1,5 +1,5 @@
-//! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. When
-//! Gateway vouches for the person's devices (`DeviceTrust::Gateway`), it is on until the person turns it off here.
+//! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. Under
+//! approvals and under Gateway's device trust (`DeviceTrust::Gateway`) alike, it is off until the person turns it on.
 
 use std::collections::HashMap;
 
@@ -178,6 +178,9 @@ pub struct Settings {
     /// The person's other trusted devices whose commands this computer opens, as its last directory read named them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Controller>,
+    /// Where this computer's device link host stands (LINK.md, Reliability). None for a store in memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::device_link::LinkState>,
 }
 
 /// One of the person's other trusted devices that can send this computer commands.
@@ -195,6 +198,10 @@ pub struct Controller {
     /// milliseconds by this computer's clock. None: never, as far as this computer kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
+    /// When it was last linked here over the device link, in Unix milliseconds by this computer's clock: its "last
+    /// seen", now that a linked phone sends Gateway no presence. None: never, as far as this computer kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_linked: Option<i64>,
 }
 
 /// How long after a device's command ran here its session says it was controlled from that device.
@@ -354,6 +361,7 @@ impl Workbench {
             presence,
             pairing,
             controllers,
+            link: self.link_dir().map(|_| self.link_state()),
         })
     }
 
@@ -361,8 +369,10 @@ impl Workbench {
     fn controllers(&self, backend: &dyn super::Backend, enabled: bool) -> Vec<Controller> {
         let identity = backend.identity();
         let trust = backend.device_trust();
+        // nosemgrep: rust-permissive-default -- an unreadable store lists no grants, so it grants nothing
         let granted = self.store().control_grants(identity).unwrap_or_default();
         let used = self.control_last_used(identity);
+        let linked = self.store().link_phones(identity).unwrap_or_default();
         // Commands wait while this device's trust does not verify, or content stays on the computer.
         let open = enabled
             && backend.control_hindrance().is_none()
@@ -378,6 +388,7 @@ impl Workbench {
                         .control_allows_in(identity, trust, &device_id)
                         .unwrap_or(false),
                 last_used: used.get(&device_id).copied(),
+                last_linked: linked.get(&device_id).copied(),
                 device_id,
             })
             .collect()
@@ -386,6 +397,7 @@ impl Workbench {
     /// When each device last had something run on this computer for `identity`: the latest across this store and the
     /// other runners' records ([`crate::Config::control_records`]), which are read only.
     fn control_last_used(&self, identity: &super::Identity) -> HashMap<String, i64> {
+        // nosemgrep: rust-permissive-default -- display only: when each device last ran something
         let mut used = self.store().control_last_used(identity).unwrap_or_default();
         let others = self
             .inner
@@ -541,6 +553,7 @@ impl Workbench {
         };
         // New bindings are registered a few at a time. Renewing any bound thread refreshes this device's shared
         // lease, so old sessions remain reachable without polling or renewing the entire history.
+        // nosemgrep: rust-permissive-default -- renewal checks `control_on` first
         let mut renew = self.store().control_heartbeat_due(backend.identity()).unwrap_or(true);
         // Asked only when a lease is due, so this pass adds no policy request between renewals.
         let mut enabled = None;
@@ -549,6 +562,7 @@ impl Workbench {
                 return;
             }
             let _ = self.store().control_touch(&target);
+            // nosemgrep: rust-permissive-default -- binding checks `control_on` first
             if !renew && !self.store().control_unbound(&target).unwrap_or(true) {
                 continue;
             }
@@ -641,6 +655,18 @@ impl Workbench {
 struct Desktop<'a>(&'a Workbench);
 
 impl Performer for Desktop<'_> {
+    fn ready(&self) -> bool {
+        true
+    }
+    fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.0.perform_control(local, waited, action))
+    }
+}
+
+/// The desktop's runner, owned, for the device link's tasks.
+pub(crate) struct OwnedDesktop(pub(crate) Workbench);
+
+impl Performer for OwnedDesktop {
     fn ready(&self) -> bool {
         true
     }

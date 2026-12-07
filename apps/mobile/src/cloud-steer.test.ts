@@ -1,7 +1,7 @@
 import type { CloudMachine } from "@nexus/kit";
-import type { RelaySocket } from "@nexus/kit/cloud-relay";
-import { describe, expect, it, vi } from "vitest";
-import { steerRoute, turnOpen } from "./cloud-sessions";
+import { RELAY_CALL_MS, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "./cloud-sessions";
 import { CloudSteer } from "./cloud-steer";
 
 /** A host that greets each stream and answers each call as `answer` says. */
@@ -9,7 +9,8 @@ class Host {
   calls: { call: string; args: Record<string, unknown> }[] = [];
   opened = 0;
   refuse = false;
-  answer: (call: string) => { ok?: unknown; error?: string } = () => ({ ok: null });
+  /** The host's answer to a call; none, and it never answers. */
+  answer: (call: string) => { ok?: unknown; error?: string } | undefined = () => ({ ok: null });
   socket = (): RelaySocket => {
     this.opened++;
     const host = this;
@@ -20,7 +21,8 @@ class Host {
         const reply = (value: unknown) => queueMicrotask(() => socket.onmessage?.({ data: JSON.stringify(value) } as never));
         if (message.hello) return reply({ hello: { protocol: 1 } });
         host.calls.push({ call: message.call!, args: message.args! });
-        reply({ id: message.id, ...host.answer(message.call!) });
+        const answer = host.answer(message.call!);
+        if (answer) reply({ id: message.id, ...answer });
       },
       close() { socket.readyState = 3; },
     };
@@ -39,6 +41,7 @@ function core(host: Host, machines: CloudMachine[] = [machine()]) {
   let look = 0;
   return {
     sendCloudSessionMessage: vi.fn(async () => ({}) as never),
+    answerCloudSession: vi.fn(async () => ({}) as never),
     stopCloudSession: vi.fn(async () => ({}) as never),
     cloudMachine: vi.fn(async () => machines[Math.min(look++, machines.length - 1)]!),
     wakeCloudMachine: vi.fn(async () => machine({ state: "starting", hostOnline: false })),
@@ -46,6 +49,8 @@ function core(host: Host, machines: CloudMachine[] = [machine()]) {
     host,
   };
 }
+
+afterEach(() => vi.useRealTimers());
 
 const desk = { sessionId: null, machineId: "cm_1", threadId: "t_1" };
 const gateway = { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1" };
@@ -77,6 +82,28 @@ describe("steering a cloud session from the phone", () => {
     expect(host.opened).toBe(0);
   });
 
+  it("sends a Gateway session's Allow or Deny to Gateway's queue, with the body Gateway reads, and opens no stream", async () => {
+    const host = new Host();
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false })]);
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await steer.approve(gateway, { requestId: "r_1", decision: "allow", message: null, answers: null });
+    await steer.approve(gateway, { requestId: "r_2", decision: "deny", message: "Run the tests first", answers: null });
+    expect(client.answerCloudSession.mock.calls).toEqual([
+      ["cs_1", { requestId: "r_1", decision: "allow", message: null }],
+      ["cs_1", { requestId: "r_2", decision: "deny", message: "Run the tests first" }],
+    ]);
+    expect(host.opened).toBe(0);
+    expect(client.wakeCloudMachine).not.toHaveBeenCalled();
+  });
+
+  it("sends a Gateway session's Allow for the session to its host, as Gateway's route does not take it", async () => {
+    const host = new Host();
+    const client = core(host);
+    await new CloudSteer(client, host.socket, async () => undefined).approve(gateway, { requestId: "r_1", decision: "allowSession", message: null, answers: null });
+    expect(client.answerCloudSession).not.toHaveBeenCalled();
+    expect(host.calls.map(({ call }) => call)).toEqual(["wb_approve"]);
+  });
+
   it("wakes a sleeping machine, waits for its host, then answers the request", async () => {
     const host = new Host();
     host.refuse = true;
@@ -97,12 +124,48 @@ describe("steering a cloud session from the phone", () => {
     await expect(new CloudSteer(gone, host.socket, async () => undefined).send(desk, "hi", false)).rejects.toThrow("gone");
   });
 
-  it("stops a Gateway session through Gateway when its host does not answer", async () => {
+  it("stops a Gateway session through Gateway when no host can be reached", async () => {
     const host = new Host();
-    host.answer = () => ({ error: "No such thread." });
+    host.refuse = true;
     const client = core(host);
     expect(await new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).toBe("ended");
     expect(client.stopCloudSession).toHaveBeenCalledWith("cs_1", expect.any(String));
+  });
+
+  it("ends nothing when the host answers Stop with an error: the error is passed on", async () => {
+    const host = new Host();
+    host.answer = () => ({ error: "Nothing to stop." });
+    const client = core(host);
+    await expect(new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).rejects.toThrow("Nothing to stop.");
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+  });
+
+  it("ends nothing when the host does not answer Stop in time", async () => {
+    vi.useFakeTimers();
+    const host = new Host();
+    host.answer = () => undefined;
+    const client = core(host);
+    const stopping = expect(new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).rejects.toMatchObject({ kind: "timeout" });
+    await vi.advanceTimersByTimeAsync(RELAY_CALL_MS);
+    await stopping;
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+  });
+
+  it("drops a stream whose host stopped answering, so the next tap opens a new one, and retries nothing itself", async () => {
+    vi.useFakeTimers();
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    await steer.send(desk, "Go on", false);
+    host.answer = () => undefined;
+    const approval = { requestId: "r_1", decision: "allow" as const, message: null, answers: null };
+    const approving = expect(steer.approve(desk, approval)).rejects.toMatchObject({ kind: "timeout" });
+    await vi.advanceTimersByTimeAsync(RELAY_CALL_MS);
+    await approving;
+    expect(host.calls.map(({ call }) => call)).toEqual(["wb_send", "wb_approve"]);
+    host.answer = () => ({ ok: null });
+    await steer.approve(desk, approval);
+    expect(host.opened).toBe(2);
+    expect(host.calls.map(({ call }) => call)).toEqual(["wb_send", "wb_approve", "wb_approve"]);
   });
 
   it("opens the stream again after it closed", async () => {
@@ -116,11 +179,28 @@ describe("steering a cloud session from the phone", () => {
 });
 
 describe("the pure parts", () => {
-  it("routes only a Gateway session's message through Gateway", () => {
+  it("routes a Gateway session's message and plain answer through Gateway, and the rest to the host", () => {
     expect(steerRoute("send", { sessionId: "cs_1" })).toBe("gateway");
     expect(steerRoute("send", { sessionId: null })).toBe("host");
-    expect(steerRoute("approve", { sessionId: "cs_1" })).toBe("host");
+    expect(steerRoute("approve", { sessionId: "cs_1" }, { decision: "allow", answers: null })).toBe("gateway");
+    expect(steerRoute("approve", { sessionId: "cs_1" }, { decision: "deny", answers: null })).toBe("gateway");
+    // Gateway's route takes allow or deny and a message: Allow for the session and a question's answers go to the host.
+    expect(steerRoute("approve", { sessionId: "cs_1" }, { decision: "allowSession", answers: null })).toBe("host");
+    expect(steerRoute("approve", { sessionId: "cs_1" }, { decision: "allow", answers: { branch: "main" } })).toBe("host");
+    expect(steerRoute("approve", { sessionId: null }, { decision: "allow", answers: null })).toBe("host");
     expect(steerRoute("stop", { sessionId: "cs_1" })).toBe("host");
+  });
+
+  it("says a session sent something while asleep is waking, until its host is online", () => {
+    expect(stillWaking({ state: "sleeping", hostOnline: false })).toBe(true);
+    expect(stillWaking({ state: "starting", hostOnline: false })).toBe(true);
+    expect(stillWaking({ state: "ready", hostOnline: true })).toBe(false);
+    expect(stillWaking({ state: "gone", hostOnline: false })).toBe(false);
+    const asleep = { failed: false, asleep: true };
+    expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
+    expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: false, stopped: false })).toBe("Asleep");
+    expect(cloudStatusWord(asleep, { asks: 1, working: false, waking: true, stopped: false })).toBe("Needs you");
+    expect(WAKING).toBe("Waking. Your message waits.");
   });
 
   it("reads a turn as open from its start until its end", () => {

@@ -108,8 +108,8 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     for n in 1..=20 {
         shell.input(format!("echo \"n-\"\"{n}-\"\n").into_bytes());
     }
-    // The resize goes apart from the typed lines, so the shell can read its size before the resize lands: ask until
-    // the new size shows.
+    // A shell whose line editor writes back the size it read (bash, `/bin/sh` on macOS) can undo the resize while it
+    // reads the typed lines. The host sets the size again at the shell's next output: ask until the new size shows.
     shell.resize(120, 30);
     let asked = Instant::now();
     loop {
@@ -121,7 +121,14 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
         }
         assert!(
             asked.elapsed() < Duration::from_secs(15),
-            "the resize never reached the server"
+            "the resize never reached the server: {:?}",
+            {
+                let text = seen.lock().unwrap().text.clone();
+                text.lines()
+                    .filter(|line| line.starts_with("size:"))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            }
         );
         std::thread::sleep(Duration::from_millis(20));
     }

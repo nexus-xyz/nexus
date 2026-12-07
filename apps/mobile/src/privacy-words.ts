@@ -34,5 +34,5 @@ export function privacyFailed(call: Exclude<AgentPrivacyCall<unknown>, { kind: "
   if (call.kind === "off") return "This agent service has no Privacy settings yet.";
   if (call.failure.status === 502) return call.failure.detail || "Nexus Gateway did not answer. Nothing changed. Try again in a moment.";
   if (call.failure.status === 503) return call.failure.detail || "Your privacy settings are not available now. Try again in a moment.";
-  return call.failure.detail || "Nexus could not reach the Assistant. Try again in a moment.";
+  return call.failure.detail || "Could not reach Nexus. Try again in a moment.";
 }

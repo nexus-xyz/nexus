@@ -14,6 +14,7 @@ use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
 use super::code_dock::menu_box;
+use super::rename_form::{RenameEvent, RenameForm, RenameSlot, RenameTarget};
 use super::row_exit;
 use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
@@ -55,7 +56,7 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
-    /// The sections, then the session's own project, then New section (board M1).
+    /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
 }
 
@@ -69,17 +70,6 @@ fn delete_title(title: &str) -> String {
 
 /// The custom snooze form owns its input and its subscription while it is open.
 pub(super) struct CustomSnooze {
-    pub input: Entity<InputState>,
-    _subscription: Subscription,
-}
-
-/// The session whose title is being edited in its row.
-pub(super) struct Renaming {
-    pub id: String,
-    /// A Gateway chat's row, not a Code session's.
-    pub chat: bool,
-    /// Edited in the top bar's title, not in the row.
-    pub in_title: bool,
     pub input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -204,11 +194,7 @@ impl Workspace {
         } else {
             super::sidebar::SESSION_INDENT
         };
-        if let Some(renaming) = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| !renaming.chat && !renaming.in_title && renaming.id == session.id)
-        {
+        if let Some(form) = self.rename.as_ref().and_then(|open| open.session(&session.id, false)) {
             return h_flex()
                 .h(px(ROW))
                 .pl(px(indent))
@@ -218,16 +204,11 @@ impl Workspace {
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.renaming = None;
+                    this.rename = None;
                     this.session_anchor = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(Input::new(&renaming.input).appearance(false)),
-                )
+                .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
         let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
@@ -321,16 +302,20 @@ impl Workspace {
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
         let picked = sb.filter.picked.has(&session.id);
-        let mark_slot = if picked {
-            super::sidebar::picked_mark(palette)
+        let state_mark = if picked {
+            Some(super::sidebar::picked_mark(palette))
         } else {
-            super::sidebar::state_slot(match cloud {
-                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() => {
+            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
+            let in_local_tree = self.cloud_child_in_local_tree(session);
+            match cloud {
+                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
                     Some(super::sidebar_machines::cloud_glyph(palette))
                 }
                 _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
-            })
+            }
         };
+        let marked = state_mark.is_some();
+        let mark_slot = super::sidebar::state_slot(state_mark);
         let state = if actions_open {
             actions.into_any_element()
         } else {
@@ -348,25 +333,59 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let tail = h_flex()
+        let agent_name = crew || session.handoff_from.is_some();
+        // The checks dot cuts out of the row's own fill.
+        let ground = if picked {
+            super::sidebar_select::picked_fill(palette)
+        } else if selected {
+            palette.selected
+        } else {
+            palette.sidebar
+        };
+        let pull = pull_icon_of(&session.id, ground, cx.reduce_motion(), palette);
+        let ended = pull_ended(&session.id);
+        let local = gateway_here == Some(true);
+        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
+        let meta = h_flex()
             .flex_none()
             .h_full()
             .items_center()
             .gap(px(6.))
-            .when(crew || session.handoff_from.is_some(), |tail| {
-                tail.child(
+            // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
+            .when(agent_name, |meta| {
+                let name = crate::agents::ui(session.agent).short_name();
+                meta.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(crate::agents::ui(session.agent).short_name()),
+                        .id(SharedString::from(format!("session-agent-{}", session.id)))
+                        .flex_none()
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .child(super::model_menu::maker_mark(
+                            super::new_code::agent_maker(session.agent),
+                            12.,
+                            palette,
+                        )),
                 )
             })
-            .children(pull_icon_of(&session.id, palette))
-            .when(gateway_here == Some(true), |tail| {
-                tail.child(super::gateway_rows::local_tag(palette))
-            })
-            .children(machine_state)
-            .child(state);
+            .children(pull)
+            .when(local, |meta| meta.child(super::gateway_rows::local_tag(palette)))
+            .children(machine_state);
+        // Beside the pull request icon or a tag, an empty state slot and its gap would leave a blank at the row's end:
+        // the slot folds away there and opens, at the hover pace, when a mark or the hover actions take it. A row with nothing else
+        // in its tail keeps the empty slot, so idle titles still end in one column. A snoozed or settled row keeps it
+        // too: its return button stays in the tab order. Folded, the slot still paints, so "…" stays a tab stop.
+        let folds = meta_shown && aside.is_none();
+        let state = motion::collapse_width(
+            SharedString::from(format!("session-state-{}", session.id)),
+            folds && !marked && !actions_open,
+            0.,
+            super::sidebar::ROW,
+            h_flex()
+                .h_full()
+                .items_center()
+                .when(meta_shown, |slot| slot.pl(px(6.)))
+                .child(state),
+        );
+        let tail = h_flex().flex_none().h_full().items_center().child(meta).child(state);
         let row = thread_row_marked(
             SharedString::from(format!("code-{}", session.id)),
             session.title.clone().into(),
@@ -380,6 +399,8 @@ impl Workspace {
             None,
             palette,
         )
+        // A merged or closed pull request's row recedes to the faint tone; hover still brings it up.
+        .when(ended && !selected && !picked, |row| row.text_color(palette.faint))
         .on_hover({
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_session_row(&id, *hovered, cx))
@@ -646,8 +667,17 @@ impl Workspace {
     }
 
     pub(super) fn set_menu_page(&mut self, page: MenuPage, cx: &mut Context<Self>) {
-        if let Some(menu) = self.overlay.session_menu_mut() {
-            menu.page = page;
+        let Some(menu) = self.overlay.session_menu_mut() else {
+            cx.notify();
+            return;
+        };
+        menu.page = page;
+        // Move to section opens on the session's section, however far down a long list it is.
+        if page == MenuPage::MoveToSection {
+            let id = menu.id.clone();
+            let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
+            let sections = self.groups.groups.sections();
+            super::section_pick::open_on(&self.groups.section_scroll, sections, current.as_deref());
         }
         cx.notify();
     }
@@ -1026,13 +1056,13 @@ impl Workspace {
                 {
                     Some("Subscriptions are unavailable under your current organization settings.")
                 } else {
-                    match &self.plan_usage {
+                    match self.plan_probe.reading() {
                         None => Some("Checking subscriptions…"),
-                        Some((_, Err(_))) => {
+                        Some(Err(_)) => {
                             way_on = Some(self.render_fork_plans_failed(palette, cx));
                             None
                         }
-                        Some((_, Ok(plans))) => {
+                        Some(Ok(plans)) => {
                             let signed: Vec<_> = plans
                                 .iter()
                                 .filter(|plan| {
@@ -1040,7 +1070,7 @@ impl Workspace {
                                         && nexus_workbench::harness::harness(plan.agent).allows_subscription_fork()
                                 })
                                 .collect();
-                            if signed.is_empty() && !self.plan_waiting.is_empty() {
+                            if signed.is_empty() && !self.plan_probe.waiting().is_empty() {
                                 Some("Checking subscriptions…")
                             } else if signed.is_empty() {
                                 way_on = Some(self.render_fork_no_subscription(palette, cx));
@@ -1225,47 +1255,66 @@ impl Workspace {
                         this.set_menu_page(MenuPage::Main, cx);
                     }),
                 ));
+                use super::section_pick::{new_section_row, project_row, section_list, section_row, separator};
                 let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
-                let check = |on: bool| on.then(|| glyph(Lucide::Check, palette.foreground).size(px(14.)));
-                for section in self.groups.groups.sections() {
-                    let (id, to) = (id.clone(), section.id.clone());
-                    body = body.child(
-                        item(&format!("section-{to}"), None, section.name.clone().into())
-                            .children(check(current.as_deref() == Some(to.as_str())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.move_to_section(&id, Some(to.clone()), cx);
-                            })),
-                    );
-                }
-                // Its own project, where it goes back to when it is in no section.
+                // Its own project first, where it goes back to when it is in no section, as its note says.
                 let project = self
                     .projects
                     .iter()
                     .find(|project| project.id == session.project_id)
                     .map(|project| project.name.clone())
                     .unwrap_or_default();
-                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
-                body = body
-                    .child(
-                        item("section-project", None, project.into())
-                            .children(check(current.is_none()))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.move_to_section(&id, None, cx);
-                                }
-                            })),
+                let move_to = |to: Option<String>| {
+                    let id = id.clone();
+                    cx.listener(move |this: &mut Workspace, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.move_to_section(&id, to.clone(), cx);
+                    })
+                };
+                body = body.child(
+                    project_row(
+                        format!("session-section-project-{id}"),
+                        project.into(),
+                        current.is_none(),
+                        palette,
                     )
-                    .child(sep())
-                    .child(item("section-new", None, tr("New section")).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.new_section(Some(id.clone()), window, cx);
-                        }
-                    })));
+                    .on_click(move_to(None)),
+                );
+                // Then the sections, in a list that scrolls once it is long, between the project and New section.
+                let sections: Vec<_> = self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .map(|section| {
+                        let to = section.id.clone();
+                        section_row(
+                            format!("session-section-{to}-{id}"),
+                            section.name.clone().into(),
+                            current.as_deref() == Some(to.as_str()),
+                            palette,
+                        )
+                        .on_click(move_to(Some(to)))
+                    })
+                    .collect();
+                if !sections.is_empty() {
+                    body = body.child(separator(palette)).child(section_list(
+                        format!("session-section-list-{id}"),
+                        sections,
+                        &self.groups.section_scroll,
+                    ));
+                }
+                body = body.child(separator(palette)).child(
+                    new_section_row(format!("session-section-new-{id}"), tr("New section"), palette).on_click(
+                        cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.new_section(Some(id.clone()), window, cx);
+                            }
+                        }),
+                    ),
+                );
             }
             MenuPage::KeepAwake => {
                 body = body.child(
@@ -1474,90 +1523,193 @@ impl Workspace {
             .session_by_id(id)
             .map(|session| session.title.clone())
             .unwrap_or_default();
-        self.begin_rename(id.to_string(), title, false, window, cx);
-        if let Some(renaming) = &mut self.renaming {
-            renaming.in_title = in_title;
-        }
+        self.open_rename(
+            RenameTarget::Session {
+                id: id.to_string(),
+                in_title,
+            },
+            title,
+            window,
+            cx,
+        );
     }
 
-    /// Edit a row's title in place: Enter keeps it, a click outside (or an empty title) drops it.
-    pub(super) fn begin_rename(
+    /// Edit a chat row's title in place: Enter keeps it, a click outside (or an empty title) drops it.
+    pub(super) fn begin_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_rename(RenameTarget::ChatRow(id), title, window, cx);
+    }
+
+    fn open_rename(&mut self, target: RenameTarget, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        self.overlay.close_row_menu();
+        if matches!(target, RenameTarget::ChatRow(_)) {
+            self.session_anchor = None;
+        }
+        self.rename = Some(RenameSlot::open(target, title, window, cx));
+        cx.notify();
+    }
+
+    /// A rename form's answer. A form that is no longer the open one is ignored.
+    pub(super) fn on_rename_event(
         &mut self,
-        id: String,
-        title: String,
-        chat: bool,
+        form: &Entity<RenameForm>,
+        event: RenameEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.overlay.close_session_menu();
-        self.overlay.close_row_menu();
-        if chat {
-            self.session_anchor = None;
+        if self.rename.as_ref().is_none_or(|open| &open.form != form) {
+            return;
         }
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(title, window, cx);
-            state
-        });
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, state, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    let title = state.read(cx).value().trim().to_string();
-                    let renaming = this.renaming.take();
-                    this.restore_session_anchor(window, cx);
-                    if let Some(renaming) = renaming
-                        && !title.is_empty()
-                    {
-                        if renaming.chat {
-                            this.rename_chat(renaming.id, title, cx);
+        let Some(open) = self.rename.take() else {
+            return;
+        };
+        match (event, open.target) {
+            (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
+                if !title.is_empty()
+                    && title != self.open_chat.title().as_ref()
+                    && let Some(id) = self.open_chat.id().map(String::from)
+                {
+                    self.rename_chat(id, title, cx);
+                }
+            }
+            (RenameEvent::Submit { title }, target) => {
+                self.restore_session_anchor(window, cx);
+                if !title.is_empty() {
+                    match target {
+                        RenameTarget::ChatRow(id) => {
+                            self.rename_chat(id, title, cx);
                             return;
                         }
-                        this.change_session(
+                        RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
-                                thread_id: renaming.id,
+                                thread_id: id,
                                 title: Some(title),
                                 ..UpdateArgs::default()
                             },
                             cx,
-                        );
+                        ),
+                        RenameTarget::ChatTitle => {}
                     }
-                    cx.notify();
                 }
-                InputEvent::Blur => {
-                    if this.renaming.take().is_some() {
-                        this.session_anchor = None;
-                    }
-                    cx.notify();
+            }
+            (RenameEvent::Cancel, target) => {
+                if target.is_row() {
+                    self.session_anchor = None;
                 }
-                _ => {}
-            },
-        );
-        input.update(cx, |state, cx| state.focus(window, cx));
-        self.renaming = Some(Renaming {
-            id,
-            chat,
-            in_title: false,
-            input,
-            _subscription: subscription,
-        });
+            }
+        }
         cx.notify();
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): one 14px icon in the rows' icon tone, its
-/// shape the pull request's state (draft, open, merged, closed) from the watch's last read. The row's card
-/// ([`pull_card`]) says the state, the number and any other pull requests in words. None before the watch read one.
-fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
+/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
+/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
+/// None before the watch read one. `ground` is the row's fill: the running checks dot is filled with it.
+fn pull_icon_of(thread_id: &str, ground: Hsla, reduce_motion: bool, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.clone()?;
-    // Approved keeps the pull request's own icon: a check at a row's end would read as a state.
-    let icon = match nexus_pull_requests::badge::Badge::of(&pull) {
-        nexus_pull_requests::badge::Badge::Approved => Lucide::GitPullRequest,
+    let pull = watch.status.as_ref()?;
+    Some(pull_mark(
+        SharedString::from(format!("session-pull-{thread_id}")),
+        pull,
+        14.,
+        ground,
+        reduce_motion,
+        palette,
+    ))
+}
+
+/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
+fn pull_ended(thread_id: &str) -> bool {
+    use nexus_pull_requests::badge::Badge;
+    crate::pr_watch::known(thread_id)
+        .and_then(|watch| watch.status)
+        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+}
+
+/// What a pull request's checks put on its mark: a ring while they run, a solid red dot when one failed or the
+/// branch conflicts with its base. Nothing when they pass, when there are none, or once it is merged or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChecksDot {
+    Running,
+    Failing,
+}
+
+pub(crate) fn checks_dot(pull: &nexus_pull_requests::pull_request::PullRequestStatus) -> Option<ChecksDot> {
+    if pull.state != "OPEN" {
+        return None;
+    }
+    let tally = nexus_pull_requests::chip::tally(pull);
+    if tally.failed > 0 || pull.mergeable == "CONFLICTING" {
+        Some(ChecksDot::Failing)
+    } else if tally.running > 0 {
+        Some(ChecksDot::Running)
+    } else {
+        None
+    }
+}
+
+/// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
+/// state's hue ([`pull_color`]), and a [`ChecksDot`] that takes the place of the icon's head node (its bottom-right
+/// circle). The dot is centred on that node and a little larger, so it covers it whole and the stem runs into it: an
+/// offset dot left a sliver of the node beside it and read as two circles stacked. Approved keeps the pull request's
+/// own icon: a check would read as the row's state.
+pub(crate) fn pull_mark(
+    id: SharedString,
+    pull: &nexus_pull_requests::pull_request::PullRequestStatus,
+    size: f32,
+    ground: Hsla,
+    reduce_motion: bool,
+    palette: Palette,
+) -> AnyElement {
+    use nexus_pull_requests::badge::Badge;
+    let badge = Badge::of(pull);
+    let icon = match badge {
+        Badge::Approved => Lucide::GitPullRequest,
         badge => pull_icon(badge),
     };
-    Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
+    let dot = checks_dot(pull).map(|dot| {
+        // Lucide draws the head node at (18, 18) of 24 with radius 3 and a 2-unit stroke: 4.7px across at 14px. The
+        // dot is 6px there (5px at 12px), so it hides the node's stroke on every side.
+        let across = (size * 3. / 7.).round();
+        let centre = size * 18. / 24.;
+        let core = div()
+            .absolute()
+            .left(px(centre - across / 2.))
+            .top(px(centre - across / 2.))
+            .size(px(across))
+            .rounded_full();
+        match dot {
+            ChecksDot::Failing => core.bg(pull_color(Badge::Closed, palette)).into_any_element(),
+            // A grey ring filled with the ground. While checks run its ring breathes; the fill stays opaque so the
+            // node it covers never shows through.
+            ChecksDot::Running => {
+                let core = core.bg(ground).border(px(1.5)).border_color(palette.icon);
+                if reduce_motion {
+                    core.into_any_element()
+                } else {
+                    let rest = palette.icon;
+                    core.with_animation(
+                        SharedString::from(format!("{id}-checks")),
+                        Animation::new(std::time::Duration::from_millis(3200))
+                            .repeat()
+                            .with_max_fps(motion::LOOP_FPS),
+                        move |core, delta| {
+                            core.border_color(rest.opacity(0.35 + 0.65 * (delta * std::f32::consts::PI).cos().abs()))
+                        },
+                    )
+                    .into_any_element()
+                }
+            }
+        }
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(glyph(icon, pull_color(badge, palette)).size(px(size)))
+        .children(dot)
+        .into_any_element()
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
@@ -1589,7 +1741,57 @@ pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Pale
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, delete_title};
+    use super::{ChecksDot, DELETE_BODY, checks_dot, delete_title};
+    use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
+
+    fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {
+        PullRequestStatus {
+            number: 42,
+            title: "Sample".into(),
+            url: "https://github.com/example/repo/pull/42".into(),
+            draft: false,
+            state: state.into(),
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(ix, state)| Check {
+                    name: format!("check-{ix}"),
+                    state: (*state).into(),
+                    url: None,
+                })
+                .collect(),
+            review_decision: None,
+            reviews: vec![],
+            mergeable: mergeable.into(),
+            host: nexus_workbench::source_host::Host::GitHub,
+            head_branch: String::new(),
+            base_branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn the_checks_dot_shows_running_or_failing_checks_on_open_pull_requests_only() {
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &[])), None);
+        assert_eq!(checks_dot(&pull("OPEN", "MERGEABLE", &["success", "skipped"])), None);
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["success", "pending"])),
+            Some(ChecksDot::Running)
+        );
+        // A failure wins over checks still running.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "MERGEABLE", &["pending", "failure"])),
+            Some(ChecksDot::Failing)
+        );
+        // A conflict with the base fails it too, checks or not.
+        assert_eq!(
+            checks_dot(&pull("OPEN", "CONFLICTING", &["success"])),
+            Some(ChecksDot::Failing)
+        );
+        // Merged or closed: the checks no longer matter.
+        assert_eq!(checks_dot(&pull("MERGED", "MERGEABLE", &["failure"])), None);
+        assert_eq!(checks_dot(&pull("CLOSED", "CONFLICTING", &["pending"])), None);
+    }
 
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {

@@ -118,6 +118,8 @@ jobs:
       pubkey: ${{ steps.request.outputs.pubkey }}
       # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
       stable_pubkey: ${{ steps.request.outputs.stable_pubkey }}
+      # The beta feed's keys. A stable build whose person chooses the beta checks the beta feed's files with them.
+      beta_pubkey: ${{ steps.request.outputs.beta_pubkey }}
       # The commit to build. "Check the request" sets it only
       # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
       candidate: ${{ steps.request.outputs.candidate }}
@@ -294,6 +296,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
           done
+          # The beta feed's keys, in every build: a person who chooses the beta checks the beta feed's files with them.
+          beta="$({ git show "$sha:apps/desktop/packaging/updater-keys.txt" | grep -Ev '^[[:space:]]*(#|$)' || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $beta; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -302,6 +310,7 @@ jobs:
             echo "publish=$publish"
             echo "pubkey=$keys"
             echo "stable_pubkey=$stable"
+            echo "beta_pubkey=$beta"
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "publisher=$publisher"
@@ -342,6 +351,7 @@ jobs:
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_UPDATER_PUBKEY: ${{ needs.plan.outputs.pubkey }}
       NEXUS_UPDATER_STABLE_PUBKEY: ${{ needs.plan.outputs.stable_pubkey }}
+      NEXUS_UPDATER_BETA_PUBKEY: ${{ needs.plan.outputs.beta_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.
@@ -352,13 +362,10 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
-      # The toolchain of desktop.yml, which tests the app. The vendored GPUI does not compile on 1.94
-      # (`std::hint::cold_path`), so the app builds with what its checks build with. The host builds on 1.94.
+      # The toolchain in the candidate's rust-toolchain.toml, which desktop.yml tests the app with.
       - name: Install Rust
         shell: bash
-        run: |
-          rustup toolchain install 1.97 --profile minimal --no-self-update
-          rustup default 1.97
+        run: rustup toolchain install --no-self-update
       # Nexus's app icons, from the private nexus-xyz/nexus-brand, in `apps/desktop/assets/icons/`, which the packaging
       # scripts prefer over the neutral stand-ins in `assets/held/`. A publishing run stops without them.
       - name: Check the brand key
@@ -448,11 +455,9 @@ jobs:
           persist-credentials: false
       - name: Install Rust, zig and cargo-zigbuild
         run: |
-          rustup toolchain install 1.94 --profile minimal --no-self-update \
-            --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
-          rustup default 1.94
-          # Wins over rust-toolchain.toml (1.97), so the host keeps building on 1.94.
-          echo "RUSTUP_TOOLCHAIN=1.94" >> "$GITHUB_ENV"
+          # The toolchain in the candidate's rust-toolchain.toml, which crates.yml tests the host's crates with.
+          rustup toolchain install --no-self-update
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           python3 -m pip install --quiet ziglang==0.15.2 cargo-zigbuild==0.24.0
       - name: Build, check and compress
         run: |
@@ -1118,9 +1123,9 @@ jobs:
             {
               echo "A beta of Nexus for desktop. Installed betas update to it from the beta feed."
               echo
-              echo "**Stable and internal installs do not move to the beta by themselves.** They trust another update key"
-              echo "and refuse a beta version, so to try the beta, install it by hand from this page. From then on it"
-              echo "updates from the beta feed."
+              echo "**Stable and internal installs do not move to the beta by themselves.** To try the beta, choose Beta"
+              echo "under Settings › App. A version without that choice refuses a beta version: install the beta by hand"
+              echo "from this page. From then on it updates from the beta feed."
             } > "$notes"
           else
             flags=(--latest)

@@ -10,7 +10,9 @@
 //! `list` shows every trusted device that can control this computer, from the person's devices (`GET /v1/devices`): not
 //! revoked, not this computer. Each says whether it was connected here, when it last had something run here (every
 //! runner's record, `control_records`) and when it was last seen (`GET /v1/devices/presence`, none on an older Gateway).
-//! A device connected here that is no longer trusted shows too, so `revoke` can take its grant back.
+//! A device connected here that is no longer trusted shows too. `revoke` takes any listed device's control of this
+//! computer back, in either trust, and `list` marks it revoked here. Under approvals, connecting it again with its code
+//! (`nexus devices phone`) grants it back. Under Gateway's trust, where no code is needed, `grant` does.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -18,7 +20,9 @@ use std::time::Duration;
 use nexus_client::e2e;
 use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::DeviceTrust;
-use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{
+    device_grants, regrant_device, revoke_device_grant, revoked_devices, set_cli_control,
+};
 use nexus_workbench::store::Store;
 use serde_json::{Value, json};
 
@@ -39,15 +43,18 @@ pub fn link(invitation: &Invitation, app: Option<&str>) -> std::result::Result<S
     Ok(format!("{address}#invite={}", e2e::b64u(&bytes)))
 }
 
-/// `nexus devices phone [list|revoke <device-id>]`.
+/// `nexus devices phone [list|revoke <device-id>|grant <device-id>]`.
 pub fn phone_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     match args.get(1).map(String::as_str) {
         None | Some("connect") => connect_phone(cmd),
         Some("list" | "ls") => list(cmd),
         Some("revoke") => revoke(args.get(2).map(String::as_str), cmd),
+        Some("grant") => grant(args.get(2).map(String::as_str), cmd),
         Some(other) => usage(
             format!("Unknown phone command: {other}."),
-            Some("Run `nexus devices phone`, `nexus devices phone list` or `nexus devices phone revoke <device-id>`."),
+            Some(
+                "Run `nexus devices phone`, `nexus devices phone list`, `nexus devices phone revoke <device-id>` or `nexus devices phone grant <device-id>`.",
+            ),
         ),
     }
 }
@@ -160,6 +167,8 @@ struct Known<'a> {
     mine: Option<&'a str>,
     /// The devices `nexus devices phone` connected here, oldest first.
     granted: &'a [String],
+    /// The devices revoked on this computer (`revoke`), oldest first.
+    revoked: &'a [String],
     /// When each last had something run on this computer ([`crate::devices::last_used_here`]).
     used: &'a HashMap<String, i64>,
     /// When each last said it is here ([`crate::devices::last_seen`]); empty when Gateway does not say.
@@ -177,6 +186,7 @@ fn phone_rows(listed: &[Value], known: &Known) -> Vec<Value> {
             "name": device.and_then(|device| s(device, "name")),
             "state": device.map(crate::devices::status).unwrap_or_else(|| "unknown".into()),
             "connectedHere": known.granted.iter().any(|granted| granted == id),
+            "revokedHere": known.revoked.iter().any(|revoked| revoked == id),
             "lastUsedAt": known.used.get(id),
             "lastSeenAt": seen,
             "online": seen.is_some_and(|seen| nexus_client::devices::online(seen, known.now)),
@@ -204,11 +214,14 @@ fn phone_rows(listed: &[Value], known: &Known) -> Vec<Value> {
 fn phones(cmd: &Cmd) -> Result<(Vec<Value>, DeviceTrust)> {
     let identity = crate::phone_control::identity(&cmd.core, &cmd.config.url)?;
     let places = Places::of(cmd.ctx);
-    let granted = if places.store().is_file() {
+    let (granted, revoked) = if places.store().is_file() {
         let store = Store::open(&places.store()).map_err(CliError::new)?;
-        device_grants(&store, &identity).map_err(CliError::new)?
+        (
+            device_grants(&store, &identity).map_err(CliError::new)?,
+            revoked_devices(&store, &identity).map_err(CliError::new)?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let answer = cmd.core.get(nexus_client::devices::DEVICES)?;
     let listed = a(&answer, "devices");
@@ -223,6 +236,7 @@ fn phones(cmd: &Cmd) -> Result<(Vec<Value>, DeviceTrust)> {
         &Known {
             mine,
             granted: &granted,
+            revoked: &revoked,
             used: &crate::devices::last_used_here(cmd.ctx),
             seen: &crate::devices::last_seen(cmd, now),
             now,
@@ -241,7 +255,14 @@ fn phone_cells(row: &Value, now: i64) -> Vec<String> {
             .to_string(),
         js_string(row.get("id")),
         js_string(row.get("state")),
-        if row["connectedHere"] == true { "yes" } else { "-" }.into(),
+        if row["revokedHere"] == true {
+            "revoked"
+        } else if row["connectedHere"] == true {
+            "yes"
+        } else {
+            "-"
+        }
+        .into(),
         crate::devices::last_used_cell(at("lastUsedAt"), now),
         crate::devices::seen_text(at("lastSeenAt"), now),
     ]
@@ -276,7 +297,9 @@ fn list(cmd: &Cmd) -> Result<i32> {
         ));
     }
     match trust {
-        DeviceTrust::Gateway => cmd.out(style.dim(GATEWAY_TRUST)),
+        DeviceTrust::Gateway => cmd.out(style.dim(&format!(
+            "{GATEWAY_TRUST} `nexus devices phone grant <device-id>` lets a device revoked here back in."
+        ))),
         DeviceTrust::Approvals => cmd.out(style.dim(
             "Your organization approves new devices: `nexus devices serve` answers only the ones connected here.",
         )),
@@ -293,21 +316,75 @@ fn revoke(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
     };
     let identity = crate::phone_control::identity(&cmd.core, &cmd.config.url)?;
     let places = Places::of(cmd.ctx);
-    let removed = places.store().is_file()
-        && revoke_device_grant(&Store::open(&places.store()).map_err(CliError::new)?, &identity, target)
+    let granted = places.store().is_file()
+        && device_grants(&Store::open(&places.store()).map_err(CliError::new)?, &identity)
+            .map_err(CliError::new)?
+            .iter()
+            .any(|id| id == target);
+    // Under Gateway's trust, or with Phone control on for every device, a device needs no grant here: any device `list`
+    // shows is revoked on this computer too.
+    let revoked = granted || phones(cmd)?.0.iter().any(|row| s(row, "id") == Some(target));
+    if revoked {
+        std::fs::create_dir_all(&places.dir)
+            .map_err(|error| CliError::new(format!("Could not open {}: {error}", places.dir.display())))?;
+        revoke_device_grant(&Store::open(&places.store()).map_err(CliError::new)?, &identity, target)
             .map_err(CliError::new)?;
-    if cmd.json {
-        return Ok(cmd.print(&json!({ "device": target, "revoked": removed })));
     }
-    if !removed {
+    if cmd.json {
+        return Ok(cmd.print(&json!({ "device": target, "revoked": revoked })));
+    }
+    if !revoked {
         return Err(CliError::hint(
-            format!("{target} is not connected to this computer."),
-            "`nexus devices phone list` shows which devices are connected here.",
+            format!("{target} cannot control this computer."),
+            "`nexus devices phone list` shows which devices can control this computer.",
         )
         .into());
     }
     cmd.out(format!(
         "{} {target} can no longer start sessions or send commands here. It stays one of your devices: `nexus devices revoke` removes it everywhere.",
+        cmd.style.ok
+    ));
+    Ok(0)
+}
+
+/// Lets a device back in after `revoke`. Under approvals a phone is granted by approving its code, so this points at
+/// `nexus devices phone`. Under Gateway's trust it grants any trusted device `list` shows, and leaves Remote control as
+/// it is.
+fn grant(target: Option<&str>, cmd: &Cmd) -> Result<i32> {
+    let Some(target) = target.filter(|id| !id.is_empty()) else {
+        return usage(
+            "Name the device to let back in: nexus devices phone grant <device-id>.",
+            Some("`nexus devices phone list` shows the devices that can control this computer."),
+        );
+    };
+    let identity = crate::phone_control::identity(&cmd.core, &cmd.config.url)?;
+    if trust(cmd, &identity.user) == DeviceTrust::Approvals {
+        return Err(CliError::hint(
+            "Your organization approves new devices: a phone is let back in by approving its code here.",
+            "Run `nexus devices phone` and scan the code with the phone.",
+        )
+        .into());
+    }
+    let trusted = phones(cmd)?
+        .0
+        .iter()
+        .any(|row| s(row, "id") == Some(target) && s(row, "state") == Some("trusted"));
+    if !trusted {
+        return Err(CliError::hint(
+            format!("{target} is not one of your other trusted devices."),
+            "`nexus devices phone list` shows the devices that can control this computer.",
+        )
+        .into());
+    }
+    let places = Places::of(cmd.ctx);
+    std::fs::create_dir_all(&places.dir)
+        .map_err(|error| CliError::new(format!("Could not open {}: {error}", places.dir.display())))?;
+    regrant_device(&Store::open(&places.store()).map_err(CliError::new)?, &identity, target).map_err(CliError::new)?;
+    if cmd.json {
+        return Ok(cmd.print(&json!({ "device": target, "granted": true })));
+    }
+    cmd.out(format!(
+        "{} {target} can control this computer again while Phone control is on.",
         cmd.style.ok
     ));
     Ok(0)
@@ -337,6 +414,7 @@ mod tests {
             "dev_gone".to_string(),
             "dev_unknown".to_string(),
         ];
+        let revoked = ["dev_browser".to_string()];
         let used = HashMap::from([("dev_phone".to_string(), now - 3 * 60_000)]);
         let seen = HashMap::from([
             ("dev_phone".to_string(), now - 10_000),
@@ -347,6 +425,7 @@ mod tests {
             &Known {
                 mine: Some("dev_cli"),
                 granted: &granted,
+                revoked: &revoked,
                 used: &used,
                 seen: &seen,
                 now,
@@ -361,11 +440,12 @@ mod tests {
         assert_eq!(
             rows[0],
             json!({
-                "id": "dev_phone", "name": "iPhone", "state": "trusted", "connectedHere": true,
+                "id": "dev_phone", "name": "iPhone", "state": "trusted", "connectedHere": true, "revokedHere": false,
                 "lastUsedAt": now - 3 * 60_000, "lastSeenAt": now - 10_000, "online": true,
             })
         );
         assert_eq!(rows[1]["connectedHere"], false);
+        assert_eq!(rows[1]["revokedHere"], true, "revoked on this computer");
         assert_eq!(rows[1]["lastUsedAt"], Value::Null);
         assert_eq!(rows[1]["online"], false);
         assert_eq!(
@@ -380,7 +460,7 @@ mod tests {
         );
         assert_eq!(
             phone_cells(&rows[1], now),
-            ["Chrome", "dev_browser", "trusted", "-", "-", "2 h ago"]
+            ["Chrome", "dev_browser", "trusted", "revoked", "-", "2 h ago"]
         );
         assert_eq!(
             phone_cells(&rows[3], now),
@@ -397,6 +477,7 @@ mod tests {
             &Known {
                 mine: None,
                 granted: &[],
+                revoked: &[],
                 used: &none,
                 seen: &none,
                 now: 0,

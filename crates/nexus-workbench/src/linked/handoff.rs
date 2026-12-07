@@ -42,8 +42,8 @@ impl Workbench {
     /// Hands session `caller_id`'s work to a new session of `hand_off.agent` and archives `caller_id`.
     ///
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
-    /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`);
-    /// already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
+    /// off (`off`); a trust or review restriction (`project_untrusted`); a subsession in another project than its
+    /// parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an agent the person turned off for
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
@@ -128,6 +128,8 @@ impl Workbench {
                 "This session can't hand off its work: its orchestration is off.",
             );
         }
+        self.caller_trusted(&caller)?
+            .require_free("A review session can't hand off.")?;
         if c.cross_project {
             return refuse(OrchCode::CrossProject, super::cross_project::NO_HANDOFF);
         }
@@ -237,6 +239,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 source_thread_id: None,
                 side_chat: false,
                 waits_on: vec![],
@@ -306,10 +309,10 @@ impl Workbench {
     /// Archives session `caller_id` itself (`target` None), or a session it started, which stops first, with no halt.
     /// The person can restore either. True when the archived session was running.
     ///
-    /// Refused: not in this organization (`org_mismatch`); orchestration off (`off`); not a session it started
-    /// (`not_your_session`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<bool, OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
+        self.check_plan_mutation(&caller, "archive sessions")?;
         let id = match target.filter(|target| *target != caller_id) {
             None => caller.summary.id.clone(),
             Some(target) => {

@@ -55,6 +55,7 @@ pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
@@ -237,6 +238,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// The PATH the machine's agents and tools run with, as `Machine::tool_path` gives it. A review child's checkout
+    /// uses it for the git that completes a shallow history.
+    fn tool_path(&self) -> String {
+        std::env::var("PATH").unwrap_or_default()
+    }
     /// Configuration search roots on the machine that launches OpenCode.
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
@@ -349,6 +355,11 @@ pub trait Host: Send + Sync + 'static {
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
+    /// Gateway's routes for the local children this computer runs ([`linked::local_child`]). None, the default: this
+    /// host runs none.
+    fn local_children(&self) -> Option<Arc<dyn linked::local_child::LocalChildren>> {
         None
     }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
@@ -533,6 +544,10 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
+    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
+    /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
+    /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
+    pub legacy_mailbox: bool,
 }
 
 impl Default for Config {
@@ -564,6 +579,7 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
+            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
         }
     }
 }
@@ -638,6 +654,9 @@ pub struct NewReview {
     pub base: String,
     /// The machine's tool PATH, for the git that completes a shallow project's history.
     pub tool_path: String,
+    /// The commit to check out, with no fetch. A review session's child sets the commit its parent reviews, so both
+    /// read the same code however the author pushes meanwhile.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -824,6 +843,7 @@ struct LiveState {
     initialized: bool,
     /// The OpenCode opt-in at launch, when Nexus added the built-in server.
     opencode_mcp_reads: Option<bool>,
+    agy_auto_offered: Option<bool>,
     /// A name the store accepted while the agent was busy: `/rename` goes out once it is next idle, with the name
     /// stored then ([`Workbench::forward_due_name`]).
     name_due: bool,
@@ -1013,8 +1033,8 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
-    /// Antigravity's launch arguments as this run started ([`harness::antigravity::args`]); empty for the other agents.
-    antigravity_args: Vec<String>,
+    started_mode: PermissionMode,
+    antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
     /// The session's scope (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
     /// and delta needs no store query.
@@ -1106,6 +1126,9 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
+    /// command passes poll only every [`session_sync::LIVE_BACKSTOP`].
+    control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
@@ -1153,7 +1176,7 @@ struct Inner {
     first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
-    agy_auto: Mutex<Option<bool>>,
+    agy_auto: Mutex<HashMap<Option<String>, bool>>,
 }
 
 /// Protect session preparation, setup scripts, and messages before they register a live agent.
@@ -1878,6 +1901,7 @@ impl Workbench {
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
@@ -1908,7 +1932,7 @@ impl Workbench {
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
-                agy_auto: Mutex::new(None),
+                agy_auto: Mutex::default(),
             }),
         };
         // A shared-terminal command that starts or ends changes what its session left running: show it again.
@@ -2418,6 +2442,18 @@ impl Workbench {
         self.project(project_id)
     }
 
+    /// Renames the project in the list (`wb_project_rename`). Its folder, sessions and settings stay as they are.
+    pub fn rename_project(&self, project_id: &str, name: &str) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A project needs a name.".to_string());
+        }
+        self.project(project_id)?;
+        self.store().set_project_name(project_id, name)?;
+        self.inner.host.emit(Emit::Projects(self.projects()?));
+        self.project(project_id)
+    }
+
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.
@@ -2662,24 +2698,44 @@ impl Workbench {
             && state.stop.is_none()
     }
 
-    /// Whether agy offers its `auto` mode, as its last run said.
-    fn agy_auto(&self) -> Option<bool> {
-        *self.inner.agy_auto.lock().unwrap_or_else(|p| p.into_inner())
+    /// Whether agy offers Auto for this account, as its last run reported.
+    fn agy_auto(&self, account: &Option<String>) -> Option<bool> {
+        self.inner
+            .agy_auto
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(account)
+            .copied()
     }
 
-    /// Antigravity's launch arguments changed since this agy started: its Sandbox switch, its permission mode, or
-    /// whether agy offers `auto`, which a run tells only once it runs. The next message, sent between turns, starts agy
-    /// again with the new arguments on the same conversation, as a move to another account does. A message sent while
-    /// a turn runs still goes to the agy running it.
+    fn antigravity_launch_needed(
+        &self,
+        mode: PermissionMode,
+        auto: Option<bool>,
+    ) -> harness::antigravity::LaunchSettings {
+        harness::antigravity::LaunchSettings::new(mode, self.inner.host.antigravity_sandbox(), auto)
+    }
+
+    fn antigravity_tool_status(&self, live: &Live, mode: PermissionMode) -> Option<harness::antigravity::ToolStatus> {
+        let launch = live.antigravity_launch?;
+        let auto = live.state().agy_auto_offered;
+        let expected = self.antigravity_launch_needed(mode, auto);
+        Some(launch.tool_status(expected))
+    }
+
+    fn crew_launch_refusal(&self, thread: &str) -> Option<linked::OrchError> {
+        let live = self.live(thread)?;
+        live.antigravity_launch?;
+        let mode = self.record(thread).ok()?.summary.permission_mode;
+        self.antigravity_tool_status(&live, mode)?.crew_refusal()
+    }
+
+    /// A change to agy's launch settings takes effect on the next turn after the current run goes idle.
     fn antigravity_args_changed(&self, summary: &ThreadSummary, live: &Live) -> bool {
-        live.agent == SessionAgent::Antigravity
-            && Self::between_turns(live)
-            && live.antigravity_args
-                != harness::antigravity::args(
-                    summary.permission_mode,
-                    self.inner.host.antigravity_sandbox(),
-                    self.agy_auto(),
-                )
+        live.antigravity_launch.is_some_and(|launch| {
+            Self::between_turns(live)
+                && launch != self.antigravity_launch_needed(summary.permission_mode, live.state().agy_auto_offered)
+        })
     }
 
     /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
@@ -3052,7 +3108,7 @@ impl Workbench {
             return Err("Write a first message for the agent.".into());
         }
         check_images(&new.images)?;
-        driver::check_mode(new.agent, new.permission_mode)?;
+        driver::check_mode(new.agent, new.permission_mode, None)?;
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }
@@ -3101,6 +3157,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
                 source_thread_id: None,
                 side_chat: false,
@@ -3237,10 +3294,22 @@ impl Workbench {
             .config()
             .reviews
             .ok_or_else(|| "Review sessions aren't available here.".to_string())?;
+        // Reviews of the same project share checkout names and fetch refs.
+        let gate = self.creation_gate(&format!("review:{}", project.path));
+        let guard = gate.lock_owned().await;
         let repo = PathBuf::from(&project.path);
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             let (path, branch) = review_place(&root, &repo, review.number);
-            git::add_review_worktree(&repo, &path, &branch, review.number, &review.base, &review.tool_path)?;
+            git::add_review_worktree(
+                &repo,
+                &path,
+                &branch,
+                review.number,
+                &review.base,
+                &review.tool_path,
+                review.commit.as_deref(),
+            )?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -3493,6 +3562,11 @@ impl Workbench {
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
         let repo = PathBuf::from(&project.path);
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
+        let review = source
+            .summary
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.review.clone());
         let refname = format!("{prefix}{at:010}");
         let worktree = tokio::task::spawn_blocking(move || {
             let base = base
@@ -3512,7 +3586,7 @@ impl Workbench {
                 removed: false,
                 pull_request: None,
                 pull_requests: Vec::new(),
-                review: None,
+                review,
             })
         })
         .await
@@ -3563,6 +3637,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 // A fork is the person's own session, whatever its source was; it remembers that source only to send
                 // its result back.
                 parent_thread_id: None,
@@ -4235,9 +4310,17 @@ impl Workbench {
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
         self.clear_limit_stop(thread_id)?;
-        // A discovered command stays bound to this process. Never launch or rotate a process to run a stale name.
+        // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
+        // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
+        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed.
         if from.is_none()
             && let Some(name) = commands::native_name(text)
+            && self.live(thread_id).is_some_and(|live| {
+                harness::harness(live.agent)
+                    .session_features()
+                    .native_commands
+                    .is_some()
+            })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
             return self.send_native_command(thread_id, name, text, images);
@@ -4897,7 +4980,8 @@ impl Workbench {
             return Err(linked::NO_WORKTREE.into());
         }
         // Never above an ancestor's mode or effort, whatever was stored when it last ran.
-        let mut record = self.clamp_to_ancestors(record)?;
+        let record = self.clamp_to_ancestors(record)?;
+        let mut record = self.side_chat_read_only(record)?;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
         {
@@ -5053,14 +5137,13 @@ impl Workbench {
             name: record.summary.name.as_deref(),
         };
         let agent = record.summary.agent;
-        let sandbox = agent == SessionAgent::Antigravity && self.inner.host.antigravity_sandbox();
-        let mut args = driver::args(agent, &run, sandbox, self.agy_auto());
+        let is_agy = agent == SessionAgent::Antigravity;
+        let sandbox = is_agy && self.inner.host.antigravity_sandbox();
+        let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
+        let mut args = driver::args(agent, &run, sandbox, agy_auto_offered);
         args.extend(trust.args);
-        let antigravity_args = if agent == SessionAgent::Antigravity {
-            args.clone()
-        } else {
-            Vec::new()
-        };
+        let antigravity_launch =
+            is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let protocol = driver::protocol(agent, &run);
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
@@ -5077,7 +5160,8 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
-            antigravity_args,
+            started_mode: run.mode,
+            antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
             scope: record.scope.clone(),
             protocol: Mutex::new(protocol),
@@ -5097,6 +5181,7 @@ impl Workbench {
                 local_run: None,
                 initialized: false,
                 opencode_mcp_reads: None,
+                agy_auto_offered,
                 name_due: false,
                 stop: None,
                 last_activity: Instant::now(),
@@ -5518,11 +5603,13 @@ impl Workbench {
                 if !live.saved_provider {
                     faults::agent_failed(agent, faults::io_code(&error));
                 }
-                return fail(
-                    self,
-                    format!("Could not start {}.", launch.spawn.program.display()),
-                    Some(error.to_string()),
-                );
+                let program = launch.spawn.program.display();
+                let title = if launch.spawn.cwd.is_dir() {
+                    format!("Could not start {program}.")
+                } else {
+                    format!("Could not start {program} in {}.", launch.spawn.cwd.display())
+                };
+                return fail(self, title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
@@ -5774,6 +5861,7 @@ impl Workbench {
             live.state().last_activity = Instant::now();
         }
         match out {
+            Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
                     self.change(thread_id, |record| {
@@ -5805,6 +5893,9 @@ impl Workbench {
                 }
             }
             Out::Event(event) => {
+                self.inner
+                    .terminals
+                    .observe_command_parent(&live.scope, &live.identity, thread_id, &event);
                 self.observe_native_terminal(thread_id, live, &event)?;
                 self.observe_browser_routing(thread_id, live, &event)?;
                 self.observe_wake(thread_id, live, &event);
@@ -5890,6 +5981,15 @@ impl Workbench {
                     ..
                 } = &event
                 {
+                    // A side chat only reads: every ask is refused at once, and nobody is asked.
+                    if self.record(thread_id).is_ok_and(|record| record.summary.side_chat) {
+                        let say = Say::Deny {
+                            request_id: request_id.clone(),
+                            message: Some(crate::side_chat::ASK_REFUSED.into()),
+                        };
+                        let outs = live.tell(say);
+                        return self.outs(thread_id, live, outs);
+                    }
                     // Only a permission ask of Nexus's own agent, in Auto or Full access, is allowed at once with no
                     // request shown. A coding agent's ask, a question and a plan wait for the person
                     // ([`driver::answers_ask`]).
@@ -6304,7 +6404,7 @@ impl Workbench {
                     self.forward_due_name(thread_id, live);
                     // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
                     if settles && status == TurnStatus::Completed {
-                        self.remind_leftover_commands(thread_id);
+                        self.remind_leftover_commands(thread_id, live);
                     }
                 }
                 recorded?;
@@ -6391,7 +6491,21 @@ impl Workbench {
                 live.state().cursor = Some(at);
             }
             Out::AutoOffered(offered) => {
-                *self.inner.agy_auto.lock().unwrap_or_else(|p| p.into_inner()) = Some(offered);
+                let summary = self.record(thread_id)?.summary;
+                self.inner
+                    .agy_auto
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(summary.account, offered);
+                let mut state = live.state();
+                state.agy_auto_offered = Some(offered);
+                if !offered
+                    && summary.permission_mode == PermissionMode::Auto
+                    && let Some(grant) = state.grant.as_mut()
+                {
+                    grant.toolsets.terminal = false;
+                    grant.toolsets.crew = false;
+                }
             }
             Out::Taken { texts } => {
                 let read = read_back(&mut live.state().unread, &texts);
@@ -7398,7 +7512,7 @@ impl Workbench {
                 })?
             {
                 // A mode the running driver must refuse gives its descendants the same ceiling.
-                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                if harness::harness(live.agent).mode_change_requires_restart(live.started_mode, mode) {
                     lowered = None;
                 }
                 patch.permission_mode = None;

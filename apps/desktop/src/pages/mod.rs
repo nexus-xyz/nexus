@@ -197,7 +197,7 @@ impl PageId {
         match self {
             PageId::Overview => "Overview",
             PageId::Usage => "Usage",
-            PageId::Agent => "Assistant",
+            PageId::Agent => "Nexus",
             PageId::AgentErrands => "Errands",
             PageId::AgentDiscover => "Discover",
             // Nexus UI's name for the view; "What Nexus knows" before the design named it.
@@ -554,7 +554,9 @@ impl PageId {
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
-            Self::Subsessions => Device(|_, ctx, window, cx| subsessions::build(ctx, window, cx)),
+            Self::Subsessions => {
+                Mixed(|_, device, account, window, cx| subsessions::build(device, account, window, cx))
+            }
             Self::Hooks => Device(|_, ctx, window, cx| hooks::build(ctx, window, cx)),
             Self::Servers => Mixed(|_, device, account, window, cx| servers::build(device, account, window, cx)),
             Self::Cloud => Builder::account_with_locked(

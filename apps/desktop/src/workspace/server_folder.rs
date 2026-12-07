@@ -1,7 +1,7 @@
 //! Remote folder and clone requests for Add a project and New session’s project menu.
 //! Paths and Git credentials belong to the selected computer.
 
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -18,6 +18,10 @@ use crate::palette::Palette;
 /// window checks the server is ready before it asks ([`ServerFolderEvent`]), and opens what was added.
 pub(super) struct ServerFolder {
     pub(super) machine: String,
+    /// The server's name, as the clone form's head names it. The field follows its server's changes itself.
+    name: SharedString,
+    /// Whether the server's host clones: "Clone a repository" shows only then.
+    host_clones: bool,
     pub(super) input: Entity<InputState>,
     pub(super) adding: bool,
     pub(super) problem: Option<SharedString>,
@@ -26,16 +30,20 @@ pub(super) struct ServerFolder {
     /// Open in New session's project menu, not under the server's head in the sidebar.
     pub(super) in_menu: bool,
     _subscription: Subscription,
+    /// Hears the servers change, and reads its own server's name and host again.
+    _server_changes: Task<()>,
 }
 
 /// What the field asks of its window.
 pub(super) enum ServerFolderEvent {
-    /// Enter in the folder field: add it (`Workspace::add_server_folder`).
+    /// Enter in the folder field, or Add: add it (`Workspace::add_server_folder`).
     SubmitFolder,
-    /// Enter in the clone form (`Workspace::start_server_clone`).
+    /// Enter in the clone form, or Clone (`Workspace::start_server_clone`).
     SubmitClone,
     /// The folder was added, or the clone made project `0`: the window opens a new session in it.
     Opened(String),
+    /// The close button: the window closes the field, unless a clone runs from it.
+    Close,
 }
 
 impl EventEmitter<ServerFolderEvent> for ServerFolder {}
@@ -67,7 +75,49 @@ impl ServerFolder {
         self.adding || self.cloning()
     }
 
-    fn new(machine: &str, name: &str, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The servers changed: the field reads its server's name and whether its host clones again.
+    fn server_changed(&mut self, machines: &crate::machines::Machines, cx: &mut Context<Self>) {
+        let servers = machines.servers();
+        let Some(server) = servers.iter().find(|server| server.id == self.machine) else {
+            return;
+        };
+        let name = SharedString::from(server.name.clone());
+        let host_clones = crate::machines::clones(&server.status);
+        if self.name != name || self.host_clones != host_clones {
+            self.name = name;
+            self.host_clones = host_clones;
+            cx.notify();
+        }
+    }
+
+    fn new(
+        machine: &str,
+        name: &str,
+        host_clones: bool,
+        in_menu: bool,
+        machines: std::sync::Arc<crate::machines::Machines>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let server_changes = cx.spawn(async move |this, cx| {
+            let mut changes = machines.subscribe();
+            while let Some(change) = changes.next().await {
+                // Streamed text alone changes no server's name or host.
+                let mut streamed = change.streamed;
+                while let Ok(change) = changes.try_recv() {
+                    streamed &= change.streamed;
+                }
+                if streamed {
+                    continue;
+                }
+                if this
+                    .update(cx, |folder, cx| folder.server_changed(&machines, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("A folder on {name}: ~/code/app")));
         input.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |folder, _, event: &InputEvent, _, cx| match event {
@@ -80,12 +130,15 @@ impl ServerFolder {
         });
         Self {
             machine: machine.to_string(),
+            name: name.to_string().into(),
+            host_clones,
             input,
             adding: false,
             problem: None,
             clone: None,
             in_menu,
             _subscription: subscription,
+            _server_changes: server_changes,
         }
     }
 
@@ -257,11 +310,6 @@ impl ServerFolder {
 }
 
 impl Workspace {
-    /// Open Add a project with this server selected. A running request keeps its existing dialog.
-    pub(super) fn toggle_server_folder(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_project_dialog(Some(machine.to_string()), window, cx);
-    }
-
     /// Opens server `machine`'s field in New session's project menu, with the clone form when `clone`.
     pub(super) fn open_server_folder_in_menu(
         &mut self,
@@ -307,7 +355,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = self.server_name(machine);
-        let folder = cx.new(|cx| ServerFolder::new(machine, &name, in_menu, window, cx));
+        let host_clones = self.host_clones(machine);
+        let machines = self.machine_source.clone();
+        let folder = cx.new(|cx| ServerFolder::new(machine, &name, host_clones, in_menu, machines, window, cx));
         let subscriptions = [
             cx.subscribe_in(
                 &folder,
@@ -324,6 +374,12 @@ impl Workspace {
                         this.open_new_code_in(project.clone(), window, cx);
                         cx.notify();
                     }
+                    ServerFolderEvent::Close => {
+                        if !this.clones.server_cloning(cx) {
+                            this.clones.close_server();
+                            cx.notify();
+                        }
+                    }
                 },
             ),
             cx.observe(&folder, |_, _, cx| cx.notify()),
@@ -337,6 +393,13 @@ impl Workspace {
             .iter()
             .find(|server| server.id == machine)
             .map_or_else(|| "the server".to_string(), |server| server.name.clone())
+    }
+
+    /// Whether server `machine`'s host clones a repository.
+    fn host_clones(&self, machine: &str) -> bool {
+        self.servers
+            .iter()
+            .any(|server| server.id == machine && crate::machines::clones(&server.status))
     }
 
     /// The open field, when its server is ready for a request (`clone`: a clone rather than a folder).
@@ -371,31 +434,27 @@ impl Workspace {
     }
 
     /// The field for server `machine`, while it is open there: under its head in the sidebar, or in New session's
-    /// project menu when `in_menu`.
-    pub(super) fn render_server_folder(
-        &self,
-        machine: &str,
-        in_menu: bool,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let folder = self
-            .clones
+    /// project menu when `in_menu`. The caller places it.
+    pub(super) fn server_folder_for(&self, machine: &str, in_menu: bool, cx: &App) -> Option<Entity<ServerFolder>> {
+        self.clones
             .server()
-            .map(|folder| folder.read(cx))
-            .filter(|folder| folder.machine == machine && folder.in_menu == in_menu)?;
-        let clones = self
-            .servers
-            .iter()
-            .any(|server| server.id == machine && crate::machines::clones(&server.status));
-        let close = small_button("server-folder-close", Lucide::X, palette).on_click(cx.listener(|this, _, _, cx| {
-            if !this.clones.server_cloning(cx) {
-                this.clones.close_server();
-                cx.notify();
-            }
-        }));
-        if let Some(clone) = &folder.clone {
-            return Some(self.render_server_clone(clone, &self.server_name(machine), close, palette, cx));
+            .filter(|folder| {
+                let folder = folder.read(cx);
+                folder.machine == machine && folder.in_menu == in_menu
+            })
+            .cloned()
+    }
+}
+
+/// The field: a folder on the server with Add, and Clone a repository when its host clones; or, once that was picked,
+/// the clone form. Add and Clone ask the window, as Enter does; the close button too ([`ServerFolderEvent`]).
+impl Render for ServerFolder {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::pages::palette(cx);
+        let close = small_button("server-folder-close", Lucide::X, palette)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ServerFolderEvent::Close)));
+        if let Some(clone) = &self.clone {
+            return render_server_clone(clone, &self.name, close, palette, cx);
         }
         let add = div()
             .id("server-folder-add")
@@ -407,13 +466,13 @@ impl Workspace {
             .text_xs()
             .text_color(palette.foreground)
             .bg(palette.selected)
-            .when(!folder.adding, |button| {
+            .when(!self.adding, |button| {
                 button
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.add_server_folder(window, cx)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ServerFolderEvent::SubmitFolder)))
             })
-            .child(if folder.adding { "Adding…" } else { "Add" });
+            .child(if self.adding { "Adding…" } else { "Add" });
         let clone_link = h_flex()
             .id("server-clone-open")
             .h(px(24.))
@@ -426,114 +485,113 @@ impl Workspace {
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
             .child(glyph(Lucide::GitBranch, palette.icon).size(px(13.)))
             .child("Clone a repository")
-            .on_click(cx.listener(|this, _, window, cx| this.open_server_clone(window, cx)));
-        Some(
-            v_flex()
-                .px(px(8.))
-                .py(px(4.))
-                .gap(px(4.))
-                .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h(px(28.))
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .bg(palette.hover)
-                                .font_family("monospace")
-                                .text_size(px(12.))
-                                .child(Input::new(&folder.input).appearance(false)),
-                        )
-                        .child(add)
-                        .child(close),
-                )
-                .children(
-                    folder
-                        .problem
-                        .clone()
-                        .map(|problem| div().text_xs().text_color(palette.destructive).child(problem)),
-                )
-                .when(clones, |field| field.child(clone_link))
-                .into_any_element(),
-        )
-    }
-
-    /// "Clone a repository on <server>": Repository, Into, git's progress while it runs, why it failed, and Clone.
-    fn render_server_clone(
-        &self,
-        clone: &ServerClone,
-        name: &str,
-        close: Stateful<Div>,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let running = clone.running.is_some();
-        let can_clone = !running
-            && !clone.uncertain
-            && ready(
-                clone.source.read(cx).value().as_ref(),
-                clone.parent.read(cx).value().as_ref(),
-            );
-        let clone_button = div()
-            .id("server-clone-go")
-            .flex_none()
-            .px(px(12.))
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(palette.border)
-            .text_color(if can_clone { palette.foreground } else { palette.faint })
-            .when(can_clone, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_server_clone(window, cx)))
-            })
-            .child(if running { "Cloning…" } else { "Clone" });
+            .on_click(cx.listener(|folder, _, window, cx| {
+                let name = folder.name.clone();
+                folder.open_clone(&name, window, cx);
+            }));
         v_flex()
-            .mx(px(8.))
-            .my(px(4.))
-            .p(px(8.))
-            .gap(px(8.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(palette.border)
-            .text_size(px(13.))
+            .px(px(8.))
+            .py(px(4.))
+            .gap(px(4.))
             .child(
                 h_flex()
-                    .gap(px(8.))
-                    .text_color(palette.foreground)
-                    .child(glyph(Lucide::GitBranch, palette.icon).size(px(15.)))
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
-                            .child(format!("Clone a repository on {name}")),
+                            .h(px(28.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(palette.hover)
+                            .font_family("monospace")
+                            .text_size(px(12.))
+                            .child(Input::new(&self.input).appearance(false)),
                     )
-                    .when(!running, |head| head.child(close)),
+                    .child(add)
+                    .child(close),
             )
-            .child(match &clone.picked {
-                Some(name) => picked_repo(name.clone(), palette),
-                None => clone_field("Repository", &clone.source, running, palette),
-            })
-            .child(clone_field("Into", &clone.parent, running, palette))
-            .when(running, |body| {
-                body.child(clone_progress(clone.progress.as_ref(), palette))
-            })
-            .when_some(clone.problem.clone(), |body, problem| {
-                body.child(div().text_xs().text_color(palette.destructive).child(problem))
-            })
-            .child(h_flex().justify_end().child(clone_button))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|problem| div().text_xs().text_color(palette.destructive).child(problem)),
+            )
+            .when(self.host_clones, |field| field.child(clone_link))
             .into_any_element()
     }
+}
+
+/// "Clone a repository on <server>": Repository, Into, git's progress while it runs, why it failed, and Clone.
+fn render_server_clone(
+    clone: &ServerClone,
+    name: &str,
+    close: Stateful<Div>,
+    palette: Palette,
+    cx: &Context<ServerFolder>,
+) -> AnyElement {
+    let running = clone.running.is_some();
+    let can_clone = !running
+        && !clone.uncertain
+        && ready(
+            clone.source.read(cx).value().as_ref(),
+            clone.parent.read(cx).value().as_ref(),
+        );
+    let clone_button = div()
+        .id("server-clone-go")
+        .flex_none()
+        .px(px(12.))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(palette.border)
+        .text_color(if can_clone { palette.foreground } else { palette.faint })
+        .when(can_clone, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ServerFolderEvent::SubmitClone)))
+        })
+        .child(if running { "Cloning…" } else { "Clone" });
+    v_flex()
+        .mx(px(8.))
+        .my(px(4.))
+        .p(px(8.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(palette.border)
+        .text_size(px(13.))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .text_color(palette.foreground)
+                .child(glyph(Lucide::GitBranch, palette.icon).size(px(15.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(format!("Clone a repository on {name}")),
+                )
+                .when(!running, |head| head.child(close)),
+        )
+        .child(match &clone.picked {
+            Some(name) => picked_repo(name.clone(), palette),
+            None => clone_field("Repository", &clone.source, running, palette),
+        })
+        .child(clone_field("Into", &clone.parent, running, palette))
+        .when(running, |body| {
+            body.child(clone_progress(clone.progress.as_ref(), palette))
+        })
+        .when_some(clone.problem.clone(), |body, problem| {
+            body.child(div().text_xs().text_color(palette.destructive).child(problem))
+        })
+        .child(h_flex().justify_end().child(clone_button))
+        .into_any_element()
 }
 
 /// A lost transport reply does not prove that Git stopped on the remote computer.

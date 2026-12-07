@@ -166,7 +166,7 @@ impl ProjectsMode {
     /// The saved list for the account just read, drawn before the probe answers.
     pub(super) fn load_snapshot(&mut self, gateway: Option<&dyn ProjectsGateway>) {
         self.store.forget();
-        // The account's own snapshot (`project_store::save_snapshot`), else the saved read, which a write may have cleared.
+        // The account's own snapshot (`project_store::save_snapshot_in_background`), else the saved read, which a write may have cleared.
         let snapshot = self
             .scope
             .as_deref()
@@ -189,7 +189,7 @@ impl ProjectsMode {
                     && self.mode.gateway()
                     && let Some(scope) = self.scope.as_deref()
                 {
-                    super::project_store::save_snapshot(scope, value, now);
+                    super::project_store::save_snapshot_in_background(scope.to_string(), value.clone(), now, cx);
                 }
             }
             Some(Err(error)) if offline(error) => self.store.offline = true,

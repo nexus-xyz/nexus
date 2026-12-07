@@ -57,12 +57,13 @@ fn producer() -> Arc<Live> {
     let agent = SessionAgent::Claude;
     Arc::new(Live {
         saved_provider: false,
+        started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),
         created: Mutex::default(),
         identity: Some("person-a".into()),
         recovery_identity: String::new(),
         agent,
-        antigravity_args: Vec::new(),
+        antigravity_launch: None,
         scope: "scope-a".into(),
         protocol: Mutex::new(protocol),
         status: Mutex::new(()),
@@ -81,6 +82,7 @@ fn producer() -> Arc<Live> {
             local_run: None,
             initialized: false,
             opencode_mcp_reads: None,
+            agy_auto_offered: None,
             name_due: false,
             stop: None,
             last_activity: Instant::now(),

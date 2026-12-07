@@ -24,12 +24,12 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.view = crate::workspace::View::Chat;
-        workspace.sessions = vec![crate::model::SessionSummary {
+        workspace.chat_sessions.set_list(vec![crate::model::SessionSummary {
             id: "chat".into(),
             title: "Gateway release".into(),
             day: None,
             at_ms: None,
-        }];
+        }]);
         let session = |id: &str, title: &str| {
             let summary = serde_json::from_value(serde_json::json!({
                 "id": id, "projectId": "p", "title": title, "agent": "claude", "model": null,
@@ -93,7 +93,7 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
                 .collect::<Vec<_>>(),
             ["retries"]
         );
-        assert_eq!(workspace.sessions[0].title, "Gateway release");
+        assert_eq!(workspace.chat_sessions.list()[0].title, "Gateway release");
         assert!(
             workspace.sidebar.state(cx).filter.pause.is_none(),
             "project search must not start message search"

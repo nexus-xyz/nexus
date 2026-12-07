@@ -55,7 +55,7 @@ impl Workspace {
     /// The chat on screen's queue key: its session id, or none yet for a new chat.
     fn queue_key(&self) -> String {
         self.gateway_queue_key()
-            .unwrap_or_else(|| self.current.clone().unwrap_or_default())
+            .unwrap_or_else(|| self.open_chat.id().map(String::from).unwrap_or_default())
     }
 
     /// Queue what the composer holds behind the answer; `now`: and send it next at once, stopping the answer.

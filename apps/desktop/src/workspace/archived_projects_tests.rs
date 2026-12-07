@@ -30,7 +30,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.sidebar.edit(cx, |sidebar, _| {
             sidebar.archived_fold_motion = folder_motion::Transition::settled(1.)
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     (workspace, cx)
 }
@@ -69,5 +69,75 @@ fn an_archived_project_waits_in_the_archive_with_unarchive(cx: &mut TestAppConte
             workspace.composer.state(cx).note.is_some(),
             "the click asked to unarchive the project"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn an_archived_project_is_deleted_after_its_row_asks(cx: &mut TestAppContext) {
+    use crate::workspace::runs::{Runs, Source};
+    use std::sync::{Arc, Mutex};
+
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let calls: Arc<Mutex<Vec<(&'static str, serde_json::Value)>>> = Arc::default();
+    let runs = {
+        let calls = calls.clone();
+        Runs::deferred_source(
+            Source::Local {
+                data: "fixture-store".into(),
+                scope: "fixture-org".into(),
+            },
+            Arc::new(move |name, args| {
+                calls.lock().unwrap().push((name, args));
+                let (send, receive) = futures::channel::oneshot::channel();
+                drop(send.send(Ok(serde_json::Value::Null)));
+                receive
+            }),
+        )
+    };
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.code_state.run_fixtures.insert("p-web".into(), runs);
+        workspace.archived_projects = vec![ArchivedProject {
+            id: "p-web".into(),
+            name: "web".into(),
+        }];
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let trash = cx
+        .debug_bounds("archived-project-delete")
+        .expect("the row offers Delete project");
+    cx.simulate_click(trash.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-delete").is_some(), "the row asks first");
+    assert!(calls.lock().unwrap().is_empty(), "nothing is deleted before the answer");
+
+    // Cancel puts the row back, and deletes nothing.
+    let cancel = cx.debug_bounds("project-delete-cancel").expect("Cancel");
+    cx.simulate_click(cancel.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-delete").is_none());
+    assert!(cx.debug_bounds("archived-project").is_some());
+    assert!(calls.lock().unwrap().is_empty());
+
+    let trash = cx
+        .debug_bounds("archived-project-delete")
+        .expect("Delete project again");
+    cx.simulate_click(trash.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let delete = cx.debug_bounds("project-delete-confirm").expect("Delete");
+    cx.simulate_click(delete.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let calls = calls.lock().unwrap().clone();
+    let removes: Vec<_> = calls.iter().filter(|(name, _)| *name == "wb_project_remove").collect();
+    assert_eq!(
+        removes.len(),
+        1,
+        "one remove for the one computer that has it: {calls:?}"
+    );
+    assert_eq!(removes[0].1, serde_json::json!({ "projectId": "p-web" }));
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.sidebar.state(cx).project_delete, None)
     });
 }

@@ -476,6 +476,9 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         (s.project.as_str(), lead.via)
     );
     assert_eq!(view.schedule.created_by.as_deref(), Some(lead.id.as_str()));
+    // Off until the person turns it on.
+    assert!(!view.schedule.enabled);
+    assert!(!saved(&s, &view.schedule.id).schedule.enabled);
     let bad = AgentSchedule {
         max_runs_per_day: Some(500),
         ..ask
@@ -496,6 +499,39 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
     assert_eq!(refused, Some(OrchCode::NotYourSession));
     assert_eq!(s.workbench.unschedule_for(&lead.id, &view.schedule.id), Ok(()));
     assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(1));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn scheduling_opencode_in_auto_lists_the_available_modes() {
+    let s = setup("schedule-opencode-no-auto", Limits::default());
+    let mut new = new_root(&s.project, "Lead");
+    new.permission_mode = PermissionMode::BypassPermissions;
+    let lead = root(&s, new).await;
+    let request = AgentSchedule {
+        prompt: "Check the build".into(),
+        title: None,
+        when: When::Interval { minutes: 30 },
+        agent: Some(SessionAgent::Opencode),
+        model: None,
+        permission_mode: Some(PermissionMode::Auto),
+        max_runs_per_day: None,
+        catch_up: None,
+    };
+    let refused = s
+        .workbench
+        .schedule_for(&lead.id, request)
+        .await
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(refused.code, OrchCode::BadInput);
+    assert_eq!(
+        refused.message,
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default or acceptEdits."
+    );
+    assert!(s.workbench.schedules().expect("schedules").is_empty());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

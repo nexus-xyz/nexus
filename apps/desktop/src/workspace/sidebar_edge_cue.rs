@@ -1,5 +1,5 @@
 //! The cue on the sidebar list's edge that points to a session that needs the person out of the list's sight: below
-//! or above its scrolled view, or inside a folded project. A session
+//! or above its scrolled view, or inside a folded project or section. A session
 //! that needs the person keeps its place in the list, so its row can sit below the fold.
 //!
 //! The list already records where each waiting mark lands (`sidebar_marks.rs`): a waiting session's row, and a folded
@@ -19,6 +19,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::session_drop::Place;
 use super::sidebar::{ROW, ROW_TEXT};
 use super::sidebar_marks::Marks;
 use super::{Workspace, glyph};
@@ -39,6 +40,8 @@ const RISE: f32 = 4.;
 const DOT: f32 = 6.;
 /// The mark id a folded project's head gives its state (`sidebar.rs`, `render_projects`).
 const PROJECT_MARK: &str = "project-";
+/// The mark id a folded section's head gives its state (`sidebar_sections.rs`, `render_section_head`).
+pub(super) const SECTION_MARK: &str = "section-";
 /// How long a folded project may take to unfold before its session opens anyway.
 const UNFOLD_WAIT: Duration = Duration::from_millis(600);
 
@@ -128,8 +131,8 @@ pub(super) struct Target {
     pub session: String,
     pub title: SharedString,
     pub project: SharedString,
-    /// The folded project it is hidden in, to unfold.
-    pub folded: Option<String>,
+    /// The folded project or section it is hidden in, to unfold.
+    pub folded: Option<Place>,
     pub spot: Spot,
 }
 
@@ -237,16 +240,19 @@ impl EdgeCue {
             return;
         };
         let target = cue.target;
-        let Some(project) = target.folded.clone() else {
+        let Some(folded) = target.folded.clone() else {
             let list = self.list.clone();
             workspace.update(cx, |workspace, cx| workspace.go_to_waiting(&target, &list, window, cx));
             return;
         };
-        // Its row shows once the project has unfolded: it opens then (`refresh`), or after a while if it never shows.
+        // Its row shows once the project or section has unfolded: it opens then (`refresh`), or after a while if it
+        // never shows.
         workspace.update(cx, |workspace, cx| {
-            workspace
-                .sidebar
-                .edit(cx, |sidebar, cx| sidebar.fold_project(&project, false, cx))
+            workspace.sidebar.edit(cx, |sidebar, cx| match &folded {
+                Place::Section(id) => sidebar.fold_section(id, false, cx),
+                Place::Project(id) => sidebar.fold_project(id, false, cx),
+                Place::Aside(_) | Place::Archived => {}
+            })
         });
         self.unfolding = Some(target);
         self.shown = None;
@@ -427,10 +433,14 @@ impl Workspace {
         let mut targets = Vec::new();
         let mut taken = HashSet::new();
         let waiting = |session: &CodeSession| self.session_mark(session, cx) == Status::NeedsYou;
+        let sidebar = self.sidebar.state(cx);
         for (id, bounds) in marks {
             let folded = id
                 .strip_prefix(PROJECT_MARK)
-                .filter(|project| self.sidebar.state(cx).folded_projects.contains(*project));
+                .filter(|project| sidebar.folded_projects.contains(*project));
+            let folded_section = id
+                .strip_prefix(SECTION_MARK)
+                .filter(|section| sidebar.folded_sections.contains(*section));
             if let Some(project) = folded {
                 let name = self.project_name(project);
                 for session in self.repo_sessions(project).filter(|session| waiting(session)) {
@@ -439,7 +449,27 @@ impl Workspace {
                             session: session.id.clone(),
                             title: session.title.clone().into(),
                             project: name.clone(),
-                            folded: Some(project.to_string()),
+                            folded: Some(Place::Project(project.to_string())),
+                            spot: Spot::of(*bounds, true),
+                        });
+                    }
+                }
+            } else if let Some(section) = folded_section {
+                let name: SharedString = self
+                    .groups
+                    .groups
+                    .sections()
+                    .iter()
+                    .find(|one| one.id == section)
+                    .map(|one| one.name.clone().into())
+                    .unwrap_or_default();
+                for session in self.section_sessions_listed(section).filter(|session| waiting(session)) {
+                    if taken.insert(session.id.clone()) {
+                        targets.push(Target {
+                            session: session.id.clone(),
+                            title: session.title.clone().into(),
+                            project: name.clone(),
+                            folded: Some(Place::Section(section.to_string())),
                             spot: Spot::of(*bounds, true),
                         });
                     }
@@ -477,6 +507,21 @@ impl Workspace {
             })
             .flat_map(|project| project.sessions.iter())
             .filter(|session| !session.archived && !session.settled && session.snoozed_until.is_none())
+    }
+
+    /// The listed sessions filed in section `id` (`session_sections.rs`), from any project.
+    fn section_sessions_listed<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a CodeSession> + 'a {
+        let id = id.to_string();
+        self.projects
+            .iter()
+            .flat_map(|project| project.sessions.iter())
+            .filter(|session| !session.archived && !session.settled && session.snoozed_until.is_none())
+            .filter(move |session| {
+                self.groups
+                    .groups
+                    .section_of(&session.id)
+                    .is_some_and(|section| section.id == id)
+            })
     }
 
     pub(super) fn project_name(&self, id: &str) -> SharedString {

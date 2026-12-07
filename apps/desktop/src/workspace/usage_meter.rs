@@ -104,7 +104,7 @@ impl Workspace {
                 }
             }));
         card = match source {
-            Source::Nexus => card.child(self.nexus_budget(palette)),
+            Source::Nexus => card.child(self.nexus_budget(palette, cx)),
             Source::Plan(_) => card.child(plan_body(source, read, now, palette)),
         };
         card = card.children(self.session_facts(source, palette));
@@ -156,13 +156,12 @@ impl Workspace {
     }
 
     /// A Nexus-paid session: the person's own budget, never the organization's.
-    fn nexus_budget(&self, palette: Palette) -> AnyElement {
+    fn nexus_budget(&self, palette: Palette, cx: &App) -> AnyElement {
         let head = header("Nexus Gateway", None, None, palette);
-        let card = self
-            .org_scope
-            .spend
-            .as_ref()
-            .and_then(|spend| sidebar_budget::card(spend, self.org_scope.own_budget.as_ref()));
+        let scope = self.org_scope.entity.read(cx);
+        let card = scope
+            .spend()
+            .and_then(|spend| sidebar_budget::card(spend, scope.own_budget()));
         let Some(card) = card else {
             return v_flex()
                 .gap(px(8.))

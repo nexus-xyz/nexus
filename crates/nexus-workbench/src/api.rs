@@ -199,6 +199,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_default",
     "wb_project_remove",
     "wb_project_update",
+    "wb_project_rename",
     "wb_project_links_set",
     "wb_project_setup",
     "wb_session_start_preference",
@@ -423,6 +424,14 @@ struct ProjectUpdateArgs {
     project_id: String,
     pinned: Option<bool>,
     archived: Option<bool>,
+}
+
+/// `wb_project_rename`'s arguments.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectRenameArgs {
+    project_id: String,
+    name: String,
 }
 
 /// `wb_project_links_set`'s arguments: a Gateway and organization, its automatic links, and the person's picks.
@@ -934,6 +943,10 @@ impl Api {
             "wb_project_update" => {
                 let a: ProjectUpdateArgs = args_of(name, args)?;
                 json(self.project_update(a.project_id, a.pinned, a.archived).await)
+            }
+            "wb_project_rename" => {
+                let a: ProjectRenameArgs = args_of(name, args)?;
+                json(self.project_rename(a.project_id, a.name).await)
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
@@ -1565,16 +1578,14 @@ impl Api {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
-    /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
-    /// credentials are not on the machine). nexus-host sets it before [`Api::begin_cloud_setup`].
+    /// Sets the environment for the repository's `.agents/resume` hook.
+    /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
         self.setup.set_resume_env(env);
     }
 
-    /// Runs the repository's `.agents/resume` in the background, when the machine's setup is ready and the person's
-    /// credentials are in place; otherwise nothing runs yet. It stops at 10 seconds, and a failure only shows in the
-    /// status line (`wb_cloud_setup`'s `resume`). Called at each host start, after the setup, and when the app
-    /// provisions the machine.
+    /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
+    /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {
@@ -1731,6 +1742,12 @@ impl Api {
     ) -> Result<Project> {
         let wb = self.wb.clone();
         blocking(move || wb.update_project(&project_id, pinned, archived)).await
+    }
+
+    /// Renames the project in the list; its folder keeps its name.
+    pub async fn project_rename(&self, project_id: String, name: String) -> Result<Project> {
+        let wb = self.wb.clone();
+        blocking(move || wb.rename_project(&project_id, &name)).await
     }
 
     /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
@@ -1931,6 +1948,7 @@ impl Api {
                     url: info.url,
                     base: info.base,
                     tool_path,
+                    commit: None,
                 })
             }
             None => None,

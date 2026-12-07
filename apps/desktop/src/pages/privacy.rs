@@ -167,7 +167,9 @@ impl Render for PrivacyPage {
             None | Some(Load::Loading) => page.child(ui::skeleton(3, palette)),
             Some(Load::Failed(error)) => page.child(ui::failed(error.clone(), palette)),
             Some(Load::Ready(account)) => {
-                let rows = links(account).into_iter().map(|link| {
+                let links = links(account);
+                let count = links.len();
+                let rows = links.into_iter().enumerate().map(|(ix, link)| {
                     let path = link.path.to_string();
                     let in_browser = opens_in_browser(link.path);
                     Some(
@@ -177,6 +179,7 @@ impl Render for PrivacyPage {
                             link.label,
                             link.note,
                             in_browser,
+                            ui::CardEdge::of(ix, count),
                             palette,
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {

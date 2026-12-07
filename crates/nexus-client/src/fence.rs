@@ -1,4 +1,5 @@
-//! A runner's hold on a native session (`/v1/sessions`).
+//! A runner's hold on a native session (`/v1/sessions`), or on the own session of a cloud machine the desktop made
+//! (`/v1/cloud/machines/{id}/runner`, [`Runner::take_machine`]).
 //!
 //! The runner that runs a session's agent takes the session ([`Runner::take`]) and gets a fencing token and a 60 s
 //! lease. It renews the lease every 20 s ([`Runner::hold`]). Each connector change made inside the session carries the
@@ -249,6 +250,8 @@ pub struct Runner {
     client: Client,
     runner_id: String,
     fence: Fence,
+    /// Where the lease renews: the session's own route, or the cloud machine's ([`Runner::take_machine`]).
+    renew_path: String,
 }
 
 impl Runner {
@@ -268,6 +271,31 @@ impl Runner {
             client: client.clone(),
             runner_id: runner_id.to_string(),
             fence: Fence::new(session, token),
+            renew_path: format!("/v1/sessions/{}/runner/renew", enc(session)),
+        })
+    }
+
+    /// Takes the own session of the cloud machine `machine` as `runner_id` (`POST /v1/cloud/machines/{id}/runner`): a
+    /// machine the desktop made has one session, which no `/v1/sessions` start names. Gateway makes it on the first
+    /// take, and hands it back to the same runner within its lease. It renews on the machine's route. An older Gateway,
+    /// or one with the machine lease off, answers 404.
+    pub async fn take_machine(client: &Client, machine: &str, runner_id: &str) -> Result<Runner> {
+        let path = format!("/v1/cloud/machines/{}/runner", enc(machine));
+        let taken = client.post(&path, json!({ "runnerId": runner_id })).await?;
+        let token = token_of(&taken)?;
+        let session = taken["sessionId"]
+            .as_str()
+            .filter(|session| valid_session(session))
+            .ok_or_else(|| {
+                Error::from(crate::Transport::Other(
+                    "Nexus Gateway took the machine's session but named no session".into(),
+                ))
+            })?;
+        Ok(Runner {
+            client: client.clone(),
+            runner_id: runner_id.to_string(),
+            fence: Fence::new(session, token),
+            renew_path: format!("{path}/renew"),
         })
     }
 
@@ -299,16 +327,15 @@ impl Runner {
         &self.runner_id
     }
 
-    /// One renewal (`POST /v1/sessions/{id}/runner/renew`). 409 `lost_runner`, 409 `session_ended` and 404
-    /// `session_not_found` stop the fence; a stopped fence renews no more.
+    /// One renewal (`POST /v1/sessions/{id}/runner/renew`, or the machine's `…/runner/renew`). 409 `lost_runner`, 409
+    /// `session_ended` and 404 `session_not_found` stop the fence; a stopped fence renews no more.
     pub async fn renew(&self) -> Result<()> {
         if let Some(stopped) = self.fence.stopped_by() {
             return Err(stopped.refusal());
         }
-        let path = format!("/v1/sessions/{}/runner/renew", enc(&self.fence.session()));
         let renewed = self
             .client
-            .post(&path, json!({ "fencingToken": self.fence.token() }))
+            .post(&self.renew_path, json!({ "fencingToken": self.fence.token() }))
             .await
             .map(|_| ());
         self.fence.observe(&renewed);

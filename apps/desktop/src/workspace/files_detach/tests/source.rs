@@ -184,7 +184,7 @@ fn newly_accepted_account_cannot_admit_a_stale_reader_and_runner(cx: &mut TestAp
     workspace.update(cx, |workspace, cx| {
         let current = account("org-b");
         workspace.accept_navigation_identity(&current, cx);
-        workspace.org_scope.account = Some(current);
+        workspace.org_scope.put_account(Some(current), cx);
         workspace.gateway_account_authority = Some(ExecutionAuthority::from_read(
             probe.epoch.clone(),
             probe.epoch.load(Ordering::SeqCst),
@@ -203,7 +203,7 @@ fn newly_accepted_account_cannot_admit_a_stale_reader_and_runner(cx: &mut TestAp
             "stale original Runs is also still present"
         );
         assert!(
-            workspace.files_key(THREAD).is_none(),
+            workspace.files_key(THREAD, cx).is_none(),
             "Account org-b cannot qualify org-a's reader"
         );
     });
