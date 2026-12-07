@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::event::{PermissionMode, SessionAgent, Via};
-use crate::linked::{OrchCode, OrchError, StartChild, keyed_id};
+use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id};
 use crate::{Result, Workbench};
 
 pub const FEATURE: &str = "session-start-choice";
@@ -59,6 +59,8 @@ pub struct StartChoice {
     pub permission_mode: PermissionMode,
     pub workspace: String,
     pub can_remember: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cross_project: bool,
 }
 
 impl StartChoice {
@@ -112,6 +114,7 @@ mod shortcut_tests {
             permission_mode: PermissionMode::Default,
             workspace: "/repo".into(),
             can_remember: true,
+            cross_project: false,
         };
         let plan = |agent| format!("your {} plan", crate::accounts::plan(agent));
         assert_eq!(
@@ -248,14 +251,26 @@ impl Workbench {
     pub fn session_start_preference(&self, project: &str) -> Result<Preference> {
         self.project(project)?;
         let config = self.config();
-        let Some(identity) = self.inner.host.session_choice_identity() else {
-            return Ok(config.subsessions_first_start);
-        };
-        let saved = self.store().start_preference(&config.scope, &identity, project)?;
-        Ok(saved
-            .as_deref()
-            .and_then(Preference::parse)
+        Ok(self
+            .saved_session_start_preference(
+                &config.scope,
+                self.inner.host.session_choice_identity().as_deref(),
+                project,
+            )?
             .unwrap_or(config.subsessions_first_start))
+    }
+
+    fn saved_session_start_preference(
+        &self,
+        scope: &str,
+        identity: Option<&str>,
+        project: &str,
+    ) -> Result<Option<Preference>> {
+        let Some(identity) = identity else {
+            return Ok(None);
+        };
+        let saved = self.store().start_preference(scope, identity, project)?;
+        Ok(saved.as_deref().and_then(Preference::parse))
     }
 
     /// Counts or clears project choices saved by this sign-in in the current organization.
@@ -301,6 +316,9 @@ impl Workbench {
                 .identity
                 .as_deref()
                 .ok_or("Sign in before saving a session preference.")?;
+            if choice == Preference::Here && pending.choice.cross_project {
+                return Err("You can only save Do it here for starts in this session's project.".into());
+            }
             self.store()
                 .set_start_preference(&pending.scope, identity, &pending.project, choice.name())?;
         }
@@ -407,8 +425,14 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (mut preview, project) =
-            self.admit_child(&record, child.clone(), None, None, &self.config().orchestration, false)?;
+        let (mut preview, project) = self.admit_child(
+            &record,
+            child.clone(),
+            None,
+            None,
+            &self.config().orchestration,
+            ChildAdmission::Preview,
+        )?;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
         }
@@ -416,12 +440,17 @@ impl Workbench {
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        // The choice is about the parent's work: its project's preference. A child in another project always asks:
-        // the agent picked that project, not the person.
-        let preference = if project.id == record.summary.project_id {
-            self.session_start_preference(&record.summary.project_id)?
+        // The person's saved choice applies to the project they chose it for.
+        let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
+        let cross_project = project.id != record.summary.project_id;
+        let preference = if !cross_project {
+            saved.unwrap_or_else(|| self.config().subsessions_first_start)
         } else {
-            Preference::Ask
+            // Here continues in the parent's session, in its own project.
+            match saved {
+                Some(Preference::New) => Preference::New,
+                Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
+            }
         };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
@@ -432,7 +461,7 @@ impl Workbench {
                     parent: parent.into(),
                     scope: record.scope.clone(),
                     identity: identity.clone(),
-                    project: record.summary.project_id.clone(),
+                    project: project.id.clone(),
                     grant: grant.into(),
                     choice: StartChoice {
                         id: id.clone(),
@@ -444,6 +473,7 @@ impl Workbench {
                         permission_mode: preview.summary.permission_mode,
                         workspace: project.path,
                         can_remember: identity.is_some(),
+                        cross_project,
                     },
                     answer,
                 },
@@ -482,7 +512,7 @@ impl Workbench {
             }
             return Ok(here());
         }
-        self.start_child(parent, child).await.map(|summary| {
+        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|summary| {
             let runs_as = self.runs_as(&summary);
             json!({"choice":"new", "session_id":summary.id, "branch":summary.worktree.map(|w|w.branch), "status":"starting", "runsAs":runs_as})
         })

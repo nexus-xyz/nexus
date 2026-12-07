@@ -1429,6 +1429,7 @@ mod tests {
                 permission_mode: PermissionMode::Default,
                 workspace: "here".into(),
                 can_remember: false,
+                cross_project: false,
             }],
             ..LiveFields::default()
         };
