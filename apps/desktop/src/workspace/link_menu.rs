@@ -156,15 +156,13 @@ impl Workspace {
                     this.open_in_files(reference.path, reference.line, window, cx)
                 });
             }));
-            menu = menu.item(
-                PopupMenuItem::new("Open in default app")
-                    .disabled(!openable)
-                    .on_click(move |_, _, cx| {
-                        if let Some(folder) = &app_folder {
-                            let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
-                        }
-                    }),
-            );
+            menu = menu.item(PopupMenuItem::new("Open in default app").disabled(!openable).on_click(
+                move |_, _, cx| {
+                    if let Some(folder) = &app_folder {
+                        let _ = app.update(cx, |this, cx| this.open_reference_in_app(folder, &to_app, cx));
+                    }
+                },
+            ));
             if folder.is_some() {
                 menu = menu.item(PopupMenuItem::new("Reveal in file manager").on_click(move |_, _, cx| {
                     let _ = reveal.update(cx, |this, cx| this.reveal_reference(&to_reveal, cx));

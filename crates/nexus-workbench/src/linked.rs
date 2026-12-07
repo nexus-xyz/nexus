@@ -9,6 +9,7 @@ mod caller_trust;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
+pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
 mod list_projects;
 pub mod local_child;

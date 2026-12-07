@@ -297,6 +297,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
+mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
