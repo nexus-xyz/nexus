@@ -95,6 +95,7 @@ fn expired_pairing(cx: &mut TestAppContext) -> Expired<'_> {
         auto_registered: false,
         approver: Load::Loading,
         org_key: Load::Loading,
+        key_notices: Load::Loading,
         _subscriptions: Vec::new(),
     });
     cx.run_until_parked();

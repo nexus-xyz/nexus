@@ -342,7 +342,8 @@ async fn a_thread_run_on_a_reaches_paired_b_across_an_outage_and_a_gateway_resta
             true,
         )
         .await
-        .expect("A's backend"),
+        .expect("A's backend")
+        .allowing_every_holder(),
     );
     let wb = Workbench::new(
         Store::open(&root.join("workbench.sqlite3")).expect("store"),
@@ -582,7 +583,8 @@ async fn after_a_is_lost_b_unlocks_the_history_with_the_recovery_code_and_become
             true,
         )
         .await
-        .expect("A's backend"),
+        .expect("A's backend")
+        .allowing_every_holder(),
     );
     let wb = Workbench::new(
         Store::open(&root.join("workbench.sqlite3")).expect("store"),

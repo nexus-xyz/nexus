@@ -25,6 +25,8 @@ mod cache;
 mod computer;
 mod control;
 #[cfg(test)]
+mod holder_notice_tests;
+#[cfg(test)]
 mod inbox_tests;
 mod link;
 mod org;
@@ -74,6 +76,9 @@ pub struct GatewayBackend {
     /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
     /// Gateway).
     cache: cache::Cache,
+    /// Tests of Gateway's protocol stand for a person who allows every device at once (`allowing_every_holder`).
+    #[cfg(test)]
+    allow_every_holder: bool,
 }
 
 /// The trusted devices a verified directory named.
@@ -81,6 +86,7 @@ pub struct GatewayBackend {
 struct Holders {
     /// How many times a read found one not named before ([`Backend::holders_gained`]).
     gained: u64,
+    /// The ones that may get key copies from this computer: this device and those the person allowed here.
     ids: BTreeSet<String>,
     /// The ones other than this device that may send it commands ([`Backend::controllers`]).
     controllers: Vec<String>,
@@ -131,6 +137,29 @@ fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
         trust::APPROVER_UNCONFIRMED => Hindrance::ApproverUnconfirmed,
         _ => Hindrance::NotTrusted,
     }
+}
+
+/// Gateway's name for each listed holder, for the notice before its first key copy: the device's name, or its kind
+/// for a recovery key with none. Only a label: the notice's code comes from the holder's keys.
+fn listed_names(answer: &Value) -> std::collections::HashMap<String, String> {
+    let listed = answer.get("devices").and_then(Value::as_array).into_iter().flatten();
+    listed
+        .filter_map(|device| {
+            let id = device.get("id").and_then(Value::as_str)?;
+            let text = |field: &str| {
+                device
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            };
+            let name = text("name").map(str::to_string).or_else(|| {
+                text("kind")
+                    .filter(|kind| *kind != "device")
+                    .map(|kind| kind.replace('_', " "))
+            })?;
+            Some((id.to_string(), name))
+        })
+        .collect()
 }
 
 fn not_found(error: &ClientError) -> bool {
@@ -250,6 +279,39 @@ impl GatewayBackend {
         self
     }
 
+    /// For tests of Gateway's protocol: each device that waits for the person's answer is allowed at once.
+    #[cfg(test)]
+    pub(super) fn allowing_every_holder(mut self) -> Self {
+        self.allow_every_holder = true;
+        self
+    }
+
+    /// The holders that may get copies, after the person's answers. Under approvals each holder's approval is the
+    /// person's answer ([`KeyStore::admit`]). Tests that stand for a person who allows every device answer each waiting
+    /// one first.
+    fn admit(
+        &self,
+        trusted: &Trusted,
+        answer: &Value,
+        trust: DeviceTrust,
+    ) -> std::result::Result<BTreeSet<String>, String> {
+        let names = listed_names(answer);
+        let admitted = self
+            .keys
+            .admit(&self.owner, &trusted.me.id, &trusted.holders, &names, trust)?;
+        #[cfg(test)]
+        if self.allow_every_holder {
+            for holder in trusted.holders.iter().filter(|holder| !admitted.contains(&holder.id)) {
+                self.keys
+                    .answer_holder(&self.owner, holder, super::keystore::Choice::Accepted)?;
+            }
+            return Ok(self
+                .keys
+                .admit(&self.owner, &trusted.me.id, &trusted.holders, &names, trust)?);
+        }
+        Ok(admitted)
+    }
+
     /// Reads who the credential is (`GET /v1/auth/whoami`): only a person's own credential syncs. `client` must hold
     /// the credential and never change; `scope` is the workbench's scope for that credential's organization.
     pub async fn connect(
@@ -299,6 +361,8 @@ impl GatewayBackend {
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
             cache: cache::Cache::default(),
+            #[cfg(test)]
+            allow_every_holder: false,
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -358,7 +422,7 @@ impl GatewayBackend {
     /// read, key preparation and presence verifies a directory read now ([`GatewayBackend::directory`]).
     pub(super) async fn directory_cached(&self) -> std::result::Result<Trusted, String> {
         let answer = self.devices_cached().await?;
-        self.verify_directory(&answer)
+        Ok(self.verify_directory(&answer)?.0)
     }
 
     /// Keeps the trust this computer follows for a `GET /v1/devices` answer, for [`Backend::device_trust`]. Gateway's
@@ -377,18 +441,26 @@ impl GatewayBackend {
     /// The directory, read from Gateway now and verified: each read of the mailbox, each key preparation and each
     /// presence. A revocation made on another device takes effect at the next one.
     async fn directory(&self) -> std::result::Result<Trusted, String> {
+        Ok(self.directory_admitted().await?.0)
+    }
+
+    /// The verified directory, read from Gateway now, and the holders that may get key copies from this computer: this
+    /// device and each one the person allowed here ([`KeyStore::admit`]). A holder seen for the first time waits for the
+    /// person's answer (`holder_notice`) and gets nothing.
+    async fn directory_admitted(&self) -> std::result::Result<(Trusted, BTreeSet<String>), String> {
         let answer = self.devices_now().await?;
         self.verify_directory(&answer)
     }
 
-    fn verify_directory(&self, answer: &Value) -> std::result::Result<Trusted, String> {
+    fn verify_directory(&self, answer: &Value) -> std::result::Result<(Trusted, BTreeSet<String>), String> {
         let listed: Vec<Listed> = answer
             .get("devices")
             .cloned()
             .and_then(|devices| serde_json::from_value(devices).ok())
             .ok_or(INVALID_ANSWER)?;
         let mut memory = self.keys.memory(&self.owner)?;
-        let verified = match self.note_trust(answer) {
+        let trust = self.note_trust(answer);
+        let verified = match trust {
             // Gateway vouches for the person's devices: no approval chain, approver or handover.
             DeviceTrust::Gateway => trust::verify_gateway(&listed, &self.me, &mut memory),
             DeviceTrust::Approvals => {
@@ -409,9 +481,13 @@ impl GatewayBackend {
                 .any(|device| trust::key32(&device.encryption_key) == Some(self.me.encryption));
             hindrance(error, listed_here)
         });
-        self.note_holders(verified.as_ref().ok());
+        let admitted = match verified.as_ref() {
+            Ok(trusted) => Some(self.admit(trusted, answer, trust)?),
+            Err(_) => None,
+        };
+        self.note_holders(verified.as_ref().ok().zip(admitted.as_ref()));
         self.note_names(answer);
-        Ok(verified?)
+        Ok((verified?, admitted.unwrap_or_default()))
     }
 
     /// Keeps the names Gateway's device list gives the controllers the last verified read named. A name is only a
@@ -435,16 +511,16 @@ impl GatewayBackend {
         seen.names = names;
     }
 
-    /// Keeps the holders a verified directory named, or none when it refused this device. A holder not named before,
-    /// or the first read, counts as gained.
-    fn note_holders(&self, trusted: Option<&Trusted>) {
+    /// Keeps the holders a verified directory named that may get copies, or none when it refused this device. A holder
+    /// not admitted before, as one the person just allowed, or the first read, counts as gained.
+    fn note_holders(&self, read: Option<(&Trusted, &BTreeSet<String>)>) {
         let mut seen = self.holders.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(trusted) = trusted else {
+        let Some((trusted, admitted)) = read else {
             seen.ids.clear();
             seen.controllers.clear();
             return;
         };
-        let ids: BTreeSet<String> = trusted.holders.iter().map(|holder| holder.id.clone()).collect();
+        let ids = admitted.clone();
         if seen.gained == 0 || !ids.is_subset(&seen.ids) {
             seen.gained += 1;
         }
@@ -456,6 +532,11 @@ impl GatewayBackend {
             .filter(|holder| holder.id != trusted.me.id && holder.keys.signing.is_some())
             .map(|holder| holder.id.clone())
             .collect();
+    }
+
+    /// The holders the last verified directory read admitted for key copies ([`GatewayBackend::directory_admitted`]).
+    fn admitted_holders(&self) -> BTreeSet<String> {
+        self.holders.lock().unwrap_or_else(|p| p.into_inner()).ids.clone()
     }
 
     /// This device's id when the directory verified it within [`ME_FRESH`]. A refused verification forgets it.
@@ -543,8 +624,14 @@ impl GatewayBackend {
         policy: ContentPolicy,
     ) -> std::result::Result<SealingKey, String> {
         let _one = self.preparing.lock().await;
-        let trusted = self.directory().await?;
+        let (trusted, admitted) = self.directory_admitted().await?;
         let me = &trusted.me;
+        // Only the holders the person allowed on this computer get copies. One still waiting, or refused, gets none.
+        let copied: Vec<&Holder> = trusted
+            .holders
+            .iter()
+            .filter(|holder| admitted.contains(&holder.id))
+            .collect();
         let org = self.org_lock(policy).await?;
         let team = if self.multiplayer().await? {
             // A failed handover must not stop this person's own sync: the next refresh tries again.
@@ -581,7 +668,7 @@ impl GatewayBackend {
             Some(stored) => Some((self.open(thread, &stored)?, stored)),
             None => None,
         };
-        let mut allowed: Vec<Recipient> = trusted.holders.iter().map(Recipient::personal).collect();
+        let mut allowed: Vec<Recipient> = copied.iter().map(|holder| Recipient::personal(holder)).collect();
         if let team::TeamState::Held(epoch) = &team {
             allowed.push(Recipient::shared(Audience::Team, &epoch.id, &epoch.encryption));
         }
@@ -631,13 +718,13 @@ impl GatewayBackend {
                 key
             }
         };
-        // Every trusted device and recovery key gets every epoch this computer holds: a device paired later, or one that
+        // Every allowed device and recovery key gets every epoch this computer holds: a device paired later, or one that
         // unlocks with a recovery key, reads the whole thread. A revoked device is not in `trusted`, so it gets nothing
         // new.
         for stored in self.keys.all(thread)? {
-            let missing: Vec<_> = trusted
-                .holders
+            let missing: Vec<&Holder> = copied
                 .iter()
+                .copied()
                 .filter(|holder| !stored.holders.contains(&holder.id))
                 .collect();
             if missing.is_empty() {
