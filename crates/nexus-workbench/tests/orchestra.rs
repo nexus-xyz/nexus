@@ -1450,10 +1450,11 @@ async fn a_start_in_another_project_uses_its_saved_choice() {
     lead.s.workbench.set_claude_trust(&other.id, true).expect("trusted");
     let wb = &lead.s.workbench;
     wb.set_subsessions(nexus_workbench::linked::Subsessions {
-        first_start: Preference::Here,
+        first_start: Preference::New,
         limits: bounded(),
         ..Default::default()
     });
+    wb.session_start_overrides(true).expect("clear the fixture's saved New");
     let cross_start = |key| {
         let mut call = start_call(key);
         call["params"]["arguments"]["project"] = json!(other.id);
@@ -1461,6 +1462,12 @@ async fn a_start_in_another_project_uses_its_saved_choice() {
     };
     assert_eq!(
         result_data(&post(&lead.at, &start_call("same-project")).await)["choice"],
+        "new"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::Here)
+        .expect("save Here for the parent project");
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project-here")).await)["choice"],
         "here"
     );
 
