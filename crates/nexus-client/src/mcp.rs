@@ -53,7 +53,8 @@ pub struct Tool {
     pub plain: bool,
     /// The longest answer in UTF-16 units, as a JavaScript agent counts (`x-nexus-mcp-answer-chars`), note included.
     pub answer_chars: Option<usize>,
-    /// Untrusted content (`x-nexus-untrusted-answer`): its answer starts with [`OUTSIDE_DATA`], cut or not.
+    /// Untrusted content (`x-nexus-untrusted-answer`): its answer starts with [`OUTSIDE_DATA`], cut or not; a plain
+    /// answer's in a block of its own.
     pub untrusted: bool,
 }
 
@@ -501,8 +502,116 @@ pub fn fenced<'a>(fence: Option<&'a crate::fence::Fence>, send: &'a Gateway<'a>)
     })
 }
 
+/// The tools that write a page's content, which [`copied_note`] guards.
+const PAGE_WRITES: [&str; 2] = ["createPage", "writePageVersion"];
+
+/// The tool that reads a page's source, which [`page_source`] answers with the version it read.
+const PAGE_SOURCE: &str = "getPageSource";
+
+/// The opening words of [`OUTSIDE_DATA`] and of [`cut`]'s note, as an agent copies them back.
+const MARKER_START: &str = "[connector_data:";
+const CUT_NOTE_START: &str = "[answer_cut: the answer is longer than";
+
+/// Why a page write's content must not go: it starts with the marker a page read put before the source, or it holds
+/// the note of a cut read, so the rest of the page is missing. `None` for content to write.
+fn copied_note(body: &Value) -> Option<&'static str> {
+    let contents = std::iter::once(&body["content"]).chain(
+        body["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|route| &route["content"]),
+    );
+    for content in contents.filter_map(Value::as_str) {
+        if content.contains(CUT_NOTE_START) {
+            return Some(
+                "content holds the note of a cut answer ([answer_cut: …]): the source you read was incomplete, and \
+                 writing it would delete the rest of the page. Nothing was written.",
+            );
+        }
+        if content.trim_start().starts_with(MARKER_START) {
+            return Some(
+                "content starts with the [connector_data: …] marker, which a read puts before what it answers and is \
+                 not part of the page. Remove it and write again. Nothing was written.",
+            );
+        }
+    }
+    None
+}
+
 /// One tool call: the request it stands for, sent by `send(method, path, headers, body)`.
 pub fn call(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
+    if PAGE_WRITES.contains(&tool.name.as_str())
+        && let Some(message) = copied_note(&args["body"])
+    {
+        return text(
+            &json!({ "error": { "code": "page_content_copied_note", "message": message } }),
+            true,
+        );
+    }
+    if tool.name == PAGE_SOURCE {
+        return page_source(tool, args, send);
+    }
+    request(tool, args, send)
+}
+
+/// A page's source with the version it is, which the answer's text cannot carry (Gateway names it in a header): the
+/// page first, for its latest version, then the source of that version by its number. A version never changes, so
+/// the source is the version named even when another write lands between the two. Without the page, the source alone.
+fn page_source(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
+    let id = args["id"].as_str().unwrap_or_default();
+    let latest = match id {
+        "" => None,
+        id => send(Method::GET, &format!("/v1/pages/{}", enc(id)), vec![], None)
+            .ok()
+            .and_then(|page| page["latestVersion"].as_u64()),
+    };
+    let Some(latest) = latest else {
+        return request(tool, args, send);
+    };
+    let asked = match &args["version"] {
+        Value::String(v) if v == "latest" => Some(latest),
+        Value::String(v) => v.parse::<u64>().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    };
+    let Some(version) = asked else {
+        return request(tool, args, send);
+    };
+    let mut args = args.clone();
+    args["version"] = json!(version.to_string());
+    let mut answer = request(tool, &args, send);
+    if answer.get("isError").is_none() {
+        let cut_short = answer["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|block| block["text"].as_str().is_some_and(|text| text.contains(CUT_NOTE_START)));
+        let note = if cut_short {
+            format!(
+                "This is the start of version {version} of {id} (the latest is {latest}): the source is longer than \
+                 this answer. Do not write it back with writePageVersion: the rest of the page would be lost."
+            )
+        } else if version == latest {
+            format!(
+                "This is version {version} of {id}, the latest. To change the page, call writePageVersion with \
+                 baseVersion {version}."
+            )
+        } else {
+            format!(
+                "This is version {version} of {id}; the latest is {latest}. Read version {latest} before you change \
+                 the page: a write replaces the latest."
+            )
+        };
+        if let Some(content) = answer["content"].as_array_mut() {
+            content.push(json!({ "type": "text", "text": note }));
+        }
+    }
+    answer
+}
+
+/// The request a tool call stands for, and its answer.
+fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
     let mut path = tool.path.clone();
     let mut query = Vec::new();
     let mut headers = Vec::new();
@@ -542,18 +651,31 @@ pub fn call(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
     }
     match send(tool.method.clone(), &path, headers, body) {
         Ok(body) => {
-            let mut answer = match &body {
-                // Plain text (`Tool::plain`) goes to the agent as it is, not as a quoted JSON string.
-                Value::String(text) if tool.plain => text.clone(),
-                _ => serde_json::to_string_pretty(&body).unwrap_or_default(),
+            // Plain text (`Tool::plain`, a page's source) goes to the agent as it is, not as a quoted JSON string, and
+            // alone in its block: the marker gets a block of its own, so the source the agent edits and writes back
+            // is the page and nothing else.
+            let (mut answer, source) = match &body {
+                Value::String(text) if tool.plain => (text.clone(), true),
+                _ => (serde_json::to_string_pretty(&body).unwrap_or_default(), false),
             };
-            if tool.untrusted {
+            let marker_block = tool.untrusted && source;
+            if tool.untrusted && !source {
                 answer = format!("{OUTSIDE_DATA}\n\n{answer}");
             }
-            match tool.answer_chars {
-                Some(limit) if answer.encode_utf16().count() > limit => rendered(cut(&answer, limit), false),
-                _ => rendered(answer, false),
+            if let Some(limit) = tool.answer_chars {
+                let limit = match marker_block {
+                    true => limit.saturating_sub(OUTSIDE_DATA.encode_utf16().count()),
+                    false => limit,
+                };
+                if answer.encode_utf16().count() > limit {
+                    answer = cut(&answer, limit);
+                }
             }
+            let mut result = rendered(answer, false);
+            if marker_block && let Some(content) = result["content"].as_array_mut() {
+                content.insert(0, json!({ "type": "text", "text": OUTSIDE_DATA }));
+            }
+            result
         }
         // A write the connection was not consented for names its account, the scopes it needs and how its
         // holder allows it. The agent cannot consent, and the write is not sent again.
@@ -959,23 +1081,141 @@ mod tests {
         }
         assert!(tool("getPageSource").plain);
         assert!(!tool("getPage").plain && !tool("checkPage").plain);
-        let seen = RefCell::new(Vec::<Vec<(String, String)>>::new());
+        let seen = RefCell::new(Vec::<(String, Vec<(String, String)>)>::new());
         let send = |method: Method, path: &str, headers: Vec<(String, String)>, _: Option<Value>| {
             assert_eq!(method, Method::GET);
-            assert_eq!(path, "/v1/pages/art_1/versions/latest/source");
-            seen.borrow_mut().push(headers);
-            Ok(json!("# Title\n\nBody\n"))
+            seen.borrow_mut().push((path.to_string(), headers));
+            match path {
+                "/v1/pages/art_1" => Ok(json!({ "id": "pag_1", "latestVersion": 3 })),
+                "/v1/pages/art_1/versions/3/source" => Ok(json!("# Title\n\nBody\n")),
+                other => panic!("unexpected {other}"),
+            }
         };
         let answer = call(
             &tool("getPageSource"),
             &json!({ "id": "art_1", "version": "latest" }),
             &send,
         );
-        assert_eq!(
-            answer["content"][0]["text"],
-            format!("{OUTSIDE_DATA}\n\n# Title\n\nBody\n")
+        // The marker, then the source alone, then the version it is: an agent writes back the source block as it is.
+        assert_eq!(answer["content"][0]["text"], OUTSIDE_DATA);
+        assert_eq!(answer["content"][1]["text"], "# Title\n\nBody\n");
+        let note = answer["content"][2]["text"].as_str().expect("the version note");
+        assert!(
+            note.contains("version 3 of art_1, the latest") && note.contains("baseVersion 3"),
+            "{note}"
         );
-        assert_eq!(seen.borrow()[0], vec![("accept".to_string(), "text/plain".to_string())]);
+        let seen = seen.borrow();
+        assert_eq!(seen[0], ("/v1/pages/art_1".to_string(), vec![]));
+        assert_eq!(
+            seen[1],
+            (
+                "/v1/pages/art_1/versions/3/source".to_string(),
+                vec![("accept".to_string(), "text/plain".to_string())]
+            )
+        );
+    }
+
+    #[test]
+    fn an_older_version_says_which_is_the_latest_and_without_the_page_the_source_comes_alone() {
+        let tools = tools();
+        let source = tools.iter().find(|t| t.name == "getPageSource").expect("getPageSource");
+        let send = |_: Method, path: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            match path {
+                "/v1/pages/pag_1" => Ok(json!({ "latestVersion": 5 })),
+                "/v1/pages/pag_1/versions/2/source" => Ok(json!("old")),
+                other => panic!("unexpected {other}"),
+            }
+        };
+        let answer = call(source, &json!({ "id": "pag_1", "version": "2" }), &send);
+        assert_eq!(answer["content"][1]["text"], "old");
+        let note = answer["content"][2]["text"].as_str().expect("the version note");
+        assert!(note.contains("version 2 of pag_1; the latest is 5"), "{note}");
+
+        // Gateway refused the page: the source is asked as it was, and nothing is said of its version.
+        let send = |_: Method, path: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            match path {
+                "/v1/pages/pag_1" => Err(CoreError {
+                    status: 503,
+                    message: "down".into(),
+                    code: None,
+                    interval: None,
+                    details: None,
+                }
+                .into()),
+                "/v1/pages/pag_1/versions/latest/source" => Ok(json!("body")),
+                other => panic!("unexpected {other}"),
+            }
+        };
+        let answer = call(source, &json!({ "id": "pag_1", "version": "latest" }), &send);
+        let content = answer["content"].as_array().expect("content");
+        assert_eq!(content.len(), 2, "{answer}");
+        assert_eq!(content[1]["text"], "body");
+    }
+
+    #[test]
+    fn a_cut_source_keeps_its_marker_within_the_limit_and_says_not_to_write_it_back() {
+        let tools = tools();
+        let source = tools.iter().find(|t| t.name == "getPageSource").expect("getPageSource");
+        let limit = source.answer_chars.expect("a limit");
+        let send = move |_: Method, path: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            match path {
+                "/v1/pages/pag_1" => Ok(json!({ "latestVersion": 1 })),
+                _ => Ok(json!("x".repeat(limit + 10))),
+            }
+        };
+        let answer = call(source, &json!({ "id": "pag_1", "version": "latest" }), &send);
+        let blocks: Vec<&str> = answer["content"]
+            .as_array()
+            .expect("content")
+            .iter()
+            .map(|b| b["text"].as_str().expect("text"))
+            .collect();
+        assert_eq!(blocks[0], OUTSIDE_DATA);
+        assert!(blocks[1].contains(CUT_NOTE_START));
+        assert!(blocks[0].encode_utf16().count() + blocks[1].encode_utf16().count() <= limit);
+        assert!(blocks[2].contains("Do not write it back"), "{}", blocks[2]);
+    }
+
+    #[test]
+    fn a_page_write_with_the_marker_or_a_cut_note_never_reaches_gateway() {
+        let tools = tools();
+        let never = |_: Method, _: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            panic!("called Gateway")
+        };
+        let marker = format!("{OUTSIDE_DATA}\n\n# Title\n");
+        let cut_page = cut(&"x".repeat(100), 90);
+        for name in PAGE_WRITES {
+            let tool = tools.iter().find(|t| t.name == name).expect("page write");
+            for body in [
+                json!({ "id": "pag_1", "body": { "title": "T", "content": marker } }),
+                json!({ "id": "pag_1", "body": { "title": "T", "content": format!("  \n{marker}") } }),
+                json!({ "id": "pag_1", "body": { "title": "T", "content": cut_page } }),
+                json!({ "id": "pag_1", "body": { "title": "T", "content": "<p>root</p>",
+                    "routes": [{ "path": "/a", "title": "A", "content": marker }] } }),
+            ] {
+                let answer = call(tool, &body, &never);
+                assert_eq!(answer["isError"], true, "{name}: {body}");
+                let text = answer["content"][0]["text"].as_str().expect("text");
+                assert!(
+                    text.contains("page_content_copied_note") && text.contains("Nothing was written"),
+                    "{text}"
+                );
+            }
+        }
+        // A page that only mentions the marker, not at its start, is written.
+        let write = tools
+            .iter()
+            .find(|t| t.name == "writePageVersion")
+            .expect("writePageVersion");
+        let sent = RefCell::new(0);
+        let send = |_: Method, _: &str, _: Vec<(String, String)>, _: Option<Value>| -> Result<Value> {
+            *sent.borrow_mut() += 1;
+            Ok(json!({ "page": { "id": "pag_1" } }))
+        };
+        let about =
+            json!({ "id": "pag_1", "body": { "content": format!("# Notes\n\nReads start with `{MARKER_START}`.\n") } });
+        assert_eq!(call(write, &about, &send).get("isError"), None);
+        assert_eq!(*sent.borrow(), 1);
     }
 
     #[test]
