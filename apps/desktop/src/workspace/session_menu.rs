@@ -875,6 +875,28 @@ impl Workspace {
                             ..thread(&id)
                         })),
                     )
+                    // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
+                    // Archive, as the spec's Settle step asks.
+                    .when(
+                        nexus_workbench::crew_chips::archive_with_subsessions(
+                            session.archived,
+                            self.open_subsessions(&id).len(),
+                        ),
+                        |body| {
+                            let id = id.clone();
+                            body.child(
+                                item("archive-tree", None, "Archive with subsessions".into())
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.archive_with_subsessions(id.clone(), window, cx);
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         item("delete", None, "Delete".into())
                             .text_color(palette.destructive)

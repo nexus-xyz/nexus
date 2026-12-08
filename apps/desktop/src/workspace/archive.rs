@@ -15,10 +15,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::notice::{self, archived_text, restore_failed_text};
 use nexus_workbench::api::UpdateArgs;
+use nexus_workbench::crew_chips::{Crews, Session};
 use serde_json::{Value, json};
 
 use super::Workspace;
 use super::notice_host::NoticeDo;
+use super::overlay::OverlaySlot;
 use super::row_exit::{self, Leave};
 use super::runs::Runs;
 use crate::cloud::words::End;
@@ -36,7 +38,54 @@ struct Leaving {
     args: UpdateArgs,
 }
 
+/// "Archive with subsessions"'s tooltip.
+pub(super) const ARCHIVE_TREE_TIP: &str =
+    "Stop what still runs, then archive this session and every subsession under it. Undo brings them all back.";
+
 impl Workspace {
+    /// The sessions below `id` that are not archived, as this window knows them.
+    pub(super) fn open_subsessions(&self, id: &str) -> Vec<String> {
+        let sessions: Vec<&crate::code::CodeSession> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .chain(&self.archived_code)
+            .collect();
+        let crews = Crews::new(sessions.iter().map(|session| Session {
+            id: &session.id,
+            parent: session.parent.as_deref(),
+            title: &session.title,
+            facts: &session.crew,
+        }));
+        crews
+            .below(id)
+            .into_iter()
+            .filter(|below| sessions.iter().any(|session| session.id == *below && !session.archived))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// "Archive with subsessions": what still runs in the tree stops first (the person's Stop on the session, which
+    /// reaches every session below it, `linked/halts.rs`), then the session and every subsession under it archive
+    /// together, with one Undo.
+    pub(super) fn archive_with_subsessions(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        let below = self.open_subsessions(&id);
+        let busy = |id: &str| {
+            self.session_by_id(id).is_some_and(|session| {
+                session.crew.in_background || session.crew.status.is_some_and(|status| status.busy())
+            })
+        };
+        if (busy(&id) || below.iter().any(|below| busy(below)))
+            && let Some(runs) = self.runs(&id)
+        {
+            runs.stop(id.clone());
+        }
+        let mut ids = vec![id];
+        ids.extend(below);
+        self.archive_sessions(ids, window, cx);
+    }
+
     /// Archive sessions `ids`: a cloud one with its machine, the others with Undo.
     pub(super) fn archive_sessions(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut here = Vec::new();
