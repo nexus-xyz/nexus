@@ -1143,6 +1143,8 @@ struct Inner {
     session_sync_stop: watch::Sender<bool>,
     /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
     session_sync_wake: tokio::sync::Notify,
+    /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
+    session_sync_urgent: std::sync::atomic::AtomicBool,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
@@ -1155,6 +1157,9 @@ struct Inner {
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// The failed inbox reads in a row, and when the last one failed: the next read waits
+    /// (`control_loop::lease_retry`), so a device Gateway does not trust is not asked about every pass.
+    control_read_failed: Mutex<Option<(tokio::time::Instant, u32)>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1961,11 +1966,13 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
+                session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
+                control_read_failed: Mutex::new(None),
                 reader,
                 store,
                 host,
