@@ -37,9 +37,10 @@ pub(super) enum RowSets {
 }
 
 /// Which of OpenCode's row sets a session lists: both for a new session when Gateway's catalog is read, the person is
-/// signed in, and OpenCode runs where the session goes; else the set of the route it runs on.
-pub(super) fn row_sets(new_session: bool, offered: bool, signed_in: bool, catalog: bool) -> RowSets {
-    if new_session && offered && signed_in && catalog {
+/// signed in, OpenCode runs where the session goes, and the organization allows plans (its own providers run on its
+/// plan route); else the set of the route it runs on.
+pub(super) fn row_sets(new_session: bool, offered: bool, signed_in: bool, catalog: bool, plans: bool) -> RowSets {
+    if new_session && offered && signed_in && catalog && plans {
         RowSets::Both
     } else {
         RowSets::Route
@@ -85,6 +86,7 @@ impl Workspace {
             ),
             matches!(self.auth, Auth::SignedIn),
             !self.models.is_empty(),
+            self.code_form.plans_allowed(),
         )
     }
 
@@ -115,6 +117,12 @@ impl Workspace {
         } else {
             self.reported_models(agent)
         }
+    }
+
+    /// The new session's model as it launches: OpenCode's after `opencode_model`, every other agent's as picked. The
+    /// chip and the panel's check show this, so they never name a model the launch drops.
+    pub(super) fn form_launch_model(&self) -> Option<String> {
+        self.opencode_model(self.code_form.agent, self.code_form.model.clone())
     }
 
     /// The model a new OpenCode session starts on: `model` while its route's rows list it, else OpenCode's default.

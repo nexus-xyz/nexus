@@ -707,7 +707,7 @@ impl CodeForm {
     }
 
     /// Whether the organization lets sessions run on a person's own plan (false until Gateway answers).
-    fn plans_allowed(&self) -> bool {
+    pub(super) fn plans_allowed(&self) -> bool {
         self.access.as_ref().is_some_and(|access| access.subscriptions)
     }
 
@@ -2449,34 +2449,39 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5 · Default"),
+    /// else the agent while its models are read.
+    pub(super) fn launch_chip_model(&self) -> String {
+        let form = &self.code_form;
+        if let Some(model) = form.selected_server_model() {
+            return model.to_string();
+        }
+        if form.server_models().is_some() {
+            return "Choose a server model".into();
+        }
+        let models = self.agent_catalog(form.agent);
+        match &self.form_launch_model() {
+            Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
+                form.auto_any.then_some(form.agent),
+                self.auto_route.model(form.effective_via()),
+            ),
+            Some(id) => models
+                .iter()
+                .find(|model| &model.id == id)
+                .map_or_else(|| id.clone(), |model| model.name.clone()),
+            None => crate::code::default_model_name(&models).map_or_else(
+                || label(form.agent).to_string(),
+                |name| super::code_picker::default_label(Some(&name)),
+            ),
+        }
+    }
+
     /// The toolbar's right chip on Home: the one model chip, "[who pays] Opus 5.5 High", which opens the model panel.
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
         let compact = self.composer.state(cx).layout.chat_icons;
-        let models = self.agent_catalog(form.agent);
-        // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
-        let model: SharedString = if let Some(model) = form.selected_server_model() {
-            model.to_string()
-        } else if form.server_models().is_some() {
-            "Choose a server model".into()
-        } else {
-            match &form.model {
-                Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
-                    form.auto_any.then_some(form.agent),
-                    self.auto_route.model(form.effective_via()),
-                ),
-                Some(id) => models
-                    .iter()
-                    .find(|model| &model.id == id)
-                    .map_or_else(|| id.clone(), |model| model.name.clone()),
-                None => crate::code::default_model_name(&models).map_or_else(
-                    || label(form.agent).to_string(),
-                    |name| super::code_picker::default_label(Some(&name)),
-                ),
-            }
-        }
-        .into();
+        let model: SharedString = self.launch_chip_model().into();
         // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
         let efforts = self.form_efforts();
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
@@ -3489,7 +3494,7 @@ impl Workspace {
                 let form = &self.code_form;
                 !form.auto_any
                     && form.agent == row.agent
-                    && self.listed_pick(form.agent, form.model.as_deref()) == row.model
+                    && self.listed_pick(form.agent, self.form_launch_model().as_deref()) == row.model
             }
         }
     }

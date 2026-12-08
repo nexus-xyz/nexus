@@ -16,7 +16,7 @@ use std::sync::Arc;
 const DEEPSEEK: &str = "deepseek/deepseek-v4.1-flash-1017";
 const GLM: &str = "zai/glm-5.3";
 /// One of OpenCode's own provider's models: Gateway does not list it.
-const OWN: &str = "zai/glm-4.6";
+const OWN: &str = "acme/coder-1";
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
@@ -91,17 +91,19 @@ fn gateway_rows_are_the_usable_models_without_auto() {
 
 #[test]
 fn a_new_signed_in_session_with_gateway_read_lists_both_row_sets() {
-    assert_eq!(row_sets(true, true, true, true), RowSets::Both);
-    for (new_session, offered, signed_in, catalog) in [
-        (false, true, true, true),
-        (true, false, true, true),
-        (true, true, false, true),
-        (true, true, true, false),
+    assert_eq!(row_sets(true, true, true, true, true), RowSets::Both);
+    for (new_session, offered, signed_in, catalog, plans) in [
+        (false, true, true, true, true),
+        (true, false, true, true, true),
+        (true, true, false, true, true),
+        (true, true, true, false, true),
+        // Plans off: OpenCode runs only on the budget, so its own providers' rows would launch nothing.
+        (true, true, true, true, false),
     ] {
         assert_eq!(
-            row_sets(new_session, offered, signed_in, catalog),
+            row_sets(new_session, offered, signed_in, catalog, plans),
             RowSets::Route,
-            "{new_session} {offered} {signed_in} {catalog}"
+            "{new_session} {offered} {signed_in} {catalog} {plans}"
         );
     }
 }
@@ -277,5 +279,87 @@ fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
                 .any(|row| row.id == DEEPSEEK),
             here
         );
+    });
+}
+
+/// A new session with OpenCode picked on a Gateway model, plans allowed: the state the chip and the launch read.
+fn opencode_on_deepseek(
+    workspace: &mut Workspace,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Workspace>,
+) {
+    workspace.code_form = CodeForm::default();
+    workspace.auth = Auth::SignedIn;
+    workspace.view = View::NewCode;
+    workspace.models = vec![choice(DEEPSEEK, true), choice(GLM, true)];
+    workspace.code_agents = vec![
+        agent(SessionAgent::Claude, &["sonnet"]),
+        agent(SessionAgent::Opencode, &[GLM, OWN]),
+    ];
+    workspace.code_form.access = Some(crate::code_run::AgentAccess {
+        subscriptions: true,
+        answer: Some(serde_json::json!({ "agents": [] })),
+    });
+    workspace.code_form.agent = SessionAgent::Claude;
+    workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+    workspace.prepare_model_search(window, cx);
+    let deepseek = LaunchRow {
+        agent: SessionAgent::Opencode,
+        model: Some(DEEPSEEK.into()),
+    };
+    workspace.pick_model_row(deepseek, window, cx);
+}
+
+/// Who pays moves to OpenCode's plan after a Gateway model was picked: the plan cannot run that model, so the chip and
+/// the launch agree on the model the plan runs instead, never the Gateway model the launch would drop.
+#[gpui_kit::test]
+fn a_plan_pick_after_a_gateway_model_shows_the_model_the_launch_runs(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        opencode_on_deepseek(workspace, window, cx);
+        if !SessionAgent::Opencode.supported_on_current_platform() {
+            assert_eq!(workspace.code_form.agent, SessionAgent::Claude, "no OpenCode row here");
+            return;
+        }
+        assert_eq!(workspace.form_launch_model().as_deref(), Some(DEEPSEEK));
+        workspace.code_form.set_via(Some(Via::Subscription));
+        let launched = workspace
+            .new_session("plain".into(), "hello".into(), Default::default())
+            .model;
+        assert_eq!(launched, None, "the plan does not run DeepSeek: OpenCode's default");
+        let chip = workspace.launch_chip_model();
+        assert!(
+            chip.ends_with("· Default"),
+            "the chip names the default that launches, not {chip:?}"
+        );
+    });
+}
+
+/// Model cycling (Mod+Shift+M) on OpenCode steps through the models its route runs, so it never lands on one the launch
+/// drops.
+#[gpui_kit::test]
+fn cycling_opencode_models_stays_on_its_route(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        opencode_on_deepseek(workspace, window, cx);
+        if !SessionAgent::Opencode.supported_on_current_platform() {
+            return;
+        }
+        workspace.close_launch_menu(cx);
+        let gateway: Vec<String> = gateway_models(&workspace.models)
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        for _ in 0..4 {
+            workspace.on_cycle_model(&crate::workspace::session_keys::CycleModel, window, cx);
+            let model = workspace.code_form.model.clone();
+            assert!(
+                model.as_ref().is_none_or(|id| gateway.contains(id)),
+                "{model:?} is not a Gateway model, and the budget runs only those"
+            );
+            assert_eq!(workspace.form_launch_model(), model);
+        }
     });
 }
