@@ -384,3 +384,39 @@ async fn command_states_go_out_in_order_and_whole() {
         assert_eq!(answered(&mut phone).await, Message::Pong { t });
     }
 }
+
+/// The `hello` names the direct path twice: `direct` as it always was, and `directTls` with the certificate's pin and the
+/// same addresses over `wss`, only while there is a direct path and the listener serves TLS.
+#[tokio::test]
+async fn the_hello_names_the_direct_path_over_tls_beside_the_plain_one() {
+    let run = ThreadRun {
+        wb: workbench(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+    };
+    let host = Host::new(Arc::new(run));
+    let state = state();
+    let pin = "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA";
+    let direct = vec![
+        "ws://192.168.1.20:49200/v1/link".to_string(),
+        "ws://[fd00::5]:49200/v1/link".to_string(),
+    ];
+
+    host.serving(direct.clone(), Some(pin.into()));
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert_eq!(hello["direct"], json!(direct), "direct is unchanged");
+    assert_eq!(
+        hello["directTls"],
+        json!({"cert": pin, "urls": ["wss://192.168.1.20:49200/v1/link", "wss://[fd00::5]:49200/v1/link"]})
+    );
+
+    host.serving(Vec::new(), Some(pin.into()));
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert!(hello.get("directTls").is_none(), "no direct path, no directTls");
+
+    host.serving(direct, None);
+    let hello = serde_json::to_value(Message::Hello(host.hello(&state))).expect("json");
+    assert!(hello.get("directTls").is_none(), "no TLS, no directTls");
+}

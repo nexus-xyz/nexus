@@ -368,3 +368,40 @@ fn a_new_list_between_two_reads_nests_with_the_rows_kept() {
     assert_eq!(projects.len(), 1, "the child joins its parent's project");
     assert_eq!(projects[0].sessions[1].parent.as_deref(), Some("t_a"));
 }
+
+/// Gateway's `depth` may be absent: the chain of parents orders the links, so a grandchild still moves with its parent.
+#[test]
+fn a_grandchild_moves_with_its_parent_when_gateway_sends_no_depth() {
+    let mut projects = vec![
+        project("p", None, vec![session("t_a", "p", None)]),
+        project(
+            "m-1",
+            Some("cm_1"),
+            vec![session("t_b", "m-1", None), session("t_c", "m-1", Some("t_b"))],
+        ),
+    ];
+    let mut gateway = gateway_rows(&[
+        (3, Some("t_c"), Some(2), Some("cm_1")),
+        (2, Some("t_b"), Some(1), Some("cm_1")),
+        (1, Some("t_a"), None, None),
+    ]);
+    for row in &mut gateway {
+        row.depth = None;
+    }
+    nest(&mut projects, &gateway);
+    assert_eq!(
+        projects.len(),
+        1,
+        "the machine project goes once both of its rows moved"
+    );
+    assert_eq!(projects[0].sessions.len(), 3);
+}
+
+/// A child that runs on another computer has no cloud machine: it gets no row here, which would read as this computer's.
+#[test]
+fn a_child_on_another_computer_gets_no_row_here() {
+    let mut projects = vec![project("p", None, vec![session("t_a", "p", None)])];
+    let gateway = gateway_rows(&[(2, Some("t_b"), Some(1), None), (1, Some("t_a"), None, None)]);
+    nest(&mut projects, &gateway);
+    assert_eq!(projects[0].sessions.len(), 1);
+}
