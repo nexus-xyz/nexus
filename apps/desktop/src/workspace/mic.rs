@@ -674,6 +674,23 @@ mod tests {
         assert!(!state.look(None, Field::Editor, false).listening);
     }
 
+    /// A missing or refused microphone says how to fix it, and the note ends with the fix.
+    #[test]
+    fn a_missing_or_refused_microphone_says_how_to_fix_it() {
+        use crate::dictation::Problem;
+        assert_eq!(
+            Problem::NoMicrophone.message(),
+            "No microphone found. Connect one, then try again."
+        );
+        assert_eq!(problem_link(Problem::NoMicrophone), Some(NoteLink::Choose));
+        assert_eq!(problem_link(Problem::Denied), Some(NoteLink::Privacy));
+        assert_eq!(problem_link(Problem::Failed), None);
+        assert_eq!(
+            fell_back_note("USB Mic", None),
+            "USB Mic isn't connected. Using the system default."
+        );
+    }
+
     #[test]
     fn a_device_that_was_told_shows_no_note_and_writes_nothing() {
         let mut state = MicState::new();
