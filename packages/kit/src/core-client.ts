@@ -844,7 +844,7 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ThreadAnswerRating>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings/${encodeURIComponent(answerSeq)}`, body, undefined, signal),
     /** Your cloud agent sessions, newest first. Answers 404 when `NEXUS_SESSIONS_API` is off. */
     cloudSessions: (signal?: AbortSignal) => call<SessionList>("GET", "/v1/sessions", undefined, undefined, signal),
-    /** Start a cloud coding agent session on a GitHub repository. Always sends `Idempotency-Key`. */
+    /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
       call<Session>(
         "POST",
