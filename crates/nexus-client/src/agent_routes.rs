@@ -39,8 +39,8 @@ pub fn agent_session_key(answer: Option<&serde_json::Value>) -> Option<String> {
 pub enum AgentKey {
     /// The agent's own key for its session ([`agent_session_token`]).
     Session(String),
-    /// The sign-in's key: this Gateway mints no session key ([`session_key_of`]), or the agent calls routes a session
-    /// key does not reach ([`key_without_session`]).
+    /// The launch's own key (the sign-in's, or a cloud machine's): this Gateway mints no session key for it
+    /// ([`session_key_of`]), or the agent calls routes a session key does not reach ([`key_without_session`]).
     SignIn,
     /// No key: the agent runs only on its own login and sends Nexus no usage.
     None,
@@ -72,16 +72,40 @@ pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::age
     }
 }
 
-/// The launch's key from Gateway's answer to [`agent_session_token`]. A route Gateway does not offer (404 or 405,
-/// [`crate::Error::is_not_offered`]) means session keys are off there: the sign-in's key, as before. Any other
-/// failure, or an answer without a session key, is an `Err` that stops the launch: the agent never starts on the
-/// sign-in's key in place of its own.
-pub fn session_key_of(answer: Result<serde_json::Value, crate::Error>) -> Result<AgentKey, String> {
+/// The code of the 403 a cloud machine's own key gets on a route outside its machine's reach.
+pub const MACHINE_TOKEN_SCOPE: &str = "machine_token_scope";
+
+/// The launch's key from Gateway's answer to [`agent_session_token`], with a warning for the launch to log.
+///
+/// - An `nxa_` key: the agent runs on it.
+/// - A route Gateway does not offer (404 or 405, [`crate::Error::is_not_offered`]): session keys are off there. The
+///   launch's own key, as before, with no warning.
+/// - 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's), with a
+///   warning.
+/// - Any other 4xx: Gateway refused this key. The launch's own key, with a warning.
+/// - A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_` key: an
+///   `Err` that stops the launch, so the agent never starts on the launch's own key in place of a session key.
+///
+/// No message names a key.
+pub fn session_key_of(answer: Result<serde_json::Value, crate::Error>) -> Result<(AgentKey, Option<String>), String> {
+    use crate::Error;
     match answer {
         Ok(answer) => agent_session_key(Some(&answer))
-            .map(AgentKey::Session)
+            .map(|key| (AgentKey::Session(key), None))
             .ok_or_else(|| "Nexus Gateway answered without the agent's session key.".to_string()),
-        Err(error) if error.is_not_offered() => Ok(AgentKey::SignIn),
+        Err(error) if error.is_not_offered() => Ok((AgentKey::SignIn, None)),
+        Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => Ok((
+            AgentKey::SignIn,
+            Some("this machine's key may not mint the agent's session key (403 machine_token_scope); the agent runs on the machine's key".into()),
+        )),
+        Err(Error::Core(error)) if (400..500).contains(&error.status) => Ok((
+            AgentKey::SignIn,
+            Some(format!(
+                "Nexus Gateway refused the agent's session key (HTTP {}{}); the agent runs on the launch's own key",
+                error.status,
+                error.code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
+            )),
+        )),
         Err(error) => Err(format!("Nexus Gateway did not issue the agent's session key: {error}")),
     }
 }

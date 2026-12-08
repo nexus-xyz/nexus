@@ -539,6 +539,43 @@ mod launch {
         server.abort();
     }
 
+    /// Gateway refuses the key the launch runs on: a cloud machine's key gets 403 `machine_token_scope`, whatever
+    /// the session key setting. The launch keeps that key, as before, and the agent starts.
+    #[tokio::test]
+    async fn a_key_gateway_refuses_to_mint_for_keeps_its_launch() {
+        nexus_client::install_tls();
+        for answer in [
+            (
+                403,
+                json!({ "error": { "message": "a cloud machine's token acts only on its own machine", "code": "machine_token_scope" } }),
+            ),
+            (
+                403,
+                json!({ "error": { "message": "no", "code": "agent_session_token" } }),
+            ),
+            (
+                404,
+                json!({ "error": { "message": "no session", "code": "session_not_found" } }),
+            ),
+        ] {
+            let (client, server) = minting(answer.clone()).await;
+            let env = HashMap::new();
+            let launch = request(Via::Nexus);
+            let cx = gateway_cx(&launch, &client, &env);
+            let cloud = NexusCloudProvider::new(client.clone());
+            let prepared = cloud.prepare(SessionAgent::Claude, &cx).await.expect("prepared");
+            let credential = cloud
+                .credential(SessionAgent::Claude, &prepared, &cx)
+                .await
+                .expect("credential");
+            server.abort();
+            let Credential::Gateway { token, .. } = credential else {
+                panic!("a Gateway credential");
+            };
+            assert_eq!(token.expose(), "nx_test", "{answer:?}");
+        }
+    }
+
     /// A Gateway with session keys off answers the route 404 (or 405): the sign-in's key, as before.
     #[tokio::test]
     async fn a_gateway_without_session_keys_keeps_the_sign_in_key() {
@@ -563,7 +600,7 @@ mod launch {
         }
     }
 
-    /// Any other failure stops the launch: the agent never starts on the sign-in's key in place of its own.
+    /// A 5xx or a malformed answer stops the launch: the agent never starts on the sign-in's key in place of its own.
     #[tokio::test]
     async fn a_failed_mint_stops_the_launch_instead_of_using_the_sign_in_key() {
         nexus_client::install_tls();
@@ -572,14 +609,6 @@ mod launch {
             (
                 503,
                 json!({ "error": { "message": "unavailable", "code": "unavailable" } }),
-            ),
-            (
-                403,
-                json!({ "error": { "message": "no", "code": "agent_session_token" } }),
-            ),
-            (
-                404,
-                json!({ "error": { "message": "no session", "code": "agent_session_not_found" } }),
             ),
             (200, json!({ "token": "nx_person" })),
             (200, json!({})),

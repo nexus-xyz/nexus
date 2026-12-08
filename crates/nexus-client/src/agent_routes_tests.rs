@@ -47,13 +47,12 @@ fn refused(status: u16, body: serde_json::Value) -> Result<serde_json::Value, cr
 }
 
 #[test]
-fn only_a_gateway_without_the_route_keeps_the_sign_in_key() {
+fn only_a_5xx_a_transport_failure_or_a_malformed_answer_stops_the_launch() {
     use crate::error::Transport;
     use serde_json::json;
     let minted = session_key_of(Ok(json!({ "token": "nxa_abc.def" })));
-    assert_eq!(minted, Ok(AgentKey::Session("nxa_abc.def".into())));
-    assert_eq!(minted.unwrap_or(AgentKey::None).key("nx_person"), "nxa_abc.def");
-    // Session keys off: the route answers 404 (or 405), and the agent runs on the sign-in's key as before.
+    assert_eq!(minted, Ok((AgentKey::Session("nxa_abc.def".into()), None)));
+    // Session keys off: the route answers 404 (or 405), and the agent runs on the launch's own key, quietly.
     for off in [
         refused(
             404,
@@ -62,16 +61,19 @@ fn only_a_gateway_without_the_route_keeps_the_sign_in_key() {
         refused(404, json!({})),
         refused(405, json!({})),
     ] {
-        assert_eq!(session_key_of(off), Ok(AgentKey::SignIn));
+        assert_eq!(session_key_of(off), Ok((AgentKey::SignIn, None)));
     }
-    // Anything else stops the launch.
-    for failed in [
-        refused(500, json!({})),
-        refused(502, json!({})),
-        refused(
-            503,
-            json!({ "error": { "message": "draining", "code": "unavailable" } }),
-        ),
+    // A cloud machine's key may not mint one: its own key, with a warning that names no key.
+    let machine = session_key_of(refused(
+        403,
+        json!({ "error": { "message": "a cloud machine's token acts only on its own machine", "code": MACHINE_TOKEN_SCOPE } }),
+    ));
+    let Ok((AgentKey::SignIn, Some(warning))) = machine else {
+        panic!("{machine:?}");
+    };
+    assert!(warning.contains(MACHINE_TOKEN_SCOPE), "{warning}");
+    // Any other refusal keeps the launch's own key too, with a warning.
+    for refusal in [
         refused(401, json!({})),
         refused(
             403,
@@ -80,6 +82,21 @@ fn only_a_gateway_without_the_route_keeps_the_sign_in_key() {
         refused(
             404,
             json!({ "error": { "message": "gone", "code": "session_not_found" } }),
+        ),
+    ] {
+        let shown = format!("{refusal:?}");
+        assert!(
+            matches!(session_key_of(refusal), Ok((AgentKey::SignIn, Some(_)))),
+            "{shown}"
+        );
+    }
+    // Anything else stops the launch.
+    for failed in [
+        refused(500, json!({})),
+        refused(502, json!({})),
+        refused(
+            503,
+            json!({ "error": { "message": "draining", "code": "unavailable" } }),
         ),
         Err(Transport::Timeout.into()),
         Err(Transport::Unreachable("connection refused".into()).into()),

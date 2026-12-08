@@ -910,17 +910,31 @@ fn a_gateway_without_session_keys_keeps_the_sign_in_key() {
     );
 }
 
-/// Any other failure to mint stops the launch and closes the session: the agent never starts on the sign-in's key.
+/// A cloud machine's key gets 403 `machine_token_scope` on the token route: the agent runs on that key, as before,
+/// and the run says so in a warning that names no key.
+#[test]
+fn a_machine_key_gateway_refuses_to_mint_for_keeps_its_launch() {
+    let claude = run(
+        &["claude", "--via", "gateway", "-p", "hi"],
+        &[],
+        minting(
+            403,
+            json!({ "error": { "message": "a cloud machine's token acts only on its own machine", "type": "permission_error", "code": "machine_token_scope" } }),
+        ),
+    );
+    let agent = claude.agent.as_deref().expect("claude ran");
+    assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), KEY);
+    assert!(claude.err.contains("machine_token_scope"), "{}", claude.err);
+    assert!(!claude.err.contains(KEY), "{}", claude.err);
+}
+
+/// A 5xx or a malformed answer stops the launch and closes the session: the agent never starts on the sign-in's key.
 #[test]
 fn a_failed_mint_stops_the_launch_and_closes_the_session() {
     for (status, body) in [
         (
             500,
             json!({ "error": { "message": "internal error", "type": "api_error" } }),
-        ),
-        (
-            403,
-            json!({ "error": { "message": "refused", "type": "permission_error", "code": "agent_session_token" } }),
         ),
         (200, json!({ "token": KEY })),
     ] {

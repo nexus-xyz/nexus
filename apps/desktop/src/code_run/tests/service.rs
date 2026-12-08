@@ -89,7 +89,8 @@ fn built(var: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{var} names no built binary: see this file's first lines"))
 }
 
-/// Gateway's stand-in on a loopback port: every call answered with the same small JSON. Its address.
+/// Gateway's stand-in on a loopback port: every call answered with the same small JSON, except the agent session
+/// token route, which it does not have. Its address.
 fn gateway() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let url = format!("http://{}", listener.local_addr().expect("its address"));
@@ -97,11 +98,20 @@ fn gateway() -> String {
         for mut stream in listener.incoming().flatten() {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let mut buffer = [0u8; 16384];
-            let _ = stream.read(&mut buffer);
-            let body = r#"{"id":"ns_local","data":[]}"#;
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let line = request.lines().next().unwrap_or_default();
+            let (status, body) = if line.starts_with("POST /v1/agents/sessions/") && line.contains("/token ") {
+                (
+                    "404 Not Found",
+                    r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,
+                )
+            } else {
+                ("200 OK", r#"{"id":"ns_local","data":[]}"#)
+            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }

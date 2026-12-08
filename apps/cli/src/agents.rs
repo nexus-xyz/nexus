@@ -978,8 +978,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         }
     };
     // The agent's own key for this session, so it never holds the sign-in's in place of its own. A Gateway that does
-    // not offer the route mints none: the agent then runs on the sign-in's key, as before. Any other failure stops
-    // the launch ([`agent_routes::session_key_of`]).
+    // not offer the route, or refuses this key (a 4xx), mints none: the agent then runs on the sign-in's key, as
+    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::session_key_of`]).
     let agent_key = match agent_routes::key_without_session(agent, route) {
         Some(key) => key,
         None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
@@ -992,7 +992,12 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
                 });
             match agent_routes::session_key_of(answer) {
-                Ok(key) => key,
+                Ok((key, warning)) => {
+                    if let Some(warning) = warning {
+                        ctx.io.err(&format!("{} {warning}", style.warn));
+                    }
+                    key
+                }
                 Err(message) => {
                     close_session();
                     return Err(CliError::hint(message, "Try again in a moment.").into());
