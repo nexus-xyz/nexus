@@ -81,9 +81,6 @@ access to this repository. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
 `dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
 
-The internal build also runs each day at 08:00 in São Paulo. It builds only when `main` has a green commit newer than
-the last internal build.
-
 One internal build runs at a time, and a second one waits. GitHub keeps one waiting run per group: if a third internal
 build starts while one waits, the waiting one is cancelled. Ask for it again; nothing of it was published.
 
