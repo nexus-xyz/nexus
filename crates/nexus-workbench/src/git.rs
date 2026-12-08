@@ -1755,6 +1755,15 @@ pub(crate) fn output_ending_all(command: std::process::Command, limit: Duration)
     run_within(command, None, limit, true, OUTPUT_CAP)
 }
 
+/// [`output_ending_all`], with `input` written to the command's input when there is one.
+pub(crate) fn output_ending_all_with_input(
+    command: std::process::Command,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+) -> std::io::Result<Option<Ran>> {
+    run_within(command, input, limit, true, OUTPUT_CAP)
+}
+
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
 /// before it reads cannot stall on a full pipe). It runs the checkpoint's git listings, so each output is kept to
 /// [`GIT_LISTING_CAP`].

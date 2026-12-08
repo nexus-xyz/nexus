@@ -317,6 +317,13 @@ pub async fn begin_setup(
         .collect();
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
+    // `.agents/setup` and `.agents/resume` get the project's secrets, asked of Nexus as each starts.
+    server
+        .api
+        .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
+            cloud: sources.cloud.clone(),
+            credentials: sources.credentials.clone(),
+        }));
     // A setup check, or a session started from a project, runs the project's saved script in place of the primary's
     // own `.agents/setup`, when the project has one. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());

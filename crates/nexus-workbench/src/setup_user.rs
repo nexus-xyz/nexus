@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::project_env::{self, Secrets};
 use crate::{git, process};
 
 /// The OS user `.agents/setup` runs as.
@@ -110,8 +111,17 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Step 4: `script` run from `dest` as the user, with `path` after the user's own `~/.local/bin`, its home, and the
-/// run's mark. Nothing else of the host's environment.
-fn command(script: &Path, dest: &Path, path: &str, run_var: &str, run_id: &str) -> std::process::Command {
+/// run's mark. Nothing else of the host's environment. With the project's secrets (`exports`), a shell first exports
+/// them from its input ([`project_env::EXPORT`]) and then runs the script: on the command line, which `sudo` keeps
+/// for the whole run, any user could read them.
+fn command(
+    script: &Path,
+    dest: &Path,
+    path: &str,
+    run_var: &str,
+    run_id: &str,
+    exports: bool,
+) -> std::process::Command {
     let mut command = process::command("sudo");
     command
         .current_dir(dest)
@@ -126,13 +136,17 @@ fn command(script: &Path, dest: &Path, path: &str, run_var: &str, run_id: &str) 
         .arg(format!("USER={USER}"))
         .arg(format!("LOGNAME={USER}"))
         .arg("LANG=C.UTF-8")
-        .arg(format!("{run_var}={run_id}"))
-        .arg(script);
+        .arg(format!("{run_var}={run_id}"));
+    if exports {
+        command.args(["/bin/sh", "-c", project_env::EXPORT]);
+    }
+    command.arg(script);
     command
 }
 
 /// Runs `script` as the user for at most `limit` (steps 4 and 5): None when it was stopped at the limit. The host may
 /// not signal the user's processes, so at the limit they all end through [`end_all`], and every run ends with it.
+/// `secrets` reach the script's environment through its input ([`command`]).
 pub(crate) fn run(
     script: &Path,
     dest: &Path,
@@ -140,6 +154,7 @@ pub(crate) fn run(
     run_var: &str,
     run_id: &str,
     limit: Duration,
+    secrets: &Secrets,
 ) -> std::io::Result<Option<git::Ran>> {
     let stopped = Arc::new(AtomicBool::new(false));
     let (finished, wait) = std::sync::mpsc::channel::<()>();
@@ -155,8 +170,10 @@ pub(crate) fn run(
         })
     };
     // The backstop only matters when the user's processes could not be ended.
-    let ran = git::output_ending_all(
-        command(script, dest, path, run_var, run_id),
+    let exports = !secrets.is_empty();
+    let ran = git::output_ending_all_with_input(
+        command(script, dest, path, run_var, run_id, exports),
+        exports.then(|| secrets.export_input()),
         limit + Duration::from_secs(60),
     );
     drop(finished);
@@ -336,8 +353,17 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
         write(&repo.join(".agents/setup"), &script, 0o755);
         let path = "/usr/local/bin:/usr/bin:/bin";
-        crate::clone::run_agents_setup_as_user(&repo, std::slice::from_ref(&api), &home, path, Duration::from_secs(30))
-            .unwrap_or_else(|e| panic!("{e}"));
+        // The project's secret reaches the script's environment, through its input.
+        let secrets = Secrets::new([("PROJECT_TOKEN".to_string(), "project-secret-value".to_string())]);
+        crate::clone::run_agents_setup_as_user(
+            &repo,
+            std::slice::from_ref(&api),
+            &home,
+            path,
+            Duration::from_secs(30),
+            &secrets,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
 
         let seen = std::fs::read_to_string(repo.join("seen.txt")).unwrap_or_default();
         assert_eq!(seen.lines().next(), Some(USER), "{seen}");
@@ -371,6 +397,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                     "USER",
                     "LOGNAME",
                     "LANG",
+                    "PROJECT_TOKEN",
                     "NEXUS_SETUP_RUN",
                     "PWD",
                     "SHLVL",
@@ -382,6 +409,10 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             );
         }
         assert!(env.contains(&format!("HOME={HOME}").as_str()), "{env:?}");
+        assert!(env.contains(&"PROJECT_TOKEN=project-secret-value"), "{env:?}");
+        // The setup's log keeps what the script printed, never the secret's value.
+        let log = std::fs::read_to_string(home.join(crate::clone::AGENTS_SETUP_LOG)).unwrap_or_default();
+        assert!(!log.contains("project-secret-value"), "{log}");
         assert_eq!(
             std::fs::read_to_string(home.join(".nexus/host/setup.json")).unwrap_or_default(),
             "{\"state\":\"setup\"}\n"
@@ -427,7 +458,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             0o755,
         );
         let started = std::time::Instant::now();
-        let why = crate::clone::run_agents_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1))
+        let why = crate::clone::run_agents_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1), &secrets)
             .err()
             .unwrap_or_default();
         assert!(why.contains("did not finish"), "{why}");
