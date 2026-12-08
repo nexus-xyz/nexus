@@ -40,7 +40,8 @@ fn a_step_past_either_end_has_nowhere_to_go() {
 const SESSION: &str = "nav-test";
 const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
-fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+/// A window on a loaded, empty Code session (`code_scrollback_tests.rs` uses it too).
+pub(in crate::workspace) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.bind_keys(crate::key_bindings());
@@ -88,8 +89,13 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 
 /// Five prompts, each answered at length in a turn of its own.
 fn five_prompts() -> Transcript {
+    prompts(5)
+}
+
+/// `count` prompts, each answered at length in a turn of its own.
+pub(in crate::workspace) fn prompts(count: usize) -> Transcript {
     let mut events = Vec::new();
-    for turn in 0..5 {
+    for turn in 0..count {
         events.push(WbEvent::User {
             text: format!("Prompt {turn}"),
             images: Vec::new(),
@@ -121,21 +127,21 @@ fn five_prompts() -> Transcript {
     )
 }
 
-fn view(workspace: &mut Workspace) -> &mut CodeView {
+pub(in crate::workspace) fn view(workspace: &mut Workspace) -> &mut CodeView {
     match &mut workspace.view {
         View::Code(view) => view,
         _ => unreachable!("the fixture opens a Code session"),
     }
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(in crate::workspace) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
 }
 
 /// The list's top item, and whether it follows the end.
-fn place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, bool) {
+pub(in crate::workspace) fn place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, bool) {
     workspace.update(cx, |workspace, _| {
         let view = view(workspace);
         (view.list.logical_scroll_top().item_ix, view.list.is_following_tail())

@@ -254,12 +254,22 @@ pub(super) struct CodeView {
     pub versions: super::message_versions::Versions,
     /// A move by the session keys waiting on an older page (`code_nav.rs`).
     pub nav: super::code_nav::CodeNav,
+    /// The blocks that arrived while the reader was scrolled up (`code_scrollback.rs`): "N new" on the jump button.
+    pub scrollback: super::code_scrollback::Scrollback,
 }
 
 impl CodeView {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Workspace>) -> CodeView {
         let list = transcript_list();
-        list.set_scroll_handler(cx.listener(|this, _, window, cx| this.cite_scrolled(window, cx)));
+        list.set_scroll_handler(cx.listener(|this, event: &ListScrollEvent, window, cx| {
+            // Back at the end, nothing is new.
+            if event.is_following_tail
+                && let View::Code(view) = &mut this.view
+            {
+                view.scrollback.caught_up();
+            }
+            this.cite_scrolled(window, cx)
+        }));
         CodeView {
             id,
             start_card: super::session_start::StartCard::new(cx),
@@ -331,6 +341,7 @@ impl CodeView {
             recall: None,
             versions: Default::default(),
             nav: Default::default(),
+            scrollback: Default::default(),
         }
     }
 
@@ -495,6 +506,9 @@ impl CodeView {
         self.relayout_from(&old_fold_keys);
         self.versions.set_groups(versions);
         self.relayout_versions(&old_starts);
+        // What arrived while the reader was scrolled up: "N new" (`code_scrollback.rs`).
+        let away = self.loaded && !self.list.is_following_tail();
+        self.scrollback.landed(away, self.last_seq, &self.blocks, &self.starts);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -1409,7 +1423,10 @@ impl Workspace {
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
-        let state = view.list.clone();
+        let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -1426,6 +1443,14 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
             .when(view.nav.loading_top(), |area| {
                 area.child(super::code_nav::loading_earlier(palette))
             })
@@ -1434,7 +1459,7 @@ impl Workspace {
                 area.child(self.render_code_find_bar(view, palette, cx))
             })
             .when_some(motion::presence("code-jump", away, cx), |area, phase| {
-                area.child(transcript::over_dock(px(0.), render_jump(state, phase, palette, cx)))
+                area.child(transcript::over_dock(px(0.), render_jump(unseen, phase, palette, cx)))
             })
             .into_any_element()
     }
@@ -3462,17 +3487,11 @@ fn transcript_list() -> ListState {
     list
 }
 
-/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list).
-fn render_jump(
-    list: ListState,
-    phase: motion::Phase,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let button = jump_circle("jump-to-latest", palette).on_click(cx.listener(move |_, _, _, cx| {
-        list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-    }));
+/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as
+/// Mod+End does. With `unseen` blocks arrived since the reader left the end, it says "N new" (`code_scrollback.rs`).
+fn render_jump(unseen: usize, phase: motion::Phase, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let button = super::code_scrollback::jump_face(jump_circle("jump-to-latest", palette), unseen, palette)
+        .on_click(cx.listener(|this, _, _, cx| this.move_code(CodeView::go_latest, cx)));
     h_flex()
         .absolute()
         .bottom(px(12.))
