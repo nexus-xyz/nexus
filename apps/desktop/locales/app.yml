@@ -146,6 +146,9 @@ _version: 2
 "Move to section":
   es: "Mover a sección"
   pt-BR: "Mover para seção"
+"Detach to top level":
+  es: "Sacar al nivel superior"
+  pt-BR: "Mover para o nível superior"
 "Move up":
   es: "Subir"
   pt-BR: "Mover para cima"

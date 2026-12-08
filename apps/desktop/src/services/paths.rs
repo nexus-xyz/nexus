@@ -446,6 +446,34 @@ pub fn save_comments_seen(page_id: &str, at: &str) {
     });
 }
 
+/// The most subsessions whose "Detach to top level" the settings keep; past that, the oldest are forgotten.
+const DETACHED_KEPT: usize = 500;
+
+/// The subsessions the person detached to the top level of the sidebar (`detachedSessions`), by session id.
+pub fn detached_sessions() -> std::collections::HashSet<String> {
+    stored_setting("detachedSessions")
+        .and_then(|ids| {
+            ids.as_array()
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_detached_session(id: &str) {
+    update_app_settings(|stored| {
+        let mut ids: Vec<Value> = stored
+            .get("detachedSessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        ids.retain(|one| one.as_str() != Some(id));
+        ids.push(Value::from(id));
+        let extra = ids.len().saturating_sub(DETACHED_KEPT);
+        ids.drain(..extra);
+        stored.insert("detachedSessions".into(), Value::Array(ids));
+    });
+}
+
 /// The Code session side pane's width, as the person last left it (`sidePaneWidth`).
 pub fn side_pane_width() -> Option<f32> {
     app_settings_file()
