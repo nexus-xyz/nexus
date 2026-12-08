@@ -73,8 +73,7 @@ pub fn has_own_commits(repo: &Path, branch: &str, head: &str) -> bool {
         Ok(log) => log
             .lines()
             .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .last()
+            .rfind(|line| !line.is_empty())
             .is_some_and(|made| made != head),
         Err(_) => false,
     }
