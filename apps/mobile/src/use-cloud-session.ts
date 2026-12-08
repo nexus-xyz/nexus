@@ -41,6 +41,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const [page, setPage] = useState<CloudHistoryEventPage>();
   const [historyError, setHistoryError] = useState("");
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [pollCount, setPollCount] = useState(0);
   const request = useRef<AbortController | undefined>(undefined);
   const refreshNow = useRef<() => void>(() => undefined);
   // The page shown, for the next read's `after`. Set with the page, so a read right after another sees it.
@@ -134,6 +135,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       let resting = false;
       try { resting = await read(controller.signal); }
       finally {
+        if (!controller.signal.aborted && AppState.currentState === "active") setPollCount((count) => count + 1);
         running = false;
         if (again) { again = false; void poll(); }
         else if (!controller.signal.aborted && AppState.currentState === "active") timer = setTimeout(() => void poll(), resting ? REST_POLL_MS : POLL_MS);
@@ -169,5 +171,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount };
 }

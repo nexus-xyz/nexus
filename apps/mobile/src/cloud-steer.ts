@@ -1,5 +1,5 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relaySend, relayStop, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relaySend, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
@@ -63,6 +63,18 @@ export class CloudSteer {
   async end(sessionId: string): Promise<"ended"> {
     await this.core.stopCloudSession(sessionId, newIdempotencyKey());
     return "ended";
+  }
+
+  async taskEvents(target: SteerTarget, afterSeq: number) {
+    return relayThreadEvents(await this.host(target), { threadId: thread(target), afterSeq });
+  }
+
+  async taskOutput(target: SteerTarget, taskId: string) {
+    return relayTaskOutput(await this.host(target), { threadId: thread(target), taskId });
+  }
+
+  async stopTask(target: SteerTarget, taskId: string): Promise<void> {
+    await relayTaskStop(await this.host(target), { threadId: thread(target), taskId });
   }
 
   /** Closes the stream; the next action opens it again. */
