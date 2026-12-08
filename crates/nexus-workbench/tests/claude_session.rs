@@ -6981,6 +6981,7 @@ async fn a_new_plan_session_starts_on_the_handed_account() {
         agent: SessionAgent::Claude,
         account: Some(account.into()),
         rotate: false,
+        skip: Vec::new(),
     };
     workbench.apply_account_choices(&[handed(&account)]);
     let session = workbench
