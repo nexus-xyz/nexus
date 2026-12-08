@@ -225,6 +225,7 @@ async fn review_worktrees_and_store_errors_keep_memory_to_the_repository() {
             url: "https://github.com/example/repository/pull/17".into(),
             base: "main".into(),
             tool_path: std::env::var("PATH").unwrap_or_default(),
+            commit: None,
         }),
         ..Default::default()
     });

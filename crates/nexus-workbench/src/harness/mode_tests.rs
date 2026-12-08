@@ -187,12 +187,11 @@ fn every_agents_mode_settings() {
             if sandboxed {
                 launch.push(("--sandbox", "on"));
             }
-            for tools in [None, Some((false, false)), Some((true, true))] {
+            for tools in [None, Some(false), Some(true)] {
                 let facts = RunFacts {
-                    app_tools: tools.map(|(crew, terminal)| crate::orchestra::Toolsets {
+                    app_tools: tools.map(|crew| crate::orchestra::Toolsets {
                         crew,
                         report: true,
-                        terminal,
                         ..Default::default()
                     }),
                     ..run
@@ -201,15 +200,14 @@ fn every_agents_mode_settings() {
                 if tools.is_some() {
                     expected.push(("nexus_app tools", permission.unwrap_or(mode_id)));
                 }
+                expected.push(("Terminal tools", "unavailable"));
                 if sandboxed || tools.is_some() {
-                    let (crew, terminal) = tools.unwrap_or_default();
                     let status = |offered| match (sandboxed, offered) {
                         (true, _) => "unavailable in the sandbox",
                         (false, true) => "offered",
                         (false, false) => "unavailable",
                     };
-                    expected.push(("Terminal tools", status(terminal)));
-                    expected.push(("Subsession tools", status(crew)));
+                    expected.push(("Subsession tools", status(tools.unwrap_or_default())));
                 }
                 assert_eq!(
                     harness(SessionAgent::Antigravity).mode_settings(mode, &facts),

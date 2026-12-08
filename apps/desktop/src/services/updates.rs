@@ -3,18 +3,18 @@
 //! under `platforms["<os>-<arch>-<format>"]` (`manifest::package_target`); older builds read the bare `<os>-<arch>`
 //! keys, which the feed no longer lists.
 //!
-//! The channel: a verified employee session on Nexus's Gateway reads the internal channel, anyone else the stable one,
-//! and an internal build never moves to stable. Internal and beta also read the stable feed and take the newer release
-//! (`Channel::feeds`), so no one stays behind stable when their own feed stops moving. A public build reads stable when the employee check fails for any
-//! reason, and the check's answer is held for a while, so focus and wake do not call Gateway each time
-//! (`held_access::channel`). A verified
+//! The channel: everyone, Nexus staff included, reads the channel they chose in Settings › App, stable or the beta
+//! ([`set_channel`]). A stable build follows stable until its person chooses the beta; a beta or internal build follows
+//! the beta until its person chooses stable (`ChannelChoice::of`). The beta also reads the stable feed and takes the
+//! newer release (`Channel::feeds`). No build reads the internal feed, and no account decides the feed. A verified
 //! update waits until the person chooses Restart to update in Settings › App or in the tray's menu (`tray.rs`, from
 //! [`offered`]); `install.rs` installs it, including the macOS app bundle from its signed `.dmg`.
 //!
 //! The release puts the update keys in `NEXUS_UPDATER_PUBKEY` at build time (the release workflow): the active key,
 //! then the next key, separated by whitespace (`nexus_desktop_updates::verify`). It puts the stable feed's keys in
-//! `NEXUS_UPDATER_STABLE_PUBKEY`: a beta build checks the stable feed's files with them ([`feed_key`]).
-//! A build without it, or one run from `target/`, has no updater, and says so.
+//! `NEXUS_UPDATER_STABLE_PUBKEY`: a beta build checks the stable feed's files with them. It puts the beta feed's keys
+//! in `NEXUS_UPDATER_BETA_PUBKEY`: a stable build whose person chose the beta checks the beta feed's files with them
+//! ([`KEYS`]). A build without its own keys, or one run from `target/`, has no updater, and says so.
 
 pub mod install;
 
@@ -23,35 +23,18 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_desktop_updates::http::{self, Mode, Prepared};
-use nexus_desktop_updates::{App, Coordinator, Disabled, Failure, Phase, Snapshot, Trigger};
+use nexus_desktop_updates::{App, ChannelChoice, Coordinator, Disabled, Failure, Keys, Phase, Snapshot, Trigger};
 
 /// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
 const PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_PUBKEY");
 
-/// The stable feed's keys, for a build of another channel that also reads stable. Stable and internal builds carry them
-/// as [`PUBKEY`] too.
-const STABLE_PUBKEY: Option<&str> = crate::services::config::UPDATER_STABLE_PUBKEY;
-
-/// The keys that check `feed`'s files in a build of channel `build`, which carries `own` (its own channel's keys) and
-/// `stable` (the stable feed's keys). Stable and internal builds carry the stable key file as their own keys, and the
-/// internal channel signs with a key from it. A beta build carries the beta keys: it checks the stable feed with
-/// `stable` only, and skips that feed in a build without them. `None` means this build does not read `feed`.
-fn feed_key<'a>(
-    feed: nexus_desktop_updates::Channel,
-    build: Option<nexus_desktop_updates::Channel>,
-    own: Option<&'a str>,
-    stable: Option<&'a str>,
-) -> Option<&'a str> {
-    use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
-    let present = |key: Option<&'a str>| key.map(str::trim).filter(|key| !key.is_empty());
-    let build = build?;
-    match (feed, build) {
-        (Stable, Beta) => present(stable),
-        (Stable, Stable | Internal) => present(stable).or(present(own)),
-        (Internal, Stable | Internal) | (Beta, Beta) => present(own),
-        (Internal, Beta) | (Beta, Stable | Internal) => None,
-    }
-}
+/// Every key this build carries: its own channel's, the stable feed's and the beta feed's. Each feed is checked with its
+/// own channel's keys only (`Keys::of`).
+const KEYS: Keys<'static> = Keys {
+    own: PUBKEY,
+    stable: crate::services::config::UPDATER_STABLE_PUBKEY,
+    beta: crate::services::config::UPDATER_BETA_PUBKEY,
+};
 
 /// The update key this build carries, `None` in a keyless build. It also checks the Nexus host (`machines.rs`).
 pub fn verification_key() -> Option<&'static str> {
@@ -70,10 +53,11 @@ struct Updates {
     /// The ready release's verified bytes.
     pending: Mutex<Option<Prepared>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The Gateway and whether someone is signed in to it: the session the channel is decided for.
+    /// The Gateway and whether someone is signed in to it. The first one starts the launch check; a new one drops the
+    /// old offer.
     session: Mutex<Option<(String, Option<String>)>>,
-    /// The employee check's last answer, held so a focus or a wake does not ask Gateway again.
-    access: nexus_desktop_updates::held_access::Held,
+    /// The update channel the person chose in Settings › App, None when they never chose one.
+    chosen: Mutex<Option<ChannelChoice>>,
     runtime: tokio::runtime::Handle,
     snapshots: tokio::sync::watch::Sender<Snapshot>,
 }
@@ -127,6 +111,11 @@ pub fn start() {
         now(),
     );
     stand_in(&mut coordinator);
+    let saved = crate::paths::update_channel();
+    let keep = ChannelChoice::to_keep(saved, crate::channel::VERSION)
+        .filter(|_| coordinator.snapshot.phase != Phase::Disabled);
+    // Settings shows the channel this build reads from launch, before the first check.
+    coordinator.select_channel(ChannelChoice::of(saved.or(keep), crate::channel::VERSION).channel());
     let snapshot = coordinator.snapshot.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -143,12 +132,16 @@ pub fn start() {
         pending: Mutex::new(None),
         task: Mutex::new(None),
         session: Mutex::new(None),
-        access: Default::default(),
+        chosen: Mutex::new(saved.or(keep)),
         runtime: runtime.clone(),
         snapshots: tokio::sync::watch::Sender::new(snapshot),
     };
     if UPDATES.set(updates).is_err() {
         return;
+    }
+    if let Some(keep) = keep {
+        // Logged by the save. The next launch tries again.
+        runtime.spawn_blocking(move || crate::paths::save_update_channel(keep));
     }
     runtime.spawn(async {
         let mut previous = now();
@@ -278,6 +271,40 @@ pub fn check() {
     request(Trigger::Manual);
 }
 
+/// The update channel that Settings › App offers, None where the choice does not apply (`ChannelChoice::offered`).
+pub fn channel_choice() -> Option<ChannelChoice> {
+    let updates = updates()?;
+    let chosen = *lock(&updates.chosen);
+    ChannelChoice::offered(&lock(&updates.coordinator).snapshot, chosen, KEYS)
+}
+
+/// Settings › App's update channel. Persist before changing behavior, as [`set_automatic`]. A new channel reads other
+/// feeds: it drops the old offer and checks again. An update that is installing goes on, and the next launch reads the
+/// new choice.
+pub fn set_channel(choice: ChannelChoice) -> Result<(), String> {
+    crate::paths::save_update_channel(choice)?;
+    let Some(updates) = updates() else {
+        return Ok(());
+    };
+    let previous = lock(&updates.chosen).replace(choice);
+    let mut coordinator = lock(&updates.coordinator);
+    let same = ChannelChoice::of(previous, &coordinator.snapshot.installed_version) == choice;
+    if same || coordinator.snapshot.phase == Phase::Installing {
+        return Ok(());
+    }
+    if let Some(task) = lock(&updates.task).take() {
+        task.abort();
+    }
+    *lock(&updates.pending) = None;
+    coordinator.session_changed(now());
+    publish(updates, &mut coordinator);
+    drop(coordinator);
+    if automatic() {
+        request(Trigger::Manual);
+    }
+    Ok(())
+}
+
 pub fn automatic() -> bool {
     updates().is_none_or(|updates| updates.automatic.load(Ordering::SeqCst))
 }
@@ -314,10 +341,10 @@ pub fn request(trigger: Trigger) {
     if standing_in() {
         return;
     }
-    // The channel depends on the session: no check before the workspace says which one (`session`), which then runs
-    // a manual one that was asked for.
+    // No check before the workspace says which session it is (`session`), which then runs the launch check, or a
+    // manual one that was asked for.
     let session = lock(&updates.session);
-    let Some((gateway, token)) = session.clone() else {
+    let Some(_) = session.as_ref() else {
         // Under the session's lock, so the first `session` cannot miss it.
         if matches!(trigger, Trigger::Manual) {
             updates.asked.store(true, Ordering::SeqCst);
@@ -339,8 +366,7 @@ pub fn request(trigger: Trigger) {
     let generation = coordinator.generation;
     drop(coordinator);
     let task = updates.runtime.spawn(async move {
-        let manual = matches!(trigger, Trigger::Manual);
-        let result = check_feed(updates, generation, gateway, token, &installed, manual).await;
+        let result = check_feed(updates, generation, &installed).await;
         let mut coordinator = lock(&updates.coordinator);
         if coordinator.generation != generation {
             return;
@@ -368,14 +394,9 @@ pub fn request(trigger: Trigger) {
 async fn check_feed(
     updates: &'static Updates,
     generation: u64,
-    gateway: String,
-    token: Option<String>,
     installed: &str,
-    manual: bool,
 ) -> Result<Option<nexus_desktop_updates::Release<Prepared>>, Failure> {
-    let (channel, authorization) =
-        nexus_desktop_updates::held_access::channel(&updates.access, &gateway, token.as_deref(), installed, manual)
-            .await?;
+    let channel = ChannelChoice::of(*lock(&updates.chosen), installed).channel();
     let ready = {
         let mut coordinator = lock(&updates.coordinator);
         if coordinator.generation != generation {
@@ -395,20 +416,19 @@ async fn check_feed(
         .feeds()
         .iter()
         .filter_map(|&served| {
-            let key = feed_key(served, build, PUBKEY, STABLE_PUBKEY)?;
+            let key = KEYS.of(served, build)?;
             Some((
                 served,
                 http::Feed {
                     client: client.clone(),
                     app: App::Desktop,
+                    channel: served,
                     endpoint: served.feed(App::Desktop).to_string(),
                     target: target.clone(),
                     installed: installed.to_string(),
                     pubkey: key.to_string(),
-                    // The download credential is the internal folder's only.
-                    authorization: authorization
-                        .clone()
-                        .filter(|_| served == nexus_desktop_updates::Channel::Internal),
+                    // The stable and beta feeds are public.
+                    authorization: None,
                     mode: MODE,
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
@@ -607,26 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn each_feed_is_checked_with_its_own_keys() {
-        use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
-        let (own, stable) = (Some("own"), Some("stable"));
-        // Stable and internal builds carry the stable keys as their own, for both feeds they read.
-        for build in [Stable, Internal] {
-            assert_eq!(feed_key(Stable, Some(build), own, None), own);
-            assert_eq!(feed_key(Stable, Some(build), own, stable), stable);
-            assert_eq!(feed_key(Internal, Some(build), own, stable), own);
-            assert_eq!(feed_key(Beta, Some(build), own, stable), None);
-        }
-        // A beta build checks its feed with the beta keys and stable with the stable keys only.
-        assert_eq!(feed_key(Beta, Some(Beta), own, stable), own);
-        assert_eq!(feed_key(Stable, Some(Beta), own, stable), stable);
-        assert_eq!(feed_key(Stable, Some(Beta), own, None), None);
-        assert_eq!(feed_key(Stable, Some(Beta), own, Some(" ")), None);
-        assert_eq!(feed_key(Internal, Some(Beta), own, stable), None);
-        assert_eq!(feed_key(Stable, None, own, stable), None);
-    }
-
-    #[test]
     fn each_feed_keeps_its_download_in_its_own_folder() {
         use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
         let updates = crate::paths::cache_dir().join("updates");
@@ -727,6 +727,7 @@ mod tests {
             let feed = http::Feed {
                 client: http::client().expect("client"),
                 app: App::Desktop,
+                channel: nexus_desktop_updates::Channel::Stable,
                 endpoint: format!("{}/latest.json", folder.address),
                 target: "test".into(),
                 installed: "0.1.2".into(),

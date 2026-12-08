@@ -49,12 +49,13 @@ Your prompt lists the available MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. Terminal: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex, Antigravity 1.5.24+ (sandbox `report_to_parent` only), Grok, OpenCode and you |
+| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. | Claude Code, Codex, Antigravity 1.5.24+ (sandbox `report_to_parent` only), Grok, OpenCode and you |
+| `nexus_app` | Terminal | Claude Code, Codex, Grok, OpenCode and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code, Codex, Antigravity, Grok and OpenCode |
 | `nexus` | Publish pages and call connectors. Shared memory on this computer | Claude Code, Codex, Antigravity, Grok and OpenCode |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Claude Code, Codex, Antigravity, Grok and OpenCode |
 
-- OpenCode asks for Nexus reads in Ask first and Accept edits. On Linux, allow them in Settings > Agents > OpenCode.
+- OpenCode asks for Nexus reads in Ask first and Accept edits. On macOS and Linux, allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
 - Asked to use the Browser tab, say you have no browser tools yet.

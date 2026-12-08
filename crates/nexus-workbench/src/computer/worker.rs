@@ -160,7 +160,20 @@ impl Api {
                             && self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
-                            let sent = bounded(transport.presence(info, enabled)).await;
+                            let mut sent = bounded(transport.presence(info.clone(), enabled)).await;
+                            let new_id = sent
+                                .as_ref()
+                                .is_err_and(|e| e == BINDING_CHANGED)
+                                .then(|| self.workbench().store().computer_new_id().ok())
+                                .flatten();
+                            if let Some(id) = new_id {
+                                eprintln!(
+                                    "nexus-workbench: this computer's id belongs to an earlier device key; it now \
+                                     publishes under a new id"
+                                );
+                                info.computer_id = id;
+                                sent = bounded(transport.presence(info, enabled)).await;
+                            }
                             if sent.is_ok() {
                                 listed = serving;
                                 published = Some(record);

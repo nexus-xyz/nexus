@@ -1,9 +1,10 @@
 //! The agent's browser tools on this session's browser (`browser/access.rs`). The tools, their names and their answers are `nexus_desktop_mcp::browser`'s; a call reaches
 //! [`Browser::agent`] from the app's socket (`app_socket.rs`) through [`post`].
 //!
-//! - A Code session's browser starts with no tab that allows the agent. Its first call on a tab, and its next call after
-//!   the person takes over, asks: the pane shows the request with Allow, Always in this session and Don't allow, a
-//!   notification says so, and the call waits up to ten minutes (`nexus_browser::access`).
+//! - A Code session's browser starts with "Trust all tabs", in every permission mode: the mode already gates each
+//!   browser tool call, so the browser does not ask again. After the person takes over, the agent's next call asks:
+//!   the pane shows the request with Allow, Always in this session and Don't allow, a notification says so, and the
+//!   call waits up to ten minutes (`nexus_browser::access`).
 //! - A page tool names a tab (from `browser_tabs`), else the tab on screen. One action runs on a tab at a time; it
 //!   waits for the page to load first, unless it moves the page, which it waits for after.
 //! - "Take over" and "Stop" start a new control epoch: the action in progress loses its result.
@@ -1038,7 +1039,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_new_session_browser_asks_before_the_agents_first_action_on_a_tab(cx: &mut TestAppContext) {
+    fn a_session_browser_trusts_its_agent_and_asks_only_after_the_person_takes_over(cx: &mut TestAppContext) {
         use std::cell::RefCell;
         use std::rc::Rc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1061,12 +1062,14 @@ mod tests {
             browser.allow_agent();
             browser
         });
-        browser.update(cx, |browser, _| {
-            assert!(
-                !browser.tabs.trust_all,
-                "a new session browser does not trust every tab"
-            );
+        browser.update(cx, |browser, cx| {
+            // The permission mode gates each browser call already: the browser does not ask a second time.
+            assert!(browser.tabs.trust_all, "a new session browser trusts every tab");
             let index = browser.tabs.add("https://example.com/").unwrap();
+            assert!(browser.tabs.tabs[index].agent_allowed);
+            assert!(browser.permission_request().is_none());
+            // The person takes over: the agent's next action asks.
+            browser.take_over_agent(cx);
             assert!(!browser.tabs.tabs[index].agent_allowed);
         });
         let result = Rc::new(RefCell::new(None));

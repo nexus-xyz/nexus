@@ -208,6 +208,8 @@ impl Workspace {
         self.library.origins.clear();
         self.page_opening = None;
         self.page_opening_auto = false;
+        // Each scope's parked artifact, and what is still asked for, are the old organization's.
+        self.side.artifacts.clear();
         self.models_page.providers = None;
     }
 

@@ -132,6 +132,10 @@ impl ServeHost {
 }
 
 impl Host for ServeHost {
+    fn tool_path(&self) -> String {
+        self.env.get("PATH").cloned().unwrap_or_default()
+    }
+
     fn computer_choices(
         &self,
         agents: Vec<SessionAgent>,
@@ -298,7 +302,6 @@ impl Host for ServeHost {
                 client_agent,
                 &program,
                 &data,
-                false,
                 LaunchOptions {
                     core_url: &gateway,
                     // The agent's own session key; the sign-in's only from an older Gateway.

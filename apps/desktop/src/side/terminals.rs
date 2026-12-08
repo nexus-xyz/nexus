@@ -447,6 +447,22 @@ impl TerminalSet {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_active_shell(&self) -> Entity<Terminal> {
+        let group = &self.groups[self.active];
+        group.shells[group.focused].clone()
+    }
+
+    pub(crate) fn selected_output(&self, window: &Window, cx: &App) -> Option<(SharedString, String)> {
+        let group = self.groups.get(self.active)?;
+        let shell = group
+            .shells
+            .iter()
+            .map(|shell| shell.read(cx))
+            .find(|shell| shell.focus_handle().contains_focused(window, cx))?;
+        Some((group.name.clone(), shell.selected_text()?))
+    }
+
     fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.groups.len() {
             self.active = ix;
@@ -629,6 +645,8 @@ impl Render for TerminalSet {
         let body = self.groups.get(active).map(|group| {
             let many = group.shells.len() > 1;
             h_flex()
+                .id("terminal-surface")
+                .debug_selector(|| "terminal-surface".into())
                 .flex_1()
                 .min_h(px(0.))
                 .children(group.shells.iter().enumerate().map(|(ix, shell)| {

@@ -15,6 +15,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{App, KeyBinding, Keystroke, Unbind};
 use nexus_desktop_core::key_bindings::{self as rules, Bindings, KeyBinding as Key, KeyLike, Recorded};
 
+use crate::workspace::code_nav::{NextPrompt, PreviousPrompt, SessionLatest, SessionTop};
 use crate::workspace::session_keys::{
     AddProject, ArchiveSession, CopyBranch, CycleEffort, CycleMode, CycleModel, DeleteSession, FocusComposer,
     JUMP_BINDS, NextSession, OpenArtifacts, OpenInbox, PickModel, PreviousSession, RenameSession, SnoozeSession,
@@ -72,6 +73,10 @@ const OVER_TEXT_BOXES: [&str; 16] = [
     "rename-session",
 ];
 
+/// The keys that move through a session (`code_nav.rs`). A text box takes them (its caret, or a cursor added above and
+/// below on macOS and Windows), so they stay out of [`OVER_TEXT_BOXES`]; a terminal and a web page keep them too.
+const SESSION_NAV: [&str; 4] = ["previous-prompt", "next-prompt", "session-top", "session-latest"];
+
 /// `id` in the Nexus app's table with this platform's default key.
 fn defaults(id: &str) -> Option<rules::Shortcut> {
     rules::for_platform(&rules::code_shortcuts(), MAC)
@@ -80,7 +85,7 @@ fn defaults(id: &str) -> Option<rules::Shortcut> {
 }
 
 /// The shortcuts a person can change here, in the Nexus app's order and groups.
-pub const REBINDABLE: [Rebindable; 33] = [
+pub const REBINDABLE: [Rebindable; 37] = [
     Rebindable {
         id: "new-session",
         label: "New session",
@@ -266,6 +271,30 @@ pub const REBINDABLE: [Rebindable; 33] = [
         label: "Delete the session (or the sidebar row with focus)",
         group: "Session",
         bind: |keys, context| KeyBinding::new(keys, DeleteSession, Some(context)),
+    },
+    Rebindable {
+        id: "previous-prompt",
+        label: "Previous prompt",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, PreviousPrompt, Some(context)),
+    },
+    Rebindable {
+        id: "next-prompt",
+        label: "Next prompt",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, NextPrompt, Some(context)),
+    },
+    Rebindable {
+        id: "session-top",
+        label: "Top of the session",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, SessionTop, Some(context)),
+    },
+    Rebindable {
+        id: "session-latest",
+        label: "Jump to latest",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, SessionLatest, Some(context)),
     },
     Rebindable {
         id: "history-back",
@@ -530,7 +559,10 @@ pub fn bindings(from: &Bindings) -> Vec<KeyBinding> {
             let stroke = intern(stroke);
             out.push((shortcut.bind)(stroke, "Workspace"));
             // Embedded inputs handle their own keys after keymap dispatch, including copy and word deletion.
-            if OVER_TEXT_BOXES.contains(&shortcut.id) || shortcut.id == "delete-session" {
+            if OVER_TEXT_BOXES.contains(&shortcut.id)
+                || SESSION_NAV.contains(&shortcut.id)
+                || shortcut.id == "delete-session"
+            {
                 for context in ["Workspace > Terminal", "Workspace > WebView"] {
                     out.push(KeyBinding::new(
                         stroke,
@@ -892,6 +924,64 @@ mod tests {
         assert_eq!(runs(&none, "f2", true), Some("workspace::RenameSession"));
     }
 
+    /// Prompt to prompt, the top and the latest (`code_nav.rs`), as the "Session navigation" design has them.
+    #[test]
+    fn the_session_nav_keys_are_the_designs() {
+        let none = Bindings::new();
+        for (keys, action) in [
+            (format!("{MOD}-alt-up"), "workspace::PreviousPrompt"),
+            (format!("{MOD}-alt-down"), "workspace::NextPrompt"),
+            (format!("{MOD}-home"), "workspace::SessionTop"),
+            (format!("{MOD}-end"), "workspace::SessionLatest"),
+        ] {
+            assert_eq!(runs(&none, &keys, false), Some(action), "{keys}");
+        }
+        for id in SESSION_NAV {
+            let shortcut = rebindable(id).expect(id);
+            assert_eq!(shortcut.group, "Session");
+            assert!(!OVER_TEXT_BOXES.contains(&id), "{id} would take a text box's own key");
+        }
+    }
+
+    /// The message box's own keys, as GPUI Kit binds them: Mod+Home and Mod+End move its caret, and Mod+Alt+Up and
+    /// Down add a cursor on macOS and Windows. With the box focused, none of the session nav keys take them; Linux
+    /// leaves Ctrl+Alt to AltGr, so there they do nothing in the box.
+    #[gpui_kit::test]
+    fn session_nav_keys_leave_the_message_box_its_own_keys(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys(bindings(&Bindings::new()));
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let stack = [
+                KeyContext::parse("Workspace").unwrap(),
+                KeyContext::parse("Input").unwrap(),
+            ];
+            let first = |keys: &str| {
+                let (found, _) = keymap.bindings_for_input(&[stroke(keys)], &stack);
+                found.first().map(|binding| binding.action().name())
+            };
+            for id in SESSION_NAV {
+                for keys in keystrokes(&key_of(id, &Bindings::new()).unwrap(), MAC) {
+                    let action = first(&keys);
+                    assert!(
+                        !action.is_some_and(|name| name.starts_with("workspace::")),
+                        "{id} took {keys} from the message box"
+                    );
+                }
+            }
+            // The proof that the box uses the prompt keys itself, where it binds them.
+            if cfg!(any(target_os = "macos", target_os = "windows")) {
+                assert!(first(&format!("{MOD}-alt-up")).is_some_and(|name| name.ends_with("AddCursorAbove")));
+                assert!(first(&format!("{MOD}-alt-down")).is_some_and(|name| name.ends_with("AddCursorBelow")));
+            }
+            if !MAC {
+                assert!(first("ctrl-home").is_some_and(|name| name.ends_with("MoveToStart")));
+                assert!(first("ctrl-end").is_some_and(|name| name.ends_with("MoveToEnd")));
+            }
+        });
+    }
+
     #[test]
     fn session_keys_leave_embedded_input_keys_alone() {
         let mut from = Bindings::new();
@@ -904,10 +994,11 @@ mod tests {
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse(context).unwrap(),
                 ];
-                for shortcut in REBINDABLE
-                    .iter()
-                    .filter(|shortcut| OVER_TEXT_BOXES.contains(&shortcut.id) || shortcut.id == "delete-session")
-                {
+                for shortcut in REBINDABLE.iter().filter(|shortcut| {
+                    OVER_TEXT_BOXES.contains(&shortcut.id)
+                        || SESSION_NAV.contains(&shortcut.id)
+                        || shortcut.id == "delete-session"
+                }) {
                     for keys in keystrokes(&key_of(shortcut.id, &from).unwrap(), MAC) {
                         let (found, _) = keymap.bindings_for_input(&[stroke(&keys)], &stack);
                         assert!(found.is_empty(), "{} captured {keys} in {context}", shortcut.id);
@@ -943,6 +1034,10 @@ mod tests {
             "copy-branch",
             "rename-session",
             "delete-session",
+            "previous-prompt",
+            "next-prompt",
+            "session-top",
+            "session-latest",
         ] {
             let ours = rebindable(id).expect(id);
             let theirs = table.iter().find(|s| s.id == id).expect(id);
