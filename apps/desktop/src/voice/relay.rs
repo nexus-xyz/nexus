@@ -1,0 +1,169 @@
+//! Voice in a Code session, without GPUI: each turn the person speaks goes to the session's agent as their message,
+//! exactly as typed, and when the agent's turn ends Nexus says a short version of its answer. The session's
+//! transcript (`code::Block`s) is the only source: the relay watches it for the person's message, then for the turn's
+//! end after it.
+//!
+//! Voice never approves anything here either. A tool approval or a question the agent asks stays a card in the
+//! session; the call only says that it waits there.
+
+use crate::code::Block;
+use nexus_workbench::event::TurnStatus;
+
+use super::call::VoiceReply;
+use super::spoken::{clip, sentence, spoken_text_in};
+
+/// Where the voice says the rest of an answer is.
+const PLACE: &str = "session";
+/// A spoken answer stops after the sentence that passes this many characters.
+const BRIEF_CHARS: usize = 280;
+const REST: &str = "The rest is in the session.";
+const DONE: &str = "Done. The details are in the session.";
+const STOPPED: &str = "The agent stopped before it finished.";
+
+/// What a spoken turn sends to the session: the words as the person said them, as if typed in the composer.
+pub fn session_message(words: &str) -> String {
+    words.trim().to_string()
+}
+
+/// What the transcript gives a turn's call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Relayed {
+    /// The agent waits for the person in the session (an approval, a question): said once, and the turn goes on.
+    NeedsYou(VoiceReply),
+    /// The agent's turn ended: what Nexus says for it.
+    Finished(VoiceReply),
+}
+
+/// One spoken turn on its way through the session: sent after event `since`, answered as call turn `turn`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relay {
+    pub turn: u64,
+    since: i64,
+    /// The approval already said, by its request id, so the next read does not say it again.
+    said_waiting: Option<String>,
+}
+
+impl Relay {
+    /// A turn sent when the transcript's last event was `since`.
+    pub fn new(turn: u64, since: i64) -> Relay {
+        Relay {
+            turn,
+            since,
+            said_waiting: None,
+        }
+    }
+
+    /// What the transcript says of this turn now. None while the agent still works (or has not read the message).
+    pub fn follow(&mut self, blocks: &[Block]) -> Option<Relayed> {
+        // The person's message, the first one after the send. Before the agent reads it, it is not a `User` block.
+        let sent = blocks
+            .iter()
+            .position(|block| matches!(block, Block::User { seq, from: None, .. } if *seq > self.since))?;
+        let after = &blocks[sent + 1..];
+        let mut answer: Option<&str> = None;
+        let mut error: Option<&str> = None;
+        for block in after {
+            match block {
+                Block::Text(text) => answer = Some(text),
+                Block::Error(text, _) => error = Some(text),
+                Block::Turn { status, .. } => return Some(Relayed::Finished(finished(*status, answer, error))),
+                _ => {}
+            }
+        }
+        // No end yet: an approval or a question still unanswered waits for the person, a sub-agent's included.
+        let (request_id, summary) = after.iter().rev().find_map(|block| match block.inner() {
+            Block::Approval {
+                request_id,
+                summary,
+                answer: None,
+                ..
+            } => Some((request_id, summary)),
+            _ => None,
+        })?;
+        if self.said_waiting.as_deref() == Some(request_id.as_str()) {
+            return None;
+        }
+        self.said_waiting = Some(request_id.clone());
+        Some(Relayed::NeedsYou(VoiceReply::Said {
+            say: waiting(summary),
+            needs_you: true,
+            messages: Vec::new(),
+        }))
+    }
+}
+
+/// What Nexus says for a turn that ended: the start of its last answer, or how it ended.
+fn finished(status: TurnStatus, answer: Option<&str>, error: Option<&str>) -> VoiceReply {
+    let say = match status {
+        TurnStatus::Completed => answer.map(brief).filter(|say| !say.is_empty()).unwrap_or(DONE.into()),
+        TurnStatus::Interrupted => STOPPED.into(),
+        TurnStatus::Error => match error.and_then(|error| error.lines().find(|line| !line.trim().is_empty())) {
+            Some(line) => format!(
+                "The agent hit an error: {} It's in the session.",
+                sentence(&clip(line.trim(), 120))
+            ),
+            None => STOPPED.into(),
+        },
+    };
+    VoiceReply::Said {
+        say,
+        needs_you: false,
+        messages: Vec::new(),
+    }
+}
+
+/// What Nexus says while the agent waits on a card in the session. It never answers the card.
+fn waiting(summary: &str) -> String {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return "The agent needs you in the session.".into();
+    }
+    format!("The agent needs you in the session: {}", sentence(&clip(summary, 120)))
+}
+
+/// An answer's Markdown said short: its first sentences up to [`BRIEF_CHARS`], code and tables named, not read.
+pub fn brief(answer: &str) -> String {
+    let spoken = spoken_text_in(answer, PLACE);
+    let mut said = String::new();
+    let mut rest = spoken.as_str();
+    while let Some(end) = sentence_end(rest) {
+        let (head, tail) = rest.split_at(end);
+        if said.chars().count() + head.chars().count() > BRIEF_CHARS {
+            break;
+        }
+        said.push_str(head);
+        rest = tail;
+    }
+    if said.trim().is_empty() && !rest.trim().is_empty() {
+        // The first sentence alone is too long: it is cut short.
+        return format!("{} {REST}", clip(rest.trim(), BRIEF_CHARS));
+    }
+    let said = said.trim();
+    if rest.trim().is_empty() {
+        said.to_string()
+    } else {
+        format!("{said} {REST}")
+    }
+}
+
+/// The byte just after the first sentence of `text` (its mark and the space after), or the end. None when empty.
+fn sentence_end(text: &str) -> Option<usize> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if matches!(c, '.' | '!' | '?' | '…') {
+            match chars.peek() {
+                Some((next, space)) if space.is_whitespace() => return Some(next + space.len_utf8()),
+                None => return Some(at + c.len_utf8()),
+                _ => {}
+            }
+        }
+    }
+    Some(text.len())
+}
+
+#[cfg(test)]
+#[path = "relay_tests.rs"]
+mod tests;

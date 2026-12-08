@@ -1772,6 +1772,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
+            Some(Block::Voice(summary)) => column
+                .pt(top)
+                .child(crate::voice::summary_card(ix, summary, palette, window, cx)),
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -3946,6 +3950,8 @@ pub(super) fn render_block(
             .into_any_element(),
         // A notice reads as a divider: a hairline on each side of its text.
         Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
+        // The window draws a voice call's card (`Workspace::render_code_item`): it keeps its open transcript.
+        Block::Voice(_) => div().into_any_element(),
     }
 }
 

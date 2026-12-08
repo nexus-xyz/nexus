@@ -156,6 +156,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+mod voice_call;
 pub mod wake;
 pub mod work_folds;
 
