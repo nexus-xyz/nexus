@@ -176,6 +176,20 @@ it("runs a refresh asked for during a read right after it", async () => {
   expect(seqs()).toEqual([1, 2, 3]);
 });
 
+it("shows the machine as asleep even when an older poll returns its ready state", async () => {
+  const { core, hold } = gateway();
+  await render(core);
+  const machine = shown.session?.machine;
+  if (!machine) throw new Error("The session has no machine.");
+  const release = hold();
+  await act(async () => shown.refresh());
+  await act(async () => shown.applySleep({ ...machine, state: "stopping" }));
+  expect(shown.row).toMatchObject({ asleep: true, live: false });
+
+  await release();
+  expect(shown.row).toMatchObject({ asleep: true, live: false });
+});
+
 it("finds a push's Gateway session by its machine's id first, and by the list only when that is not it", async () => {
   const signal = new AbortController().signal;
   const session = (id: string, machine: string, threadId = "t_1") => ({ id, threadId, machine: { id: machine } }) as unknown as Session;

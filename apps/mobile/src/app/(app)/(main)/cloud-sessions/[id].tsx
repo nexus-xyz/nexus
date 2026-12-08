@@ -2,13 +2,16 @@ import type { CodeAction } from "@nexus/kit";
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
+import { cloudEnd } from "@/cloud-end";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
+import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
+import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
@@ -33,6 +36,7 @@ import { sessionElsewhere } from "@/session-elsewhere";
 import { SessionOutputSummary } from "@/session-output-summary";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
+import { useToast } from "@/toast";
 import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
@@ -58,10 +62,14 @@ export default function CloudSession() {
 
 function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask: boolean }) {
   const core = useCore();
+  const navigation = useNavigation();
+  const toast = useToast();
   const theme = useTheme();
   const models = useModels(core);
   const view = useCloudSession(core, id, thread);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
+  const { refresh: refreshCloud } = useCloud(core, false);
+  const flow = cloudEnd(core);
   usePushAsk();
   const [showTranscriptViews, setShowTranscriptViews] = useState(false);
   const savedView = useStored<TranscriptView>("choice", `cloud-transcript-view:${id}`);
@@ -101,8 +109,10 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const [draft, setDraft] = useState("");
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
-  const [busy, setBusy] = useState<"send" | "stop" | "approve">();
+  const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end">();
   const acting = useRef(false);
+  const [menu, setMenu] = useState<CloudSessionMenuStep | null>(null);
+  const [slept, setSlept] = useState(false);
   const [note, setNote] = useState<{ text: string; tone: "muted" | "danger" }>();
   const [askSheet, setAskSheet] = useState(ask);
   const [endSheet, setEndSheet] = useState(false);
@@ -120,7 +130,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  const act = async (kind: "send" | "stop" | "approve", work: () => Promise<string | null | undefined>) => {
+  const act = async (kind: NonNullable<typeof busy>, work: () => Promise<string | null | undefined>) => {
     if (acting.current || !mounted.current || !row) return;
     acting.current = true;
     setBusy(kind);
@@ -130,7 +140,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       if (!mounted.current || done === undefined) return;
       haptic("success");
       if (done) setNote({ text: done, tone: "muted" });
-      view.refresh();
+      if (kind !== "end" || navigation.isFocused()) view.refresh();
     } catch (error) {
       if (mounted.current) { haptic("error"); setNote({ text: cloudError(error, "session"), tone: "danger" }); }
     } finally {
@@ -196,7 +206,45 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
   </>;
 
-  const status = cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
+  const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
+  const canSleep = hostMachine?.state === "ready" && !row.asleep;
+  const sleep = () => {
+    if (!target || !canSleep) return;
+    void act("sleep", async () => {
+      setMenu(null);
+      const machine = await flow.sleep(target);
+      refreshCloud();
+      if (mounted.current) {
+        steer.close();
+        view.applySleep(machine);
+        setQueued(false);
+        setSlept(true);
+      }
+      return null;
+    });
+  };
+  const archiveOrDelete = (action: EndAction, force: boolean) => {
+    if (!target || (force && (menu?.kind !== "warning" || menu.machineId !== target.machineId || menu.action !== action))) return;
+    void act("end", async () => {
+      setMenu(null);
+      const result = await flow.end(target, { force });
+      if (result.kind !== "ended") {
+        const worktrees = result.kind === "unpushed" ? result.worktrees : [];
+        if (mounted.current && navigation.isFocused()) setMenu({ kind: "warning", action, machineId: target.machineId, worktrees });
+      } else {
+        forgetCloudRow(core, row.key, row.sessionId);
+        if (mounted.current && navigation.isFocused()) {
+          toast({ text: `${action === "archive" ? "Archived" : "Deleted"} “${title}”`, haptic: false });
+          router.back();
+        }
+      }
+      return null;
+    });
+  };
+
+  const status = slept && row.asleep && !row.failed && !row.starting && !waking
+    ? "Asleep"
+    : cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
   const activity = row.starting ? status : activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
   const stopping = working && !draft.trim();
@@ -205,7 +253,14 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   ));
 
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>
-    <Stack.Screen options={{ title }} />
+    <Stack.Screen options={{
+      title,
+      headerRight: target ? () => <CloudSessionMenuButton disabled={!!busy} loading={busy === "sleep" || busy === "end"} onPress={() => {
+        Keyboard.dismiss();
+        haptic("tap");
+        setMenu({ kind: "menu" });
+      }} /> : undefined,
+    }} />
     <FlatList data={onSummary ? [] : items} keyExtractor={(item) => item.key} keyboardShouldPersistTaps="handled"
       contentContainerStyle={styles.transcript} onRefresh={() => { view.refresh(); cloudFiles.refresh(); }} refreshing={false}
       ListHeaderComponent={<View style={styles.head}>
@@ -265,6 +320,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       </>}
       <SheetRow label="Cancel" onPress={() => showEndSheet(false)} />
     </Sheet>
+    <CloudSessionMenu step={menu} title={title} canSleep={canSleep} onClose={() => setMenu(null)} onSleep={sleep} onEnd={archiveOrDelete} />
     <Sheet visible={askSheet && approvals.length > 0} onClose={() => setAskSheet(false)}>
       <SheetTitle>{approvals.length > 1 ? `${approvals.length} asks` : "Needs you"}</SheetTitle>
       <ScrollView style={styles.sheet} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">{cards(approvals)}</ScrollView>
