@@ -57,20 +57,31 @@ export async function readCloud(core: CoreClient, held: CloudView, signal: Abort
   return { availability: sessions.ok ? "ready" : "off", rows, loading: false };
 }
 
-type Store = { view: CloudView; request?: AbortController; listeners: Set<() => void> };
-const stores = new WeakMap<CoreClient, Store>();
-
+type Cache<T> = { load: () => T | undefined; save: (value: T) => void };
 /** The rows this device read last, for this organization: shown at once on a cold start, and while offline. */
 type CachedRow = Omit<CloudListRow, "agent"> & { agent?: CloudListRow["agent"] };
-type Cache = { load: () => CachedRow[] | undefined; save: (rows: CloudListRow[]) => void };
+type RowCache = { load: () => CachedRow[] | undefined; save: (rows: CloudListRow[]) => void };
+type Store = {
+  view: CloudView;
+  cache: RowCache;
+  endedCache: Cache<string[]>;
+  request?: AbortController;
+  listeners: Set<() => void>;
+  forgotten: Set<string>;
+};
+const stores = new WeakMap<CoreClient, Store>();
 
-function storeOf(core: CoreClient, cache: Cache): Store {
+function storeOf(core: CoreClient, cache: RowCache, endedCache: Cache<string[]>): Store {
   let store = stores.get(core);
   if (!store) {
-    const rows = (cache.load() ?? []).map((row) => ({ ...row, agent: row.agent ?? null }));
-    store = { view: { availability: "unknown", rows, loading: false }, listeners: new Set() };
+    const forgotten = new Set(endedCache.load());
+    const cached = (cache.load() ?? []).map((row) => ({ ...row, agent: row.agent ?? null }));
+    const rows = listedRows(forgotten, cached);
+    store = { view: { availability: "unknown", rows, loading: false }, cache, endedCache, listeners: new Set(), forgotten };
     stores.set(core, store);
   }
+  store.cache = cache;
+  store.endedCache = endedCache;
   return store;
 }
 
@@ -79,17 +90,40 @@ function publish(store: Store, view: CloudView) {
   for (const listener of store.listeners) listener();
 }
 
+function listedRows(forgotten: Set<string>, rows: CloudListRow[]): CloudListRow[] {
+  if (!forgotten.size) return rows;
+  return rows.filter(({ key, sessionId }) => !forgotten.has(key) && (!sessionId || !forgotten.has(`cloud:${sessionId}`)));
+}
+
+/** Remove an ended row now and read again after the deletion. */
+export function forgetCloudRow(core: CoreClient, key: string, sessionId?: string | null) {
+  const store = stores.get(core);
+  if (!store) return;
+  store.forgotten.add(key);
+  // Gateway can still list the session with no machine after deletion, under its session key.
+  if (sessionId) store.forgotten.add(`cloud:${sessionId}`);
+  store.endedCache.save([...store.forgotten]);
+  store.request?.abort();
+  store.request = undefined;
+  const rows = listedRows(store.forgotten, store.view.rows);
+  store.cache.save(rows);
+  publish(store, { ...store.view, rows, loading: false });
+  refreshStore(core, store);
+}
+
 /** Reads the lists again, unless a read is on its way already. */
-function refreshStore(core: CoreClient, cache: Cache) {
-  const store = storeOf(core, cache);
+function refreshStore(core: CoreClient, store: Store) {
   if (store.request) return;
+  for (const key of store.endedCache.load() ?? []) store.forgotten.add(key);
   const controller = new AbortController();
   store.request = controller;
   publish(store, { ...store.view, loading: true });
   void readCloud(core, store.view, controller.signal).then((view) => {
+    if (controller.signal.aborted) return;
     store.request = undefined;
-    publish(store, view);
-    if (!view.error) cache.save(view.rows);
+    const rows = listedRows(store.forgotten, view.rows);
+    if (!view.error) store.cache.save(rows);
+    publish(store, { ...view, rows });
   });
 }
 
@@ -99,14 +133,15 @@ function refreshStore(core: CoreClient, cache: Cache) {
  */
 export function useCloud(core: CoreClient, enabled: boolean): CloudView & { refresh: () => void } {
   const cache = useStored<CachedRow[]>("cache", "cloud-rows");
-  const store = storeOf(core, cache);
+  const endedCache = useStored<string[]>("cache", "ended-cloud-rows");
+  const store = storeOf(core, cache, endedCache);
   const subscribe = useCallback((listener: () => void) => {
     store.listeners.add(listener);
     return () => { store.listeners.delete(listener); };
   }, [store]);
   const getSnapshot = useCallback(() => store.view, [store]);
   const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const refresh = useCallback(() => refreshStore(core, cache), [core, cache]);
-  useEffect(() => { if (enabled) refresh(); }, [enabled, refresh]);
+  const refresh = useCallback(() => refreshStore(core, store), [core, store]);
+  useEffect(() => { if (enabled) refresh(); }, [enabled, refresh, cache]);
   return { ...view, refresh };
 }

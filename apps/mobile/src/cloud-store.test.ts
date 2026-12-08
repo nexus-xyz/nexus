@@ -16,7 +16,7 @@ vi.mock("./auth", () => ({
   },
 }));
 
-const { readCloud, useCloud } = await import("./cloud-store");
+const { forgetCloudRow, readCloud, useCloud } = await import("./cloud-store");
 type CloudView = Awaited<ReturnType<typeof readCloud>>;
 
 // The drawer, Chats, Run on and New Cloud session share one read of the cloud lists, and a failed read keeps the rows.
@@ -36,7 +36,7 @@ const empty: CloudView = { availability: "unknown", rows: [], loading: false };
 const signal = new AbortController().signal;
 
 let root: Root;
-const seen: Record<string, CloudView> = {};
+const seen: Record<string, ReturnType<typeof useCloud>> = {};
 function Screen({ core, name }: { core: CoreClient; name: string }) {
   seen[name] = useCloud(core, true);
   return null;
@@ -90,8 +90,35 @@ it("shows the rows this device read last at once, keeps them when a read fails, 
   expect(seen.drawer?.rows).toEqual([{ ...oldRow, agent: null }]);
   expect(seen.drawer?.error).toBe("offline");
   fail = false;
-  await act(async () => seen.drawer && (seen.drawer as unknown as { refresh: () => void }).refresh());
+  await act(async () => seen.drawer?.refresh());
   expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_1"]);
   expect(seen.drawer?.error).toBeUndefined();
   expect((cache.get("cache:cloud-rows") as CloudListRow[]).map((row) => row.sessionId)).toEqual(["cs_1"]);
+});
+
+it("forgets an ended row in the shared list and cache before refreshing", async () => {
+  const ended = { ...session, machine: { id: "cm_1", state: "ready" } };
+  const other = { ...session, id: "cs_2" };
+  const stale = Promise.withResolvers<unknown>();
+  const fresh = Promise.withResolvers<unknown>();
+  const core = gateway(async () => [ended, other]);
+  await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
+  expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cm_1", "cloud:cs_2"]);
+
+  core.cloudSessions.mockImplementationOnce(async () => ({ sessions: await stale.promise }));
+  await act(async () => seen.drawer?.refresh());
+  core.cloudSessions.mockImplementationOnce(async () => ({ sessions: await fresh.promise }));
+  await act(async () => forgetCloudRow(core, "cloud:cm_1", "cs_1"));
+  expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cs_2"]);
+  expect(cache.get("cache:cloud-rows")).toEqual(seen.drawer?.rows);
+  expect(core.cloudSessions).toHaveBeenCalledTimes(3);
+
+  await act(async () => fresh.resolve([session, other]));
+  await act(async () => stale.resolve([ended]));
+  expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cs_2"]);
+  expect(cache.get("cache:cloud-rows")).toEqual(seen.drawer?.rows);
+
+  const afterRestart = gateway(async () => [session, other]);
+  await act(async () => root.render(createElement(Screen, { core: afterRestart, name: "drawer" })));
+  expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cs_2"]);
 });

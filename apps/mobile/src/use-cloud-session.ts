@@ -54,6 +54,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const [historyError, setHistoryError] = useState("");
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [pollCount, setPollCount] = useState(0);
+  const machineRevision = useRef(0);
   const request = useRef<AbortController | undefined>(undefined);
   const refreshNow = useRef<() => void>(() => undefined);
   // Follows the session again once it is open after it stopped: set while the screen is in front.
@@ -146,6 +147,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
 
   /** Reads the session and its new events. Resolves whether the session rests. */
   const read = useCallback(async (signal: AbortSignal): Promise<boolean> => {
+    const revision = machineRevision.current;
     let resting = false;
     try {
       let machineId: string | null;
@@ -157,7 +159,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       }
       if (!owner.current) {
         const found = await core.cloudMachine(id, signal);
-        if (signal.aborted) return false;
+        if (signal.aborted || machineRevision.current !== revision) return false;
         setMachine(found);
         resting = cloudResting(undefined, found);
         machineId = found.id;
@@ -165,7 +167,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       } else {
         const from = streamed.current;
         const found = await core.cloudSession(owner.current, signal);
-        if (signal.aborted) return false;
+        if (signal.aborted || machineRevision.current !== revision) return false;
         const now = showSession(found, from) ? found : shown.current ?? found;
         resting = cloudResting(now, now.machine);
         machineId = found.machine?.id ?? null;
@@ -176,7 +178,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       setMissing(false);
       await readHistory(signal, machineId, threadId);
     } catch (error) {
-      if (signal.aborted) return false;
+      if (signal.aborted || machineRevision.current !== revision) return false;
       if (error instanceof CoreError && (error.status === 403 || error.status === 404)) { setSession(undefined); setMachine(undefined); showHistory(undefined); }
       setMissing(sessionMissing(error));
       setError(cloudError(error, "session"));
@@ -185,6 +187,18 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   }, [core, id, thread, readHistory, showSession]);
 
   const refresh = useCallback(() => refreshNow.current(), []);
+
+  const applySleep = (slept: CloudMachine) => {
+    // A read that started before the sleep can still have the machine's old state.
+    machineRevision.current += 1;
+    if (byMachine) setMachine(slept);
+    else if (shown.current?.machine?.id === slept.id) {
+      // The next read or stream event compares against the shown session, so it holds the slept machine too.
+      shown.current = { ...shown.current, machine: slept };
+      setSession(shown.current);
+      setMachine(slept);
+    }
+  };
 
   useFocusEffect(useCallback(() => {
     const controller = new AbortController();
@@ -312,5 +326,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount, applySleep };
 }
