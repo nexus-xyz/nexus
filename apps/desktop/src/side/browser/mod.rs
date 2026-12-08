@@ -132,7 +132,7 @@ pub struct Browser {
     /// the browser").
     agent_control: bool,
     agent_paused: bool,
-    /// A field no agent types, handed to the person to fill (`agent::hand_over`), until they hand the browser back.
+    /// A field no agent types, handed to the person to fill (`agent::hand_over`), until they give the browser back.
     hand_over: Option<agent::hand_over::HandOver>,
     /// The tab the agent last acted on while it was on screen, and when, for the aura's linger (`aura_lit`), and the
     /// draw that ends it. Cleared when the person takes control back (`end_aura`).
@@ -533,7 +533,7 @@ impl Browser {
         (request, console)
     }
 
-    /// A field no agent types, handed to the person: what to fill and how, with Hand back and Dismiss. The agent's
+    /// A field no agent types, handed to the person: what to fill and how, with Give back and Dismiss. The agent's
     /// own request to have the browser back shows instead while it waits.
     fn render_hand_over(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let hand_over = self.hand_over.as_ref()?;
@@ -555,9 +555,9 @@ impl Browser {
                         .child(hand_over.notice(&self.agent_name)),
                 )
                 .child(
-                    action_button("browser-hand-back", "Hand back", palette)
+                    action_button("browser-give-back", "Give back", palette)
                         .tooltip(|window, cx| Tooltip::new("Let the agent use this browser again").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.give_back(cx))),
                 )
                 .child(
                     action_button("browser-hand-over-dismiss", "Dismiss", palette).on_click(cx.listener(
@@ -602,7 +602,7 @@ impl Browser {
                         this.take_over_agent(cx);
                     } else {
                         this.end_aura();
-                        this.hand_back(cx);
+                        this.give_back(cx);
                     }
                 }))
                 .child(Icon::new(Lucide::Bot).size(px(14.)).text_color(if allowed {

@@ -1,7 +1,7 @@
 //! No agent types a password, a card number or an ID. Before `browser_type` fills a field, the page script describes
 //! it (`window.__nxPreview.describe`), and [`classify`] says whether the field is one of these. Such a field is refused:
 //! the browser hands the tab to the person ([`HandOver`]), who fills it from their password manager (the Keychain on a
-//! Mac) or on the provider's own page, then hands the browser back. A sign-in the browser already holds stays reusable:
+//! Mac) or on the provider's own page, then gives the browser back. A sign-in the browser already holds stays reusable:
 //! its cookies live in the session's profile, and the agent never needs the password itself.
 
 use serde_json::Value;
@@ -143,7 +143,7 @@ impl HandOver {
     /// The pane's line: what the person fills, and how.
     pub(crate) fn notice(&self, agent: &str) -> String {
         format!(
-            "{} needs {} on {}. Agents never type it: fill it yourself from your password manager, then hand the \
+            "{} needs {} on {}. Agents never type it: fill it yourself from your password manager, then give the \
              browser back.",
             agent,
             self.kind.noun(),
@@ -157,7 +157,7 @@ pub(crate) fn refusal(kind: Kind) -> String {
     format!(
         "This field asks for {}. No agent types a password, card number or ID. The browser is handed to the person, \
          who fills it from their password manager or on the provider's own page. Do not ask for the value in the chat. \
-         Wait, then continue with browser_read once they hand the browser back.",
+         Wait, then continue with browser_read once they give the browser back.",
         kind.noun()
     )
 }
@@ -243,7 +243,8 @@ mod tests {
         assert_eq!(
             shown.notice("Claude Code"),
             "Claude Code needs a password on example.com. Agents never type it: fill it yourself from your password \
-             manager, then hand the browser back."
+             manager, then give the browser back."
         );
+        assert!(refusal(Kind::Password).contains("once they give the browser back"));
     }
 }

@@ -974,7 +974,7 @@ async fn evaluate_guarded(
 
 impl Browser {
     /// Hand tab `tab` to the person for a field no agent types: show it, take control back from the agent, and say
-    /// what to fill until the person hands the browser back.
+    /// what to fill until the person gives the browser back.
     fn hand_over(&mut self, tab: &str, kind: hand_over::Kind, window: &mut Window, cx: &mut Context<Self>) {
         let host = self
             .tabs
@@ -995,8 +995,9 @@ impl Browser {
         cx.emit(super::BrowserEvent::Permission);
     }
 
-    /// The person filled the field: the agent may drive every tab again, as the toolbar's agent button does.
-    pub(super) fn hand_back(&mut self, cx: &mut Context<Self>) {
+    /// Give back: the person filled the field, and the agent may drive every tab again, as the toolbar's agent button
+    /// does.
+    pub(super) fn give_back(&mut self, cx: &mut Context<Self>) {
         self.hand_over = None;
         self.agent_paused = false;
         self.tabs.control_all(true);
@@ -1205,7 +1206,7 @@ mod tests {
                 (shown.kind, shown.host.as_str()),
                 (hand_over::Kind::Card, "shop.example.com")
             );
-            browser.hand_back(cx);
+            browser.give_back(cx);
             assert!(browser.hand_over.is_none());
             assert!(browser.tabs.trust_all && browser.tabs.tabs.iter().all(|page| page.agent_allowed));
         });
