@@ -30,6 +30,7 @@ pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;
+pub mod client_notices;
 #[cfg(unix)]
 pub mod codex_remote;
 pub mod completion;
@@ -50,6 +51,7 @@ pub mod members;
 pub mod models;
 pub mod module_status;
 pub mod notice;
+pub mod notices;
 pub mod notifications;
 pub mod org;
 pub mod pages;

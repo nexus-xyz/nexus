@@ -1037,6 +1037,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your cloud machines: which run, why one sleeps; put one to sleep",
             ),
             (
+                "notices [list|dismiss|send|history|withdraw|switch]",
+                "Notices from Nexus: an update to install, a service that is degraded; read and dismiss them",
+            ),
+            (
                 "notifications [list|read|done|kinds]",
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
@@ -2784,6 +2788,24 @@ pub fn command_catalog(version: &str) -> Value {
                     "nexus machines show cm_…",
                     "nexus machines sleep cm_…",
                     "nexus machines --json",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows("notices", crate::notices::NOTICE_COMMANDS)),
+            )],
+            ..lit(
+                "notices",
+                "nexus notices [list|dismiss|send|history|withdraw|switch] [<id>]",
+                "Notices from Nexus to people who use the CLI and the desktop app: an update to install, a service that is degraded, an action needed. They show once after a command. Read and dismiss them; Nexus staff send, withdraw and switch them",
+                &[
+                    "nexus notices",
+                    "nexus notices dismiss ntc_…",
+                    "nexus notices send --title \"Update now\" --message \"This version fixes sign-in.\" --ends 7d --reason \"Fix for sign-in\" --dry-run",
+                    "nexus notices switch off --reason \"Wrong notice live\"",
                 ],
             )
         }),
