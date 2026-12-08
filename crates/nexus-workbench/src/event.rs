@@ -338,6 +338,10 @@ pub struct Worktree {
     /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
     pub review: Option<Review>,
+    /// What its branch changed against `base`, as a subsession's last turn left it ([`crate::branch_changes`]): taken
+    /// at the end of each of a subsession's turns. None: not taken yet, not a subsession, or an older session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::branch_changes::BranchChanges>,
 }
 
 impl Worktree {

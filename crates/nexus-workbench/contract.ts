@@ -281,6 +281,22 @@ export interface Worktree {
   pullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
+  /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
+  changes?: BranchChanges;
+}
+
+/** What a branch changed against its base (`branch_changes.rs`). */
+export interface BranchChanges {
+  /** At most 200, by path. */
+  files: { path: string; added: number; removed: number; status: "added" | "modified" | "deleted" | "renamed" }[];
+  /** Every changed file, past the cap too. */
+  fileCount: number;
+  added: number;
+  removed: number;
+  /** Some of it was not committed. Absent: false. */
+  uncommitted?: boolean;
+  /** The turn end it was measured at. */
+  seq: number;
 }
 
 /** What the pull request page's merge button does. */
