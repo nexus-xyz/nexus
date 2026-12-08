@@ -232,7 +232,7 @@ pub fn group_split(total: usize) -> (usize, usize) {
 
 /// The line after the last listed row.
 pub fn more_line(more: usize) -> String {
-    format!("+{more} more · Open Background tasks")
+    format!("+{more} more · Open Overview")
 }
 
 /// The end of a sub-agent's open body.

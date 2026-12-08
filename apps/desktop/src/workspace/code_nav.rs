@@ -151,7 +151,14 @@ impl CodeView {
     pub fn go_latest(&mut self) -> Outcome {
         self.nav.waiting = None;
         self.list.set_follow_mode(FollowMode::Tail);
+        self.scrollback.caught_up();
         Outcome::Moved
+    }
+
+    /// The prompt at item `ix`, as a click on the pinned prompt asks (`code_scrollback.rs`).
+    pub fn go_prompt(&mut self, ix: usize) -> Outcome {
+        self.nav.waiting = None;
+        self.reach(ix)
     }
 
     /// A read of the session landed: the move that waited on an older page goes on.
@@ -205,4 +212,4 @@ impl CodeView {
 
 #[cfg(test)]
 #[path = "code_nav_tests.rs"]
-mod tests;
+pub(super) mod tests;

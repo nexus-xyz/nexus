@@ -3,11 +3,16 @@
 //! too. It opens at the newest match. Enter and Shift+Enter (or the arrows) step through the matches, each scrolled to
 //! and marked as the one shown. Esc closes it and gives the message box its focus back.
 //!
-//! It reads your prompts and the agent's answers, not a linked session's messages, thinking or tool rows. It counts in
-//! the stored text, so a block the list has not drawn is found too, and marks what is drawn: an answer shows its
-//! Markdown rendered, so where it draws fewer matches than it holds, its last drawn one stands in for the one shown.
-//! The matching is a compiled `Query` (`find_query.rs`). With its default options it is the chat's (`find_bar.rs`'s
-//! `find_ranges`: any case, the text as typed), compared in NFC.
+//! It reads every part of the session (`find_parts`): your prompts, the agent's answers and thinking, each tool call's
+//! summary and output, errors, and what each sub-agent was asked and did. A linked session's messages stay out. The
+//! scope (`Scope`) narrows that to messages and answers, tools, or thinking, and the footer splits the count by kind
+//! (`breakdown`). It counts in the stored text, so a block the list has not drawn is found too, and marks what is
+//! drawn: an answer shows its Markdown rendered, so where it draws fewer matches than it holds, its last drawn one stands
+//! in for the one shown. The matching is a compiled `Query` (`find_query.rs`). With its default options it is the
+//! chat's (`find_bar.rs`'s `find_ranges`: any case, the text as typed), compared in NFC.
+//!
+//! A pass that would read more than `BACKGROUND_BYTES` of text not counted before counts on the background executor;
+//! a result for an older query is dropped.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -20,42 +25,142 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::text::{RangeHighlight, TextViewState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use smallvec::{SmallVec, smallvec};
 
 use super::code_view::CodeView;
 use super::find_bar::{Bar, find_bar, mark_colors, reveal_bounds, step};
 use super::find_query::{FindOptions, Query};
+use super::find_reveal::Opening;
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 use crate::palette::Palette;
 
-/// How many frames a step waits for its answer's text view to be made and laid out before it gives up marking it.
-const REVEAL_TRIES: u8 = 8;
+/// How many frames a step waits for its block to be laid out (after find opened what hid it) and its answer's text view
+/// to be made, before it gives up scrolling to it.
+const REVEAL_TRIES: u8 = 12;
 
-/// One place the text sits: the `occurrence`th (from 0) in block `block`.
+/// A pass that reads more text not counted before than this counts on the background executor.
+const BACKGROUND_BYTES: usize = 4 << 20;
+
+/// Which part of a block a match sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Part {
+    /// Your message.
+    Prompt,
+    /// The agent's answer.
+    Answer,
+    Thinking,
+    /// A tool row's summary ("Read crates/auth/src/login.rs").
+    ToolCall,
+    /// What a call gave back, or what a failed one said.
+    ToolOutput,
+    /// An error and what the agent printed with it.
+    Error,
+    /// What a sub-agent was asked.
+    Agent,
+}
+
+impl Part {
+    /// The footer's name for `count` matches in this part: "1 answer", "9 tool output".
+    fn count_label(self, count: usize) -> String {
+        let (one, many) = match self {
+            Part::Prompt => ("message", "messages"),
+            Part::Answer => ("answer", "answers"),
+            Part::Thinking => ("thinking", "thinking"),
+            Part::ToolCall => ("tool call", "tool calls"),
+            Part::ToolOutput => ("tool output", "tool output"),
+            Part::Error => ("error", "errors"),
+            Part::Agent => ("sub-agent task", "sub-agent tasks"),
+        };
+        format!("{count} {}", if count == 1 { one } else { many })
+    }
+}
+
+/// What find reads: everything, or one kind of part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+// The bar's scope menu picks the narrower ones.
+#[allow(dead_code)]
+pub(super) enum Scope {
+    #[default]
+    Everywhere,
+    /// Your messages and the agent's answers: what find read before it read the rest.
+    MessagesAndAnswers,
+    /// Tool calls, their output, and what sub-agents were asked.
+    Tools,
+    Thinking,
+}
+
+impl Scope {
+    /// Whether this scope reads `part`. Errors are read only Everywhere.
+    pub(super) fn holds(self, part: Part) -> bool {
+        match self {
+            Scope::Everywhere => true,
+            Scope::MessagesAndAnswers => matches!(part, Part::Prompt | Part::Answer),
+            Scope::Tools => matches!(part, Part::ToolCall | Part::ToolOutput | Part::Agent),
+            Scope::Thinking => part == Part::Thinking,
+        }
+    }
+}
+
+/// One place the text sits: the `occurrence`th (from 0) in part `part` of block `block`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FindMatch {
     pub block: usize,
+    pub part: Part,
     pub occurrence: usize,
 }
 
-/// The text of a block find reads, or None for a block it skips (`findText`).
-pub(super) fn find_text(block: &Block) -> Option<&str> {
+/// The parts of a block find reads, with their text; empty for a block it skips. A linked session's message is skipped;
+/// a sub-agent's block reads as the block it holds.
+pub(super) fn find_parts(block: &Block) -> SmallVec<[(Part, &str); 2]> {
+    let mut parts = SmallVec::new();
     match block {
-        Block::User { text, from: None, .. } => Some(text),
-        Block::Text(text) => Some(text),
-        _ => None,
+        Block::User { text, from: None, .. } => parts.push((Part::Prompt, text.as_str())),
+        Block::Text(text) => parts.push((Part::Answer, text.as_str())),
+        Block::Thinking(text, _) => parts.push((Part::Thinking, text.as_str())),
+        Block::Tool {
+            summary, call, error, ..
+        } => {
+            parts.push((Part::ToolCall, summary.as_str()));
+            let output = error
+                .as_deref()
+                .or_else(|| call.output.as_ref().map(|output| output.text.as_str()));
+            if let Some(output) = output {
+                parts.push((Part::ToolOutput, output));
+            }
+        }
+        Block::Error(text, detail) => {
+            parts.push((Part::Error, text.as_str()));
+            if let Some(detail) = detail {
+                parts.push((Part::Error, detail.as_str()));
+            }
+        }
+        Block::Agent(row) => {
+            if let Some(prompt) = &row.prompt {
+                parts.push((Part::Agent, prompt.as_str()));
+            }
+        }
+        Block::Inside { block, .. } => return find_parts(block),
+        _ => {}
     }
+    parts
 }
 
 /// Every place `query` sits in the blocks find reads, oldest first (`findMatches`).
 #[cfg(test)]
-pub(super) fn find_matches(blocks: &[Block], query: &str) -> Vec<FindMatch> {
+pub(super) fn find_matches(blocks: &[Block], query: &str, scope: Scope) -> Vec<FindMatch> {
     let query = Query::new(query, FindOptions::default()).expect("a plain query compiles");
-    matches_by(blocks.iter().map(find_text), |_, text| query.ranges(text).len())
+    let parts = blocks.iter().enumerate().flat_map(|(ix, block)| {
+        find_parts(block)
+            .into_iter()
+            .filter(|(part, _)| scope.holds(*part))
+            .map(move |(part, text)| (ix, part, text))
+    });
+    matches_by(parts, |_, _, text| query.ranges(text).len())
 }
 
-/// The text find reads in a sub-agent's view, where only its part shows: its answers and the lead's messages to it
-/// (`CodeView::focus`). `place`: where a block draws there, None when it does not.
+/// The text of a message or an answer in a sub-agent's view, where only its part shows: its answers, its task and the
+/// lead's messages to it (`CodeView::focus`). `place`: where a block draws there, None when it does not.
 pub(super) fn focused_text(block: &Block, place: Option<usize>) -> Option<&str> {
     place?;
     match block.inner() {
@@ -65,19 +170,60 @@ pub(super) fn focused_text(block: &Block, place: Option<usize>) -> Option<&str> 
     }
 }
 
-/// The matches, `texts` being the text find reads in each block (None: a block it skips), `count` how many block
-/// `block`, with text `text`, holds.
+/// The parts find reads in a sub-agent's view, where only its part shows (`CodeView::focus`). The lead's messages to it
+/// read as prompts. `place`: where a block draws there, None when it does not.
+pub(super) fn focused_parts(block: &Block, place: Option<usize>) -> SmallVec<[(Part, &str); 2]> {
+    if place.is_none() {
+        return SmallVec::new();
+    }
+    match block.inner() {
+        Block::User { text, .. } => smallvec![(Part::Prompt, text.as_str())],
+        inner => find_parts(inner),
+    }
+}
+
+/// The matches, `parts` being each part find reads (its block, its kind, its text), in order, `count` how many
+/// matches a part holds. Two texts of one kind in a block (an error and its detail) number their matches on.
 fn matches_by<'a>(
-    texts: impl IntoIterator<Item = Option<&'a str>>,
-    mut count: impl FnMut(usize, &str) -> usize,
+    parts: impl IntoIterator<Item = (usize, Part, &'a str)>,
+    mut count: impl FnMut(usize, Part, &str) -> usize,
 ) -> Vec<FindMatch> {
     let mut found = Vec::new();
-    for (block, text) in texts.into_iter().enumerate() {
-        let Some(text) = text else { continue };
-        let count = count(block, text);
-        found.extend((0..count).map(|occurrence| FindMatch { block, occurrence }));
+    let mut last: Option<(usize, Part)> = None;
+    let mut next = 0;
+    for (block, part, text) in parts {
+        if last != Some((block, part)) {
+            last = Some((block, part));
+            next = 0;
+        }
+        let count = count(block, part, text);
+        found.extend((next..next + count).map(|occurrence| FindMatch {
+            block,
+            part,
+            occurrence,
+        }));
+        next += count;
     }
     found
+}
+
+/// How many matches each part holds, in the parts' order, without the empty ones.
+pub(super) fn part_counts(matches: &[FindMatch]) -> Vec<(Part, usize)> {
+    let mut counts: std::collections::BTreeMap<Part, usize> = std::collections::BTreeMap::new();
+    for found in matches {
+        *counts.entry(found.part).or_insert(0) += 1;
+    }
+    counts.into_iter().collect()
+}
+
+/// The footer's split of the count by kind: "11 answers · 9 tool output · 3 thinking". Empty with no match.
+pub(super) fn breakdown(counts: &[(Part, usize)]) -> String {
+    counts
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(part, count)| part.count_label(*count))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// The bar's count: "3 of 12", "No matches" for none, "Searching…" while the older pages are read. Empty with no text
@@ -110,57 +256,107 @@ pub(super) struct CodeFind {
     options: FindOptions,
     /// `query` compiled with `options`.
     compiled: Query,
+    /// What find reads.
+    scope: Scope,
     /// New with each query: a mark painted for an older one is painted again.
     version: u64,
-    /// What `matches` was found for: the query and the transcript as read.
+    /// What `matches` was found for: the query, the scope and the transcript as read.
     stamp: u64,
+    /// The matches in the scope.
     matches: Vec<FindMatch>,
-    /// How many matches each block holds.
-    per_block: HashMap<usize, usize>,
+    /// How many matches each part holds, in every scope: the footer's split, and what the other scopes hold.
+    counts: Vec<(Part, usize)>,
+    /// How many matches each part of each block holds, in the scope.
+    per_block: HashMap<(usize, Part), usize>,
     /// The match shown: its block counted from the first block the view ever showed (blocks an older page puts above
-    /// do not move it), and its occurrence.
-    shown: Option<(isize, usize)>,
+    /// do not move it), its part and its occurrence.
+    shown: Option<(isize, Part, usize)>,
     /// Scroll to the match shown, for so many more frames, until its text view takes the request.
     reveal: u8,
     /// The block just scrolled to: the next frame moves it off the top edge, under the bar.
     settle: Option<usize>,
-    /// Each answer's count, kept while its text and the query stay as they were: (text length, count).
-    cache: HashMap<isize, (usize, usize)>,
+    /// Each part's count, kept while its text and the query stay as they were, by (anchor, part, which text of that
+    /// part in the block): (text length, count).
+    cache: HashMap<CacheKey, (usize, usize)>,
+    /// The count running on the background executor, and the query version it counts for.
+    counting: Option<(u64, Task<()>)>,
     /// The answers' text views with marks painted, and what they were painted for.
     painted: HashMap<EntityId, (WeakEntity<TextViewState>, u64)>,
+    /// What find opened to show the match shown (`find_reveal.rs`), outermost first.
+    pub opened: Vec<Opening>,
 }
+
+/// A part's place in `CodeFind::cache`: its block's anchor, its kind, and which text of that kind in the block.
+type CacheKey = (isize, Part, u8);
 
 impl CodeFind {
     fn at(&self, shifted: usize) -> Option<usize> {
-        let (anchor, occurrence) = self.shown?;
+        let (anchor, part, occurrence) = self.shown?;
         let block = usize::try_from(anchor + shifted as isize).ok()?;
-        self.matches
-            .iter()
-            .position(|found| *found == FindMatch { block, occurrence })
+        self.matches.iter().position(|found| {
+            *found
+                == FindMatch {
+                    block,
+                    part,
+                    occurrence,
+                }
+        })
     }
 
-    /// The occurrence shown in block `ix`, if the match shown is there.
-    fn shown_in(&self, ix: usize, shifted: usize) -> Option<usize> {
-        let (anchor, occurrence) = self.shown?;
-        (anchor + shifted as isize == ix as isize).then_some(occurrence)
+    /// The occurrence shown in part `part` of block `ix`, if the match shown is there.
+    fn shown_in(&self, ix: usize, part: Part, shifted: usize) -> Option<usize> {
+        let (anchor, shown_part, occurrence) = self.shown?;
+        (anchor + shifted as isize == ix as isize && shown_part == part).then_some(occurrence)
+    }
+
+    /// Whether part `part` of block `ix` holds a match in the scope.
+    fn holds(&self, ix: usize, part: Part) -> bool {
+        self.per_block.contains_key(&(ix, part))
+    }
+
+    /// Show `found`, by its anchor.
+    fn show(&mut self, found: FindMatch, shifted: usize) {
+        self.shown = Some((found.block as isize - shifted as isize, found.part, found.occurrence));
+        self.reveal = REVEAL_TRIES;
+    }
+
+    /// Whether a count runs on the background executor.
+    fn counting(&self) -> bool {
+        self.counting.is_some()
     }
 
     fn active(&self) -> bool {
         self.open && !self.query.is_empty()
     }
+
+    /// The query, compiled with the bar's options.
+    pub(super) fn query(&self) -> &Query {
+        &self.compiled
+    }
 }
 
 impl CodeView {
+    /// Show `found`: open what hides it, close what find opened for the match before, and scroll to it.
+    fn show_match(&mut self, found: FindMatch) {
+        self.reveal_match(found);
+        self.find.show(found, self.shifted);
+    }
+
     /// The marks in your message at block `ix`, as its text draws them.
     pub(super) fn find_marks(&self, ix: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.find_marks_in(ix, Part::Prompt, text)
+    }
+
+    /// The marks in part `part` of block `ix`, drawn as `text`.
+    pub(super) fn find_marks_in(&self, ix: usize, part: Part, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
         let find = &self.find;
-        if !find.active() || !find.per_block.contains_key(&ix) {
+        if !find.active() || !find.holds(ix, part) {
             return Vec::new();
         }
         let (plain, strong) = mark_colors();
         let drawn = find.compiled.ranges(text);
         let shown = find
-            .shown_in(ix, self.shifted)
+            .shown_in(ix, part, self.shifted)
             .and_then(|occurrence| place_of(&drawn, occurrence));
         drawn
             .into_iter()
@@ -220,6 +416,11 @@ impl Workspace {
                 text.update(cx, |state, cx| state.clear_range_highlights(cx));
             }
         }
+        // What find opened closes again, where it is still as find left it.
+        if view.undo_find_openings() {
+            view.relayout();
+            view.list.remeasure_items(0..view.blocks.len());
+        }
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -259,6 +460,7 @@ impl Workspace {
         find.stamp = 0;
         find.shown = None;
         find.cache.clear();
+        find.counting = None;
         cx.notify();
     }
 
@@ -271,8 +473,7 @@ impl Workspace {
         }
         let at = step(find.at(shifted).unwrap_or(0), find.matches.len(), delta);
         let found = find.matches[at];
-        find.shown = Some((found.block as isize - shifted as isize, found.occurrence));
-        find.reveal = REVEAL_TRIES;
+        view.show_match(found);
         cx.notify();
     }
 
@@ -295,6 +496,7 @@ impl Workspace {
         let mut hasher = DefaultHasher::new();
         (
             view.find.version,
+            view.find.scope,
             view.blocks.len(),
             view.last_seq,
             view.start,
@@ -302,16 +504,26 @@ impl Workspace {
         )
             .hash(&mut hasher);
         let stamp = hasher.finish();
-        if stamp != view.find.stamp {
+        // While a count for this query runs on the background executor, it finishes first: its end counts again.
+        let waiting = view
+            .find
+            .counting
+            .as_ref()
+            .is_some_and(|(version, _)| *version == view.find.version);
+        if stamp != view.find.stamp && !waiting {
             view.find.stamp = stamp;
-            update_matches(view);
-            if view.find.at(view.shifted).is_none()
-                && let Some(newest) = view.find.matches.last().copied()
-            {
-                view.find.shown = Some((newest.block as isize - view.shifted as isize, newest.occurrence));
-                view.find.reveal = REVEAL_TRIES;
+            match count_matches(view, BACKGROUND_BYTES) {
+                Counted::Done => {
+                    if view.find.at(view.shifted).is_none()
+                        && let Some(newest) = view.find.matches.last().copied()
+                    {
+                        view.show_match(newest);
+                    }
+                }
+                Counted::Later(texts) => self.count_in_background(texts, cx),
             }
         }
+        let View::Code(view) = &mut self.view else { return };
         if let Some(ix) = view.find.settle.take()
             && let Some(bounds) = view.list.bounds_for_item(ix)
             && bounds.size.height < view.list.viewport_bounds().size.height / 2.
@@ -336,14 +548,14 @@ impl Workspace {
         };
         let find = &mut view.find;
         let id = text.entity_id();
-        let active = find.active() && find.per_block.contains_key(&ix);
+        let active = find.active() && find.holds(ix, Part::Answer);
         if !active {
             if find.painted.remove(&id).is_some() {
                 text.update(cx, |state, cx| state.clear_range_highlights(cx));
             }
             return;
         }
-        let shown = find.shown_in(ix, view.shifted);
+        let shown = find.shown_in(ix, Part::Answer, view.shifted);
         let rendered = text.read(cx).rendered_text();
         let mut hasher = DefaultHasher::new();
         (find.version, shown, rendered.len()).hash(&mut hasher);
@@ -376,12 +588,23 @@ impl Workspace {
     /// The bar over the transcript's top right, with the hand-off to the palette under it (`FindBar`).
     pub(super) fn render_code_find_bar(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let find = &view.find;
-        let searching = find.active() && view.more;
+        let searching = find.active() && (view.more || find.counting());
         let label = count_label(&find.query, find.at(view.shifted), find.matches.len(), searching);
+        let in_scope: Vec<(Part, usize)> = find
+            .counts
+            .iter()
+            .copied()
+            .filter(|(part, _)| find.scope.holds(*part))
+            .collect();
+        let split = if find.active() {
+            breakdown(&in_scope)
+        } else {
+            String::new()
+        };
         let handoff = h_flex()
             .id("find-handoff")
-            .mx(px(6.))
-            .mb(px(6.))
+            .ml_auto()
+            .flex_none()
             .px(px(6.))
             .py(px(2.))
             .gap(px(6.))
@@ -395,6 +618,24 @@ impl Workspace {
             .child(glyph(Lucide::Search, palette.faint).size(px(12.)))
             .child("Search all sessions…")
             .child(div().font_family("Geist Mono").text_size(px(11.)).child(palette_key()));
+        // Where the matches are, so a count with most of them in tool output never looks wrong.
+        let footer = h_flex()
+            .mx(px(6.))
+            .mb(px(6.))
+            .gap(px(8.))
+            .items_center()
+            .when(!split.is_empty(), |row| {
+                row.child(
+                    div()
+                        .min_w(px(0.))
+                        .pl(px(6.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child(split),
+                )
+            })
+            .child(handoff);
         find_bar(
             Bar {
                 input: find.input.as_ref().map(|(input, _)| input.clone()),
@@ -403,7 +644,7 @@ impl Workspace {
                 empty: find.matches.is_empty(),
                 step: |this: &mut Workspace, delta, cx| this.code_find_step(delta, cx),
                 close: |this, window, cx| this.close_code_find(window, cx),
-                footer: Some(handoff.into_any_element()),
+                footer: Some(footer.into_any_element()),
             },
             palette,
             cx,
@@ -420,45 +661,125 @@ impl Workspace {
     }
 }
 
-/// Count the matches again, reusing each block's count while its text and the query are as they were.
+/// What a pass over the transcript did: counted every part, or left texts to count on the background executor.
+enum Counted {
+    Done,
+    Later(Vec<(CacheKey, String)>),
+}
+
+impl Workspace {
+    /// Count `texts` with the query as it is now on the background executor, then count the transcript again from the
+    /// cache. A result for an older query is dropped.
+    fn count_in_background(&mut self, texts: Vec<(CacheKey, String)>, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        let find = &mut view.find;
+        let version = find.version;
+        let query = find.compiled.clone();
+        let count = cx.background_executor().spawn(async move {
+            texts
+                .into_iter()
+                .map(|(key, text)| (key, (text.len(), query.ranges(&text).len())))
+                .collect::<Vec<_>>()
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let counted = count.await;
+            let landed = this.update(cx, |this, cx| {
+                let View::Code(view) = &mut this.view else { return };
+                let find = &mut view.find;
+                if find.version != version {
+                    return;
+                }
+                find.cache.extend(counted);
+                find.counting = None;
+                // Counted again at the next frame, from the cache.
+                find.stamp = 0;
+                cx.notify();
+            });
+            if let Err(error) = landed {
+                log::debug!("Find's count outlived its window: {error}");
+            }
+        });
+        find.counting = Some((version, task));
+    }
+}
+
+/// Count the matches again, reusing each part's count while its text and the query are as they were.
 pub(super) fn update_matches(view: &mut CodeView) {
+    count_matches(view, usize::MAX);
+}
+
+/// Count the matches again, reusing each part's count while its text and the query are as they were. When the texts not
+/// counted before pass `limit` bytes, nothing changes and they are returned to count elsewhere.
+fn count_matches(view: &mut CodeView, limit: usize) -> Counted {
     let shifted = view.shifted as isize;
     // In a sub-agent's view, find reads only what shows there.
     let open = &view.open_agents;
-    let texts: Vec<Option<&str>> = view
-        .blocks
-        .iter()
-        .map(|block| match view.focus.as_deref() {
-            Some(focus) => focused_text(
+    let focus = view.focus.as_deref();
+    let mut parts: Vec<(usize, Part, &str, CacheKey)> = Vec::new();
+    for (ix, block) in view.blocks.iter().enumerate() {
+        let found = match focus {
+            Some(focus) => focused_parts(
                 block,
                 super::code_view::place_in_focus(block, Some(focus), |call| open.get(call).copied().unwrap_or(false)),
             ),
-            None => find_text(block),
-        })
-        .collect();
-    let find = &mut view.find;
-    let mut cache = HashMap::new();
-    let matches = matches_by(texts, |block, text| {
-        let anchor = block as isize - shifted;
-        let count = match find.cache.get(&anchor) {
-            Some((length, count)) if *length == text.len() => *count,
-            _ => find.compiled.ranges(text).len(),
+            None => find_parts(block),
         };
-        cache.insert(anchor, (text.len(), count));
-        count
-    });
+        let mut nth: HashMap<Part, u8> = HashMap::new();
+        for (part, text) in found {
+            let which = nth.entry(part).or_insert(0);
+            parts.push((ix, part, text, (ix as isize - shifted, part, *which)));
+            *which = which.saturating_add(1);
+        }
+    }
+    let find = &mut view.find;
+    let cached = |key: &CacheKey, text: &str| {
+        find.cache
+            .get(key)
+            .filter(|(length, _)| *length == text.len())
+            .map(|(_, count)| *count)
+    };
+    let unread: usize = parts
+        .iter()
+        .filter(|(_, _, text, key)| cached(key, text).is_none())
+        .map(|(_, _, text, _)| text.len())
+        .sum();
+    if unread > limit {
+        let texts = parts
+            .iter()
+            .filter(|(_, _, text, key)| cached(key, text).is_none())
+            .map(|(_, _, text, key)| (*key, text.to_string()))
+            .collect();
+        return Counted::Later(texts);
+    }
+    let mut cache = HashMap::new();
+    let mut counted = Vec::with_capacity(parts.len());
+    for (_, _, text, key) in &parts {
+        let count = cached(key, text).unwrap_or_else(|| find.compiled.ranges(text).len());
+        cache.insert(*key, (text.len(), count));
+        counted.push(count);
+    }
+    // `matches_by` asks for each part's count once, in order.
+    let mut counted = counted.into_iter();
+    let all = matches_by(
+        parts.iter().map(|(ix, part, text, _)| (*ix, *part, *text)),
+        |_, _, _| counted.next().unwrap_or(0),
+    );
+    find.counts = part_counts(&all);
+    let scope = find.scope;
+    let matches: Vec<FindMatch> = all.into_iter().filter(|found| scope.holds(found.part)).collect();
     let mut per_block = HashMap::new();
     for found in &matches {
-        *per_block.entry(found.block).or_insert(0) += 1;
+        *per_block.entry((found.block, found.part)).or_insert(0) += 1;
     }
     find.matches = matches;
     find.per_block = per_block;
     find.cache = cache;
+    Counted::Done
 }
 
 /// Scroll the match shown into view. False while its answer's text view is not made or laid out yet.
 fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
-    let Some((anchor, occurrence)) = view.find.shown else {
+    let Some((anchor, part, occurrence)) = view.find.shown else {
         return true;
     };
     let Ok(ix) = usize::try_from(anchor + view.shifted as isize) else {
@@ -468,7 +789,7 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
     view.list.pause_following_tail();
     view.list.scroll_to_reveal_item(ix);
     match view.blocks.get(ix).map(Block::inner) {
-        Some(Block::Text(_)) => {
+        Some(Block::Text(_)) if part == Part::Answer => {
             let Some(Some(text)) = view.texts.get(ix) else {
                 return false;
             };
@@ -487,7 +808,8 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
             });
             true
         }
-        _ => true,
+        // A block find just opened is laid out at the next frame: scroll again until it is.
+        _ => view.list.bounds_for_item(ix).is_some(),
     }
 }
 
@@ -503,8 +825,8 @@ fn palette_key() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{FindMatch, count_label, find_matches, place_of};
-    use crate::code::Block;
+    use super::{FindMatch, Part, Scope, breakdown, count_label, find_matches, find_parts, part_counts, place_of};
+    use crate::code::{AgentEnd, AgentRow, Block, ToolCall, ToolOutput};
 
     fn user(seq: i64, text: &str, linked: bool) -> Block {
         let from = linked.then(|| nexus_workbench::event::Sender::Session {
@@ -522,11 +844,48 @@ mod tests {
         }
     }
 
-    fn found(pairs: &[(usize, usize)]) -> Vec<FindMatch> {
-        pairs
+    fn found(places: &[(usize, Part, usize)]) -> Vec<FindMatch> {
+        places
             .iter()
-            .map(|&(block, occurrence)| FindMatch { block, occurrence })
+            .map(|&(block, part, occurrence)| FindMatch {
+                block,
+                part,
+                occurrence,
+            })
             .collect()
+    }
+
+    fn tool(summary: &str, output: Option<&str>, error: Option<&str>) -> Block {
+        Block::Tool {
+            call_id: "bash".into(),
+            name: "Bash".into(),
+            summary: summary.into(),
+            error: error.map(Into::into),
+            edit: None,
+            images: Vec::new(),
+            call: Box::new(ToolCall {
+                id: "bash".into(),
+                input: serde_json::Value::Null,
+                output: output.map(|text| ToolOutput {
+                    text: text.into(),
+                    ..Default::default()
+                }),
+            }),
+        }
+    }
+
+    fn agent(prompt: &str) -> Block {
+        Block::Agent(Box::new(AgentRow::of(
+            "task",
+            &serde_json::json!({ "prompt": prompt }),
+            None,
+        )))
+    }
+
+    const NONE: [(Part, &str); 0] = [];
+
+    fn parts(block: &Block) -> Vec<(Part, &str)> {
+        find_parts(block).into_vec()
     }
 
     // `find-logic.test.ts`'s cases, over the transcript's blocks.
@@ -539,27 +898,161 @@ mod tests {
             Block::Error("login".into(), None),
             user(7, "login again", true),
         ];
-        assert_eq!(find_matches(&blocks, "login"), found(&[(0, 0), (2, 0), (2, 1)]));
+        assert_eq!(
+            find_matches(&blocks, "login", Scope::MessagesAndAnswers),
+            found(&[(0, Part::Prompt, 0), (2, Part::Answer, 0), (2, Part::Answer, 1)])
+        );
+        assert_eq!(
+            find_matches(&blocks, "login", Scope::Everywhere),
+            found(&[
+                (0, Part::Prompt, 0),
+                (1, Part::Thinking, 0),
+                (2, Part::Answer, 0),
+                (2, Part::Answer, 1),
+                (3, Part::Error, 0),
+            ])
+        );
+    }
+
+    // One case per `Block` variant: what find reads in it.
+    #[test]
+    fn a_message_you_sent_is_read_and_a_linked_sessions_is_not() {
+        assert_eq!(parts(&user(1, "login", false)), [(Part::Prompt, "login")]);
+        assert_eq!(parts(&user(1, "login", true)), NONE);
     }
 
     #[test]
-    fn skips_thinking_a_tool_an_error_and_a_linked_sessions_message() {
-        let blocks = vec![
-            Block::Thinking("login".into(), None),
-            Block::Tool {
-                call_id: "bash".into(),
-                name: "Bash".into(),
-                summary: "login".into(),
-                error: None,
-                edit: None,
-                images: Vec::new(),
-                call: Default::default(),
+    fn an_answer_and_a_thought_are_read() {
+        assert_eq!(parts(&Block::Text("login".into())), [(Part::Answer, "login")]);
+        assert_eq!(
+            parts(&Block::Thinking("login".into(), Some(3))),
+            [(Part::Thinking, "login")]
+        );
+    }
+
+    #[test]
+    fn a_tool_row_reads_its_summary_and_its_output_or_its_error() {
+        assert_eq!(
+            parts(&tool("cargo test", Some("1 failed"), None)),
+            [(Part::ToolCall, "cargo test"), (Part::ToolOutput, "1 failed")]
+        );
+        assert_eq!(
+            parts(&tool("cargo test", Some("raw"), Some("exit 1"))),
+            [(Part::ToolCall, "cargo test"), (Part::ToolOutput, "exit 1")]
+        );
+        assert_eq!(parts(&tool("cargo test", None, None)), [(Part::ToolCall, "cargo test")]);
+    }
+
+    #[test]
+    fn an_error_reads_both_its_fields() {
+        assert_eq!(
+            parts(&Block::Error("failed".into(), Some("stderr".into()))),
+            [(Part::Error, "failed"), (Part::Error, "stderr")]
+        );
+        assert_eq!(parts(&Block::Error("failed".into(), None)), [(Part::Error, "failed")]);
+        // Two texts of one kind number their matches on.
+        let blocks = vec![Block::Error("login".into(), Some("login".into()))];
+        assert_eq!(
+            find_matches(&blocks, "login", Scope::Everywhere),
+            found(&[(0, Part::Error, 0), (0, Part::Error, 1)])
+        );
+    }
+
+    #[test]
+    fn a_sub_agent_reads_its_task_and_its_steps_read_as_themselves() {
+        assert_eq!(parts(&agent("Fix CI")), [(Part::Agent, "Fix CI")]);
+        let deep = Block::Inside {
+            path: vec!["a".into(), "b".into()],
+            block: Box::new(tool("grep", Some("retry_after"), None)),
+        };
+        assert_eq!(
+            parts(&deep),
+            [(Part::ToolCall, "grep"), (Part::ToolOutput, "retry_after")]
+        );
+        let end = Block::AgentEnd(Box::new(AgentEnd {
+            call_id: "a".into(),
+            running: false,
+            empty: false,
+            outcome: Some("done".into()),
+        }));
+        assert_eq!(parts(&end), NONE);
+    }
+
+    #[test]
+    fn the_rest_of_the_blocks_are_not_read() {
+        let blocks = [
+            Block::Setup(Box::new(nexus_workbench::setup_timeline::SetupRow::new("setup"))),
+            Block::Turn {
+                seq: 1,
+                at: 0,
+                status: nexus_workbench::event::TurnStatus::Completed,
+                duration_ms: 0,
+                cost_usd: None,
+                tokens: 0,
+                model: None,
+                reverted: false,
             },
-            Block::Error("login".into(), Some("login".into())),
-            user(7, "login again", true),
+            Block::Omitted,
+            Block::Notice("login".into()),
+            Block::Page {
+                page_id: "pag_1".into(),
+                title: Some("login".into()),
+                turn: 0,
+                seq: 1,
+                written: false,
+            },
+            Block::Approval {
+                request_id: "r".into(),
+                tool: "Bash".into(),
+                summary: "login".into(),
+                description: None,
+                input: serde_json::Value::Null,
+                suggestions: Vec::new(),
+                answer: None,
+                moved: false,
+                message: None,
+            },
+            Block::Queued {
+                seq: 1,
+                text: "login".into(),
+            },
+            Block::Plan(Vec::new()),
         ];
-        assert_eq!(find_matches(&blocks, "login"), Vec::new());
-        assert_eq!(find_matches(&blocks, "again"), Vec::new());
+        for block in &blocks {
+            assert_eq!(parts(block), NONE, "{block:?}");
+        }
+    }
+
+    #[test]
+    fn a_scope_reads_only_its_parts() {
+        let blocks = vec![
+            user(1, "token", false),
+            Block::Thinking("token".into(), None),
+            tool("token", Some("token token"), None),
+            agent("token"),
+            Block::Text("token".into()),
+        ];
+        let count = |scope| find_matches(&blocks, "token", scope).len();
+        assert_eq!(count(Scope::Everywhere), 7);
+        assert_eq!(count(Scope::MessagesAndAnswers), 2);
+        assert_eq!(count(Scope::Tools), 4);
+        assert_eq!(count(Scope::Thinking), 1);
+    }
+
+    #[test]
+    fn the_footer_splits_the_count_by_kind() {
+        let blocks = vec![
+            Block::Text("retry_after retry_after".into()),
+            tool("grep retry_after", Some("retry_after"), None),
+            Block::Thinking("retry_after".into(), None),
+        ];
+        let all = find_matches(&blocks, "retry_after", Scope::Everywhere);
+        assert_eq!(
+            breakdown(&part_counts(&all)),
+            "2 answers · 1 thinking · 1 tool call · 1 tool output"
+        );
+        assert_eq!(breakdown(&[(Part::Answer, 1), (Part::Error, 0)]), "1 answer");
+        assert_eq!(breakdown(&[]), "");
     }
 
     #[test]
@@ -568,10 +1061,11 @@ mod tests {
             user(1, "Fix the login test", false),
             Block::Text("The LOGIN test failed: login() threw.".into()),
         ];
-        assert!(find_matches(&blocks, "t").len() > 3);
-        assert_eq!(find_matches(&blocks, "login()"), found(&[(1, 0)]));
-        assert_eq!(find_matches(&blocks, " test").len(), 2);
-        assert_eq!(find_matches(&blocks, ""), Vec::new());
+        let find = |query| find_matches(&blocks, query, Scope::Everywhere);
+        assert!(find("t").len() > 3);
+        assert_eq!(find("login()"), found(&[(1, Part::Answer, 0)]));
+        assert_eq!(find(" test").len(), 2);
+        assert_eq!(find(""), Vec::new());
     }
 
     #[test]

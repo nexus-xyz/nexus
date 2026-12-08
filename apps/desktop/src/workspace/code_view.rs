@@ -254,12 +254,22 @@ pub(super) struct CodeView {
     pub versions: super::message_versions::Versions,
     /// A move by the session keys waiting on an older page (`code_nav.rs`).
     pub nav: super::code_nav::CodeNav,
+    /// The blocks that arrived while the reader was scrolled up (`code_scrollback.rs`): "N new" on the jump button.
+    pub scrollback: super::code_scrollback::Scrollback,
 }
 
 impl CodeView {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Workspace>) -> CodeView {
         let list = transcript_list();
-        list.set_scroll_handler(cx.listener(|this, _, window, cx| this.cite_scrolled(window, cx)));
+        list.set_scroll_handler(cx.listener(|this, event: &ListScrollEvent, window, cx| {
+            // Back at the end, nothing is new.
+            if event.is_following_tail
+                && let View::Code(view) = &mut this.view
+            {
+                view.scrollback.caught_up();
+            }
+            this.cite_scrolled(window, cx)
+        }));
         CodeView {
             id,
             start_card: super::session_start::StartCard::new(cx),
@@ -331,6 +341,7 @@ impl CodeView {
             recall: None,
             versions: Default::default(),
             nav: Default::default(),
+            scrollback: Default::default(),
         }
     }
 
@@ -495,6 +506,9 @@ impl CodeView {
         self.relayout_from(&old_fold_keys);
         self.versions.set_groups(versions);
         self.relayout_versions(&old_starts);
+        // What arrived while the reader was scrolled up: "N new" (`code_scrollback.rs`).
+        let away = self.loaded && !self.list.is_following_tail();
+        self.scrollback.landed(away, self.last_seq, &self.blocks, &self.starts);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -1420,8 +1434,11 @@ impl Workspace {
         use super::foot_fade::{Layer, layer};
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
-        let state = view.list.clone();
         let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
+        let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -1441,6 +1458,14 @@ impl Workspace {
             )
             .child(transcript::top_fade(palette))
             .child(layer(foot, Layer::Over))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
             .when(view.nav.loading_top(), |area| {
                 area.child(super::code_nav::loading_earlier(palette))
             })
@@ -1449,7 +1474,7 @@ impl Workspace {
                 area.child(self.render_code_find_bar(view, palette, cx))
             })
             .when_some(motion::presence("code-jump", away, cx), |area, phase| {
-                area.child(transcript::over_dock(px(0.), render_jump(state, phase, palette, cx)))
+                area.child(transcript::over_dock(px(0.), render_jump(unseen, phase, palette, cx)))
             })
             .into_any_element()
     }
@@ -1949,7 +1974,7 @@ impl Workspace {
                         marks,
                         images,
                         palette,
-                        Some(self.artifact_opener(cx)),
+                        Some(self.artifact_actions(cx)),
                         Some(self.sent_file_opener(cx)),
                     ),
                 };
@@ -2682,7 +2707,12 @@ impl Workspace {
                 .w_full()
                 .pt(px(4.))
                 .gap(px(4.))
-                .child(output_box(palette).child(error.to_string()))
+                .child(
+                    output_box(palette).child(StyledText::new(error.to_string()).with_highlights(match &self.view {
+                        View::Code(view) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
+                        _ => Vec::new(),
+                    })),
+                )
                 .child(
                     h_flex()
                         .gap(px(6.))
@@ -2977,7 +3007,7 @@ impl Workspace {
                         )
                     }),
                     palette,
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
@@ -3477,17 +3507,11 @@ fn transcript_list() -> ListState {
     list
 }
 
-/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list).
-fn render_jump(
-    list: ListState,
-    phase: motion::Phase,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let button = jump_circle("jump-to-latest", palette).on_click(cx.listener(move |_, _, _, cx| {
-        list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-    }));
+/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as
+/// Mod+End does. With `unseen` blocks arrived since the reader left the end, it says "N new" (`code_scrollback.rs`).
+fn render_jump(unseen: usize, phase: motion::Phase, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let button = super::code_scrollback::jump_face(jump_circle("jump-to-latest", palette), unseen, palette)
+        .on_click(cx.listener(|this, _, _, cx| this.move_code(CodeView::go_latest, cx)));
     h_flex()
         .absolute()
         .bottom(px(12.))
@@ -3705,21 +3729,39 @@ pub(super) fn working_line(
         .into_any_element()
 }
 
+/// The jump button's corner: half its 32 px height, so the circle and the wider "N new" pill share it.
+const JUMP_RADIUS: f32 = 16.;
+
 /// The round arrow that brings a transcript back to its end.
+///
+/// It floats over the transcript, so it lies on the floating ground (`glass::FloatingGround`): solid on an opaque
+/// window, a backdrop blur at the Transparency setting's Blur on Frost and Glass. Its tint is the card tier
+/// (`palette.raised`, the composer's fill), clear enough that the blurred text under it shows. A hover adds the hover
+/// ink on a layer of its own, over the ground: setting the box's own `bg` on hover put the 5% ink in place of the
+/// ground, and the text under the button read through it, sharp.
 pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
+        .group(id)
+        .relative()
         .size(px(32.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .bg(palette.pop)
         .border_1()
         .border_color(palette.border)
         .shadow_md()
+        .floating_ground(JUMP_RADIUS, palette.raised, true, &palette)
+        .child(
+            div()
+                .debug_selector(|| "jump-hover-tint".into())
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .group_hover(id, |style| style.bg(palette.hover)),
+        )
         .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
 }
@@ -4393,7 +4435,7 @@ pub(super) fn user_prompt(
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
-    on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<super::artifact_chip_menu::ArtifactActions>,
     on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
     // The files list is the text's end, after the artifacts block: it comes off first.
@@ -4964,6 +5006,9 @@ pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod jump_tests;
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the
 /// organization, or a session from before it was kept) and its machine has not been read.

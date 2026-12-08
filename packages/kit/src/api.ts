@@ -1128,6 +1128,13 @@ export interface CloudAccess {
 /** A cloud agent session's lifecycle state (`GET /v1/sessions`). */
 export type SessionState = "starting" | "running" | "stopped" | "failed";
 
+/**
+ * What a cloud agent session is doing, as Gateway derives it from its row, its thread and its machine
+ * (`Session.lifecycle`). `needs-you`: it waits on an approval or a question. `idle`: its last turn ended. `asleep`: its
+ * machine sleeps, and a message wakes it.
+ */
+export type SessionLifecycle = "starting" | "running" | "needs-you" | "idle" | "asleep" | "failed" | "stopped";
+
 /** Who started a cloud agent session (`POST /v1/sessions`). */
 export interface SessionStartedBy {
   kind: "person" | "assistant_conversation" | "room" | "session";
@@ -1141,7 +1148,9 @@ export interface SessionRunner {
   leaseExpiresAt: string;
 }
 
-/** `POST /v1/sessions`: start a cloud coding agent session on a GitHub repository. */
+export type SessionPayer = "nexus" | "plan" | "key";
+
+/** `POST /v1/sessions`: start a cloud coding agent session. */
 export interface CreateSession {
   repo?: string;
   projectId?: string;
@@ -1151,6 +1160,7 @@ export interface CreateSession {
   model?: string;
   prompt: string;
   title?: string;
+  payer?: SessionPayer;
   idempotencyKey?: string;
   startedBy?: SessionStartedBy;
 }
@@ -1162,7 +1172,10 @@ export interface Session {
   agent: string;
   model: string | null;
   title: string | null;
+  payer?: SessionPayer;
   state: SessionState;
+  /** The session's lifecycle. An older Gateway omits it, and null means a row state it does not know. */
+  lifecycle?: SessionLifecycle | null;
   threadId: string | null;
   error: string | null;
   startedBy: SessionStartedBy;
@@ -1185,6 +1198,30 @@ export interface SessionList {
   sessions: Session[];
 }
 
+/** One file a cloud session's agent handed back, as Gateway keeps it. */
+export interface CloudSessionFile {
+  id: string;
+  /** Where the agent wrote it on the machine; its last part is the file's name. */
+  path: string;
+  /** Bytes. */
+  size: number;
+  contentType: string;
+  createdAt: string;
+}
+
+/** `GET /v1/cloud/sessions/{id}/files`: the files Gateway kept from the session. `enabled` is false where it keeps none. */
+export interface CloudSessionFiles {
+  sessionId: string;
+  enabled: boolean;
+  files: CloudSessionFile[];
+}
+
+/** `GET /v1/cloud/sessions/{id}/files/{fileId}`: the file, and a link that downloads it until `expiresAt` (10 minutes). */
+export interface CloudSessionFileLink extends CloudSessionFile {
+  url: string;
+  expiresAt: string;
+}
+
 /** `POST /v1/sessions/{id}/messages`: a follow-up message sent to a running or sleeping cloud agent session. */
 export interface SessionMessage {
   text: string;
@@ -1199,6 +1236,17 @@ export interface SessionAnswer {
   decision: "allow" | "deny";
   /** Why the person denied. At most 8000 characters. */
   message?: string | null;
+}
+
+/**
+ * `GET /v1/sessions/{id}/events`, its `history` event: the session's thread now holds every event up to `lastSeq`. Read
+ * them with `cloudHistoryEvents` after the last one you hold.
+ */
+export interface SessionHistoryAdvanced {
+  sessionId: string;
+  machineId: string;
+  threadId: string;
+  lastSeq: number;
 }
 
 /** One workbench event stored in Gateway's cloud machine history (`GET /v1/cloud/machines/{id}/history/{threadId}/events`). */
@@ -3190,8 +3238,8 @@ export interface RunVersions {
   pages: Page[];
 }
 
-/** Coding agents in the Gateway catalog, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "cursor" | "opencode" | "grok";
+/** Coding agents this kit supports, by their API id. */
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {
@@ -3201,9 +3249,9 @@ export interface AgentModelPolicy {
 
 /** `GET /v1/agents/policy` */
 export interface AgentPolicyResponse {
-  agents: Record<AgentName, AgentModelPolicy>;
+  agents: Partial<Record<string, AgentModelPolicy>>;
   /** Agents whose policy the organization set itself; the others show Core's defaults. */
-  custom?: Partial<Record<AgentName, boolean>>;
+  custom?: Partial<Record<string, boolean>>;
 }
 
 /**
@@ -3417,7 +3465,8 @@ export interface OperatorControlsResponse {
 
 export interface AgentSessionSummary {
   id: string;
-  agent: AgentName;
+  /** Gateway can return an agent this kit does not support. */
+  agent: string;
   model: string;
   /**
    * `nexus`: the agent's calls go through Core's gateway, each one reserved, metered and attributed to the session
@@ -3593,7 +3642,7 @@ export interface UsageRow {
 /** One coding-agent session. The `reported…` fields are a `subscription` session's, as the agent reported them. */
 export interface AgentSessionRow {
   id: string;
-  agent: AgentName;
+  agent: string;
   model: string;
   via: "nexus" | "subscription" | "ori";
   access: "subscription" | "byok" | "nexus" | null;

@@ -118,7 +118,8 @@ JSON document. Reassemble chunks into one JSON object; max 16 MiB per object. Un
 compatibility); unknown fields → ignore.
 
 - `hello` (computer → phone, right after auth):
-  `{"type":"hello","name","generation","capabilities":[…],"direct":["ws://…/v1/link"],"serverTime":"<RFC3339>"}`
+  `{"type":"hello","name","generation","capabilities":[…],"direct":["ws://…/v1/link"],"serverTime":"<RFC3339>"}`,
+  and `"directTls":{"cert","urls":["wss://…/v1/link"]}` while `direct` is non-empty (section 10.9)
 - `ping` / `pong` `{"type":"ping","t":<ms>}` → `{"type":"pong","t":<same>}`. Either side pings after 15 s without
   receiving anything; 45 s of silence = dead → close and reconnect (phone) / drop the peer (computer). These are the
   only heartbeats. They never reach Gateway's database. Section 10.3 shortens them to 10 s and 30 s.
@@ -285,12 +286,41 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
   outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
 - **Direct listener** runs only while Remote control is on.
 
+### 10.9 Direct path over TLS (Android)
+
+Android release builds refuse cleartext `ws://`, and Android has no rule that allows it for private addresses only
+(iOS has `NSAllowsLocalNetworking`). So the direct listener also speaks TLS, and Android dials it with the
+certificate pinned. TLS adds no trust: the Noise handshake and `auth` inside still authenticate both ends exactly as
+before. It only satisfies Android's rule.
+
+- **One port, both kinds.** The direct listener reads the first byte of each accepted connection without consuming it.
+  `0x16` (a TLS handshake record) → TLS server handshake, then the WebSocket upgrade on `/v1/link` inside it. Anything
+  else → the plain WebSocket upgrade, unchanged. The half-open gate, the per-address rate and `AUTH_DEADLINE` cover
+  the TLS handshake as well (one deadline from accept to an accepted link). TLS 1.2 and 1.3, ALPN `http/1.1`.
+- **Certificate.** One self-signed certificate per computer: ECDSA P-256 with SHA-256, subject CN `Nexus direct
+  link`, no names, validity 2026-01-01 to 2126-01-01. Created on first use and kept in the computer's link folder:
+  `direct-tls.key` (PKCS#8 DER, mode 0600) and `direct-tls.crt` (DER). A pair that is missing, unreadable, or whose
+  key does not match the certificate is replaced by a new one. Never committed to tests: tests create their own.
+- **Pin.** `base64url(SHA-256(certificate DER))`, no padding.
+- **`hello.directTls`**: `{"cert":"<pin>","urls":["wss://192.168.1.20:49200/v1/link", …]}`. The same addresses and
+  port as `direct`, with the scheme `wss`, in the same order. Present only while `direct` is non-empty. `direct`
+  keeps its `ws://` URLs unchanged for phones that don't read `directTls`. The pin comes inside the authenticated link,
+  so it is as trustworthy as the computer's identity.
+- **Android phone.** Dials only `directTls` URLs, with the pin: its TLS client accepts exactly the leaf certificate
+  whose SHA-256 equals the pin, and ignores names, dates and the chain. Any other certificate ends that attempt; it
+  never falls back to `ws://`. Link-local IPv6 URLs (with a `%25` zone) are skipped. It remembers `{url, cert}` per
+  computer; a remembered entry with no `cert` is not dialled. A computer whose `hello` has no `directTls` (an older
+  one) stays on the relay.
+- **iOS phone.** Unchanged: `ws://` from `direct`.
+
 ## This repository
 
 `crates/nexus-link` is the wire: the Noise handshake (`noise.rs`), the signed texts (`auth.rs`), the framing
 (`frame.rs`), the messages (`message.rs`), one link over a WebSocket (`channel.rs`), the Gateway host connection
-(`gateway.rs`), the direct listener (`direct.rs`) and the host lock and run socket (`local.rs`).
+(`gateway.rs`), the direct listener (`direct.rs`), its TLS certificate and pin (`direct_tls.rs`, section 10.9) and the
+host lock and run socket (`local.rs`).
 `tests/vectors.rs` checks the cacophony vector, and `tests/fixture.rs` writes and checks the shared fixture.
+`tests/direct_tls.rs` dials a loopback direct listener over TLS with the certificate pinned, and plain, on one port.
 
 `crates/nexus-workbench/src/device_link/` is the computer's side.
 The host answers a thread only when its `Computer` owns it: the desktop app and `nexus devices serve` own every session
@@ -340,6 +370,13 @@ resets after 60 s up, and waits out a 429 or 503's `Retry-After` plus 0–5 s. A
 403 `revoked`, a proxy's refusal `proxy`; a relay close 1000 is `replaced`, 1008 `revoked`, 1012 `gateway_restart`, any
 other loss `network`. `dial.rs` tunnels through the environment's proxy with HTTP CONNECT; the direct listener never
 dials.
+
+`direct.rs` peeks at each connection's first byte and runs the TLS handshake for `0x16`, the plain upgrade otherwise,
+all inside one `AUTH_DEADLINE`. `direct_tls.rs` keeps the certificate pair (`direct-tls.key`, `direct-tls.crt`) in the
+link folder, makes it with `rcgen` on first use, and replaces a pair that is missing, unreadable or mismatched. The
+host loads it when the direct listener starts and fills `hello.directTls` from the listener's URLs and the pin
+(`device_link/host.rs`, `Host::hello`). A pair that cannot be read or made leaves the listener plain-only, with no
+`directTls`.
 
 The host says `bye` before each close it chooses: `signed_out` when the account changes or signs out, `revoked` when the
 directory no longer trusts this computer or a linked phone, `remote_control_off` and `policy` when the switch or the

@@ -95,13 +95,6 @@ fn every_agents_mode_settings() {
                 "{mode:?} {case}"
             );
         }
-        #[cfg(feature = "cursor")]
-        for (mode, expected) in [(PermissionMode::AcceptEdits, "agent"), (PermissionMode::Plan, "plan")] {
-            assert_eq!(
-                harness(SessionAgent::Cursor).mode_settings(mode, &run),
-                settings(&[("modeId", expected)])
-            );
-        }
         #[cfg(feature = "grok")]
         for (mode, id, auto, app, terminal) in [
             (M::Default, "ask", "false", "ask", "Grok and the Terminal tab ask"),
@@ -247,8 +240,6 @@ fn every_agent_has_a_supported_default_mode() {
                 assert_eq!(harness.default_mode(), PermissionMode::Default);
                 &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
             }
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => &[PermissionMode::AcceptEdits, PermissionMode::Plan],
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => &[
                 PermissionMode::Default,
@@ -260,8 +251,6 @@ fn every_agent_has_a_supported_default_mode() {
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
         let no_auto_reason = match agent {
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => Some("Cursor has no Auto mode: use Agent or Plan."),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => {
                 Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
@@ -280,8 +269,6 @@ fn restart_policy_matches_every_acp_mode_mapping() {
     for agent in SessionAgent::ALL {
         let profile = match agent {
             SessionAgent::Antigravity => antigravity::ACP_PROFILE,
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => cursor::ACP_PROFILE,
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => opencode::ACP_PROFILE,
             #[cfg(feature = "grok")]

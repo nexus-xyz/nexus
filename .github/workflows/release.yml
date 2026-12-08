@@ -48,8 +48,7 @@
 # version: people who updated already stay until a newer release, and the others stay on the version it names.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
-# The schedule is the daily internal build. It builds only when main has a green commit newer than the last internal
-# build, and it does nothing while DESKTOP_INTERNAL_RELEASES is not `true`.
+# Nothing runs on a schedule: every run is a person's request.
 #
 # Each beta or stable publishing run and move back posts one Slack notice at its end, from a Slack app that can only
 # post: the secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `release`. Without either it posts
@@ -66,7 +65,7 @@ on:
         description: internal (Nexus staff), rehearsal (publishes nothing), beta or stable (in the release environment).
         type: choice
         options: [internal, rehearsal, beta, stable]
-        default: internal
+        default: rehearsal
       sha:
         description: A commit on main (40 hex) whose desktop run is green. Empty takes the newest one.
         type: string
@@ -79,20 +78,17 @@ on:
         description: Move the channel's feed back to this older published version. Builds nothing; sha is not used.
         type: string
         default: ""
-  # 08:00 in São Paulo: the daily internal build.
-  schedule:
-    - cron: "0 11 * * *"
 
 permissions: {}
 
 # One publishing run per channel at a time, and a second one waits: a release is never cancelled halfway. The
 # `publish` job also queues on one group for every beta or stable run, so two never race the feed. Internal builds
-# share one group, so the daily build and a requested internal build never run at once: the second waits. GitHub keeps one
+# share one group, so two internal builds never run at once: the second waits. GitHub keeps one
 # waiting run per group, so a third one replaces the one that waits. A dry run or a rehearsal publishes nothing and
 # waits for no one.
 concurrency:
   group: >-
-    ${{ format('release-request-{0}-{1}', inputs.channel || 'internal',
+    ${{ format('release-request-{0}-{1}', inputs.channel,
     (inputs.dry_run || inputs.channel == 'rehearsal') && github.run_id || inputs.move_back_to && 'move-back' || 'publish') }}
   cancel-in-progress: false
 
@@ -102,14 +98,11 @@ env:
 jobs:
   # Refuses a request that may not run, before any runner builds.
   plan:
-    # The daily build does nothing until a person turns the internal channel on.
-    if: github.event_name != 'schedule' || vars.DESKTOP_INTERNAL_RELEASES == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # the `desktop` runs on main, for a request's commit
-      deployments: read # the commit of the last internal build
     outputs:
       version: ${{ steps.request.outputs.version }}
       channel: ${{ steps.request.outputs.channel }}
@@ -129,7 +122,7 @@ jobs:
       # The environment of the jobs that write the bucket, `publish` and `move-back`: `release-internal` for the
       # internal channel, `release` for beta and stable, none for a request that publishes nothing.
       publisher: ${{ steps.request.outputs.publisher }}
-      # `false` stops before any build: a dry run, or a daily run with nothing new.
+      # `false` stops before any build: a dry run.
       build: ${{ steps.request.outputs.build }}
       # `true` runs the `move-back` job instead of a build.
       move_back: ${{ steps.request.outputs.move_back }}
@@ -154,12 +147,11 @@ jobs:
             exit 1
           fi
 
-      # A request or the daily build: the commit, the version and what the run may do.
+      # A request: the commit, the version and what the run may do.
       - name: Check the request
         id: request
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           CHANNEL_INPUT: ${{ inputs.channel }}
           SHA_INPUT: ${{ inputs.sha }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -170,11 +162,6 @@ jobs:
         run: |
           stop() { echo "::error::$1"; exit 1; }
           asked="Asked by $LOGIN."
-          # The daily build is an internal build of the newest green commit.
-          if [[ "$EVENT" == schedule ]]; then
-            CHANNEL_INPUT=internal SHA_INPUT='' DRY_RUN=false
-            asked="The daily build."
-          fi
           [[ "$GITHUB_REF" == refs/heads/main ]] || stop "A request runs from main, not from $GITHUB_REF_NAME."
 
           # A move back builds nothing and names no commit: only a published version of the channel. The `move-back`
@@ -266,23 +253,13 @@ jobs:
             [[ -z "$tag" ]] || note="Dry run: nothing is built. A real run creates the tag $tag in its \`publish\` job."
           fi
 
-          # The daily build: only a commit newer than the last internal build's. That build left a deployment on its
-          # commit (the `publish` job, "Record the internal build").
-          if [[ "$EVENT" == schedule ]]; then
-            last="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=release-internal&task=publish&per_page=1" --jq '.[0].sha // empty')"
-            if [[ -n "$last" ]] && git merge-base --is-ancestor "$sha" "$last" 2> /dev/null; then
-              build=false publish=false environment='' publisher=''
-              note="No green commit on main is newer than the last internal build ($last). Nothing to build today."
-            fi
-          fi
-
           # A beta or internal version must sort above the stable feed's version. Installed builds compare versions as
           # semver, where `0.11.4-internal.15` sorts below `0.11.4`, so they would call the new build "up to date" and
-          # never offer it. A dry run checks too. The daily build checks only when it has a commit to build, so a day
-          # with nothing new stays quiet. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable version has its
-          # own check: the `publish` job refuses a version that is not newer than the stable feed. This job has no other
-          # read of the stable feed, so a feed it cannot read stops the request (no tolerance, no retry beyond curl's).
-          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]] && [[ "$EVENT" != schedule || "$build" == true ]]; then
+          # never offer it. A dry run checks too. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable
+          # version has its own check: the `publish` job refuses a version that is not newer than the stable feed.
+          # This job has no other read of the stable feed, so a feed it cannot read stops the request (no tolerance,
+          # no retry beyond curl's).
+          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]]; then
             feed="$RUNNER_TEMP/stable-latest.json"
             curl --fail --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --max-time 20 \
               --output "$feed" https://downloads.nexus.inc/desktop/stable/latest.json ||
@@ -576,10 +553,7 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          case "$GITHUB_EVENT_NAME" in
-            schedule) asked="The daily build" ;;
-            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
-          esac
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -927,7 +901,7 @@ jobs:
     environment: ${{ needs.plan.outputs.publisher }}
     # Every publishing run, beta or stable, queues on one group: two tags never read and move a feed at once. A
     # rehearsal publishes nothing, so it waits for no one. An internal build moves only its own feed, so it has its
-    # own group: GitHub keeps one waiting run per group, and a daily build must never replace a waiting release.
+    # own group: GitHub keeps one waiting run per group, and an internal build must never replace a waiting release.
     concurrency:
       group: >-
         ${{ needs.plan.outputs.publish != 'true' && format('release-rehearsal-{0}', github.run_id)
@@ -937,7 +911,6 @@ jobs:
       contents: write # the tag and the GitHub release
       id-token: write # the downloads bucket's identity, and provenance
       attestations: write
-      deployments: write # the record of an internal build, which the daily build reads
       actions: read # who approved the run, for the Slack notice
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -1229,25 +1202,6 @@ jobs:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: apps/desktop/packaging/linux/aur/update-aur.sh "$VERSION"
 
-      # The record the daily build reads in `plan`: a deployment on the commit that was built, made only after the
-      # feed moved. Its task, `publish`, tells it from the deployments GitHub makes for this environment's jobs.
-      # Without the record the next daily build builds the same commit again, so a failure here only warns.
-      - name: Record the internal build
-        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel == 'internal'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          record() {
-            local id
-            id="$(jq -n --arg ref "$COMMIT" --arg version "$VERSION" \
-              '{ref: $ref, environment: "release-internal", task: "publish", auto_merge: false, required_contexts: [],
-                description: ("Nexus " + $version), payload: {version: $version}}' |
-              gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq .id)" || return 1
-            gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=success \
-              -f description="The internal feed is at $VERSION." > /dev/null
-          }
-          record || echo "::warning title=Internal build not recorded::$VERSION is published, but its deployment record failed. The next daily build may build $COMMIT again."
-
       # One notice per beta or stable run, as this job's last step. An internal build posts none: its environment holds
       # no secret. A run that fails before this job posts nothing; its page shows the failure. A Slack failure is a
       # warning: the notice never fails the release.
@@ -1266,10 +1220,7 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          case "$GITHUB_EVENT_NAME" in
-            schedule) asked="The daily build" ;;
-            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
-          esac
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

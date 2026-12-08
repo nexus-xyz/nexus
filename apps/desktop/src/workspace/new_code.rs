@@ -77,6 +77,32 @@ pub(super) enum LaunchMenu {
 /// The model panel's rows use the same policy for clicks, keys and shortcuts.
 pub(super) type LaunchRow = super::code_picker::Row<SessionAgent>;
 
+/// One group of an agent's rows in the model panel: where it lists and the models it lists there.
+struct PickerGroup {
+    source: super::code_picker::Source,
+    /// The name of its Default row: the model the agent's default runs. None for a set that lists models only.
+    default: Option<String>,
+    models: Vec<nexus_workbench::agent_models::Model>,
+}
+
+/// The Default row's name for a set of models: the model the agent's default runs, marked as the default.
+fn default_name(models: &[nexus_workbench::agent_models::Model]) -> Option<String> {
+    Some(super::code_picker::default_label(
+        crate::code::default_model_name(models).as_deref(),
+    ))
+}
+
+/// A remembered or session model as `catalog` lists it: an alias the list leaves out because it runs what "Default"
+/// runs (`opus` beside Opus 5.5) is the "Default" row, so that row shows as picked.
+fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: Option<&str>) -> Option<String> {
+    let id = model?;
+    let hidden = !super::model_menu::listed_models(catalog).iter().any(|row| row.id == id)
+        && catalog
+            .iter()
+            .any(|row| row.id == id && !crate::code::is_default_entry(row));
+    (!hidden).then(|| id.to_string())
+}
+
 /// The form's choices.
 pub(super) struct CodeForm {
     /// The project's id; `None` picks the first one when the form opens.
@@ -128,7 +154,6 @@ pub(super) struct CodeForm {
     pick_revisions: PickRevisions,
     /// Draft values that would overwrite a pick accepted while the form was open.
     preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
-    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
 }
@@ -136,13 +161,13 @@ pub(super) struct CodeForm {
 #[derive(Default)]
 struct PickRevisions {
     models: HashMap<SessionAgent, u64>,
-    modes: HashMap<Option<SessionAgent>, u64>,
 }
 
+/// An open session's model pick, which New session remembers. Its permission mode is not here: a mode change applies
+/// to that session alone, and the default for new sessions is New session's own pick.
 pub(super) struct SessionPick {
     agent: SessionAgent,
     model: Option<VersionedPick<ModelPair>>,
-    mode: Option<VersionedPick<PermissionMode>>,
 }
 
 type ModelPair = (Option<String>, Option<Effort>);
@@ -203,7 +228,6 @@ impl Default for CodeForm {
             remembered: Value::Null,
             pick_revisions: PickRevisions::default(),
             preserved_model_pick: None,
-            preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
         }
     }
@@ -349,7 +373,6 @@ impl CodeForm {
         self.org = Some(org.to_string());
         self.remembered = remembered;
         self.preserved_model_pick = None;
-        self.preserved_mode_pick = None;
         self.apply_defaults(ProjectDefaults::default());
         self.auto_any = self.remembered["autoAny"] == true;
         if self.auto_any {
@@ -516,11 +539,8 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
-            self.preserved_mode_pick = None;
-            if self.defaults.mode != Some(self.mode) {
-                self.store_mode(self.agent, self.mode);
-            }
+        if self.defaults.mode != Some(self.mode) {
+            self.store_mode(self.agent, self.mode);
         }
         let defaults = &self.defaults;
         // A saved provider's agent is scoped to this form, even after a project change.
@@ -561,9 +581,6 @@ impl CodeForm {
 
     /// An explicit permission pick also counts when it matches the project's default.
     pub(super) fn remember_mode(&mut self) {
-        self.pick_revisions
-            .modes
-            .insert(mode_preference_agent(self.agent), next_pick_revision());
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -592,54 +609,27 @@ impl CodeForm {
         self.remembered["models"][agent.as_str()] = json!({ "model": model, "effort": effort.map(Effort::as_str) });
     }
 
-    /// Save only the open session's explicit picks. Its other settings are not new-session defaults.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) {
-        if let Some((model, effort)) = &pair
-            && agent == self.agent
-        {
-            self.model = model.clone();
-            self.effort = *effort;
+    /// Save only the open session's explicit model pick. Its other settings, its permission mode among them, are not
+    /// new-session defaults.
+    pub(super) fn remember_session_pick(&mut self, agent: SessionAgent, pair: ModelPair) {
+        if agent == self.agent {
+            (self.model, self.effort) = pair.clone();
         }
-        if let Some(mode) = mode
-            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
-        {
-            self.mode = mode_for_agent(self.agent, Some(mode));
-        }
-        self.store_session_pick(agent, pair, mode);
+        self.store_session_pick(agent, pair);
     }
 
-    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
-        if let Some((model, effort)) = pair {
-            self.remember_pair(agent, model, effort);
-        }
-        if let Some(mode) = mode {
-            self.store_mode(agent, mode);
-        }
+    fn store_session_pick(&mut self, agent: SessionAgent, (model, effort): ModelPair) {
+        self.remember_pair(agent, model, effort);
         self.save_picks();
     }
 
-    pub(super) fn start_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) -> SessionPick {
+    pub(super) fn start_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>) -> SessionPick {
         let model = pair.map(|pair| {
             let revision = next_pick_revision();
             self.pick_revisions.models.insert(agent, revision);
             VersionedPick { revision, value: pair }
         });
-        let mode = mode.map(|mode| {
-            let revision = next_pick_revision();
-            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
-            VersionedPick { revision, value: mode }
-        });
-        SessionPick { agent, model, mode }
+        SessionPick { agent, model }
     }
 
     fn save_picks(&self) {
@@ -692,7 +682,7 @@ impl CodeForm {
     }
 
     /// Whether the organization lets sessions run on a person's own plan (false until Gateway answers).
-    fn plans_allowed(&self) -> bool {
+    pub(super) fn plans_allowed(&self) -> bool {
         self.access.as_ref().is_some_and(|access| access.subscriptions)
     }
 
@@ -843,39 +833,32 @@ impl Workspace {
             .or_else(|| crate::desktop_settings::load().org)
     }
 
-    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
+    /// Keep an open session's model pick in this organization's defaults, even when New session has not opened yet.
     pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
-        let SessionPick { agent, model, mode } = pick;
-        let group = mode_preference_agent(agent);
+        let SessionPick { agent, model } = pick;
         let revisions = &self.code_form.pick_revisions;
-        let pair = model
+        let Some(pair) = model
             .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        let mode = mode
-            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        if pair.is_none() && mode.is_none() {
+            .map(|pick| pick.value)
+        else {
             return;
-        }
+        };
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
                 let form = &mut self.code_form;
                 if form.org.as_deref() == Some(org.as_str()) {
-                    if pair.is_some() && form.agent == agent {
+                    if form.agent == agent {
                         form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
                     }
-                    if mode.is_some() && group == mode_preference_agent(form.agent) {
-                        form.preserved_mode_pick = Some((group, form.mode));
-                    }
-                    form.store_session_pick(agent, pair, mode);
+                    form.store_session_pick(agent, pair);
                 } else {
                     let mut defaults = CodeForm::default();
                     defaults.restore(&org);
-                    defaults.remember_session_pick(agent, pair, mode);
+                    defaults.remember_session_pick(agent, pair);
                 }
             } else {
                 self.code_form.restore(&org);
-                self.code_form.remember_session_pick(agent, pair, mode);
+                self.code_form.remember_session_pick(agent, pair);
             }
         }
     }
@@ -2434,34 +2417,39 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The model chip's words: the model the new session launches on, else the one Default runs ("Opus 5.5 · Default"),
+    /// else the agent while its models are read.
+    pub(super) fn launch_chip_model(&self) -> String {
+        let form = &self.code_form;
+        if let Some(model) = form.selected_server_model() {
+            return model.to_string();
+        }
+        if form.server_models().is_some() {
+            return "Choose a server model".into();
+        }
+        let models = self.agent_catalog(form.agent);
+        match &self.form_launch_model() {
+            Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
+                form.auto_any.then_some(form.agent),
+                self.auto_route.model(form.effective_via()),
+            ),
+            Some(id) => models
+                .iter()
+                .find(|model| &model.id == id)
+                .map_or_else(|| id.clone(), |model| model.name.clone()),
+            None => crate::code::default_model_name(&models).map_or_else(
+                || label(form.agent).to_string(),
+                |name| super::code_picker::default_label(Some(&name)),
+            ),
+        }
+    }
+
     /// The toolbar's right chip on Home: the one model chip, "[who pays] Opus 5.5 High", which opens the model panel.
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
         let compact = self.composer.state(cx).layout.chat_icons;
-        let models = self.agent_catalog(form.agent);
-        // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
-        let model: SharedString = if let Some(model) = form.selected_server_model() {
-            model.to_string()
-        } else if form.server_models().is_some() {
-            "Choose a server model".into()
-        } else {
-            match &form.model {
-                Some(id) if id == super::code_picker::AUTO => super::auto_route_preview::chip_text(
-                    form.auto_any.then_some(form.agent),
-                    self.auto_route.model(form.effective_via()),
-                ),
-                Some(id) => models
-                    .iter()
-                    .find(|model| &model.id == id)
-                    .map_or_else(|| id.clone(), |model| model.name.clone()),
-                None => crate::code::default_model_name(&models).map_or_else(
-                    || label(form.agent).to_string(),
-                    |name| super::code_picker::default_label(Some(&name)),
-                ),
-            }
-        }
-        .into();
+        let model: SharedString = self.launch_chip_model().into();
         // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
         let efforts = self.form_efforts();
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
@@ -2692,21 +2680,78 @@ impl Workspace {
         self.close_launch_menu(cx);
     }
 
-    /// An agent's models, as it reported them.
     /// The agent's models, without its own "default" entry and the model it runs: the "Default" row is those.
     pub(super) fn agent_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
-    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
+    /// The agent's models in the picker here, its groups' sets joined: OpenCode lists both of its row sets on a new
+    /// session (`opencode_rows::row_sets`), every other agent its one set.
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        self.agent_groups(agent)
+            .into_iter()
+            .flat_map(|group| group.models)
+            .collect()
+    }
+
+    /// The groups `agent` lists under the picker: one per source. OpenCode lists its own providers under Your plans and
+    /// Gateway's catalog under Gateway, sharing no id (`opencode_rows::split_rows`); every other agent lists its one set
+    /// under its source.
+    fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
+        use super::code_picker::Source;
         if self.chat_picker() && agent == SessionAgent::Nexus {
-            return self.gateway_models();
+            let models = self.gateway_models();
+            return vec![PickerGroup {
+                default: default_name(&models),
+                models,
+                source: Source::Gateway,
+            }];
         }
-        if self.opencode_on_gateway(agent) {
-            return super::opencode_rows::gateway_models(&self.models);
+        if agent == SessionAgent::Opencode {
+            match self.opencode_sets() {
+                super::opencode_rows::RowSets::Both => {
+                    // The Default row names the model OpenCode's own default runs, which a shared id does not move.
+                    let own = self.reported_models(agent);
+                    let default = default_name(&own);
+                    let (own, gateway) = super::opencode_rows::split_rows(
+                        own,
+                        super::opencode_rows::gateway_models(&self.models),
+                        self.opencode_route(agent),
+                    );
+                    return vec![
+                        PickerGroup {
+                            source: Source::of(agent),
+                            default,
+                            models: own,
+                        },
+                        PickerGroup {
+                            source: Source::Gateway,
+                            default: None,
+                            models: gateway,
+                        },
+                    ];
+                }
+                super::opencode_rows::RowSets::Route if self.opencode_on_gateway(agent) => {
+                    let models = super::opencode_rows::gateway_models(&self.models);
+                    return vec![PickerGroup {
+                        default: default_name(&models),
+                        models,
+                        source: Source::of(agent),
+                    }];
+                }
+                super::opencode_rows::RowSets::Route => {}
+            }
         }
+        let models = self.reported_models(agent);
+        vec![PickerGroup {
+            default: default_name(&models),
+            models,
+            source: Source::of(agent),
+        }]
+    }
+
+    /// The models the agent reported, as it lists them on its own providers.
+    pub(super) fn reported_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -2718,14 +2763,7 @@ impl Workspace {
     /// A remembered or session model as the picker lists it: an alias the list leaves out because it runs what
     /// "Default" runs (`opus` beside Opus 5.5) is the "Default" row, so that row shows as picked.
     pub(super) fn listed_pick(&self, agent: SessionAgent, model: Option<&str>) -> Option<String> {
-        let id = model?;
-        let catalog = self.agent_catalog(agent);
-        let listed = super::model_menu::listed_models(&catalog);
-        let hidden = !listed.iter().any(|row| row.id == id)
-            && catalog
-                .iter()
-                .any(|row| row.id == id && !crate::code::is_default_entry(row));
-        (!hidden).then(|| id.to_string())
+        listed_pick_in(&self.agent_catalog(agent), model)
     }
 
     /// Whether an agent can be picked: unknown until the agents are read, then only an installed one.
@@ -2794,30 +2832,37 @@ impl Workspace {
                 }
                 None => super::harness::offers_agent_on(*agent, remote),
             })
-            .map(|agent| super::code_picker::Catalog {
+            .flat_map(|agent| self.picker_catalogs(agent))
+            .collect::<Vec<_>>();
+        super::code_picker::order_by_source(&mut catalogs);
+        catalogs
+    }
+
+    /// The catalogs `agent` lists under the picker, one per group.
+    fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
+        use super::code_picker::{Catalog, Model, takes_auto, with_auto};
+        let installed = self.picker_agent_installed(agent);
+        let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
+        self.agent_groups(agent)
+            .into_iter()
+            .map(|group| Catalog {
                 agent,
-                source: super::code_picker::Source::of(agent),
+                source: group.source,
                 name: label(agent).to_string(),
-                installed: self.picker_agent_installed(agent),
-                default_name: super::code_picker::default_label(
-                    crate::code::default_model_name(&self.agent_catalog(agent)).as_deref(),
-                ),
-                models: super::code_picker::with_auto(
-                    self.session_pick().is_none()
-                        && self.account_gateway().is_some()
-                        && super::code_picker::takes_auto(agent),
-                    self.agent_models(agent)
+                installed,
+                default_name: group.default,
+                models: with_auto(
+                    auto,
+                    super::model_menu::listed_models(&group.models)
                         .into_iter()
-                        .map(|model| super::code_picker::Model {
+                        .map(|model| Model {
                             id: model.id,
                             name: model.name,
                         })
                         .collect(),
                 ),
             })
-            .collect::<Vec<_>>();
-        super::code_picker::order_by_source(&mut catalogs);
-        catalogs
+            .collect()
     }
 
     fn can_pick_launch_row(&self, row: &LaunchRow) -> bool {
@@ -2868,17 +2913,19 @@ impl Workspace {
 
     /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
     fn row_name(&self, row: &LaunchRow) -> String {
+        self.row_name_in(row, &self.agent_catalog(row.agent))
+    }
+
+    /// [`Workspace::row_name`] with the row agent's catalog already read, so a list reads each catalog once.
+    fn row_name_in(&self, row: &LaunchRow, catalog: &[nexus_workbench::agent_models::Model]) -> String {
         match &row.model {
             None if self.chat_picker() && row.agent == SessionAgent::Nexus => "Auto".into(),
-            None => super::code_picker::default_label(
-                crate::code::default_model_name(&self.agent_catalog(row.agent)).as_deref(),
-            ),
+            None => super::code_picker::default_label(crate::code::default_model_name(catalog).as_deref()),
             Some(id) if id == super::code_picker::AUTO => "Auto".into(),
-            Some(id) => self
-                .agent_catalog(row.agent)
-                .into_iter()
+            Some(id) => catalog
+                .iter()
                 .find(|model| &model.id == id)
-                .map_or_else(|| id.clone(), |model| model.name),
+                .map_or_else(|| id.clone(), |model| model.name.clone()),
         }
     }
 
@@ -2899,13 +2946,26 @@ impl Workspace {
         if !self.can_pick_launch_row(&row) {
             return false;
         }
+        // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
+        // pick sets who pays with the model (`opencode_rows::pick_via`).
+        let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row));
         self.code_form.auto_any = false;
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
         }
+        if let Some(via) = via {
+            self.code_form.provider = None;
+            self.code_form.set_via(Some(via));
+        }
         self.code_form.effort = self.launch_row_effort(&row);
         self.code_form.pick_catalog_model(row.model);
         true
+    }
+
+    /// The group a panel row lists under: the source of the catalog that lists it, else its agent's own.
+    fn launch_row_source(&self, row: &LaunchRow) -> super::code_picker::Source {
+        super::code_picker::source_of(&self.launch_picker_catalog(), row)
+            .unwrap_or_else(|| super::code_picker::Source::of(row.agent))
     }
 
     fn select_launch_options_row(&mut self, row: LaunchRow) {
@@ -3097,6 +3157,7 @@ impl Workspace {
         let plain = self.chat_picker();
         let panel = self.launch_panel(cx);
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
+        let mut groups = panel.groups.into_iter().peekable();
         let searching = !self.composer.state(cx).picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
@@ -3118,9 +3179,29 @@ impl Workspace {
         };
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
+        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        let lists_gateway = plain
+            || self
+                .launch_picker_catalog()
+                .iter()
+                .any(|catalog| self.opencode_on_gateway(catalog.agent));
+        let blocked = if !calm && lists_gateway {
+            let query = self.composer.state(cx).picker.query.clone();
+            let org = self
+                .org_scope
+                .account(cx)
+                .map(|account| account.org_name.clone())
+                .filter(|org| !org.is_empty())
+                .unwrap_or_else(|| "our organization".into());
+            let fixer = self.fixer(cx);
+            super::blocked_models::render_blocked_models(&self.models, &query, &org, &fixer, palette, cx)
+        } else {
+            Vec::new()
+        };
         let mut list = v_flex().p(px(6.)).gap(px(1.));
-        // A search that finds only agents that can't run here lists them with no "No model matches." over them.
-        if rows.is_empty() && !(searching && !missing.is_empty()) {
+        // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
+        // matches." over them.
+        if rows.is_empty() && !(searching && !(missing.is_empty() && blocked.is_empty())) {
             list = list.child(
                 div()
                     .py(px(28.))
@@ -3177,22 +3258,41 @@ impl Workspace {
                 .child(heading("Pinned".into()))
                 .child(note("Pin a model to keep it here, with a digit to pick it."));
         }
-        // Browsing lists by source (P32): Your plans, then Gateway. A plan's rows end with the agent that runs them.
-        let mut last = None;
+        // Browsing lists by source (P32): Your plans, then Gateway, each group of an agent's rows under its heading. A
+        // row ends with the agent that runs it: a plan's rows, and Gateway's rows of a coding agent (OpenCode's).
+        let mut source = None;
+        // Each agent's catalog and the new session's launch model, read once for the whole list: a row's name and its
+        // check read them.
+        let launch_model = self.form_launch_model();
+        let mut catalogs: Vec<(SessionAgent, Vec<nexus_workbench::agent_models::Model>)> = Vec::new();
+        for row in &rows {
+            if !catalogs.iter().any(|(agent, _)| *agent == row.agent) {
+                catalogs.push((row.agent, self.agent_catalog(row.agent)));
+            }
+        }
+        let catalog_of = |agent: SessionAgent| {
+            catalogs
+                .iter()
+                .find(|(listed, _)| *listed == agent)
+                .map_or(&[][..], |(_, catalog)| catalog.as_slice())
+        };
         for (ix, row) in rows.iter().enumerate() {
             let favorite = ix < starred;
-            let source = super::code_picker::Source::of(row.agent);
             if favorite && ix == 0 {
                 list = list.child(heading("Pinned".into()));
-            } else if !favorite && last != Some(source) {
-                list = list.child(heading(source.heading().into()));
+            } else if !favorite
+                && groups.peek().is_some_and(|(_, at)| *at == ix)
+                && let Some((group, _)) = groups.next()
+            {
+                list = list.child(heading(group.heading().into()));
+                source = Some(group);
             }
-            if !favorite {
-                last = Some(source);
-            }
-            let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
+            let source = source.unwrap_or_else(|| super::code_picker::Source::of(row.agent));
+            let runs_by =
+                (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
             let cursor = ix == self.composer.state(cx).picker.cursor;
-            let picked = self.launch_row_picked(row, session.as_ref());
+            let picked =
+                self.launch_row_picked_in(row, session.as_ref(), catalog_of(row.agent), launch_model.as_deref());
             // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
             let shortcut = favorite
                 .then_some(ix)
@@ -3218,7 +3318,13 @@ impl Workspace {
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
                     .child(maker_mark(agent_maker(row.agent), 13., palette))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(self.row_name(row)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(self.row_name_in(row, catalog_of(row.agent))),
+                    )
                     .when_some(runs_by, |item, agent| {
                         item.child(
                             div()
@@ -3268,6 +3374,9 @@ impl Workspace {
             list = list
                 .child(div().h(px(6.)).flex_none())
                 .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
+        }
+        if !blocked.is_empty() {
+            list = list.children(blocked);
         }
         let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
         let enter = match at_missing {
@@ -3383,17 +3492,28 @@ impl Workspace {
 
     /// Whether a row is the model the session runs, or the one the new session will.
     fn launch_row_picked(&self, row: &LaunchRow, session: Option<&(SessionAgent, Option<String>)>) -> bool {
+        let launch_model = self.form_launch_model();
+        self.launch_row_picked_in(row, session, &self.agent_catalog(row.agent), launch_model.as_deref())
+    }
+
+    /// [`Workspace::launch_row_picked`] with the row agent's catalog and the new session's launch model
+    /// ([`Workspace::form_launch_model`]) already read, so a list reads them once.
+    fn launch_row_picked_in(
+        &self,
+        row: &LaunchRow,
+        session: Option<&(SessionAgent, Option<String>)>,
+        catalog: &[nexus_workbench::agent_models::Model],
+        launch_model: Option<&str>,
+    ) -> bool {
         match session {
             Some((agent, _)) if *agent != row.agent => false,
             Some((_, model)) => {
                 let raw = |id: &str| id.rsplit('/').next().unwrap_or(id).to_string();
-                self.listed_pick(row.agent, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
+                listed_pick_in(catalog, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
             }
             None => {
                 let form = &self.code_form;
-                !form.auto_any
-                    && form.agent == row.agent
-                    && self.listed_pick(form.agent, form.model.as_deref()) == row.model
+                !form.auto_any && form.agent == row.agent && listed_pick_in(catalog, launch_model) == row.model
             }
         }
     }
@@ -4538,30 +4658,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_starts_in_accept_edits_and_keeps_an_explicit_plan_pick() {
-        use super::*;
-        let mut form = CodeForm::default();
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::AcceptEdits);
-        assert_eq!(form.effective_via(), Via::Subscription);
-        form.mode = PermissionMode::Plan;
-        form.remember_mode();
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        form.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
-        assert_eq!(form.mode, PermissionMode::Plan);
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Default);
-        assert_eq!(form.remembered["mode"], PermissionMode::Default.as_str());
-        assert_eq!(
-            form.remembered["agentModes"][SessionAgent::Cursor.as_str()],
-            PermissionMode::Plan.as_str()
-        );
-    }
-
-    #[test]
     fn auto_row_says_checking_until_access_loads() {
         use super::{Payer, SessionAgent, auto_row_hint};
         assert_eq!(
@@ -4674,18 +4770,12 @@ mod tests {
     }
 
     #[test]
-    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
-        use nexus_workbench::allowance::{self, Source};
+    fn nexus_and_plans_with_readers_do_not_use_the_unreported_plan_state() {
+        use nexus_workbench::allowance::Source;
         assert!(PlanRead::not_reported(Source::Nexus).is_none());
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
-        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-        assert_eq!(
-            usage_hint(source, read, 0),
-            "Nexus can't read Cursor's plan usage. Check it in Cursor."
-        );
     }
 
     #[cfg(feature = "grok")]
@@ -5059,11 +5149,7 @@ mod tests {
         let mut choices = form(saved.clone());
         choices.apply_defaults(ProjectDefaults::default());
         choices.project = Some("saved-project".into());
-        choices.remember_session_pick(
-            SessionAgent::Codex,
-            Some((Some("gpt-6.1".into()), Some(Effort::Ultra))),
-            Some(PermissionMode::BypassPermissions),
-        );
+        choices.remember_session_pick(SessionAgent::Codex, (Some("gpt-6.1".into()), Some(Effort::Ultra)));
         // A later favorite or payer change must not overwrite the saved pair with stale form values.
         choices.remember();
         let mut reopened = form(choices.remembered);
@@ -5071,7 +5157,7 @@ mod tests {
         assert_eq!(reopened.agent, SessionAgent::Codex);
         assert_eq!(reopened.model.as_deref(), Some("gpt-6.1"));
         assert_eq!(reopened.effort, Some(Effort::Ultra));
-        assert_eq!(reopened.mode, PermissionMode::BypassPermissions);
+        assert_eq!(reopened.mode, PermissionMode::Plan);
         for field in ["workspace", "project", "favorites", "via"] {
             assert_eq!(reopened.remembered[field], saved[field]);
         }
@@ -5081,19 +5167,29 @@ mod tests {
     }
 
     #[test]
-    fn permission_only_picks_preserve_models_and_explicit_defaults_clear_the_pair() {
+    fn an_open_sessions_default_model_pick_clears_the_pair_and_keeps_the_mode() {
         let saved = json!({
             "agent": "codex", "mode": "plan",
             "models": { "codex": { "model": "gpt-5", "effort": "ultra" } }
         });
         let mut choices = form(saved.clone());
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::BypassPermissions));
-        assert_eq!(choices.remembered["models"], saved["models"]);
+        choices.remember_session_pick(SessionAgent::Codex, (None, None));
         assert_eq!(choices.remembered["agent"], saved["agent"]);
-        choices.remember_session_pick(SessionAgent::Codex, Some((None, None)), None);
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!((choices.model, choices.effort), (None, None));
-        assert_eq!(choices.mode, PermissionMode::BypassPermissions);
+        assert_eq!(choices.mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn an_open_sessions_mode_change_is_not_a_new_session_default() {
+        let mut form = CodeForm::default();
+        form.remembered = json!({ "agent": "claude", "mode": "plan" });
+        form.apply_defaults(ProjectDefaults::default());
+        // The open session's update carries a mode and no model: nothing reaches New session's choices.
+        let pick = form.start_session_pick(SessionAgent::Claude, None);
+        assert!(pick.model.is_none());
+        assert_eq!(form.remembered["mode"], "plan");
+        assert_eq!(form.mode, PermissionMode::Plan);
     }
 
     #[test]
@@ -5127,11 +5223,8 @@ mod tests {
         choices.remember_mode();
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
         choices.apply_defaults(defaults);
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.apply_defaults(ProjectDefaults::default());
-        assert_eq!(choices.mode, PermissionMode::Default);
     }
 }
 

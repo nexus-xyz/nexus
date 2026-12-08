@@ -170,7 +170,7 @@ fn local_access() -> Access {
 
 fn read_entry(entry: &Value) -> Option<AgentEntry> {
     let agent = entry.get("agent")?.as_str()?;
-    if SessionAgent::parse(agent).is_some_and(|agent| !agent.supported_on_current_platform()) {
+    if !SessionAgent::parse(agent)?.supported_on_current_platform() {
         return None;
     }
     let routes = entry
@@ -1292,20 +1292,19 @@ mod tests {
         assert!(access.agents.iter().any(|entry| entry.agent == "claude"));
     }
 
-    /// The desktop runs Antigravity: every agent Gateway lists has a card, as does one this build does not know.
     #[test]
-    fn every_listed_agent_has_a_card() {
+    fn access_keeps_supported_agents_when_gateway_lists_an_unknown_agent() {
         let mut answer = answer();
         if let Some(agents) = answer["agents"].as_array_mut() {
             agents.push(serde_json::json!({ "agent": "antigravity", "name": "Antigravity", "routes": [] }));
-            agents.push(serde_json::json!({ "agent": "devin", "name": "Devin", "routes": [] }));
+            agents.push(serde_json::json!({ "agent": "cursor", "name": "Cursor", "routes": [] }));
         }
         let shown: Vec<String> = read_access(&answer)
             .agents
             .into_iter()
             .map(|entry| entry.agent)
             .collect();
-        assert_eq!(shown, ["claude", "codex", "antigravity", "devin"]);
+        assert_eq!(shown, ["claude", "codex", "antigravity"]);
     }
 
     #[test]

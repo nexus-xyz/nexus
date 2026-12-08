@@ -440,22 +440,20 @@ mod tests {
     }
 
     #[test]
-    fn cursor_and_opencode_keep_their_fresh_and_saved_choices() {
-        for (agent, default) in [
-            (SessionAgent::Cursor, PermissionMode::AcceptEdits),
-            (SessionAgent::Opencode, PermissionMode::Default),
-        ] {
-            let asked = Asked {
-                agent: Some(agent),
-                ..Asked::default()
-            };
-            assert_eq!(choose(&asked, &Value::Null, false, None, true).mode, default);
-            let saved = json!({"agentModes": {(agent.as_str()): "acceptEdits"}});
-            assert_eq!(
-                choose(&asked, &saved, false, None, true).mode,
-                PermissionMode::AcceptEdits
-            );
-        }
+    fn opencode_keeps_its_fresh_and_saved_choices() {
+        let asked = Asked {
+            agent: Some(SessionAgent::Opencode),
+            ..Asked::default()
+        };
+        assert_eq!(
+            choose(&asked, &Value::Null, false, None, true).mode,
+            PermissionMode::Default
+        );
+        let saved = json!({"agentModes": {"opencode": "acceptEdits"}});
+        assert_eq!(
+            choose(&asked, &saved, false, None, true).mode,
+            PermissionMode::AcceptEdits
+        );
     }
 
     #[test]

@@ -680,7 +680,7 @@ impl Workspace {
                     None,
                     None,
                     Some(open),
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                 ))
             })
             .when(!entry.text.is_empty(), |column| {

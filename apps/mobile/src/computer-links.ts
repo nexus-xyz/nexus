@@ -4,8 +4,12 @@
  *
  * One supervisor per computer opens and reopens transports. Opening races the direct address that last worked against
  * Gateway's relay; the first handshake wins and the other closes. On the relay, the computer's `hello` names its direct
- * addresses: the phone tries each for 2 s and moves to the first that answers. Every transport after the first asks to
- * resume the session (section 10), so a dropped connection loses nothing. A transport that drops is reopened with
+ * addresses: the phone tries each for 2 s and moves to the first that answers. Which addresses depends on the platform's
+ * direct path ({@link DirectPath}): `ws` dials `hello.direct` (`ws://`, iOS); `tls` dials only `hello.directTls`
+ * (`wss://` with the computer's certificate pinned, section 10.9, Android), never `ws://`, and stays on the relay when
+ * the computer sent no `directTls`; `off` stays on the relay. The direct address that answered is remembered as
+ * `{url, cert}`. Every transport after the first asks to resume the session (section 10), so a dropped connection
+ * loses nothing. A transport that drops is reopened with
  * backoff (1 s, doubling to 30 s, jittered, reset once a link stayed up 60 s; a refusal's `Retry-After` is honoured).
  * On a network change, the live transport is pinged (3 s) while a resuming replacement is dialled. A replacement that
  * opens always takes over: the computer moves a resumed session to its newest link and closes the old one with
@@ -21,7 +25,51 @@
  */
 import { endReason, LinkError, type LinkPeer, LinkSession, type LinkSocket, type LinkTransport, openLinkTransport, type TransportOptions, type WatchListener } from "@nexus/kit/link/device-link";
 import { linkConnectHeaders } from "@nexus/kit/link/gateway-leg";
-import { type CommandState, type LinkScope, RELAY_CLOSE_CODES } from "@nexus/kit/link/protocol";
+import { certPin, type CommandState, directTlsUrl, directUrl, type LinkHello, type LinkScope, RELAY_CLOSE_CODES } from "@nexus/kit/link/protocol";
+
+/**
+ * Which direct path this platform dials. `ws`: `hello.direct`'s `ws://` addresses (iOS allows cleartext to private
+ * networks). `tls`: only `hello.directTls`'s `wss://` addresses, each with the computer's certificate pin (Android
+ * refuses cleartext; section 10.9). `off`: the relay only.
+ */
+export type DirectPath = "ws" | "tls" | "off";
+
+/** A direct address as the phone dials and remembers it: the URL, and for `tls` the computer's certificate pin. */
+export interface DirectTarget {
+  url: string;
+  cert?: string;
+}
+
+/**
+ * The direct addresses a `hello` offers on this path, in the computer's order. `tls` skips link-local IPv6 (`fe80::/10`,
+ * which needs a `%25` zone to dial) and is empty when the computer sent no `directTls`.
+ */
+export function directTargets(hello: LinkHello, path: DirectPath): DirectTarget[] {
+  if (path === "ws") return hello.direct.map((url) => ({ url }));
+  if (path !== "tls" || !hello.directTls) return [];
+  const { cert, urls } = hello.directTls;
+  return urls.filter((url) => !linkLocal(url)).map((url) => ({ url, cert }));
+}
+
+/** Whether a remembered address may be dialled on this path: `tls` needs a pin and a `wss://` address, `ws` a `ws://` one. */
+export function dialable(target: DirectTarget | undefined, path: DirectPath): target is DirectTarget {
+  if (!target) return false;
+  if (path === "ws") return !!directUrl(target.url);
+  return path === "tls" && !!certPin(target.cert) && !!directTlsUrl(target.url) && !linkLocal(target.url);
+}
+
+/** A remembered address as the store holds it: `{url, cert?}`, or a plain URL string from before section 10.9. */
+export function readRemembered(value: unknown): DirectTarget | undefined {
+  if (typeof value === "string") return { url: value };
+  if (!value || typeof value !== "object") return undefined;
+  const { url, cert } = value as { url?: unknown; cert?: unknown };
+  if (typeof url !== "string") return undefined;
+  return typeof cert === "string" ? { url, cert } : { url };
+}
+
+function linkLocal(url: string): boolean {
+  return /^wss?:\/\/\[(?:fe[89ab][0-9a-f]?:|[^\]]*%)/i.test(url);
+}
 
 /** The supervisor's own progress: `live` with a transport, `connecting`, `offline` after a failed attempt, `idle`. */
 export type LinkStatus = "idle" | "connecting" | "live" | "offline";
@@ -51,15 +99,21 @@ export interface ComputerLinksDeps {
   peer(computerId: string): Promise<LinkPeerInfo | undefined>;
   /** Gateway's relay leg with the proof headers (`CoreClient.computerLinkConnect`). */
   relay(computerId: string, proof: Record<string, string>): LinkSocket;
-  /** A direct WebSocket to a computer's private address. */
-  dial(url: string): LinkSocket;
-  /** The direct address that last worked, per computer (not a secret: a private network address). */
-  remembered: { get(computerId: string): string | undefined; set(computerId: string, url: string): void };
+  /**
+   * A direct WebSocket to a computer's private address. A target with a `cert` (the `tls` path) must be dialled over
+   * TLS that accepts exactly the certificate with that pin, and never as anything else.
+   */
+  dial(target: DirectTarget): LinkSocket;
+  /**
+   * The direct address that last worked, per computer, with its pin on the `tls` path (not secrets: a private network
+   * address, and a hash the computer sends to any phone it links with).
+   */
+  remembered: { get(computerId: string): DirectTarget | undefined; set(computerId: string, target: DirectTarget): void };
   /** Gateway's clock now, for the proof's `issuedAt`. */
   gatewayNow(): number;
   verify: TransportOptions["verify"];
-  /** Whether direct addresses may be dialled (`ws://` on a private network). Off: the relay only. On by default. */
-  direct?: boolean;
+  /** The direct path this platform dials ({@link DirectPath}). `ws` by default. */
+  direct?: DirectPath;
   /** Tests: the transport opener, and the jitter's randomness. */
   open?: typeof openLinkTransport;
   random?: () => number;
@@ -124,7 +178,7 @@ export function classifyEnd(error: LinkError): { problem?: LinkProblem; asleep?:
 
 type WatchEntry = { threadId: string; after: number; listener: WatchListener; detach?: () => void };
 type Via = "direct" | "relay";
-type Opened = { transport: LinkTransport; via: Via; url?: string };
+type Opened = { transport: LinkTransport; via: Via; target?: DirectTarget };
 
 class Slot {
   status: LinkStatus = "idle";
@@ -159,6 +213,16 @@ export class ComputerLinks {
   private closed = false;
 
   constructor(private readonly deps: ComputerLinksDeps) {}
+
+  private get path(): DirectPath {
+    return this.deps.direct ?? "ws";
+  }
+
+  /** The remembered direct address of a computer, when this platform's path may dial it. */
+  private rememberedTarget(computerId: string): DirectTarget | undefined {
+    const target = this.path === "off" ? undefined : this.deps.remembered.get(computerId);
+    return dialable(target, this.path) ? target : undefined;
+  }
 
   private slot(computerId: string): Slot {
     let slot = this.slots.get(computerId);
@@ -497,7 +561,10 @@ export class ComputerLinks {
     });
   }
 
-  /** Dials the remembered direct address and the relay at once, each asking to resume; the first handshake wins. */
+  /**
+   * Dials the remembered direct address (when this platform's path may dial it: {@link dialable}) and the relay at
+   * once, each asking to resume; the first handshake wins.
+   */
   private async attempt(slot: Slot, generation: number): Promise<Opened | { error?: LinkError } | { notDestination: true }> {
     let peer: LinkPeerInfo | undefined;
     try {
@@ -509,9 +576,9 @@ export class ComputerLinks {
     if (!peer) return { notDestination: true };
     if (generation !== slot.generation) return {};
     const dial = this.dialer(slot, peer);
-    const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
+    const target = this.rememberedTarget(slot.computerId);
     const tries: Promise<Opened>[] = [];
-    if (url) tries.push(dial.direct(url));
+    if (target) tries.push(dial.direct(target));
     tries.push(dial.relay());
     const won = await first(tries);
     // The relay's refusal says the most about the computer; a direct address that did not answer says little.
@@ -532,7 +599,7 @@ export class ComputerLinks {
       ...(handshakeMs ? { handshakeMs } : {}),
     }));
     return {
-      direct: (url: string, handshakeMs?: number) => transport(() => this.deps.dial(url), handshakeMs).then((opened): Opened => ({ transport: opened, via: "direct", url })),
+      direct: (target: DirectTarget, handshakeMs?: number) => transport(() => this.deps.dial(target), handshakeMs).then((opened): Opened => ({ transport: opened, via: "direct", target })),
       relay: async (): Promise<Opened> => {
         const proof = await linkConnectHeaders({ gatewayOrigin: peer.scope.gatewayOrigin, computerId: slot.computerId, deviceId: peer.deviceId, now: this.deps.gatewayNow(), sign: peer.signText });
         return { transport: await transport(() => this.deps.relay(slot.computerId, proof)), via: "relay" };
@@ -546,14 +613,17 @@ export class ComputerLinks {
     slot.problem = undefined;
     slot.asleep = false;
     slot.stopped = false;
-    if (opened.via === "direct" && opened.url) this.deps.remembered.set(slot.computerId, opened.url);
+    if (opened.via === "direct" && opened.target) this.deps.remembered.set(slot.computerId, opened.target);
     slot.session.attach(opened.transport);
     this.setStatus(slot, "live");
     this.changed(slot);
-    if (opened.via === "relay" && opened.transport.hello.direct.length && this.deps.direct !== false) void this.upgrade(slot, opened.transport);
+    if (opened.via === "relay" && directTargets(opened.transport.hello, this.path).length) void this.upgrade(slot, opened.transport);
   }
 
-  /** On the relay: the first direct address that answers within {@link DIRECT_TRY_MS} takes over, resuming the session. */
+  /**
+   * On the relay: the first direct address that answers within {@link DIRECT_TRY_MS} takes over, resuming the session.
+   * The addresses are the ones this platform's path dials ({@link directTargets}), at most 4.
+   */
   private async upgrade(slot: Slot, relayed: LinkTransport) {
     const generation = slot.generation;
     let peer: LinkPeerInfo | undefined;
@@ -564,11 +634,12 @@ export class ComputerLinks {
     }
     if (!peer || generation !== slot.generation || slot.session.current !== relayed) return;
     const dial = this.dialer(slot, peer);
-    await this.replace(slot, relayed, relayed.hello.direct.slice(0, 4).map((url) => dial.direct(url, DIRECT_TRY_MS)));
+    await this.replace(slot, relayed, directTargets(relayed.hello, this.path).slice(0, 4).map((target) => dial.direct(target, DIRECT_TRY_MS)));
   }
 
   /**
-   * After a network change: a resuming replacement is dialled while the live transport is pinged. A replacement that
+   * After a network change: a resuming replacement (the remembered direct address this path may dial, and the relay)
+   * is dialled while the live transport is pinged. A replacement that
    * opens takes over ({@link replace}); with none, the live transport stays if it answered within 3 s and closes if not.
    */
   private async check(slot: Slot) {
@@ -583,9 +654,9 @@ export class ComputerLinks {
     }
     if (!peer || generation !== slot.generation || slot.session.current !== current) return;
     const dial = this.dialer(slot, peer);
-    const url = this.deps.direct === false ? undefined : this.deps.remembered.get(slot.computerId);
+    const target = this.rememberedTarget(slot.computerId);
     const probe = current.probe(PROBE_MS);
-    if (await this.replace(slot, current, [...(url ? [dial.direct(url)] : []), dial.relay()])) return;
+    if (await this.replace(slot, current, [...(target ? [dial.direct(target)] : []), dial.relay()])) return;
     // Neither answered: the transport is gone; its end reopens it.
     if (!(await probe) && slot.session.current === current) current.close();
   }
