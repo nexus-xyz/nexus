@@ -53,6 +53,7 @@ pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod chat;
+pub mod client_notices;
 pub mod commit_trailer;
 pub mod computers;
 pub mod config;
