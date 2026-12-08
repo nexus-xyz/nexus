@@ -20,6 +20,7 @@ mod needs_card;
 mod render;
 mod rows;
 mod side_chats;
+mod subsession_controls;
 use gpui_kit::component::text::TextViewState;
 use std::sync::{
     Arc,
@@ -80,6 +81,9 @@ pub(super) struct AgentsTool {
     markdown: std::collections::HashMap<i64, (String, Entity<TextViewState>)>,
     /// The row whose last steps show under it (Space).
     peek: Option<String>,
+    /// Each waiting subsession's open approvals, by session id, read from its own log a part at a time: its "Needs you"
+    /// card answers a tool request in place (`needs_card.rs`).
+    linked_asks: std::collections::HashMap<String, crew_fold::LinkedAsks>,
 }
 
 impl AgentsTool {
@@ -131,8 +135,26 @@ impl AgentsTool {
             open_tools: Default::default(),
             markdown: Default::default(),
             peek: None,
+            linked_asks: Default::default(),
         }
     }
+}
+
+/// The subsessions whose open approvals the next read takes: the ones waiting on the person in `crew`, with where
+/// each one's log was read up to.
+fn waiting_subsessions(
+    crew: Option<&Crew>,
+    asks: &std::collections::HashMap<String, crew_fold::LinkedAsks>,
+) -> Vec<(String, i64)> {
+    crew.map(|crew| {
+        crew.nodes
+            .iter()
+            .filter(|node| node.kind == AgentKind::Linked && node.status == AgentStatus::Needs)
+            .filter_map(|node| node.id.strip_prefix("session:"))
+            .map(|id| (id.to_string(), asks.get(id).map_or(0, |asks| asks.after)))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn status(node: &AgentNode) -> &'static str {
@@ -268,6 +290,21 @@ impl Workspace {
                 runs.call("wb_overview", json!({})),
             )
         });
+        // A waiting subsession's own log, from where it was read up to: what its card answers in place.
+        let asks_before = self.side.agents.as_ref().unwrap().linked_asks.clone();
+        let ask_reads: Vec<_> = runs
+            .as_ref()
+            .map(|runs| {
+                let state = self.side.agents.as_ref().unwrap();
+                waiting_subsessions(state.crew.as_ref(), &state.linked_asks)
+                    .into_iter()
+                    .map(|(child, after)| {
+                        let read = runs.call("wb_thread_events", json!({"threadId": child, "afterSeq": after}));
+                        (child, read)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let state = self.side.agents.as_mut().unwrap();
         state.loading = true;
         let old = state.events.clone();
@@ -315,9 +352,19 @@ impl Workspace {
                     folds.push(&new);
                     folds.crew().clone()
                 };
+                // A read that fails leaves that subsession's asks as they were.
+                let mut asks = asks_before;
+                for (child, read) in ask_reads {
+                    if let Ok(Ok(value)) = read.await
+                        && let Ok(events) = serde_json::from_value::<Vec<StoredEvent>>(value)
+                    {
+                        asks.entry(child).or_default().push(&events);
+                    }
+                }
                 let crew = crew
                     .with_linked_sessions(summary.as_ref(), &summaries)
-                    .with_outside_children(&outside);
+                    .with_outside_children(&outside)
+                    .with_linked_needs(&asks);
                 let events = if new.is_empty() {
                     old
                 } else {
@@ -333,7 +380,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, summary, side_chats, output))
+                Ok::<_, String>((events, crew, summary, side_chats, output, asks))
             };
             read.await
         });
@@ -347,9 +394,10 @@ impl Workspace {
                 state.read_at = Some(Instant::now());
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, summary, side_chats, output)) => {
+                    Ok((events, crew, summary, side_chats, output, asks)) => {
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
+                        state.linked_asks = asks;
                         let now = Instant::now();
                         state
                             .arriving
