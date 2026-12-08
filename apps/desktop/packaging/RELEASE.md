@@ -154,7 +154,7 @@ the live keys once they are set. Their version, `0.0.0-test.<N>`, passes as an u
 ## What the release needs
 
 The `release` environment holds every secret, for every channel. Only the `release` job reads them, except
-`BRAND_ASSETS_KEY`, which a publishing run's Linux and Windows builds read too. The `release` job has no cloud
+`BRAND_ASSETS_KEY`, which a publishing run's Linux and Windows builds and `sign-windows` read too. The `release` job has no cloud
 identity. The `publish` job writes the bucket and reads no signing secret: for beta and stable it runs in `release`
 too, and reads the bucket variables and the Slack notice's values. `release` has no reviewer, so a release waits for
 no approval.
@@ -181,6 +181,12 @@ no approval.
 | `GCP_STABLE_SERVICE_ACCOUNT` | variable | Stable only. The account that writes `desktop/stable/` in the bucket. |
 | `RELEASE_SLACK_TOKEN` | secret | Optional. The token of a Slack app that can only post (`chat:write`), for the release notice. |
 | `RELEASE_SLACK_CHANNEL_ID` | variable | Optional. The Slack channel of the release notice. |
+| `AZURE_TENANT_ID` | variable | Windows signing. The Microsoft Entra tenant of the app that signs. |
+| `AZURE_CLIENT_ID` | variable | Windows signing. The app registration that signs. Its federated credential trusts `release`. |
+| `AZURE_SUBSCRIPTION_ID` | variable | Windows signing. The subscription of the Artifact Signing account. |
+| `AZURE_SIGNING_ENDPOINT` | variable | Windows signing. The account's regional endpoint, such as `https://eus.codesigning.azure.net`. |
+| `AZURE_SIGNING_ACCOUNT` | variable | Windows signing. The Artifact Signing account's name. |
+| `AZURE_SIGNING_PROFILE` | variable | Windows signing. The Public Trust certificate profile's name. |
 
 A publishing run stops before it signs anything when one of its signing secrets is missing. It stops before the tag
 and the first upload when one of its publisher's variables is missing. The three optional package secrets never stop it: without them,
@@ -197,7 +203,36 @@ from source, so the `plan` job refuses a beta or stable run while it is not set.
 
 The `release` job installs minisign 0.12 from its GitHub release and checks the archive's SHA-256 before it runs it.
 
-The Windows installer is not signed yet. `package.ps1` signs it when the `AZURE_SIGNING_*` values exist.
+## Windows signing
+
+Windows signing puts an Authenticode signature on the app's exe and on its installer. Windows then shows Nexus as the
+publisher, and SmartScreen builds a reputation for that publisher. It is off until the repository variable
+`DESKTOP_WINDOWS_SIGNING` is `true`. While it is off, both files are unsigned.
+
+When it is on, the Windows build uploads its exe and CEF as the `unsigned-windows` artifact. The `sign-windows` job
+signs the exe, runs `package.ps1` with `NO_BUILD`, and signs the installer. It uses Microsoft's Artifact Signing
+action. Then it checks both files with `signtool verify /pa /tw` and names the signer in the run's summary. It signs
+in to Azure with the run's GitHub identity, so no signing secret exists. Azure trusts that identity only in this
+repository's `release` environment. The job compiles nothing, so no build script gets the identity.
+
+The uninstaller that the installer writes, and CEF's DLLs, are not signed by this job.
+
+To turn it on:
+
+1. In Azure, create an Artifact Signing account and a Public Trust certificate profile. The profile needs a completed
+   identity validation of the publisher.
+2. Register an app in Microsoft Entra ID. Give it the role Artifact Signing Certificate Profile Signer on the profile.
+3. Add a federated credential to the app. Use the issuer `https://token.actions.githubusercontent.com` and the
+   audience `api://AzureADTokenExchange`. This repository uses GitHub's immutable subject format, so the subject is
+   `repo:nexus-xyz@108383210/nexus@1462893895:environment:release`. Check it with
+   `gh api repos/nexus-xyz/nexus/actions/oidc/customization/sub`.
+4. Set the six `AZURE_*` variables in `release` (the table above).
+5. Set the repository variable `DESKTOP_WINDOWS_SIGNING` to `true`.
+6. Run a rehearsal. It signs with the live certificate and publishes nothing.
+
+The `plan` job reads `DESKTOP_WINDOWS_SIGNING` once, so a change during a run takes effect at the next run. With the
+variable on and an `AZURE_*` variable missing, `sign-windows` stops before it signs. The `release` job then does not
+run, and nothing is published.
 
 ## The updater keys
 

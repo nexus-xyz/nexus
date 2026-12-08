@@ -7,9 +7,8 @@
 #
 # It needs NSIS's makensis: on PATH, in its default folder, or installed here with Chocolatey.
 #
-# Signing, as the Nexus app's Windows build (the release workflow): with AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT and
-# AZURE_SIGNING_PROFILE set (and AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET for the CLI), Azure Trusted
-# Signing's trusted-signing-cli signs the app's exe and the installer. Without them, both stay unsigned.
+# It signs nothing. With Windows signing on, the release workflow's `sign-windows` job signs the exe in target\dist,
+# runs this script with NO_BUILD, then signs the installer (.github/workflows/release.yml).
 $ErrorActionPreference = 'Stop'
 $callerPwd = (Get-Location).ProviderPath
 $crate = Split-Path -Parent $PSScriptRoot
@@ -90,14 +89,6 @@ foreach ($file in 'LICENSE', 'NOTICE') {
   Copy-Item $src (Join-Path $stage $file)
 }
 
-$signing = $env:AZURE_SIGNING_ENDPOINT -and $env:AZURE_SIGNING_ACCOUNT -and $env:AZURE_SIGNING_PROFILE
-function Sign-File($file) {
-  if (-not $signing) { return }
-  trusted-signing-cli -e $env:AZURE_SIGNING_ENDPOINT -a $env:AZURE_SIGNING_ACCOUNT -c $env:AZURE_SIGNING_PROFILE -d 'Nexus' $file
-  if ($LASTEXITCODE -ne 0) { throw "signing $file failed" }
-}
-Sign-File (Join-Path $stage "$bin.exe")
-
 $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $makensis) {
   $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
@@ -115,5 +106,4 @@ $nsis = [Diagnostics.Stopwatch]::StartNew()
 & $makensis /V2 "/DVERSION=$version" "/DSTAGE=$stage" "/DICON=$icon" "/DOUTFILE=$setup" 'packaging\windows\installer.nsi'
 if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 Write-Host ("makensis took {0:N0} s" -f $nsis.Elapsed.TotalSeconds)
-Sign-File $setup
 Write-Output $setup
