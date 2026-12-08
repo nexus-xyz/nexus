@@ -1,4 +1,4 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session, type SessionLifecycle } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CloudStopReason, type Session, type SessionLifecycle } from "@nexus/kit";
 import type { RelayApproval } from "@nexus/kit/cloud-relay";
 import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { CLOUD_OFF, cloudOff } from "./cloud-off";
@@ -73,14 +73,50 @@ export interface CloudRow {
   failed: boolean;
   /** The machine sleeps, or is gone: no host answers until it wakes. */
   asleep: boolean;
+  sleptBecause: CloudStopReason | null;
   /** A subsession: the first session of its tree. Null for a root. */
   rootId: string | null;
 }
 
 const MACHINE_DOWN: ReadonlySet<CloudMachine["state"]> = new Set(["sleeping", "stopping", "failed", "gone"]);
 
-function machineStarting(state: CloudMachine["state"]): CloudRow["starting"] {
+type SleepDetail = Readonly<{ text: string; blocksSend: boolean }>;
+const SLEEP_DETAILS: Readonly<Record<CloudStopReason, SleepDetail | null>> = {
+  idle: { text: "Asleep after a while with nothing to do. A message wakes it.", blocksSend: false },
+  max_run: { text: "Asleep after its longest run. A message starts a new run.", blocksSend: false },
+  budget: { text: LIMIT_REACHED, blocksSend: true },
+  not_enabled: { text: CLOUD_OFF, blocksSend: true },
+  resize: null,
+};
+
+export function cloudSleepDetail(reason: CloudStopReason | null): SleepDetail | null {
+  return reason === null ? null : SLEEP_DETAILS[reason];
+}
+
+type MachineStatus = Pick<CloudMachine, "state" | "stopReason">;
+
+function machineSleeping(state: CloudMachine["state"]): boolean {
+  return state === "sleeping" || state === "stopping";
+}
+
+function machineResizing(machine: MachineStatus): boolean {
+  return machineSleeping(machine.state) && machine.stopReason === "resize";
+}
+
+function machineStarting(machine: MachineStatus): CloudRow["starting"] {
+  if (machineResizing(machine)) return "starting";
+  const { state } = machine;
   return state === "queued" || state === "creating" || state === "starting" ? state : null;
+}
+
+function machineRowStatus(machine: MachineStatus | null | undefined): Pick<CloudRow, "asleep" | "starting" | "sleptBecause"> {
+  if (!machine) return { asleep: false, starting: null, sleptBecause: null };
+  const starting = machineStarting(machine);
+  const asleep = !starting && MACHINE_DOWN.has(machine.state);
+  const reason = machine.stopReason;
+  const sleptBecause = asleep && machineSleeping(machine.state)
+    && typeof reason === "string" && Object.prototype.hasOwnProperty.call(SLEEP_DETAILS, reason) ? reason : null;
+  return { asleep, starting, sleptBecause };
 }
 
 /** `owner/name` (or a URL) as the desktop's project name: `name`. */
@@ -101,8 +137,8 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
     if (session.agent === "desktop") continue;
     const machine = session.machine;
     if (machine) held.add(machine.id);
-    const down = !!machine && MACHINE_DOWN.has(machine.state);
-    const starting = machine ? machineStarting(machine.state) : session.state === "starting" ? "creating" : null;
+    const status = machineRowStatus(machine);
+    const starting = !machine && session.state === "starting" ? "creating" : status.starting;
     rows.push({
       key: `cloud:${machine?.id ?? session.id}`,
       sessionId: session.id,
@@ -112,19 +148,18 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       project: projectOfRepo(session.repo),
       agent: session.agent,
       updatedAt: session.updatedAt,
-      live: (session.state === "running" || session.state === "starting") && !down && !starting,
+      ...status,
+      live: (session.state === "running" || session.state === "starting") && !status.asleep && !starting,
       starting,
       queuedUntil: machine?.queuedUntil ?? null,
       lifecycle: session.lifecycle ?? null,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
-      asleep: down,
       rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
     });
   }
   for (const machine of machines) {
     if (held.has(machine.id) || !machine.sessionId) continue;
-    const down = MACHINE_DOWN.has(machine.state);
-    const starting = machineStarting(machine.state);
+    const status = machineRowStatus(machine);
     rows.push({
       key: `cloud:${machine.id}`,
       sessionId: null,
@@ -134,12 +169,11 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       project: null,
       agent: null,
       updatedAt: machine.sleepingSince ?? machine.createdAt,
-      live: !down && !starting,
-      starting,
+      ...status,
+      live: !status.asleep && !status.starting,
       queuedUntil: machine.queuedUntil ?? null,
       lifecycle: null,
       failed: machine.state === "failed",
-      asleep: down,
       rootId: null,
     });
   }
@@ -184,10 +218,12 @@ export function latestOf(body: string | null | undefined, at?: number): LatestEv
  * row then reads only it. An older Gateway's row reads only that one event, as the computer sessions' list does.
  */
 export function cloudRowState(
-  row: Pick<CloudRow, "live" | "failed" | "starting"> & { lifecycle?: SessionLifecycle | null },
+  row: Pick<CloudRow, "live" | "failed" | "starting" | "sleptBecause"> & { lifecycle?: SessionLifecycle | null },
   latest: LatestEvent | undefined,
 ): "working" | "needsYou" | "failed" | "idle" {
   if (row.starting) return "working";
+  // A machine asleep on a spending limit or with cloud off does not wake on a message: it reads as failed, whatever the lifecycle.
+  if (cloudSleepDetail(row.sleptBecause)?.blocksSend) return "failed";
   if (row.lifecycle) return LIFECYCLE_STATES[row.lifecycle];
   if (row.failed) return "failed";
   if (!row.live) return "idle";
@@ -274,7 +310,8 @@ export function cloudStatusWord(
  * Whether a cloud session rests: stopped or failed, or its machine asleep or gone. Nothing new comes until a message
  * wakes it, so its screen reads it less often.
  */
-export function cloudResting(session: Pick<Session, "state" | "lifecycle"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
+export function cloudResting(session: Pick<Session, "state" | "lifecycle"> | undefined, machine: MachineStatus | null | undefined): boolean {
+  if (machine && machineResizing(machine)) return false;
   if (machine && MACHINE_DOWN.has(machine.state)) return true;
   if (!session) return false;
   if (session.lifecycle) return session.lifecycle === "asleep" || session.lifecycle === "failed" || session.lifecycle === "stopped";

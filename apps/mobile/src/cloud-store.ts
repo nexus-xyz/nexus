@@ -59,7 +59,7 @@ export async function readCloud(core: CoreClient, held: CloudView, signal: Abort
 
 type Cache<T> = { load: () => T | undefined; save: (value: T) => void };
 /** The rows this device read last, for this organization: shown at once on a cold start, and while offline. */
-type CachedRow = Omit<CloudListRow, "agent"> & { agent?: CloudListRow["agent"] };
+type CachedRow = Omit<CloudListRow, "agent" | "sleptBecause"> & Partial<Pick<CloudListRow, "agent" | "sleptBecause">>;
 type RowCache = { load: () => CachedRow[] | undefined; save: (rows: CloudListRow[]) => void };
 type Store = {
   view: CloudView;
@@ -75,7 +75,7 @@ function storeOf(core: CoreClient, cache: RowCache, endedCache: Cache<string[]>)
   let store = stores.get(core);
   if (!store) {
     const forgotten = new Set(endedCache.load());
-    const cached = (cache.load() ?? []).map((row) => ({ ...row, agent: row.agent ?? null }));
+    const cached = (cache.load() ?? []).map((row) => ({ ...row, agent: row.agent ?? null, sleptBecause: row.sleptBecause ?? null }));
     const rows = listedRows(forgotten, cached);
     store = { view: { availability: "unknown", rows, loading: false }, cache, endedCache, listeners: new Set(), forgotten };
     stores.set(core, store);

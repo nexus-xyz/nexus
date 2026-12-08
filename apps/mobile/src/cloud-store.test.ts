@@ -78,16 +78,16 @@ it("keeps the last rows when a read fails, and says why", async () => {
 });
 
 it("shows the rows this device read last at once, keeps them when a read fails, and says the read failed", async () => {
-  const oldRow: Omit<CloudListRow, "agent"> = {
-    key: "cloud:cs_old", sessionId: "cs_old", machineId: null, threadId: "t_old", title: "From last time",
+  const oldRow: Omit<CloudListRow, "agent" | "sleptBecause"> = {
+    key: "cloud:cm_old", sessionId: "cs_old", machineId: "cm_old", threadId: "t_old", title: "From last time",
     project: "app", updatedAt: "2026-12-01T00:00:00Z", live: false, starting: null, queuedUntil: null,
-    failed: false, asleep: false, rootId: null, state: "idle",
+    failed: false, asleep: true, rootId: null, state: "idle",
   };
   cache.set("cache:cloud-rows", [oldRow]);
   let fail = true;
   const core = gateway(async () => { if (fail) throw new Error("offline"); return session; });
   await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
-  expect(seen.drawer?.rows).toEqual([{ ...oldRow, agent: null }]);
+  expect(seen.drawer?.rows).toEqual([{ ...oldRow, agent: null, sleptBecause: null }]);
   expect(seen.drawer?.error).toBe("offline");
   fail = false;
   await act(async () => seen.drawer?.refresh());
