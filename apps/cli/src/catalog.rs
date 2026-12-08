@@ -1167,10 +1167,6 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "NEXUS_ANTIGRAVITY_AUTH",
         "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)",
     ),
-    (
-        "NEXUS_CURSOR_AUTH",
-        "subscription: run nexus cursor-agent on your Cursor plan",
-    ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
     (
@@ -1917,13 +1913,6 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "grok")]
     ("grok --model", "Grok's own model ID"),
-    ("cursor-agent --json", "A JSON summary on stdout when Cursor exits"),
-    ("cursor-agent --subscription", "Run on your Cursor plan"),
-    (
-        "cursor-agent --team",
-        "The team this session is attributed to (also NEXUS_TEAM)",
-    ),
-    ("cursor-agent --model", "Cursor's own model flag"),
     (
         "slack channel bind --team",
         "The team the channel's calls go to, by slug or id (a lead: a team they lead or one under it)",
@@ -3188,7 +3177,6 @@ mod tests {
                 "Codex through Nexus Gateway, or on your ChatGPT plan (--subscription)",
             ),
             ("agy [args]", "Antigravity on your Google AI plan"),
-            ("cursor-agent [args]", "Cursor on your Cursor plan"),
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
@@ -3197,20 +3185,6 @@ mod tests {
             rows.iter()
                 .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
         );
-    }
-
-    #[test]
-    fn cursor_launcher_is_subscription_only() {
-        assert!(crate::agents::launch_available(Agent::Cursor));
-        let catalog = command_catalog("0.0.0");
-        let commands = catalog["commands"].as_array().expect("commands");
-        let cursor = commands
-            .iter()
-            .find(|entry| entry["name"] == "cursor-agent")
-            .expect("Cursor launcher");
-        let flags = cursor["flags"].as_array().expect("flags");
-        assert!(flags.iter().any(|entry| entry["name"] == "--subscription"));
-        assert!(flags.iter().all(|entry| entry["name"] != "--api"));
     }
 
     #[test]

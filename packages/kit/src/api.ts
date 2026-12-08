@@ -3214,8 +3214,8 @@ export interface RunVersions {
   pages: Page[];
 }
 
-/** Coding agents in the Gateway catalog, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "cursor" | "opencode" | "grok";
+/** Coding agents this kit supports, by their API id. */
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {
@@ -3225,9 +3225,9 @@ export interface AgentModelPolicy {
 
 /** `GET /v1/agents/policy` */
 export interface AgentPolicyResponse {
-  agents: Record<AgentName, AgentModelPolicy>;
+  agents: Partial<Record<string, AgentModelPolicy>>;
   /** Agents whose policy the organization set itself; the others show Core's defaults. */
-  custom?: Partial<Record<AgentName, boolean>>;
+  custom?: Partial<Record<string, boolean>>;
 }
 
 /**
@@ -3441,7 +3441,8 @@ export interface OperatorControlsResponse {
 
 export interface AgentSessionSummary {
   id: string;
-  agent: AgentName;
+  /** Gateway can return an agent this kit does not support. */
+  agent: string;
   model: string;
   /**
    * `nexus`: the agent's calls go through Core's gateway, each one reserved, metered and attributed to the session
@@ -3617,7 +3618,7 @@ export interface UsageRow {
 /** One coding-agent session. The `reported…` fields are a `subscription` session's, as the agent reported them. */
 export interface AgentSessionRow {
   id: string;
-  agent: AgentName;
+  agent: string;
   model: string;
   via: "nexus" | "subscription" | "ori";
   access: "subscription" | "byok" | "nexus" | null;

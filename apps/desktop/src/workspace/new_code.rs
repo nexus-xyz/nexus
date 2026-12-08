@@ -4658,26 +4658,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_starts_in_accept_edits_and_keeps_an_explicit_plan_pick() {
-        use super::*;
-        let mut form = CodeForm::default();
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::AcceptEdits);
-        assert_eq!(form.effective_via(), Via::Subscription);
-        form.mode = PermissionMode::Plan;
-        form.remember_mode();
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::Plan);
-        assert_eq!(
-            form.remembered["agentModes"][SessionAgent::Cursor.as_str()],
-            PermissionMode::Plan.as_str()
-        );
-    }
-
-    #[test]
     fn auto_row_says_checking_until_access_loads() {
         use super::{Payer, SessionAgent, auto_row_hint};
         assert_eq!(
@@ -4790,18 +4770,12 @@ mod tests {
     }
 
     #[test]
-    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
-        use nexus_workbench::allowance::{self, Source};
+    fn nexus_and_plans_with_readers_do_not_use_the_unreported_plan_state() {
+        use nexus_workbench::allowance::Source;
         assert!(PlanRead::not_reported(Source::Nexus).is_none());
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
-        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-        assert_eq!(
-            usage_hint(source, read, 0),
-            "Nexus can't read Cursor's plan usage. Check it in Cursor."
-        );
     }
 
     #[cfg(feature = "grok")]

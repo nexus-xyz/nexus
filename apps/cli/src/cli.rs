@@ -3053,9 +3053,9 @@ mod tests {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
         #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        let expected = ["claude", "codex", "agy", "grok"];
         #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        let expected = ["claude", "codex", "agy"];
         assert_eq!(commands, expected);
         assert_eq!(
             rows[0],

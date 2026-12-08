@@ -33,7 +33,7 @@ nexus-client = { path = "../../crates/nexus-client", features = ["mcp"] }
 # The Code sessions' store and events.
 nexus-agent-memory = { path = "../../crates/nexus-agent-memory" }
 nexus-providers = { path = "../../crates/nexus-providers" }
-nexus-workbench = { path = "../../crates/nexus-workbench", features = ["cursor", "opencode"] }
+nexus-workbench = { path = "../../crates/nexus-workbench", features = ["opencode"] }
 # The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
 # crash capture (`src/services/crash.rs`) and the notification rules (`src/notify.rs`).
 nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
