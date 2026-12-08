@@ -487,7 +487,7 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
         ),
         (
             "tool-agents",
-            "Agents",
+            "Overview",
             "Workbench",
             KeyBinding::at("6", "Digit6").ctrl(),
         ),

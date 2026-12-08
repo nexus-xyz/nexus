@@ -959,7 +959,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             ("plan", plan.map(|p| json!(p))),
         ]),
     )?;
-    if matches!(agent, Agent::Cursor | Agent::Grok) && session["id"].as_str().is_none_or(str::is_empty) {
+    if agent == Agent::Grok && session["id"].as_str().is_none_or(str::is_empty) {
         return Err(CliError::usage("Nexus Gateway did not return a session ID.", None).into());
     }
     let session_id = js_string(session.get("id"));
@@ -1007,7 +1007,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => claude_conversation(&forwarded),
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
-        Agent::Cursor => resumed_with(&forwarded, "--resume"),
         Agent::Grok => claude_conversation(&forwarded),
         Agent::Opencode => Conversation::Unknown,
     };
@@ -1056,7 +1055,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => {
             launch_env.insert("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into());
         }
-        Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => {}
+        Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => {}
     }
     let codex_batch = agent == Agent::Codex && batch_file(&bin);
     if codex_batch
@@ -1250,7 +1249,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let conversation = match conversation {
         Conversation::New(id) | Conversation::Known(id) => Some(id),
         Conversation::Unknown => match agent {
-            Agent::Claude | Agent::Cursor | Agent::Opencode | Agent::Grok => None,
+            Agent::Claude | Agent::Opencode | Agent::Grok => None,
             Agent::Codex => agent_profile(ctx, agent).and_then(|home| codex_conversation(&home, &cwd, started_at)),
             Agent::Antigravity => agent_profile(ctx, agent)
                 .and_then(|profile| antigravity_conversation(&profile, started_at, continues_latest(&launch_args))),
@@ -1656,7 +1655,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 js_string(plan.get("login")),
                 match agent {
                     Agent::Claude => ", not Console",
-                    Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => "",
+                    Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => "",
                 }
             ),
         )),
@@ -1699,7 +1698,6 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 Agent::Claude => "claude auth status",
                 Agent::Codex => "codex login status",
                 Agent::Antigravity => "agy -p /usage",
-                Agent::Cursor => "cursor-agent status",
                 Agent::Opencode => "opencode auth list",
                 Agent::Grok => agent.entry().sign_in.login_status,
             }
@@ -1734,7 +1732,7 @@ fn launch_line(
         let usage = match agent {
             Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
             Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Cursor | Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
+            Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",
@@ -2134,7 +2132,7 @@ fn launcher_help(
             ),
             format!("  {core_url}/v1/openai/v1, the Responses API); ~/.codex/config.toml is not changed."),
         ],
-        Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => Vec::new(),
+        Agent::Antigravity | Agent::Opencode | Agent::Grok => Vec::new(),
     };
     let route = match access {
         Some(access) => format!(

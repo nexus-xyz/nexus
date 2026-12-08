@@ -149,6 +149,11 @@ export interface LinkHello {
   capabilities: string[];
   /** The computer's direct addresses on its private networks, `ws://…/v1/link`. */
   direct: string[];
+  /**
+   * Section 10.9: the same addresses over TLS (`wss://…/v1/link`), and the pin of the computer's self-signed
+   * certificate. Android dials only these. Absent when the computer sent none, or sent one this phone can't use.
+   */
+  directTls?: LinkDirectTls;
   /** The computer's clock, RFC 3339, when it sent the hello. */
   serverTime?: string;
   /** Section 10: the features the computer offers (`resume`). */
@@ -159,6 +164,16 @@ export interface LinkHello {
   resumed?: boolean;
   /** On a resume: the highest message number the computer processed from the phone. */
   n?: number;
+}
+
+/**
+ * The direct path over TLS (section 10.9). `cert`: base64url (no padding) of the SHA-256 of the computer's certificate
+ * (DER); the phone's TLS accepts exactly that leaf and ignores names, dates and the chain. `urls`: private `wss://`
+ * addresses, in the order `direct` gives them.
+ */
+export interface LinkDirectTls {
+  cert: string;
+  urls: string[];
 }
 
 /** Section 10's feature: link sessions that survive a dropped connection. */
@@ -210,13 +225,41 @@ const text = (value: unknown, max = 4096): string | undefined => (typeof value =
 
 /** A direct address the phone may dial: `ws://` on a private network, path `/v1/link`. Anything else is dropped. */
 export function directUrl(value: unknown): string | undefined {
+  return privateLinkUrl(value, "ws");
+}
+
+/** A direct address over TLS (section 10.9): `wss://` on a private network, path `/v1/link`. Anything else is dropped. */
+export function directTlsUrl(value: unknown): string | undefined {
+  return privateLinkUrl(value, "wss");
+}
+
+/** An IP literal on a private network with a port and the path `/v1/link`, in the one scheme given. */
+function privateLinkUrl(value: unknown, scheme: "ws" | "wss"): string | undefined {
   const url = text(value, 512);
   if (!url) return undefined;
-  const match = /^ws:\/\/(\[[0-9a-z:.%]+\]|[0-9.]+):(\d{1,5})\/v1\/link$/i.exec(url);
-  if (!match) return undefined;
-  const port = Number(match[2]);
+  const match = /^(wss?):\/\/(\[[0-9a-z:.%]+\]|[0-9.]+):(\d{1,5})\/v1\/link$/i.exec(url);
+  if (!match || match[1]!.toLowerCase() !== scheme) return undefined;
+  const port = Number(match[3]);
   if (port < 1 || port > 65_535) return undefined;
-  return privateHost(match[1]!) ? url : undefined;
+  return privateHost(match[2]!) ? url : undefined;
+}
+
+/**
+ * A certificate pin as section 10.9 writes it: base64url of a SHA-256 digest, no padding. 32 bytes are 43 characters,
+ * and the last one carries 2 unused bits, which a canonical encoding leaves at zero.
+ */
+export function certPin(value: unknown): string | undefined {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value) ? value : undefined;
+}
+
+/** `hello.directTls`, or `undefined` when it is missing or malformed (a bad pin, no usable address): the relay then. */
+function readDirectTls(value: unknown): LinkDirectTls | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { cert, urls } = value as { cert?: unknown; urls?: unknown };
+  const pin = certPin(cert);
+  if (!pin || !Array.isArray(urls)) return undefined;
+  const valid = urls.map(directTlsUrl).filter((entry): entry is string => !!entry).slice(0, 16);
+  return valid.length ? { cert: pin, urls: valid } : undefined;
 }
 
 /** RFC 1918, 100.64.0.0/10 (Tailscale, CGNAT), IPv6 ULA (fc00::/7) and link-local (fe80::/10). */
@@ -234,13 +277,14 @@ function privateHost(host: string): boolean {
 export function readHello(value: Record<string, unknown>): LinkHello {
   const capabilities = Array.isArray(value.capabilities) ? value.capabilities.map((entry) => text(entry, 64)).filter((entry): entry is string => !!entry).slice(0, 64) : [];
   const direct = Array.isArray(value.direct) ? value.direct.map(directUrl).filter((entry): entry is string => !!entry).slice(0, 16) : [];
+  const directTls = readDirectTls(value.directTls);
   const generation = typeof value.generation === "number" && Number.isSafeInteger(value.generation) ? value.generation : 0;
   const serverTime = text(value.serverTime, 64);
   const features = Array.isArray(value.features) ? value.features.map((entry) => text(entry, 64)).filter((entry): entry is string => !!entry).slice(0, 64) : [];
   const session = text(value.session, 64);
   const n = typeof value.n === "number" && Number.isSafeInteger(value.n) && value.n >= 0 ? value.n : undefined;
   return {
-    type: "hello", name: text(value.name, 160) ?? "", generation, capabilities, direct, ...(serverTime ? { serverTime } : {}), features,
+    type: "hello", name: text(value.name, 160) ?? "", generation, capabilities, direct, ...(directTls ? { directTls } : {}), ...(serverTime ? { serverTime } : {}), features,
     ...(session ? { session } : {}), ...(typeof value.resumed === "boolean" ? { resumed: value.resumed } : {}), ...(n !== undefined ? { n } : {}),
   };
 }

@@ -155,4 +155,12 @@ describe("web links", () => {
     }
     expect(webLinkKind("https://ui.acme.dev/pricing")).toBe("other");
   });
+
+  it("opens a signed file URL in-app and keeps its query intact", async () => {
+    const { openWeb } = await import("./web-links");
+    const { openBrowserAsync } = await import("expo-web-browser");
+    const url = "https://storage.nexus.inc/files/report.pdf?signature=signed";
+    expect(await openWeb(url, { inApp: true })).toBe(true);
+    expect(openBrowserAsync).toHaveBeenLastCalledWith(url);
+  });
 });

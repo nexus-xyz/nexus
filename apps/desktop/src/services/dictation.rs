@@ -56,7 +56,7 @@ impl Problem {
     pub fn message(self) -> &'static str {
         match self {
             Problem::Denied => "Nexus can't use the microphone.",
-            Problem::NoMicrophone => "No microphone found.",
+            Problem::NoMicrophone => "No microphone found. Connect one, then try again.",
             Problem::Unavailable => "Dictation isn't available here.",
             Problem::Failed => "Dictation stopped. Try again.",
         }

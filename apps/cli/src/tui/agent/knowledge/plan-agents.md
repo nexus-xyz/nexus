@@ -23,22 +23,6 @@ Antigravity applies its own permission mode to these calls. Nexus passes its app
 Antigravity runs shell commands with `run_command`. Terminal tools are unavailable.
 A sandboxed subsession can only use `report_to_parent`.
 
-## Cursor
-
-`nexus cursor-agent` starts Cursor's CLI (`cursor-agent`) on the person's own Cursor plan.
-
-```sh
-nexus cursor-agent -p "hello"    # arguments go to cursor-agent unchanged
-```
-
-- It runs on macOS and Linux. On Windows, Nexus refuses to start it.
-- To resume a conversation, put `cursor-agent`'s own `--resume <id>` after `--`.
-- Its calls go straight to Cursor. Nexus records the session and charges nothing. It reads no token counts for it.
-- `--api` and `--model auto` are refused with `route_unsupported` or a usage error.
-- The person signs it in once with `cursor-agent login`. Nexus checks that sign-in with `cursor-agent status`.
-- A run on the plan drops the variables that would sign it in another way or send its calls elsewhere, such as `CURSOR_API_KEY`.
-- It gets no page instructions, no skills and no screen recording from Nexus.
-
 ## Grok
 
 Install the official Grok CLI and run `grok login` in your terminal.

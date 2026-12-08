@@ -84,9 +84,6 @@ pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
 
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
-    if agent == SessionAgent::Cursor && matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Plan) {
-        return mode_words(agent, mode);
-    }
     agent
         .permission_settings()
         .map(|settings| (settings, "The agent decides when to ask"))
@@ -110,7 +107,7 @@ pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -
 }
 
 /// A mode's name and what it does, in the agent's own words where the design gives them
-/// (Codex's and Cursor's), else Claude's (`MODES`).
+/// (Codex's), else Claude's (`MODES`).
 pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
     agent
         .permission_settings()
@@ -127,8 +124,6 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
                 "Full access",
                 "Any file on this computer and the internet, without asking.",
             ),
-            (SessionAgent::Cursor, PermissionMode::AcceptEdits) => ("Agent", "Makes the change directly."),
-            (SessionAgent::Cursor, PermissionMode::Plan) => ("Plan", "Writes a plan you review before any code."),
             _ => MODES
                 .iter()
                 .find(|(each, ..)| *each == mode)
@@ -1166,7 +1161,8 @@ impl Workspace {
                 })
             });
             let org = self.session_pick_org(cx);
-            let pick = self.code_form.start_session_pick(agent, pair, mode);
+            // The mode is this session's alone: only a model pick carries over to New session.
+            let pick = self.code_form.start_session_pick(agent, pair);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
                 let answer = answer.await.unwrap_or_else(|_| {

@@ -1048,6 +1048,8 @@ export type WbEvent =
   /** Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes"). */
   | { kind: "notice"; text: string }
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
+  /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
+  | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
 
 /** `timedOut`: stopped after ten minutes. `stopped`: stopped by the person (`wb_setup_stop`). `failed` also covers a script that could not start. */

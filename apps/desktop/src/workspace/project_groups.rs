@@ -253,6 +253,26 @@ impl Groups {
         }
     }
 
+    /// Moves section `id` to just under section `above`. False when either is gone, or when it is there already.
+    pub fn move_section_below(&mut self, id: &str, above: &str) -> bool {
+        if id == above {
+            return false;
+        }
+        let Some(at) = self.sections.iter().position(|section| section.id == id) else {
+            return false;
+        };
+        let Some(over) = self.sections.iter().position(|section| section.id == above) else {
+            return false;
+        };
+        if at == over + 1 {
+            return false;
+        }
+        let section = self.sections.remove(at);
+        let over = if at < over { over - 1 } else { over };
+        self.sections.insert(over + 1, section);
+        true
+    }
+
     /// Puts session `session` in section `section`, or back in its project with None.
     pub fn file_in_section(&mut self, session: &str, section: Option<&str>) {
         match section {
@@ -600,6 +620,32 @@ mod tests {
         assert!(!groups.move_section(&a, false), "the last one goes no lower");
         assert!(groups.move_section(&b, false));
         assert_eq!(names(&groups), ["First", "B"]);
+    }
+
+    #[test]
+    fn a_section_moves_to_just_under_another() {
+        let mut groups = Groups::default();
+        let a = groups.add_section("A", 1);
+        let b = groups.add_section("B", 2);
+        let c = groups.add_section("C", 3);
+        let names = |groups: &Groups| groups.sections().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        // From under: the last one goes up to under A.
+        assert!(groups.move_section_below(&c, &a));
+        assert_eq!(names(&groups), ["A", "C", "B"]);
+        assert!(!groups.move_section_below(&c, &a), "it is there already");
+        // From over: A goes down to under B.
+        assert!(groups.move_section_below(&a, &b));
+        assert_eq!(names(&groups), ["C", "B", "A"]);
+        assert!(!groups.move_section_below(&a, &a), "not under itself");
+        assert!(
+            !groups.move_section_below(&a, "gone"),
+            "not under a section that is gone"
+        );
+        assert!(
+            !groups.move_section_below("gone", &a),
+            "a section that is gone stays gone"
+        );
+        assert_eq!(names(&groups), ["C", "B", "A"]);
     }
 
     #[test]
