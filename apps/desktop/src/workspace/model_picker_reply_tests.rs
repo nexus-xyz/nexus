@@ -90,7 +90,8 @@ fn a_panel_mode_pick_does_not_supersede_a_model_and_effort_pick(cx: &mut TestApp
     cx.run_until_parked();
     let saved = defaults();
     assert_eq!(saved["models"]["codex"], json!({"model":"narrow","effort":"low"}));
-    assert_eq!(saved["mode"], "plan");
+    // The session took the mode; New session's default did not.
+    assert!(saved["mode"].is_null());
 }
 
 #[gpui_kit::test]
@@ -153,7 +154,7 @@ fn opening_a_project_draft_does_not_supersede_a_waiting_model_pick(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_shared_mode_survives_changing_to_another_agent_in_the_same_group(cx: &mut TestAppContext) {
+fn an_open_sessions_mode_change_stays_with_that_session(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
@@ -174,7 +175,8 @@ fn a_shared_mode_survives_changing_to_another_agent_in_the_same_group(cx: &mut T
         form.take_agent(SessionAgent::Codex);
         form.toggle_favorite(&row("plain"));
     });
-    assert_eq!(defaults()["mode"], "plan");
+    // New sessions keep the person's own default.
+    assert_eq!(defaults()["mode"], "default");
 }
 
 #[gpui_kit::test]
@@ -208,7 +210,7 @@ fn an_accepted_pick_merges_into_live_defaults_without_rewriting_the_draft(cx: &m
     });
     let saved = defaults();
     assert_eq!(saved["models"]["codex"], json!({"model":"narrow","effort":null}));
-    assert_eq!(saved["mode"], "plan");
+    assert_eq!(saved["mode"], "default");
     assert_eq!(saved["favorites"], json!(["codex/plain"]));
 }
 

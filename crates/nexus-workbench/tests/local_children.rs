@@ -272,3 +272,50 @@ async fn a_gateway_without_the_queue_route_is_read_again_only_every_five_minutes
         "the live stream wakes each pass, so the poll only backs it up"
     );
 }
+
+/// [`start`] for a session that names the session which started it.
+fn start_under(id: &str, computer: &str, prompt: &str, parent: &str) -> Value {
+    let mut entry = start(id, computer, prompt);
+    entry["session"]["parentSessionId"] = json!(parent);
+    entry
+}
+
+#[tokio::test]
+async fn a_child_of_a_session_here_links_through_the_store_and_a_root_leaves_it_to_the_sidebar() {
+    let s = support::setup("local-child-parent", support::bounded());
+    let repo = s.root.join("repo");
+    support::git(&repo, &["remote", "add", "origin", "https://github.com/Acme/Site.git"]);
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    // A session of this computer: its thread keeps the Gateway session it runs as.
+    let lead = support::root(&s, support::new_root(&s.project, "Lead the work.")).await;
+    let lead_session = lead.nexus_sessions.last().cloned().expect("the lead's Nexus session");
+    gateway.queue.lock().expect("queue").extend([
+        start_under("cs_away", &computer, "A parent on another device.", "cs_not_here"),
+        start_under("cs_under", &computer, "A parent this computer runs.", "cs_away"),
+        start_under("cs_here", &computer, "Write the login tests.", &lead_session),
+    ]);
+
+    s.workbench.local_children_once().await;
+
+    let thread = |session: &str| support::thread(&s.workbench, &format!("t_{}", thread_request_id(session)));
+    let away = thread("cs_away");
+    assert_eq!(
+        away.parent_thread_id, None,
+        "a parent this computer does not run leaves the link to the sidebar"
+    );
+    assert_eq!(
+        thread("cs_under").parent_thread_id.as_deref(),
+        Some(away.id.as_str()),
+        "the store's row for the parent names its thread"
+    );
+    assert_eq!(
+        thread("cs_here").parent_thread_id,
+        None,
+        "a thread that merely lists the session is no link: the sidebar files it from Gateway's tree"
+    );
+}

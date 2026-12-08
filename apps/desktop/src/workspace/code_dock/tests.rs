@@ -260,7 +260,7 @@ fn modes_read_in_claudes_words_and_order() {
 }
 
 #[test]
-fn codex_and_cursor_keep_their_own_words() {
+fn codex_keeps_its_own_words() {
     assert_eq!(
         mode_words(SessionAgent::Codex, PermissionMode::Default).0,
         "Ask for approval"
@@ -272,11 +272,6 @@ fn codex_and_cursor_keep_their_own_words() {
     assert_eq!(
         mode_words(SessionAgent::Codex, PermissionMode::BypassPermissions).0,
         "Full access"
-    );
-    assert_eq!(mode_words(SessionAgent::Cursor, PermissionMode::AcceptEdits).0, "Agent");
-    assert_eq!(
-        mode_words(SessionAgent::Cursor, PermissionMode::Plan).1,
-        "Writes a plan you review before any code."
     );
 }
 
@@ -293,14 +288,6 @@ fn only_agents_without_auto_have_an_unavailable_mode_hint() {
             }
         }
     }
-    assert_eq!(
-        super::permission_copy(SessionAgent::Cursor, PermissionMode::AcceptEdits).0,
-        "Agent"
-    );
-    assert_eq!(
-        super::permission_copy(SessionAgent::Cursor, PermissionMode::Plan).0,
-        "Plan"
-    );
 }
 
 #[test]
@@ -340,10 +327,10 @@ fn shift_tab_cycles_in_menu_order_and_skips_bypass() {
         next_prompt_mode(PermissionMode::BypassPermissions, &every),
         Some(PermissionMode::Default)
     );
-    // Cursor's two.
-    let cursor = [PermissionMode::AcceptEdits, PermissionMode::Plan];
+    // Two offered modes.
+    let pair = [PermissionMode::AcceptEdits, PermissionMode::Plan];
     assert_eq!(
-        next_prompt_mode(PermissionMode::Plan, &cursor),
+        next_prompt_mode(PermissionMode::Plan, &pair),
         Some(PermissionMode::AcceptEdits)
     );
     // One mode: nothing to move to.

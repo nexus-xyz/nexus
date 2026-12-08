@@ -20,6 +20,7 @@ mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
+mod blocked_models;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -45,8 +46,10 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
+mod code_scrollback;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
@@ -121,6 +124,8 @@ mod drafts;
 pub(crate) mod files_detach;
 #[cfg(test)]
 mod frame_cost_tests;
+#[cfg(test)]
+mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
@@ -137,6 +142,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
+mod find_query;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -182,7 +188,12 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_chip_menu;
+mod artifact_list;
 mod artifact_media;
+mod artifact_slots;
+#[cfg(test)]
+mod artifact_slots_tests;
 mod artifact_switcher;
 mod notice_host;
 mod open_chat;
@@ -297,6 +308,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
+mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -356,6 +368,8 @@ use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
 /// The permission modes with their names, for the schedules form in Settings.
 pub(crate) use code_dock::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
@@ -730,16 +744,7 @@ pub struct Workspace {
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
-    history: Vec<Place>,
-    history_at: usize,
-    navigation_epoch: u64,
-    navigation_retired: bool,
-    navigation_restoring: bool,
-    navigation_explicit: bool,
-    navigation_sources: HashMap<usize, runs::Source>,
-    navigation_scroll: Option<navigation::ScrollRestore>,
-    #[cfg(test)]
-    navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
+    journal: navigation::Journal,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -1263,16 +1268,7 @@ impl Workspace {
             inbox_state: inbox_view::InboxState::new(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
-            history: vec![Place::Chat(None)],
-            history_at: 0,
-            navigation_epoch: 0,
-            navigation_retired: false,
-            navigation_restoring: false,
-            navigation_explicit: false,
-            navigation_sources: HashMap::new(),
-            navigation_scroll: None,
-            #[cfg(test)]
-            navigation_place_sink: None,
+            journal: navigation::Journal::default(),
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -1933,11 +1929,13 @@ impl Workspace {
             Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
-                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
-                self.open_page(frame, window, cx);
+                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
+                // scope the person left meanwhile waits there (`artifact_slots.rs`).
+                self.page_framed(frame, window, cx);
                 self.library_opening = None;
             }
             Event::Framed(Err(error)) => {
+                self.artifact_failed();
                 self.page_opening = None;
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
@@ -1953,8 +1951,9 @@ impl Workspace {
                 self.library_loaded(lists);
                 self.share_pending_card(window, cx);
             }
-            Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
+            Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
+                self.artifact_failed();
                 self.library_opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
@@ -2093,6 +2092,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = None;
+        self.code_state.gateway_tree = Default::default();
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
@@ -2256,6 +2256,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
+        self.code_state.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
@@ -2471,6 +2472,24 @@ impl Workspace {
         }
     }
 
+    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
+    /// never lands: its rows belong to another organization.
+    fn gateway_tree_answered(
+        &mut self,
+        scope: &Option<String>,
+        sessions: Option<Vec<nexus_client::sessions::Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.code_scope != scope {
+            return;
+        }
+        self.code_state.gateway_tree.answered(sessions);
+        let mut projects = std::mem::take(&mut self.projects);
+        self.code_state.gateway_tree.nest(&mut projects);
+        self.projects = projects;
+        cx.notify();
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         if self.code_refresh.is_some() {
@@ -2496,6 +2515,21 @@ impl Workspace {
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
+        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
+        // a signed-out window keeps the window for the read it can make. The list never waits for them.
+        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let tree_read = tree_gateway
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .map(|gateway| {
+                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
+                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
+                async move {
+                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
+                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
+                        _ => None,
+                    }
+                }
+            });
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -2537,6 +2571,15 @@ impl Workspace {
             });
             (projects, archived, archived_projects, local_error, reopened)
         });
+        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
+        if let Some(tree_read) = tree_read {
+            let scope = scope.clone();
+            cx.spawn(async move |this, cx| {
+                let sessions = tree_read.await;
+                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
+            })
+            .detach();
+        }
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -2545,6 +2588,9 @@ impl Workspace {
                 }
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
+                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
+                let mut projects = projects;
+                this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
@@ -2694,6 +2740,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -2867,7 +2915,7 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        if !self.navigation_restoring {
+        if !self.journal.restoring {
             self.browser_return = None;
             self.files_return = None;
             self.commands_return = None;
@@ -3412,7 +3460,7 @@ impl Workspace {
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.cancel_navigation_restore();
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
         self.groups.pending = None;
@@ -3467,38 +3515,30 @@ impl Workspace {
 
     /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
     fn visit(&mut self, place: Place, cx: &App) {
-        if self.navigation_restoring || !self.navigation_allowed() {
+        if self.journal.restoring || !self.navigation_allowed() {
             return;
         }
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.cancel_navigation_restore();
 
         self.session_anchor = None;
-        if self.history.get(self.history_at) == Some(&place) {
-            if let Some(source) = self.route_source(&place) {
-                self.navigation_sources.insert(self.history_at, source);
-            }
+        if self.journal.current() == Some(&place) {
+            self.journal.revisit(&place, self.route_source(&place));
             return;
         }
         // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
         if !self.settings.shell.restoring {
             self.remember_settings_position();
         }
-        let at = self.history_at;
+        let at = self.journal.at;
         self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
-        self.history.truncate(self.history_at + 1);
-        self.navigation_sources.retain(|at, _| *at <= self.history_at);
         // The next launch opens here (`last_place.rs`).
         self.remember_place(&place, cx);
         let source = self.route_source(&place);
-        self.history.push(place);
-        if let Some(source) = source {
-            self.navigation_sources.insert(self.history.len() - 1, source);
-        }
-        self.history_at = self.history.len() - 1;
+        self.journal.push(place, source);
     }
 
     /// Go back (`-1`) or forward (`1`) in the history.
@@ -3511,22 +3551,22 @@ impl Workspace {
             self.library_back(window, cx);
             return;
         }
-        let Some(at) = history_step(self.history_at, self.history.len(), step) else {
+        let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
             return;
         };
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.remember_settings_position();
         self.cancel_navigation_restore();
-        self.history_at = at;
-        self.navigation_restoring = true;
+        self.journal.at = at;
+        self.journal.restoring = true;
         self.settings.shell.restoring = true;
         self.open_navigation_place(window, cx);
         self.settings.shell.restoring = false;
-        self.navigation_restoring = false;
-        if let Some(place) = self.history.get(at) {
+        self.journal.restoring = false;
+        if let Some(place) = self.journal.places.get(at) {
             self.remember_place(place, cx);
         }
         self.restore_settings_position(at, window, cx);
@@ -4188,19 +4228,14 @@ impl Workspace {
                     })
                     .when(open, |head| head.child(div().flex_1()))
                     .child(
-                        nav_button("back", Lucide::ArrowLeft, self.history_at > 0, palette)
+                        nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
                             .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
                     .child(
-                        nav_button(
-                            "forward",
-                            Lucide::ArrowRight,
-                            self.history_at + 1 < self.history.len(),
-                            palette,
-                        )
-                        .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
+                        nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
+                            .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                     )
             });
         // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across
@@ -4633,7 +4668,7 @@ impl Workspace {
                     // A row opened from the list fills the main view, in place of the list.
                     self.render_library_reader(width, palette, cx)
                 } else {
-                    self.render_library(width, palette, cx).into_any_element()
+                    self.render_library(width, palette, false, cx).into_any_element()
                 }
             }
             View::Settings(section) => {

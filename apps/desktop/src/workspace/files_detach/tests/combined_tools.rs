@@ -81,7 +81,7 @@ pub(super) fn fresh_source_factory(
                         workspace.browser_detach_runs = None;
                     }
                     assert!(
-                        workspace.navigation_place_sink.is_some(),
+                        workspace.journal.place_sink.is_some(),
                         "fresh test navigation stays in memory"
                     );
                     workspace

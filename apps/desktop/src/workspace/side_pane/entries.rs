@@ -93,9 +93,11 @@ impl Workspace {
         matches!(&self.view, View::Code(view) if !view.is_draft()) && !self.side.side_chat_retired
     }
 
-    pub(super) fn entry_refusal(&self, entry: Entry) -> Option<&'static str> {
+    /// Why `entry` cannot open now, if it cannot: New terminal at the terminal limit says so.
+    pub(super) fn entry_refusal(&self, entry: Entry, cx: &App) -> Option<&'static str> {
         match entry {
             Entry::Tab(Tab::SideChat) => self.session_account_control_reason(),
+            Entry::NewTerminal => self.side.terminal_full(cx).then_some(crate::side::terminals::FULL),
             _ => None,
         }
     }
@@ -129,7 +131,7 @@ impl Workspace {
 
     /// Open `entry`, as its tab, its key or its row does.
     pub(super) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if self.entry_refusal(entry).is_some() {
+        if self.entry_refusal(entry, cx).is_some() {
             return;
         }
         self.side.plus_menu = false;

@@ -16,7 +16,7 @@ fn fresh_factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx
                 cx.new(|cx| {
                     let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
                     assert!(
-                        workspace.navigation_place_sink.is_some(),
+                        workspace.journal.place_sink.is_some(),
                         "fixture navigation must stay in memory"
                     );
                     if ready {

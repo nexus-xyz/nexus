@@ -10,7 +10,7 @@ import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
@@ -38,10 +38,9 @@ const AGENT_MARKS = new Map<string, string>([
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /** A row's second line: what it does now, and when it last moved ("Working · 3 minutes ago", "Yesterday"). */
-const when = (state: RowState, at: string) => {
+const when = (word: string | null, at: string) => {
   const age = spokenAgo(at);
   const ago = /^\d/.test(age) ? `${age} ago` : age;
-  const word = stateWord(state);
   return word ? `${word} · ${ago}` : ago.charAt(0).toUpperCase() + ago.slice(1);
 };
 
@@ -69,11 +68,12 @@ export default function Sessions() {
   const [searching, setSearching] = useState(false);
   const cloud = useCloud(core, focused);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
-  const agents = drawerAgents(history.sessions);
-  // Cloud sessions are always the person's own, so Mine shows them too; they name no agent, so a filter leaves them out.
+  const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
-    const sessions = agent ? filterDrawerSessions(history.sessions, `agent: ${agent}`) : history.sessions;
-    return entrySections(allEntries(sessions, history.titles, agent ? [] : cloud.rows));
+    const sessions = filterDrawerSessions(history.sessions, agent ?? "");
+    // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
+    const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
+    return entrySections(allEntries(sessions, history.titles, cloudSessions));
   }, [history.sessions, history.titles, cloud.rows, agent]);
   const open = (href: Href) => {
     haptic("tap");
@@ -112,13 +112,14 @@ export default function Sessions() {
   const filtered = scope === "mine" || agent !== null;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
-  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} onClose={() => setSearching(false)} onNavigate={open} />;
+  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
       // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154).
       const cloudRow = (row: CloudListRow, child: boolean) => {
-        const second = [when(row.state, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const word = row.starting ? "Starting" : stateWord(row.state);
+        const second = [when(word, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
         return (
           <View key={row.key} style={child ? styles.child : undefined}>
             <NavRow
@@ -136,7 +137,7 @@ export default function Sessions() {
     }
     const item = entry.session;
     const title = sessionTitle(item, history.titles);
-    const second = when(entry.state, item.updatedAt);
+    const second = when(stateWord(entry.state), item.updatedAt);
     const pin = pinAction(item);
     const chat = item.source === "chat" ? item.chat : null;
     const swipe: SwipeAction[] = [

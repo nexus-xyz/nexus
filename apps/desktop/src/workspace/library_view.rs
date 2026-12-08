@@ -7,7 +7,7 @@
 //! the search shows the items as rows or as cards (`library_gallery.rs`); the choice lasts across launches. Not here
 //! yet: the preview pane, Show older, arrow keys.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -17,7 +17,8 @@ use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Place, View, Workspace, glyph};
+use super::artifact_switcher::SessionArtifact;
+use super::{Place, View, Workspace, artifact_list, glyph};
 use crate::library::layout::Layout;
 use crate::library::{self, Kind, Lists, Open, Row, Tab};
 use crate::palette::Palette;
@@ -63,6 +64,10 @@ pub(super) struct LibraryState {
     /// The session each page was opened from in this run, by page id, for the reader's Open in session. A page no
     /// session opened here (one shared with you, or made on another computer) has none.
     pub origins: HashMap<String, Place>,
+    /// The scopes (`Scope::artifact_key`) whose This session the person cleared: their Artifacts tab shows everything.
+    pub session_cleared: HashSet<String>,
+    /// The Artifacts tab asked for the lists; the answer clears it, so lists cleared later are read again.
+    pub asked: bool,
 }
 
 /// A Library row read in the main view.
@@ -90,6 +95,8 @@ impl LibraryState {
             reader: None,
             last_read: None,
             origins: HashMap::new(),
+            session_cleared: HashSet::new(),
+            asked: false,
         }
     }
 }
@@ -121,7 +128,34 @@ impl Workspace {
         account_gateway.load_library(org);
     }
 
+    /// The lists, for the Artifacts tab's Library page: read once, while none are.
+    pub(super) fn read_library_once(&mut self, cx: &App) {
+        if self.library.lists.is_none() && !self.library.asked && self.account_gateway().is_some() {
+            self.library.asked = true;
+            self.reload_library(cx);
+        }
+    }
+
+    /// Whether the Artifacts tab's Library page shows only the session's artifacts: in a session that made any, until
+    /// the person clears it there.
+    pub(super) fn session_filter_on(&self) -> bool {
+        self.side.lists_artifacts() && !self.library.session_cleared.contains(&self.artifact_scope_key())
+    }
+
+    /// This session on, or cleared with its ×, for the session on show.
+    pub(super) fn set_session_filter(&mut self, on: bool, cx: &mut Context<Self>) {
+        let scope = self.artifact_scope_key();
+        if on {
+            self.library.session_cleared.remove(&scope);
+        } else {
+            self.library.session_cleared.insert(scope);
+        }
+        self.library.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     pub(super) fn library_loaded(&mut self, lists: Result<Lists, String>) {
+        self.library.asked = false;
         match (lists, &self.library.lists) {
             (Ok(lists), _) => self.library.lists = Some(Ok(lists)),
             // A failed refresh keeps the lists already read.
@@ -137,7 +171,12 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        if !matches!(row.open, Open::Browser(_)) {
+        // From the Artifacts tab's Library page (`artifact_list.rs`), it opens there, in the tab, with ‹ back to the page.
+        let in_workbench = !matches!(self.view, View::Library);
+        if in_workbench && !matches!(row.open, Open::Browser(_)) {
+            self.library.last_read = Some(row.key.clone());
+        }
+        if !in_workbench && !matches!(row.open, Open::Browser(_)) {
             // It opens in the main view, in place of the list: what the Artifacts tab showed stays loaded, hidden,
             // and the Workbench does not open on it too.
             self.keep_shown_page(cx);
@@ -158,9 +197,18 @@ impl Workspace {
             self.page_opening_auto = false;
         }
         match &row.open {
-            Open::SharedPage(id) => account_gateway.frame_artifact(id.clone(), self.org_path(&row.path, cx)),
-            Open::Page(id) => account_gateway.frame_page(id.clone(), self.org_path(&row.path, cx)),
-            Open::Chat(id) => account_gateway.chat_text(id.clone(), row.title.clone(), self.org_path(&row.path, cx)),
+            Open::SharedPage(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.frame_artifact(id.clone(), path)
+            }
+            Open::Page(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.frame_page(id.clone(), path)
+            }
+            Open::Chat(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.chat_text(id.clone(), row.title.clone(), path)
+            }
             Open::Browser(url) => {
                 if let Some(url) = library::reader_url(&self.gateway.site_url(), url) {
                     crate::external_link::open(&url, cx);
@@ -226,7 +274,7 @@ impl Workspace {
 
     /// Remember the session on screen as where page `id` came from: a page a session's card or switcher opened.
     pub(super) fn note_page_origin(&mut self, id: &str) {
-        let here = self.history.get(self.history_at);
+        let here = self.journal.current();
         if let Some(place @ (Place::Code(_) | Place::Chat(Some(_)))) = here {
             self.library.origins.insert(id.to_string(), place.clone());
         }
@@ -240,6 +288,7 @@ impl Workspace {
         // The page stays open: leaving the Library ends the reader, and the session's Workbench opens on it.
         self.library.reader = None;
         self.side.page_replaced();
+        self.carry_artifact();
         self.open_place(place, window, cx);
         cx.notify();
     }
@@ -338,7 +387,15 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_library(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Library page: in the main view, under its title; or, `workbench`, fit to the Artifacts tab with no title,
+    /// its toolbar on two rows and the session's This session filter (`artifact_list.rs`).
+    pub(super) fn render_library(
+        &self,
+        width: f32,
+        palette: Palette,
+        workbench: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let state = &self.library;
         let tab = state.tab;
         // Narrower lists drop columns, as `.library-row`'s container queries.
@@ -349,15 +406,23 @@ impl Workspace {
         } else {
             0
         };
+        let session = workbench && self.session_filter_on();
+        let made = self.side.made();
+        let lists = match &state.lists {
+            Some(Ok(lists)) => Some(lists),
+            _ => None,
+        };
         let tabs = h_flex()
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(8.))
             .bg(palette.hover)
             .children(Tab::ALL.map(|each| {
-                let count = match &state.lists {
-                    Some(Ok(lists)) => lists.count(each, state.kind),
-                    _ => String::new(),
+                // Under This session, each tab counts the session's lines on it.
+                let count = match lists {
+                    _ if session => artifact_list::session_count(lists, made, each, state.kind),
+                    Some(lists) => lists.count(each, state.kind),
+                    None => String::new(),
                 };
                 h_flex()
                     .id(SharedString::from(format!("library-tab-{}", each.label())))
@@ -383,12 +448,12 @@ impl Workspace {
                     }))
             }));
         // Narrow lists keep one toolbar row: the kind button drops its "Kind:" prefix and the search shrinks.
-        let compact = width < COMPACT_TOOLBAR;
+        let compact = workbench || width < COMPACT_TOOLBAR;
         let kinds = self.kind_menu(compact, palette, cx);
         let search = h_flex()
             .flex_1()
             .min_w(px(36.))
-            .max_w(px(220.))
+            .when(!workbench, |search| search.max_w(px(220.)))
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
@@ -402,249 +467,207 @@ impl Workspace {
                     .text_size(px(13.))
                     .child(Input::new(&self.library_search).appearance(false)),
             );
-        // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
-        let find = h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .justify_end()
-            .gap(px(8.))
-            .child(search)
-            .child(self.layout_switch(palette, cx));
         // The column inside its side padding, which the gallery's cards share.
         let content = (width.min(MAX_WIDTH) - 2. * SIDE).max(0.);
-        let cards = state.layout == Layout::Gallery;
-        let body: AnyElement = match &state.lists {
-            None if cards => gallery::skeleton(content, palette).into_any_element(),
-            None => skeleton(palette).into_any_element(),
-            Some(Err(error)) => message(
-                "Couldn't load the Library",
-                &format!("{error} Nothing shared was changed. Try again in a moment."),
-                palette,
-            )
-            .child(
-                h_flex()
-                    .id("library-retry")
-                    .mt(px(8.))
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(palette.selected)
-                    .text_size(px(13.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.border))
-                    .active(|style| style.opacity(0.85))
-                    .child("Try again")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.library.lists = None;
-                        this.reload_library(cx);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element(),
-            Some(Ok(lists)) => {
-                let unfiltered = lists.rows(tab);
-                let all = library::filter_kind(unfiltered, state.kind);
-                let rows = lists.visible(tab, state.kind, &state.query);
-                if all.is_empty() && state.kind != Kind::All && !unfiltered.is_empty() {
-                    message(
-                        &format!("No {} yet", state.kind.label().to_lowercase()),
-                        state.kind.note(),
-                        palette,
-                    )
-                    .child(
-                        div()
-                            .id("library-show-everything")
-                            .mt(px(8.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .child("Show everything")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.library.kind = Kind::All;
-                                this.library.scroll.set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            })),
-                    )
+        let cards = !workbench && state.layout == Layout::Gallery;
+        let now = library::chrono_lite::now();
+        let body: AnyElement = if session {
+            let lines = artifact_list::session_lines(lists, made, tab, state.kind, &state.query);
+            if lines.is_empty() && !state.query.trim().is_empty() {
+                message(
+                    &format!("Nothing matches “{}”", state.query.trim()),
+                    "Try another word, or clear the filter.",
+                    palette,
+                )
+                .into_any_element()
+            } else if lines.is_empty() {
+                message(
+                    "Nothing from this session here",
+                    "Clear This session to see everything the Library holds.",
+                    palette,
+                )
+                .into_any_element()
+            } else {
+                v_flex()
+                    .child(library_head(tab, columns, palette))
+                    .children(lines.into_iter().enumerate().map(|(ix, line)| match line {
+                        artifact_list::Line::Row(row) => {
+                            self.render_library_row(ix, row, tab, columns, now, palette, cx)
+                        }
+                        artifact_list::Line::Made(artifact) => self.render_made_row(ix, artifact, columns, palette, cx),
+                    }))
                     .into_any_element()
-                } else if all.is_empty() {
-                    let (title, detail) = match tab {
-                        Tab::All => (
-                            "Nothing made yet",
-                            "Artifacts you and your agents make show here, with the chats shared with you. Ask for a doc, a sheet, a design or a site.",
-                        ),
-                        Tab::With => (
-                            "Nothing shared with you yet",
-                            "When someone shares a chat or an Artifact with you, your team or everyone in the organization, it shows here.",
-                        ),
-                        Tab::By => (
-                            "You haven't shared anything yet",
-                            "Open a chat and choose Share. What you share shows here, with who can read it.",
-                        ),
-                        Tab::Pages => (
-                            "No drafts yet",
-                            "Ask a session to write a doc or build a site, or publish one from the CLI with: nexus pages publish report.html",
-                        ),
-                    };
-                    message(title, detail, palette).into_any_element()
-                } else if rows.is_empty() {
-                    message(
-                        &format!("Nothing matches “{}”", state.query.trim()),
-                        "Try another word, or clear the filter.",
-                        palette,
-                    )
-                    .into_any_element()
-                } else if cards {
-                    self.render_cards(rows, content, palette, cx)
-                } else {
-                    let now = library::chrono_lite::now();
-                    let head = row_shape()
-                        .min_h(px(32.))
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(div().w(px(24.)).flex_none())
-                        .child(div().flex_1().min_w(px(0.)).child("Title"))
-                        .when(columns >= 1, |head| {
-                            head.child(cell(140., if tab == Tab::By { "Audience" } else { "Shared by" }))
-                        })
-                        .when(columns >= 4, |head| {
-                            head.child(cell(140., if tab == Tab::By { "Type" } else { "Audience" }))
-                        })
-                        .child(div().w(px(64.)).flex_none().text_right().child("Updated"))
-                        .child(div().w(px(44.)).flex_none().text_right().child("More"));
-                    v_flex()
-                        .child(head)
-                        .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                            let opening = self.library_opening.as_deref() == Some(row.key.as_str())
-                                || self.library_last_read(row);
-                            let open = row.clone();
-                            let context_row = row.clone();
-                            let workspace = cx.entity().downgrade();
-                            let page = matches!(row.open, Open::SharedPage(_) | Open::Page(_));
-                            row_shape()
-                                .id(("library-row", ix))
-                                .when(page, |line| {
-                                    line.on_hover(|hovered, window, cx| {
-                                        crate::web::prepare_on_hover_then(
-                                            super::page_canvas::STARTUP,
-                                            *hovered,
-                                            window,
-                                            cx,
-                                            || {},
-                                        )
-                                    })
-                                })
-                                .min_h(px(52.))
-                                .text_size(px(13.))
-                                .tab_index(0)
+            }
+        } else {
+            match &state.lists {
+                None if cards => gallery::skeleton(content, palette).into_any_element(),
+                None => skeleton(palette).into_any_element(),
+                Some(Err(error)) => message(
+                    "Couldn't load the Library",
+                    &format!("{error} Nothing shared was changed. Try again in a moment."),
+                    palette,
+                )
+                .child(
+                    h_flex()
+                        .id("library-retry")
+                        .mt(px(8.))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .bg(palette.selected)
+                        .text_size(px(13.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.border))
+                        .active(|style| style.opacity(0.85))
+                        .child("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.library.lists = None;
+                            this.reload_library(cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+                Some(Ok(lists)) => {
+                    let unfiltered = lists.rows(tab);
+                    let all = library::filter_kind(unfiltered, state.kind);
+                    let rows = lists.visible(tab, state.kind, &state.query);
+                    if all.is_empty() && state.kind != Kind::All && !unfiltered.is_empty() {
+                        message(
+                            &format!("No {} yet", state.kind.label().to_lowercase()),
+                            state.kind.note(),
+                            palette,
+                        )
+                        .child(
+                            div()
+                                .id("library-show-everything")
+                                .mt(px(8.))
                                 .cursor_pointer()
-                                .when(opening, |line| line.bg(palette.hover))
-                                .hover(|style| style.bg(palette.hover))
-                                .focus_visible(|style| style.bg(palette.hover))
-                                .active(|style| style.bg(palette.selected))
-                                .when(row.revoked, |line| line.opacity(0.6))
-                                .child(
-                                    div()
-                                        .w(px(24.))
-                                        .flex_none()
-                                        .child(glyph(kind_icon(&row), palette.muted)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(6.))
-                                                .min_w(px(0.))
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_color(palette.strong)
-                                                        .child(row.title.clone()),
-                                                )
-                                                .when(row.outside, |name| name.child(pill("Outside", palette)))
-                                                .when(row.revoked, |name| name.child(pill("Revoked", palette))),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .text_color(palette.faint)
-                                                .child(kind_line(&row)),
-                                        ),
-                                )
-                                .when(columns >= 1, |line| {
-                                    line.child(cell(140., if tab == Tab::By { &row.audience } else { &row.shared_by }))
-                                })
-                                .when(columns >= 4, |line| {
-                                    line.child(cell(140., if tab == Tab::By { kind_name(&row) } else { &row.audience }))
-                                })
-                                .child(
-                                    div()
-                                        .w(px(64.))
-                                        .flex_none()
-                                        .text_right()
-                                        .text_color(palette.faint)
-                                        .child(library::short_ago(&row.updated_at, now)),
-                                )
-                                .child(self.library_more(row, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !open.revoked {
-                                        this.open_row(&open, cx);
-                                    }
-                                }))
-                                .context_menu(move |menu, _, cx| {
-                                    let Some(workspace) = workspace.upgrade() else {
-                                        return menu;
-                                    };
-                                    workspace.update(cx, |this, cx| this.library_menu(menu, &context_row, cx))
-                                })
-                        }))
+                                .text_size(px(13.))
+                                .child("Show everything")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.library.kind = Kind::All;
+                                    this.library.scroll.set_offset(point(px(0.), px(0.)));
+                                    cx.notify();
+                                })),
+                        )
                         .into_any_element()
+                    } else if all.is_empty() {
+                        let (title, detail) = match tab {
+                            Tab::All => (
+                                "Nothing made yet",
+                                "Artifacts you and your agents make show here, with the chats shared with you. Ask for a doc, a sheet, a design or a site.",
+                            ),
+                            Tab::With => (
+                                "Nothing shared with you yet",
+                                "When someone shares a chat or an Artifact with you, your team or everyone in the organization, it shows here.",
+                            ),
+                            Tab::By => (
+                                "You haven't shared anything yet",
+                                "Open a chat and choose Share. What you share shows here, with who can read it.",
+                            ),
+                            Tab::Pages => (
+                                "No drafts yet",
+                                "Ask a session to write a doc or build a site, or publish one from the CLI with: nexus pages publish report.html",
+                            ),
+                        };
+                        message(title, detail, palette).into_any_element()
+                    } else if rows.is_empty() {
+                        message(
+                            &format!("Nothing matches “{}”", state.query.trim()),
+                            "Try another word, or clear the filter.",
+                            palette,
+                        )
+                        .into_any_element()
+                    } else if cards {
+                        self.render_cards(rows, content, palette, cx)
+                    } else {
+                        v_flex()
+                            .child(library_head(tab, columns, palette))
+                            .children(
+                                rows.into_iter()
+                                    .enumerate()
+                                    .map(|(ix, row)| self.render_library_row(ix, row, tab, columns, now, palette, cx)),
+                            )
+                            .into_any_element()
+                    }
                 }
             }
+        };
+        let toolbar = if workbench {
+            // Two rows in the Workbench: the tabs, then This session, the kind and the search.
+            v_flex()
+                .gap(px(8.))
+                .mb(px(12.))
+                .child(h_flex().child(tabs.flex_none()))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .when(self.side.lists_artifacts(), |bar| {
+                            bar.child(self.session_button(session, palette, cx))
+                        })
+                        .child(kinds)
+                        .child(search),
+                )
+        } else {
+            // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
+            let find = h_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .justify_end()
+                .gap(px(8.))
+                .child(search)
+                .child(self.layout_switch(palette, cx));
+            v_flex()
+                .mb(px(16.))
+                .child(h_flex().gap(px(8.)).child(tabs.flex_none()).child(kinds).child(find))
+        };
+        let column = if workbench {
+            v_flex().w_full().px(px(12.)).pt(px(16.)).pb(px(24.))
+        } else {
+            v_flex()
+                .w_full()
+                .max_w(px(MAX_WIDTH))
+                // Centred in the main area, as every page there.
+                .mx_auto()
+                .px(px(SIDE))
+                .pt(px(32.))
+                .pb(px(48.))
+                .child(
+                    v_flex()
+                        .gap(px(4.))
+                        .mb(px(24.))
+                        .child(
+                            div()
+                                .text_size(px(28.))
+                                .line_height(px(34.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.strong)
+                                .child("Artifacts"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(palette.faint)
+                                .child("Chats, docs and sites shared with you and by you."),
+                        ),
+                )
         };
         div().size_full().child(
             div()
                 .id("library")
+                .debug_selector(move || {
+                    if workbench {
+                        "library-workbench".into()
+                    } else {
+                        "library".into()
+                    }
+                })
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&state.scroll)
                 .child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(MAX_WIDTH))
-                        // Centred in the main area, as every page there.
-                        .mx_auto()
-                        .px(px(SIDE))
-                        .pt(px(32.))
-                        .pb(px(48.))
-                        .child(
-                            v_flex()
-                                .gap(px(4.))
-                                .mb(px(24.))
-                                .child(
-                                    div()
-                                        .text_size(px(28.))
-                                        .line_height(px(34.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.strong)
-                                        .child("Artifacts"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .text_color(palette.faint)
-                                        .child("Chats, docs and sites shared with you and by you."),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .mb(px(16.))
-                                .child(tabs.flex_none())
-                                .child(kinds)
-                                .child(find),
-                        )
+                    column
+                        .child(toolbar)
                         .when_some(state.note.clone(), |column, note| {
                             column.child(
                                 div()
@@ -657,6 +680,207 @@ impl Workspace {
                         .child(body),
                 ),
         )
+    }
+
+    /// A Library row: its kind, title and line, the columns the width leaves, when it changed, and ⋯.
+    #[allow(clippy::too_many_arguments)]
+    fn render_library_row(
+        &self,
+        ix: usize,
+        row: &Row,
+        tab: Tab,
+        columns: u8,
+        now: library::chrono_lite::Seconds,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let opening = self.library_opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
+        let open = row.clone();
+        let context_row = row.clone();
+        let workspace = cx.entity().downgrade();
+        let page = matches!(row.open, Open::SharedPage(_) | Open::Page(_));
+        row_shape()
+            .id(("library-row", ix))
+            .debug_selector(move || format!("library-row-{ix}"))
+            .when(page, |line| {
+                line.on_hover(|hovered, window, cx| {
+                    crate::web::prepare_on_hover_then(super::page_canvas::STARTUP, *hovered, window, cx, || {})
+                })
+            })
+            .min_h(px(52.))
+            .text_size(px(13.))
+            .tab_index(0)
+            .cursor_pointer()
+            .when(opening, |line| line.bg(palette.hover))
+            .hover(|style| style.bg(palette.hover))
+            .focus_visible(|style| style.bg(palette.hover))
+            .active(|style| style.bg(palette.selected))
+            .when(row.revoked, |line| line.opacity(0.6))
+            .child(div().w(px(24.)).flex_none().child(glyph(kind_icon(row), palette.muted)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .min_w(px(0.))
+                            .child(div().truncate().text_color(palette.strong).child(row.title.clone()))
+                            .when(row.outside, |name| name.child(pill("Outside", palette)))
+                            .when(row.revoked, |name| name.child(pill("Revoked", palette))),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(kind_line(row)),
+                    ),
+            )
+            .when(columns >= 1, |line| {
+                line.child(cell(140., if tab == Tab::By { &row.audience } else { &row.shared_by }))
+            })
+            .when(columns >= 4, |line| {
+                line.child(cell(140., if tab == Tab::By { kind_name(row) } else { &row.audience }))
+            })
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_none()
+                    .text_right()
+                    .text_color(palette.faint)
+                    .child(library::short_ago(&row.updated_at, now)),
+            )
+            .child(self.library_more(row, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !open.revoked {
+                    this.open_row(&open, cx);
+                }
+            }))
+            .context_menu(move |menu, _, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return menu;
+                };
+                workspace.update(cx, |this, cx| this.library_menu(menu, &context_row, cx))
+            })
+            .into_any_element()
+    }
+
+    /// Under This session, a page the lists do not hold yet, or an image or a video the session saved: it opens in
+    /// the Artifacts tab, as its card would (`artifact_list.rs`).
+    fn render_made_row(
+        &self,
+        ix: usize,
+        artifact: &SessionArtifact,
+        columns: u8,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let read = self.library.last_read.as_deref() == Some(artifact.key());
+        let open = artifact.clone();
+        let menu_row = artifact.clone();
+        let workspace = cx.entity().downgrade();
+        let title: SharedString = format!("More actions for {}", artifact.label()).into();
+        row_shape()
+            .id(("library-made", ix))
+            .debug_selector(move || format!("library-made-{ix}"))
+            .min_h(px(52.))
+            .text_size(px(13.))
+            .tab_index(0)
+            .cursor_pointer()
+            .when(read, |line| line.bg(palette.hover))
+            .hover(|style| style.bg(palette.hover))
+            .focus_visible(|style| style.bg(palette.hover))
+            .active(|style| style.bg(palette.selected))
+            .child(
+                div()
+                    .w(px(24.))
+                    .flex_none()
+                    .child(glyph(artifact.icon(), palette.muted)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(div().truncate().text_color(palette.strong).child(artifact.label()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(artifact_list::made_line(artifact)),
+                    ),
+            )
+            .when(columns >= 1, |line| line.child(cell(140., "")))
+            .when(columns >= 4, |line| line.child(cell(140., "")))
+            .child(div().w(px(64.)).flex_none())
+            .child(
+                // Its own click stops here: the row under it would open the artifact.
+                div()
+                    .id(("library-made-actions", ix))
+                    .w(px(44.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(("library-made-more", ix))
+                            .icon(Lucide::Ellipsis)
+                            .ghost()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .accessibility_label(title.clone())
+                            .tooltip(title)
+                            .debug_selector(move || format!("library-made-more-{ix}"))
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                                let Some(workspace) = workspace.upgrade() else {
+                                    return menu;
+                                };
+                                artifact_list::row_menu(menu, &menu_row, &workspace, cx)
+                            }),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.library.last_read = Some(open.key().to_string());
+                this.open_session_artifact(&open, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// This session: on, strong, with × to clear it, as the kind filter; off, a click turns it on again.
+    fn session_button(&self, on: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(
+                Button::new("library-session")
+                    .ghost()
+                    .compact()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .bg(palette.hover)
+                    .text_size(px(13.))
+                    .text_color(if on { palette.strong } else { palette.muted })
+                    .label("This session")
+                    .accessibility_label("Show only this session's artifacts")
+                    .debug_selector(|| "library-session".into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_session_filter(!on, cx))),
+            )
+            .when(on, |group| {
+                group.child(
+                    Button::new("library-session-clear")
+                        .ghost()
+                        .icon(Lucide::X)
+                        .w(px(26.))
+                        .h(px(26.))
+                        .accessibility_label("Show all artifacts")
+                        .tooltip("Show all artifacts")
+                        .debug_selector(|| "library-session-clear".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.set_session_filter(false, cx))),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -778,6 +1002,25 @@ fn kind_glyph(kind: Kind) -> Lucide {
         Kind::Sheet => Lucide::Table,
         Kind::Board => Lucide::LayoutDashboard,
     }
+}
+
+/// The list's head: the columns the width leaves, as the rows under it.
+fn library_head(tab: Tab, columns: u8, palette: Palette) -> Stateful<Div> {
+    row_shape()
+        .id("library-head")
+        .min_h(px(32.))
+        .text_size(px(11.))
+        .text_color(palette.faint)
+        .child(div().w(px(24.)).flex_none())
+        .child(div().flex_1().min_w(px(0.)).child("Title"))
+        .when(columns >= 1, |head| {
+            head.child(cell(140., if tab == Tab::By { "Audience" } else { "Shared by" }))
+        })
+        .when(columns >= 4, |head| {
+            head.child(cell(140., if tab == Tab::By { "Type" } else { "Audience" }))
+        })
+        .child(div().w(px(64.)).flex_none().text_right().child("Updated"))
+        .child(div().w(px(44.)).flex_none().text_right().child("More"))
 }
 
 /// A row of the list and its columns' gaps; no line under it, the rows' spacing sets them apart.

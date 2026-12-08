@@ -29,7 +29,7 @@ use crate::agent_files::AgentFiles;
 use crate::server::Hub;
 
 /// OpenCode reads its Gateway model from `OPENCODE_CONFIG_CONTENT` rather than a CLI flag, so a requested model must
-/// still reach `LaunchOptions.model`. Other agents keep `None` when `request.model` is set (so Antigravity and Cursor
+/// still reach `LaunchOptions.model`. Other agents keep `None` when `request.model` is set (so Antigravity
 /// never get a `--model` flag spliced onto their ACP args).
 fn launch_model<'a>(
     agent: nexus_client::agent_entries::Agent,
@@ -65,7 +65,8 @@ fn now_ms() -> i64 {
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
-/// (`~/.local/bin`, npm's global folder). The login shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
+/// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
+/// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
 fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -78,6 +79,7 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
     env.insert("PATH".into(), path);
+    crate::git_push::add_agent_token(&mut env);
     env
 }
 
@@ -1161,7 +1163,7 @@ mod tests {
     }
 
     /// A server refuses local-only agents. The app's service goes on to the sign-in check.
-    /// The standalone host test covers Antigravity. Cursor and Grok require the desktop's workbench features.
+    /// The standalone host test covers Antigravity. Grok requires the desktop's workbench features.
     #[test]
     fn a_server_refuses_local_only_agents_and_the_apps_service_runs_them() {
         let local_only: Vec<SessionAgent> = SessionAgent::ALL
@@ -1466,7 +1468,7 @@ mod tests {
             launch_model(Agent::Opencode, Some("zai/glm-5.3"), Some("zai/glm-5.3")),
             Some("zai/glm-5.3")
         );
-        for other in [Agent::Claude, Agent::Codex, Agent::Antigravity, Agent::Cursor] {
+        for other in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
             assert_eq!(launch_model(other, Some("m1"), Some("m1")), None);
             assert_eq!(launch_model(other, None, Some("m1")), Some("m1"));
         }

@@ -179,6 +179,9 @@ _version: 2
 "Clear search":
   es: "Borrar búsqueda"
   pt-BR: "Limpar busca"
+"Close":
+  es: "Cerrar"
+  pt-BR: "Fechar"
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
@@ -362,6 +365,45 @@ _version: 2
 "Search sessions":
   es: "Buscar sesiones"
   pt-BR: "Buscar sessões"
+"Find a session":
+  es: "Encontrar una sesión"
+  pt-BR: "Encontrar uma sessão"
+"Select":
+  es: "Seleccionar"
+  pt-BR: "Selecionar"
+"Done":
+  es: "Listo"
+  pt-BR: "Concluir"
+"Settle":
+  es: "Resolver"
+  pt-BR: "Resolver"
+"Pin":
+  es: "Fijar"
+  pt-BR: "Fixar"
+"Unpin":
+  es: "Desfijar"
+  pt-BR: "Desafixar"
+"Esc to leave":
+  es: "Esc para salir"
+  pt-BR: "Esc para sair"
+"Select every row shown":
+  es: "Seleccionar todas las filas visibles"
+  pt-BR: "Selecionar todas as linhas visíveis"
+"Clear the rows shown":
+  es: "Quitar la selección de las filas visibles"
+  pt-BR: "Desmarcar as linhas visíveis"
+"Delete 1 session?":
+  es: "¿Eliminar 1 sesión?"
+  pt-BR: "Excluir 1 sessão?"
+"The sessions and their history go away for everyone. Branches and pull requests stay on GitHub.":
+  es: "Las sesiones y su historial desaparecen para todos. Las ramas y los pull requests se quedan en GitHub."
+  pt-BR: "As sessões e o histórico somem para todos. Branches e pull requests continuam no GitHub."
+"1 is running and will be stopped.":
+  es: "1 está en ejecución y se detendrá."
+  pt-BR: "1 está em execução e será parada."
+"Archive instead":
+  es: "Archivar en su lugar"
+  pt-BR: "Arquivar em vez disso"
 "Search projects…":
   es: "Buscar proyectos…"
   pt-BR: "Buscar projetos…"
@@ -833,3 +875,9 @@ _version: 2
 "Send usage data":
   es: "Enviar datos de uso"
   pt-BR: "Enviar dados de uso"
+"Runs on {machine}":
+  es: "Se ejecuta en {machine}"
+  pt-BR: "Roda em {machine}"
+"New session on {machine}":
+  es: "Nueva sesión en {machine}"
+  pt-BR: "Nova sessão em {machine}"
