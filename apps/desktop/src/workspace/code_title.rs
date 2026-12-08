@@ -1,4 +1,5 @@
-//! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): its title (double-click to
+//! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): a subsession's parent as a crumb
+//! before it ([`super::started_from`]), its title (double-click to
 //! rename) with "Archived", "Snoozed" or "Settled" beside it, and the phone that controlled it lately
 //! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), where it runs (its Move menu,
 //! [`move_menu`]), its branch (the git panel's button, [`git_panel`]), its pull requests ([`pull_chip`], or the
@@ -205,8 +206,11 @@ impl Workspace {
                     .debug_selector(move || selector)
             });
         let controlled = self.controlled_from_line(id);
-        let started = session.and_then(|session| self.started_from(session));
-        let tags = (name.is_some() || tag.is_some() || controlled.is_some() || started.is_some()).then(|| {
+        // A subsession's bar leads with its parent: "Parent › Child" (`started_from.rs`).
+        let crumb = session
+            .and_then(|session| self.started_from(session))
+            .map(|link| super::started_from::started_from_tag(link, palette, cx));
+        let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
                 .relative()
@@ -223,7 +227,6 @@ impl Workspace {
                         .child(tag)
                 }))
                 .children(controlled.map(|line| super::controlled_from::controlled_from_tag(line, palette)))
-                .children(started.map(|link| super::started_from::started_from_tag(link, palette, cx)))
         });
         h_flex()
             .relative()
@@ -235,6 +238,7 @@ impl Workspace {
             .text_size(px(13.))
             .text_color(palette.muted)
             .child(title_fit::measure(&self.code_state.title_fit.row, cx))
+            .children(crumb)
             .child(div().relative().min_w(px(0.)).flex_shrink_1().child(title).when_some(
                 session.and_then(|session| {
                     motion::presence_of(
@@ -257,17 +261,16 @@ impl Workspace {
             .children(session.map(|session| self.render_code_facts(session, palette, cx)))
     }
 
-    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", the device
-    /// that controlled it lately, or the session that started it.
+    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", or the device
+    /// that controlled it lately.
     pub(super) fn title_has_tags(&self, session: &CodeSession) -> bool {
         session.name.as_deref().is_some_and(|name| !name.is_empty())
             || session_tag(session).is_some()
             || self.controlled_from_line(&session.id).is_some()
-            || self.started_from(session).is_some()
     }
 
-    /// "Started from “Fix the login”" for a subsession (`started_from.rs`).
-    fn started_from(&self, session: &CodeSession) -> Option<super::started_from::StartedFrom> {
+    /// The parent's crumb before a subsession's title (`started_from.rs`).
+    pub(super) fn started_from(&self, session: &CodeSession) -> Option<super::started_from::StartedFrom> {
         let parent = session.parent.as_deref().and_then(|id| self.session_by_id(id));
         super::started_from::started_from(session, parent)
     }

@@ -224,6 +224,15 @@ impl Workspace {
                 FontWeight::NORMAL,
             ),
         };
+        // A subsession's parent crumb sits before the title (`started_from.rs`): its text, its padding, the chevron and
+        // the gaps around it, at most its cap.
+        let crumb = self.started_from(session).map_or(0., |link| {
+            (text_width(window, &link.label, 13., None, FontWeight::NORMAL) + 8.)
+                .min(crate::workspace::started_from::CRUMB_MAX)
+                + 2.
+                + 12.
+                + ROW_GAP
+        });
         let title = if renaming {
             TITLE_FLOOR
         } else {
@@ -232,7 +241,7 @@ impl Workspace {
         let fit = &mut self.code_state.title_fit;
         // The parts that never collapse: the right side as drawn, less what the collapsing parts took in that frame.
         let fixed = (fit.facts.get() - fit.drawn).max(0.);
-        let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed;
+        let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed - crumb;
         // Before the first layout the row is unknown: draw everything, and fit once it is measured.
         let step = if fit.row.get() > 0. {
             self::fit(&parts, room, fit.step)
