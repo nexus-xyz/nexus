@@ -23,6 +23,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::local_sessions::LocalSession;
+use nexus_desktop_core::org_locks::LockedSetting;
 use nexus_desktop_core::session_history;
 
 use super::desktop_app::{off_thread, save_settings, tilde};
@@ -316,6 +317,10 @@ impl LocalSessionsPage {
     }
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
+        // The organization locked it: the person cannot change it.
+        if crate::setup::org_lock::lock(LockedSetting::LocalSessions, cx).is_some() {
+            return;
+        }
         if self.saving || matches!(self.history.sessions, Load::Loading) || !crate::desktop_settings::writable() {
             return;
         }
@@ -480,13 +485,23 @@ fn short_title(title: &str) -> &str {
 impl Render for LocalSessionsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        let lock = crate::setup::org_lock::lock(LockedSetting::LocalSessions, cx);
         let switch = ui::switch(
             "local-session-history",
-            self.history.enabled,
-            self.saving || matches!(self.history.sessions, Load::Loading) || !crate::desktop_settings::writable(),
+            lock.as_ref()
+                .map_or(self.history.enabled, |lock| lock.switch(self.history.enabled)),
+            lock.is_some()
+                || self.saving
+                || matches!(self.history.sessions, Load::Loading)
+                || !crate::desktop_settings::writable(),
             palette,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
+        let switch = h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .children(lock.as_ref().map(|lock| crate::setup::org_lock::reason(lock, palette)))
+            .child(switch);
         // Privacy draws the switch as its card's one row; the card's head and footnote are Privacy's own.
         if self.controls_only {
             let failed = match &self.history.sessions {
