@@ -4121,14 +4121,25 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
 }
 
 pub(super) fn model_row_maker(row: &LaunchRow, catalog: &[crate::model::ModelChoice]) -> String {
+    let has_mark = |maker: &str| crate::ui::assets::mark(maker).is_some();
     match row.model.as_deref() {
         None | Some(super::code_picker::AUTO) => agent_maker(row.agent).into(),
         Some(model) => catalog
             .iter()
-            .find(|choice| choice.id == model && !choice.maker.is_empty())
+            .find(|choice| choice.id == model && has_mark(&choice.maker))
             .map(|choice| choice.maker.clone())
-            .or_else(|| super::answer_footer::maker_of(model).map(str::to_owned))
-            .or_else(|| crate::model::provider_of(model))
+            .or_else(|| {
+                super::answer_footer::maker_of(model)
+                    .filter(|maker| has_mark(maker))
+                    .map(str::to_owned)
+            })
+            .or_else(|| crate::model::provider_of(model).filter(|maker| has_mark(maker)))
+            .or_else(|| {
+                let (route, _) = model.rsplit_once('/')?;
+                let (_, maker) = route.rsplit_once('/')?;
+                let maker = maker.to_ascii_lowercase();
+                has_mark(&maker).then_some(maker)
+            })
             .unwrap_or_else(|| agent_maker(row.agent).into()),
     }
 }
@@ -4497,14 +4508,20 @@ mod tests {
         for (model, maker) in [
             ("zai/glm-5.3", "zai"),
             ("deepseek/deepseek-v4.1-flash", "deepseek"),
+            ("openrouter/anthropic/claude-sonnet-4", "anthropic"),
+            ("openrouter/x-ai/grok-4", "xai"),
+            ("openrouter/qwen/qwen3-coder", "qwen"),
+            ("openrouter/z-ai/glm-4.6", "z-ai"),
             ("github-copilot/gpt-5", "openai"),
+            ("opencode/grok-code", "xai"),
+            ("xai/grok-4", "xai"),
         ] {
             let row = LaunchRow {
                 agent: SessionAgent::Opencode,
                 model: Some(model.into()),
             };
             let actual = model_row_maker(&row, &[]);
-            assert_eq!(actual, maker);
+            assert_eq!(actual, maker, "{model}");
             assert!(crate::assets::mark(&actual).is_some());
         }
     }
@@ -4513,12 +4530,19 @@ mod tests {
     fn picker_rows_fall_back_to_the_agent_mark() {
         use super::*;
 
-        for model in [None, Some("auto"), Some("mystery")] {
+        for model in [
+            None,
+            Some("auto"),
+            Some("mystery"),
+            Some("openrouter/someone/unknown-model"),
+        ] {
             let row = LaunchRow {
                 agent: SessionAgent::Opencode,
                 model: model.map(str::to_owned),
             };
-            assert_eq!(model_row_maker(&row, &[]), "opencode");
+            let actual = model_row_maker(&row, &[]);
+            assert_eq!(actual, "opencode", "{model:?}");
+            assert!(crate::ui::assets::mark(&actual).is_some());
         }
     }
 
@@ -4526,8 +4550,8 @@ mod tests {
     fn gateway_picker_rows_use_the_catalog_maker() {
         use super::*;
 
-        let choice = crate::model::ModelChoice {
-            id: "hosted/glm-5.3".into(),
+        let mut choice = crate::model::ModelChoice {
+            id: "deepseek/glm-5.3".into(),
             name: "GLM 5.3".into(),
             maker: "zai".into(),
             hint: None,
@@ -4539,7 +4563,9 @@ mod tests {
             agent: SessionAgent::Nexus,
             model: Some(choice.id.clone()),
         };
-        assert_eq!(model_row_maker(&row, &[choice]), "zai");
+        assert_eq!(model_row_maker(&row, std::slice::from_ref(&choice)), "zai");
+        choice.maker = "example-ai".into();
+        assert_eq!(model_row_maker(&row, &[choice]), "deepseek");
     }
 
     fn server_form(models: &[&str]) -> super::CodeForm {
