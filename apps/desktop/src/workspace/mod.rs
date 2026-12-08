@@ -50,6 +50,7 @@ mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
+pub(crate) mod compaction;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
@@ -775,6 +776,8 @@ pub struct Workspace {
     onboarding: onboarding::Onboarding,
     /// What a prompt link asked for that could not be used, under the New session composer.
     link_note: Option<place_links::LinkNote>,
+    /// Each code session's `/compact` state (`compaction.rs`).
+    compactions: compaction::Compactions,
     /// The prompt stash's menu (`stash.rs`).
     stash_menu: stash::StashMenu,
     /// The selected host's plans as the usage line under the New session composer reads them (`plan_probe.rs`).
@@ -1289,6 +1292,7 @@ impl Workspace {
             tray_pending: None,
             last_place_waiting: None,
             link_note: None,
+            compactions: Default::default(),
             stash_menu: Default::default(),
             sign_in: sign_in::SignInSlot::new(&sign_in_url, window, cx),
             plan_probe: Default::default(),

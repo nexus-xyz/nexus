@@ -906,6 +906,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // A new message leaves a failed compaction behind.
+        if let View::Code(view) = &self.view {
+            self.compactions.clear(&view.id);
+        }
         if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
             if self.hold_for_plans(cx) {
@@ -3037,6 +3041,10 @@ impl Workspace {
                 });
             }
         }
+        // A failed `/compact`: what failed, with Try again (`compaction.rs`).
+        let failed = self.compaction_failed_line(cx);
+        let fixer = self.fixer(cx);
+        tail.extend(crate::setup::slot("compaction-failed", failed, &fixer, palette, cx));
         if let Some(error) = view.error.clone().filter(|_| !view.is_draft()) {
             tail.push(
                 div()

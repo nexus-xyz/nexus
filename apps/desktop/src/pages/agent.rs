@@ -122,6 +122,8 @@ enum Kind {
     Intro,
     /// `POST /agent/intro/seen`: its answer changes nothing.
     Seen,
+    /// `POST /agent/conversations/{id}/compact`: Try again on a failed compaction.
+    Compact,
     /// A decision on this card (A9).
     Decide(String),
     /// A Save on this card's Edit (A24·b).
@@ -152,6 +154,8 @@ pub struct AgentPage {
     /// The ask and the read-back in flight: dropping one stops its call.
     asking: Option<Task<()>>,
     _reading: Option<Task<()>>,
+    /// Try again's compact call in flight.
+    _compacting: Option<Task<()>>,
     /// The first open's read, then the call that keeps it seen.
     _intro: Option<Task<()>>,
     _seen: Option<Task<()>>,
@@ -355,6 +359,7 @@ impl AgentPage {
             draft: None,
             asking: None,
             _reading: None,
+            _compacting: None,
             _intro: None,
             _seen: None,
             person,
@@ -666,7 +671,11 @@ impl AgentPage {
     /// written or a read is under way, and only for the conversation the page holds. The read ends scrolled to the last
     /// answer ([`AgentPage::read_chunk`]).
     pub fn read_again(&mut self, conversation: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pane.busy() || self.pane.loading || self.pane.conversation.as_deref() != Some(conversation) {
+        if self.pane.busy()
+            || self.pane.loading
+            || self.pane.compaction == crate::agent::Compaction::Compacting
+            || self.pane.conversation.as_deref() != Some(conversation)
+        {
             self.scroll.scroll_to_bottom();
             return;
         }
@@ -717,6 +726,7 @@ impl AgentPage {
                     Kind::Read => page.read_chunk(chunk, window, cx),
                     Kind::Intro => page.intro_chunk(chunk, window, cx),
                     Kind::Seen => {}
+                    Kind::Compact => page.compact_chunk(chunk, window, cx),
                     Kind::Decide(card) => {
                         page.decisions.chunk(card, chunk);
                         cx.notify();
@@ -1102,6 +1112,23 @@ impl AgentPage {
         self.pane.first_open()
     }
 
+    /// Try again on a failed compaction: the compact route, once. A 200 reads the conversation again.
+    fn compact_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(call) = self.pane.compact() {
+            self._compacting = Some(self.run(call, Kind::Compact, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn compact_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane.compact_chunk(chunk)
+            && let Some(conversation) = self.pane.conversation.clone()
+        {
+            self.read_again(&conversation, window, cx);
+        }
+        cx.notify();
+    }
+
     fn read_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.pane.entries.len();
         let ended = matches!(chunk, Chunk::End);
@@ -1391,6 +1418,26 @@ impl Render for AgentPage {
         thread = thread.children(crate::setup::slot(
             "assistant-sign-in",
             setup,
+            &self.ctx.fixer,
+            palette,
+            cx,
+        ));
+        // A failed compaction, at the end of the thread: what failed, and Try again.
+        let compaction = (self.pane.compaction == crate::agent::Compaction::Failed).then(|| {
+            let page = cx.entity().downgrade();
+            crate::workspace::compaction::failed_line(
+                None,
+                crate::setup::Fix::act(move |window, cx| {
+                    if let Err(error) = page.update(cx, |page, cx| page.compact_again(window, cx)) {
+                        eprintln!("nexus-desktop-gpui: compact again: {error}");
+                    }
+                }),
+                None,
+            )
+        });
+        thread = thread.children(crate::setup::slot(
+            "assistant-compaction-failed",
+            compaction,
             &self.ctx.fixer,
             palette,
             cx,

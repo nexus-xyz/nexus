@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::agent::{
-    CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE, conversation_id, conversation_path, conversations_list, cursor,
+    conversation_id, conversation_path, conversations_list, cursor, CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE,
 };
 
 /// A conversation not used for this long is inactive.
@@ -147,6 +147,17 @@ pub fn read_body(up_to: Option<DateTime<Utc>>) -> Option<String> {
 /// `POST /agent/conversations/{id}/archive`: the conversation leaves the list.
 pub fn archive_path(id: &str) -> Option<String> {
     action_path(id, "archive")
+}
+
+/// `POST /agent/conversations/{id}/compact`: fold the conversation's older turns into a summary now.
+pub fn compact_path(id: &str) -> Option<String> {
+    action_path(id, "compact")
+}
+
+/// Whether a conversation's body says its last automatic compaction failed: `"compaction": "failed"`. A body without
+/// the field (a server before it) and any other value say no.
+pub fn compaction_failed(body: &Value) -> bool {
+    body.get("compaction").and_then(Value::as_str) == Some("failed")
 }
 
 /// Whether an archive's answer takes the row out of the list: done, or 404 (gone already, or archive is off). Any
@@ -541,6 +552,23 @@ mod tests {
         assert!(!seen.dot(&server, Some("c1")), "never the open one");
         let local = row("c1", "One", "2026-11-27T11:00:00Z");
         assert!(seen.dot(&local, None), "an older API: the mark kept here");
+    }
+
+    #[test]
+    fn the_compact_path_checks_the_id() {
+        assert_eq!(compact_path("c1").as_deref(), Some("/agent/conversations/c1/compact"));
+        for bad in ["", "..", ".", "a/b", "a b"] {
+            assert_eq!(compact_path(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_says_its_compaction_failed_only_with_the_field_set_to_failed() {
+        assert!(compaction_failed(&json!({"compaction": "failed", "turns": []})));
+        assert!(!compaction_failed(&json!({"turns": []})), "absent: an older server");
+        assert!(!compaction_failed(&json!({"compaction": "later"})), "an unknown value");
+        assert!(!compaction_failed(&json!({"compaction": null})));
+        assert!(!compaction_failed(&json!({"compaction": true})));
     }
 
     #[test]

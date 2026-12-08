@@ -687,7 +687,7 @@ impl Workspace {
     }
 
     /// Slash and palette commands use the same validated local/service/server API.
-    fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
             self.composer
                 .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
@@ -708,7 +708,12 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let read = if action == Action::Compact {
+        let compact = action == Action::Compact;
+        // One compaction at a time per session: Try again must not send a second command.
+        if compact && !self.compactions.begin(&id, instructions.clone()) {
+            return;
+        }
+        let read = if compact {
             runs.call(
                 "wb_compact",
                 serde_json::json!({"threadId": id, "instructions": instructions}),
@@ -721,9 +726,16 @@ impl Workspace {
                 .await
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
+                // A failed compaction is the transcript's notice (`compaction.rs`), not the composer's note.
+                let error = if compact {
+                    this.compactions.finish(&id, result.map(|_| ()));
+                    None
+                } else {
+                    result.err()
+                };
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    this.composer
-                        .edit(cx, |composer, _| composer.note = result.err().map(Into::into));
+                    let note = error.map(Into::into);
+                    this.composer.edit(cx, |composer, _| composer.note = note);
                     cx.notify();
                 }
             });
