@@ -647,9 +647,10 @@ impl Workspace {
         self.code_form.starting = Some(draft.clone());
         self.cloud_ui.starting = Some(start.clone());
         // The notes the session gets, read-only: read again at each start, so Try again sends what is true now.
-        let memory = start
-            .repo_url()
-            .map(|repo| (self.cloud_memory_read(repo), repo.to_string()));
+        let memory = start.repo_url().map(|repo| {
+            let read = super::cloud_memory::MemoryRead::start(&self.projects, repo, |id| self.runs(id));
+            (read, repo.to_string())
+        });
         crate::code_run::runtime().spawn(async move {
             let mut start = start;
             start.memory = match memory {

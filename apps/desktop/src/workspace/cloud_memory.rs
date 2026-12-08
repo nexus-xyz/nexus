@@ -10,9 +10,10 @@ use futures::channel::oneshot;
 use nexus_agent_memory::{CloudNotes, Repository, Sharing, Store};
 use serde_json::{Value, json};
 
-use super::Workspace;
 use super::project_memory_menu::sharing_reply;
 use super::repo_groups::repo_key;
+use super::runs::Runs;
+use crate::code::CodeProject;
 
 /// The Memory choice of this computer's project on a cloud session's repository, as a start finds it.
 pub(super) enum MemoryRead {
@@ -24,20 +25,21 @@ pub(super) enum MemoryRead {
     Unreadable,
 }
 
-impl Workspace {
-    /// Starts reading the Memory choice of this computer's project on `repo` (a cloud start's repository URL).
-    pub(super) fn cloud_memory_read(&self, repo: &str) -> MemoryRead {
+impl MemoryRead {
+    /// Starts reading the Memory choice of this computer's project on `repo` (a cloud start's repository URL), among
+    /// `projects`. `runs` gives a project's commands (None while the Nexus app holds this computer's sessions).
+    pub(super) fn start(projects: &[CodeProject], repo: &str, runs: impl FnOnce(&str) -> Option<Runs>) -> Self {
         let Some(key) = repo_key(&[repo.to_string()]) else {
-            return MemoryRead::NoProject;
+            return Self::NoProject;
         };
-        let Some(project) = self.projects.iter().find(|project| {
+        let Some(project) = projects.iter().find(|project| {
             project.machine.is_none() && !project.empty_workspace && repo_key(&project.remotes).as_ref() == Some(&key)
         }) else {
-            return MemoryRead::NoProject;
+            return Self::NoProject;
         };
-        match self.runs(&project.id) {
-            Some(runs) => MemoryRead::Read(runs.call("wb_project_memory_sharing", json!({ "projectId": project.id }))),
-            None => MemoryRead::Unreadable,
+        match runs(&project.id) {
+            Some(runs) => Self::Read(runs.call("wb_project_memory_sharing", json!({ "projectId": project.id }))),
+            None => Self::Unreadable,
         }
     }
 }
