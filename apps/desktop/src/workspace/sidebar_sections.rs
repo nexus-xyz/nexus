@@ -73,11 +73,12 @@ impl Sidebar {
 }
 
 impl Workspace {
-    /// New section, from a project's menu or a session's Move to section page: a head over the projects with its name
-    /// to type (board M2). From a session's menu, the session goes in it.
+    /// New section, from a project's or a section's menu or a session's Move to section page: a head over the projects
+    /// with its name to type (board M2). From a session's menu, the session goes in it.
     pub(super) fn new_section(&mut self, moving: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_project_menu();
         self.overlay.close_session_menu();
+        self.overlay.close_section_menu();
         self.finish_section_rename(false, cx);
         let id = self
             .groups
@@ -407,7 +408,7 @@ impl Workspace {
     }
 
     /// A section's menu, drawn as the session menu is (no icons, groups cut by a line) and anchored under the head's
-    /// right edge as a project's menu is (board H3): Rename, Move up, Move down, then Delete section.
+    /// right edge as a project's menu is (board H3): New section, then Rename, Move up, Move down, then Delete section.
     fn render_section_menu(&self, section: &Section, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let id = section.id.clone();
         let sections = self.groups.groups.sections();
@@ -449,6 +450,11 @@ impl Workspace {
                 this.begin_section_rename(&id, false, window, cx);
             }
         }));
+        // New section comes first, over a line, as in a project's menu (board M4).
+        let new_section = item("new-section", tr("New section")).on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.new_section(None, window, cx);
+        }));
         let up = step("move-up", tr("Move up"), first, true);
         let down = step("move-down", tr("Move down"), last, false);
         let delete = item("delete", tr("Delete section"))
@@ -474,6 +480,8 @@ impl Workspace {
                                 this.overlay.close_section_menu();
                                 cx.notify();
                             }))
+                            .child(new_section)
+                            .child(menu_divider(palette))
                             .child(rename)
                             .child(up)
                             .child(down)

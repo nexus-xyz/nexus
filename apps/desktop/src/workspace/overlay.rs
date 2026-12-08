@@ -35,7 +35,8 @@ pub(super) enum Overlay {
     PanelMenu,
     /// A sidebar project's menu (Pin, Archive), by the project's id.
     ProjectMenu(String),
-    /// A section's menu (Rename, Move up, Move down, Delete section), by the section's id (`sidebar_sections.rs`).
+    /// A section's menu (New section, Rename, Move up, Move down, Delete section), by the section's id
+    /// (`sidebar_sections.rs`).
     SectionMenu(String),
     /// A Code session's menu, from its row or the top bar.
     SessionMenu(SessionMenu),
