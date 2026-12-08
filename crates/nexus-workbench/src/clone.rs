@@ -48,6 +48,14 @@ pub const WARM_MARKER: &str = ".nexus/warm/repo.json";
 /// A repository's own setup, run once after its clone on a cloud machine when it is executable.
 pub const AGENTS_SETUP: &str = ".agents/setup";
 
+/// A project's saved setup script, written for a run in place of [`AGENTS_SETUP`]. It is inside the clone's git
+/// folder, not its working tree: git never lists it as a change, so no commit can take it, and the repository's own
+/// `.agents/setup` stays as it is. When it is an executable file, it runs instead of `.agents/setup`.
+pub const SAVED_SETUP: &str = ".git/nexus-setup";
+
+/// What a run names its script by: the project's saved script, or the repository's own `.agents/setup`.
+const SAVED_SETUP_NAME: &str = "The project's setup script";
+
 /// How long `.agents/setup` may run: the cap on a run on the machine.
 const AGENTS_SETUP_LIMIT: Duration = Duration::from_secs(540);
 
@@ -781,7 +789,12 @@ fn run_setup(
     secrets: &Secrets,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    let script = dest.join(AGENTS_SETUP);
+    let saved = dest.join(SAVED_SETUP);
+    let (script, name) = if executable(&saved) {
+        (saved, SAVED_SETUP_NAME)
+    } else {
+        (dest.join(AGENTS_SETUP), AGENTS_SETUP)
+    };
     if !executable(&script) {
         return Ok(());
     }
@@ -805,7 +818,7 @@ fn run_setup(
         #[cfg(not(target_os = "linux"))]
         let handed: Result<(), String> = Err("a separate setup user needs Linux".into());
         if let Err(why) = handed {
-            let why = format!("{AGENTS_SETUP} could not run as its own user: {why}");
+            let why = format!("{name} could not run as its own user: {why}");
             eprintln!("nexus-workbench: {why} in {}", dest.display());
             if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n")) {
                 eprintln!("nexus-workbench: could not write the setup log: {error}");
@@ -849,7 +862,7 @@ fn run_setup(
                     .rfind(|line| !line.is_empty())
                     .map(|line| format!(": {}", line.chars().take(200).collect::<String>()))
                     .unwrap_or_default();
-                format!("{AGENTS_SETUP} failed{last}")
+                format!("{name} failed{last}")
             });
             let said = format!(
                 "{}\n{}{}",
@@ -862,13 +875,13 @@ fn run_setup(
         Ok(None) => (
             format!("stopped after {}", git::seconds(limit)),
             Some(format!(
-                "{AGENTS_SETUP} did not finish within {} and was stopped",
+                "{name} did not finish within {} and was stopped",
                 git::seconds(limit)
             )),
         ),
         Err(error) => (
             format!("could not run it: {error}"),
-            Some(format!("{AGENTS_SETUP} could not run: {error}")),
+            Some(format!("{name} could not run: {error}")),
         ),
     };
     // The log and the reason (which Nexus shows the project) never hold a secret the script printed.
@@ -885,7 +898,7 @@ fn run_setup(
             .filter_map(|repo| crate::setup_user::take_back(repo).err())
             .next()
     {
-        let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
+        let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
             eprintln!("nexus-workbench: could not write the setup log: {error}");
@@ -912,7 +925,7 @@ fn run_setup(
         said
     } else {
         why = Some(format!(
-            "{AGENTS_SETUP} changed the repository's git config or hooks ({}); those entries were removed",
+            "{name} changed the repository's git config or hooks ({}); those entries were removed",
             planted.join(", ")
         ));
         format!(
@@ -927,7 +940,7 @@ fn run_setup(
     match why {
         None => Ok(()),
         Some(why) => {
-            eprintln!("nexus-workbench: {} in {}: {why}", AGENTS_SETUP, dest.display());
+            eprintln!("nexus-workbench: {} in {}: {why}", name, dest.display());
             Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
         }
     }
@@ -1305,9 +1318,9 @@ pub(crate) fn has_agents_resume(dest: &Path) -> bool {
     executable(&dest.join(AGENTS_RESUME))
 }
 
-/// Whether `dest` has an `.agents/setup` to run.
+/// Whether `dest` has a setup to run: the project's saved script ([`SAVED_SETUP`]) or its own `.agents/setup`.
 pub(crate) fn has_agents_setup(dest: &Path) -> bool {
-    executable(&dest.join(AGENTS_SETUP))
+    executable(&dest.join(SAVED_SETUP)) || executable(&dest.join(AGENTS_SETUP))
 }
 
 /// Whether `file` is a file someone may run.
