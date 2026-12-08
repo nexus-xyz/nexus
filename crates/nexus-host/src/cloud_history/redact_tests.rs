@@ -81,3 +81,18 @@ fn the_automaton_rebuilds_only_when_a_new_value_is_learned() {
     assert!(!Arc::ptr_eq(&next, &first));
     assert!(next.is_match("fake-first") && next.is_match("fake-second"));
 }
+
+#[test]
+fn the_socket_budget_refuses_new_values_but_acknowledges_known_ones() {
+    let mut secrets = SecretSet::default();
+    let token = "fake-first";
+    let limit = token.len();
+    assert!(secrets.remember_socket_token(token, limit));
+    assert!(secrets.remember_socket_token(token, limit));
+    assert!(!secrets.remember_socket_token("fake-second", limit));
+    assert_eq!(secrets.snapshot().text(token).as_deref(), Some(MARKER));
+    assert_eq!(secrets.snapshot().text("fake-second"), None);
+
+    secrets.remember(["fake-host-value"]);
+    assert!(secrets.remember_socket_token("fake-host-value", limit));
+}

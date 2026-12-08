@@ -1,17 +1,20 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::task::JoinHandle;
+use tokio::sync::Semaphore;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::cloud_history::{HistorySecrets, MIN_SECRET_CHARS};
 use crate::files::Paths;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TOKEN_BYTES: u64 = 16 * 1024;
+const MAX_CONNECTIONS: usize = 8;
 
 fn socket(paths: &Paths) -> PathBuf {
     paths.run().join("git.sock")
@@ -37,8 +40,19 @@ impl CredentialRecorder {
             return Err(error);
         }
         let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let _ = tokio::time::timeout(TIMEOUT, learn(stream, &secrets)).await;
+            let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+            let warned = Arc::new(Once::new());
+            let mut connections = JoinSet::new();
+            while let Ok(permit) = capacity.clone().acquire_owned().await {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                while connections.try_join_next().is_some() {}
+                let (secrets, warned) = (secrets.clone(), warned.clone());
+                connections.spawn(async move {
+                    let _permit = permit;
+                    let _ = tokio::time::timeout(TIMEOUT, learn(stream, &secrets, &warned)).await;
+                });
             }
         });
         Ok(Self { socket, task })
@@ -52,7 +66,7 @@ impl Drop for CredentialRecorder {
     }
 }
 
-async fn learn(mut stream: UnixStream, secrets: &HistorySecrets) -> io::Result<()> {
+async fn learn(mut stream: UnixStream, secrets: &HistorySecrets, warned: &Once) -> io::Result<()> {
     let mut token = String::new();
     (&mut stream)
         .take(MAX_TOKEN_BYTES + 1)
@@ -62,8 +76,11 @@ async fn learn(mut stream: UnixStream, secrets: &HistorySecrets) -> io::Result<(
         && token.chars().take(MIN_SECRET_CHARS).count() == MIN_SECRET_CHARS
         && super::usable(&token)
     {
-        secrets.remember([token.as_str()]);
-        stream.write_all(&[1]).await?;
+        if secrets.remember_socket_token(&token) {
+            stream.write_all(&[1]).await?;
+        } else {
+            warned.call_once(|| eprintln!("nexus-host: GitHub credential registration reached its memory limit."));
+        }
     }
     Ok(())
 }
@@ -81,4 +98,25 @@ pub(super) async fn record(paths: &Paths, token: &str) -> io::Result<()> {
         }
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_idle_connection_leaves_room_for_another_helper() {
+        let folder = tempfile::tempdir().expect("host folder");
+        let paths = Paths::at(folder.path().to_path_buf());
+        paths.create().expect("private run folder");
+        let secrets = HistorySecrets::default();
+        let _recorder = CredentialRecorder::start(&paths, secrets.clone()).expect("recorder");
+        let _idle = UnixStream::connect(socket(&paths)).await.expect("idle connection");
+
+        tokio::time::timeout(Duration::from_secs(1), record(&paths, "fake-concurrent-token"))
+            .await
+            .expect("helper finishes before the idle connection times out")
+            .expect("registration");
+        assert!(secrets.hides("fake-concurrent-token"));
+    }
 }

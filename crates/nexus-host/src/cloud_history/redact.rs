@@ -13,6 +13,7 @@ const MARKER: &str = "[redacted]";
 pub(super) struct SecretSet {
     values: HashSet<String>,
     redactor: Redactor,
+    socket_bytes: usize,
 }
 
 impl SecretSet {
@@ -30,6 +31,18 @@ impl SecretSet {
                 Err(_) => Redactor::Unavailable,
             };
         }
+    }
+
+    pub(super) fn remember_socket_token(&mut self, token: &str, max_bytes: usize) -> bool {
+        if self.values.contains(token) {
+            return true;
+        }
+        if token.len() > max_bytes.saturating_sub(self.socket_bytes) {
+            return false;
+        }
+        self.socket_bytes += token.len();
+        self.remember([token]);
+        true
     }
 
     pub(super) fn snapshot(&self) -> Redactor {

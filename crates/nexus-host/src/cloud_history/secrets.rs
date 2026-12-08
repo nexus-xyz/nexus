@@ -11,6 +11,9 @@ use url::Url;
 
 use super::redact::{Redactor, SecretSet};
 
+const MAX_SOCKET_SECRET_BYTES: usize = 256 * 1024;
+const ANTHROPIC_CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
 /// Values already seen by the host. Keep rotations in memory for events waiting to upload.
 #[derive(Clone, Default)]
 pub(crate) struct HistorySecrets(Arc<Mutex<SecretSet>>);
@@ -28,17 +31,35 @@ impl HistorySecrets {
             .remember(values);
     }
 
+    pub(crate) fn remember_socket_token(&self, token: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remember_socket_token(token, MAX_SOCKET_SECRET_BYTES)
+    }
+
     pub(super) fn snapshot(&self) -> Redactor {
         self.0.lock().unwrap_or_else(|error| error.into_inner()).snapshot()
     }
 
     pub(super) fn remember_process_env(&self) {
-        let values = credential_variables().filter_map(|name| std::env::var(name).ok());
-        self.remember(values.collect::<Vec<_>>().iter().map(String::as_str));
+        let env: HashMap<_, _> = credential_variables()
+            .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+            .collect();
+        self.remember_credential_env(|name| env.get(name).map(String::as_str));
     }
 
     pub(crate) fn remember_agent_env(&self, env: &HashMap<String, String>) {
-        self.remember(credential_variables().filter_map(|name| env.get(name).map(String::as_str)));
+        self.remember_credential_env(|name| env.get(name).map(String::as_str));
+    }
+
+    fn remember_credential_env<'a>(&self, get: impl Fn(&str) -> Option<&'a str>) {
+        let custom_headers = get(ANTHROPIC_CUSTOM_HEADERS)
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(|line| line.split_once(':'))
+            .flat_map(|(name, value)| credential_header_values(name.trim(), value));
+        self.remember(credential_variables().filter_map(&get).chain(custom_headers));
     }
 
     pub(super) async fn remember_gh_token(&self, command: std::process::Command) {
@@ -67,16 +88,7 @@ impl HistorySecrets {
             }
             if let Some(headers) = server.get("headers").and_then(Value::as_object) {
                 for (name, value) in headers.iter().filter_map(|(name, value)| Some((name, value.as_str()?))) {
-                    secrets.push(Cow::Borrowed(value));
-                    let registered = credential_headers().any(|header| header.eq_ignore_ascii_case(name));
-                    if registered {
-                        secrets.push(Cow::Borrowed(value.trim()));
-                    }
-                    if let Some((scheme, token)) = value.trim().split_once(char::is_whitespace)
-                        && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
-                    {
-                        secrets.push(Cow::Borrowed(token.trim()));
-                    }
+                    secrets.extend(credential_header_values(name, value).map(Cow::Borrowed));
                 }
             }
             if let Some(url) = server
@@ -108,7 +120,23 @@ fn credential_variables() -> impl Iterator<Item = &'static str> {
     Kind::ALL
         .into_iter()
         .flat_map(Kind::env_names)
-        .chain(provider_keys.filter(|name| name.ends_with("_API_KEY")))
+        .chain(provider_keys.filter(|name| name.ends_with("_API_KEY") || *name == ANTHROPIC_CUSTOM_HEADERS))
+}
+
+fn credential_header_values<'a>(name: &str, value: &'a str) -> impl Iterator<Item = &'a str> + use<'a> {
+    let name = name.to_ascii_lowercase();
+    let sensitive = credential_headers().any(|header| header.eq_ignore_ascii_case(&name))
+        || ["auth", "token", "key", "secret", "cookie", "session"]
+            .into_iter()
+            .any(|part| name.contains(part));
+    let trimmed = value.trim();
+    let token = trimmed.split_once(char::is_whitespace).and_then(|(scheme, token)| {
+        (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic")).then_some(token.trim())
+    });
+    [Some(value), Some(trimmed), token]
+        .into_iter()
+        .flatten()
+        .filter(move |_| sensitive)
 }
 
 fn credential_headers() -> impl Iterator<Item = &'static str> {

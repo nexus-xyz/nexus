@@ -15,12 +15,18 @@ async fn startup_learns_the_token_from_the_gh_command() {
 }
 
 #[test]
-fn mcp_credentials_cover_arbitrary_env_and_headers_and_url_values() {
+fn mcp_credentials_cover_arbitrary_env_auth_headers_and_url_values() {
     let secrets = HistorySecrets::default();
     let servers = json!({
         "test": {
             "env": { "CUSTOM_NAME": "fake-env-value", "ADAPTER": "short" },
-            "headers": { "x-custom-header": "fake-header-value", "authorization": "Bearer fake-bearer-value" },
+            "headers": {
+                "X-Custom-ToKeN": "fake-header-value",
+                "authorization": "Bearer fake-bearer-value",
+                "Cookie": "fake-cookie-value",
+                "Content-Type": "application/json",
+                "x-custom-header": "plain-header-value",
+            },
             "url": "https://fake-user:fake%2Fpassword@example.invalid/mcp?access=fake%2Bquery&other=fake+value",
         },
     });
@@ -29,6 +35,7 @@ fn mcp_credentials_cover_arbitrary_env_and_headers_and_url_values() {
         "fake-env-value",
         "fake-header-value",
         "fake-bearer-value",
+        "fake-cookie-value",
         "fake-user",
         "fake%2Fpassword",
         "fake/password",
@@ -38,5 +45,24 @@ fn mcp_credentials_cover_arbitrary_env_and_headers_and_url_values() {
     ] {
         assert!(secrets.hides(value), "fake value remained visible: {value}");
     }
-    assert!(!secrets.hides("short") && !secrets.hides("example.invalid"));
+    for value in ["short", "example.invalid", "application/json", "plain-header-value"] {
+        assert!(!secrets.hides(value), "ordinary text was redacted: {value}");
+    }
+}
+
+#[test]
+fn provider_env_learns_the_auth_token_and_custom_header_value() {
+    let secrets = HistorySecrets::default();
+    let headers = "X-API-Key: fake-custom-token\nContent-Type: application/json";
+    let env = HashMap::from([
+        (
+            nexus_credentials::ANTHROPIC_AUTH_ENV.into(),
+            "fake-provider-token".into(),
+        ),
+        (ANTHROPIC_CUSTOM_HEADERS.into(), headers.into()),
+        ("ANTHROPIC_BASE_URL".into(), "https://ordinary.example.invalid".into()),
+    ]);
+    secrets.remember_agent_env(&env);
+    assert!(secrets.hides("fake-provider-token") && secrets.hides("fake-custom-token") && secrets.hides(headers));
+    assert!(!secrets.hides("https://ordinary.example.invalid") && !secrets.hides("application/json"));
 }
