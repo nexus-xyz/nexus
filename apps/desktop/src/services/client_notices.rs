@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use nexus_client::client_notices::{LIST, dismiss as dismiss_path};
 use nexus_client::{Client, Method};
 use nexus_desktop_updates::notice::allowed;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
-const PATH: &str = "/v1/client-notices";
 /// The poll interval when the Gateway names none.
 const DEFAULT_POLL: Duration = Duration::from_secs(15 * 60);
 const MIN_POLL: Duration = Duration::from_secs(5 * 60);
@@ -263,7 +263,7 @@ async fn read(client: &Client, etag: Option<&str>) -> Reply {
     let extra = etag
         .map(|etag| vec![("if-none-match".to_string(), etag.to_string())])
         .unwrap_or_default();
-    let call = client.exchange(Method::GET, PATH, &extra, None);
+    let call = client.exchange(Method::GET, LIST, &extra, None);
     let Ok(Ok(exchange)) = tokio::time::timeout(Duration::from_secs(20), call).await else {
         return Reply::Failed;
     };
@@ -289,7 +289,7 @@ async fn tell(client: &Client, id: &str) {
     if !client.signed_in() {
         return;
     }
-    let path = format!("{PATH}/{id}/dismiss");
+    let path = dismiss_path(id);
     let call = client.exchange(Method::POST, &path, &[], None);
     let _ = tokio::time::timeout(Duration::from_secs(20), call).await;
 }
