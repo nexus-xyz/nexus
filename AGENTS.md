@@ -82,6 +82,8 @@ The rules in `.review-bot/rules/` outside `shared/` belong to this repository.
 
 ### Where new code goes
 
+- Cloud session code in `crates/nexus-host`, `crates/nexus-cloud`, and the cloud paths in Desktop and `nexus-workbench` follows the Nexus maintainers' spec.
+  Nexus engineers read the spec before planning a change. Contributors open a GitHub issue first so a maintainer can match the change to the spec.
 - Keep sorting, grouping, labels, defaults and parsing in plain functions with unit tests.
   Call these functions from the view.
 - Put session logic shared by Desktop and the host or CLI in `nexus-workbench`.
