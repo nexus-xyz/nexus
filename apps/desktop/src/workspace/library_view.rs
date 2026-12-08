@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -68,6 +68,10 @@ pub(super) struct LibraryState {
     pub session_cleared: HashSet<String>,
     /// The Artifacts tab asked for the lists; the answer clears it, so lists cleared later are read again.
     pub asked: bool,
+    /// The search field over the lists.
+    pub search: Entity<InputState>,
+    /// The library row being opened, until its page or text arrives.
+    pub opening: Option<String>,
 }
 
 /// A Library row read in the main view.
@@ -78,8 +82,10 @@ pub(super) struct Reader {
 }
 
 impl LibraryState {
-    pub fn new() -> LibraryState {
+    pub fn new(search: Entity<InputState>) -> LibraryState {
         LibraryState {
+            search,
+            opening: None,
             tab: Tab::All,
             kind: Kind::All,
             layout: Layout::load(),
@@ -194,7 +200,7 @@ impl Workspace {
             // The engine starts while Gateway answers with the page's address.
             crate::web::warm();
             // The person opened it: a design starts in full view.
-            self.page_opening_auto = false;
+            self.page_open.auto = false;
         }
         match &row.open {
             Open::SharedPage(id) => {
@@ -216,7 +222,7 @@ impl Workspace {
             }
         }
         self.library.note = None;
-        self.library_opening = (!matches!(row.open, Open::Browser(_))).then(|| row.key.clone());
+        self.library.opening = (!matches!(row.open, Open::Browser(_))).then(|| row.key.clone());
         cx.notify();
     }
 
@@ -238,7 +244,7 @@ impl Workspace {
         }
         self.keep_shown_page(cx);
         self.page = None;
-        self.library_opening = None;
+        self.library.opening = None;
         self.focus_page(window, cx);
         cx.notify();
     }
@@ -465,7 +471,7 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(13.))
-                    .child(Input::new(&self.library_search).appearance(false)),
+                    .child(Input::new(&self.library.search).appearance(false)),
             );
         // The column inside its side padding, which the gallery's cards share.
         let content = (width.min(MAX_WIDTH) - 2. * SIDE).max(0.);
@@ -694,7 +700,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let opening = self.library_opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
+        let opening = self.library.opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
         let open = row.clone();
         let context_row = row.clone();
         let workspace = cx.entity().downgrade();

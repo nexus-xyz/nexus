@@ -550,14 +550,14 @@ impl Workspace {
         };
         let id = page.page_id.clone();
         let path = self.page_path(&id, cx);
-        self.page_opening = Some((id.clone(), page.version));
+        self.page_open.block = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
             return;
         }
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.page_opening_auto = auto;
+        self.page_open.auto = auto;
         let path = self.artifact_requested(path);
         account_gateway.frame_page_version(id, page.version, path);
         cx.notify();
@@ -602,7 +602,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = (page.page_id.clone(), page.version);
         let open = self.page_card_open(&key);
-        let opening = self.page_opening.as_ref() == Some(&key);
+        let opening = self.page_open.block.as_ref() == Some(&key);
         let icon = if page.format == "md" {
             Lucide::FileText
         } else {

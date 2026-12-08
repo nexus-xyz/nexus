@@ -1493,7 +1493,7 @@ impl Workspace {
         self.read_pull(cx);
         // The Library's reader shows the page in the main view: the Workbench leaves it alone.
         let has_page = self.page.is_some() && !self.library_reading();
-        let auto_held = self.page_opening_auto
+        let auto_held = self.page_open.auto
             && (!self.side.open
                 || match &self.view {
                     View::Code(view) => self.side.navigation.get(&view.id).is_some_and(|state| state.manual),

@@ -298,7 +298,7 @@ impl Workspace {
     pub(super) fn page_version_steps(&self) -> Option<(u32, u32)> {
         let id = self.page_id()?;
         let shown = self.page_shown_version()?;
-        let newest = self.page_versions.newest(id).unwrap_or(shown).max(shown);
+        let newest = self.page_open.versions.newest(id).unwrap_or(shown).max(shown);
         Some((shown, newest))
     }
 
@@ -308,12 +308,12 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        self.page_opening = Some((id.to_string(), version));
+        self.page_open.block = Some((id.to_string(), version));
         if self.show_kept_page(&format!("{id}@{version}"), cx) {
             return;
         }
         crate::web::warm();
-        self.page_opening_auto = false;
+        self.page_open.auto = false;
         let path = self.artifact_requested(self.page_path(id, cx));
         account_gateway.frame_page_version(id.to_string(), version, path);
         cx.notify();
