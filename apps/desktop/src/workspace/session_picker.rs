@@ -62,7 +62,7 @@ impl Workspace {
             source: Source::Gateway,
             name: "Nexus".into(),
             installed: true,
-            default_name: "Auto".into(),
+            default_name: Some("Auto".into()),
             models: self
                 .gateway_models()
                 .into_iter()

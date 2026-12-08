@@ -1,7 +1,7 @@
 //! One updater per process. The host supplies time and a feed; neither windows nor tests own a timer.
 //! Nexus for desktop uses it, on one feed per channel: `desktop/<channel>/latest.json` on downloads.nexus.inc, and
-//! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. The person picks stable or
-//! the beta ([`ChannelChoice`]); Nexus staff follow the internal channel. The GPUI
+//! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. Everyone, Nexus staff
+//! included, picks stable or the beta ([`ChannelChoice`]): one version line, with no feed chosen by an account. The GPUI
 //! build reads its package under `platforms["<os>-<arch>-<format>"]` ([`manifest::package_target`]). Older Nexus
 //! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a GPUI
 //! package.
@@ -9,8 +9,6 @@
 pub mod access;
 pub mod cache;
 mod choice;
-#[cfg(feature = "net")]
-pub mod held_access;
 #[cfg(feature = "net")]
 pub mod http;
 pub mod manifest;
@@ -74,6 +72,8 @@ impl App {
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     Stable,
+    /// The builds that Nexus staff used to run, `<x.y.z>-internal.<N>`. No build reads their feed any more: an internal
+    /// build follows its person's choice, the beta unless they chose stable ([`ChannelChoice::of`]).
     Internal,
     /// The open-source repository's signed beta, `<x.y.z>-beta.<N>`. It is signed with that repository's updater key.
     /// The beta channel also reads the stable feed ([`Channel::feeds`]), checked with the stable key. A stable build
@@ -100,12 +100,6 @@ impl Channel {
         } else {
             None
         }
-    }
-
-    /// The channel a build checks without asking Gateway: a beta build follows its person's choice, the beta unless
-    /// they chose stable. Other builds ask Gateway whether the person may read the internal channel.
-    pub fn fixed(installed: &str, chosen: Option<ChannelChoice>) -> Option<Self> {
-        (Self::of(installed) == Some(Self::Beta)).then(|| ChannelChoice::of(chosen, installed).channel())
     }
 
     /// The feeds this channel reads, its own first. Internal and beta also read stable and take the newer release, so
@@ -270,25 +264,6 @@ fn report_failure(code: &'static str) {
     }
 }
 
-/// Without a verified employee session, a public build checks the channel its person chose ([`ChannelChoice::of`]):
-/// stable unless they chose the beta. An internal build reports the account failure instead: moving it to the stable
-/// feed would hide why its internal updates stopped.
-pub fn unverified_channel(
-    installed: &str,
-    chosen: Option<ChannelChoice>,
-    failure: Failure,
-) -> Result<Channel, Failure> {
-    if let Some(channel) = Channel::fixed(installed, chosen) {
-        return Ok(channel);
-    }
-    let account = matches!(failure.code, "employee_sign_in_required" | "employee_access_required");
-    if account && Channel::of(installed) != Some(Channel::Internal) {
-        Ok(ChannelChoice::of(chosen, installed).channel())
-    } else {
-        Err(failure)
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum Trigger {
     Launch,
@@ -435,7 +410,7 @@ impl Coordinator {
         self.refresh_manual();
     }
 
-    /// The host selects internal only after verifying the current employee session.
+    /// The host selects the channel its person chose ([`ChannelChoice::of`]).
     pub fn select_channel(&mut self, channel: Channel) {
         if self.snapshot.channel != Some(channel) {
             self.snapshot.ready_version = None;
