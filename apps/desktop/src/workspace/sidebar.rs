@@ -1353,7 +1353,6 @@ impl Workspace {
             let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
                     .iter()
                     .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -1365,12 +1364,10 @@ impl Workspace {
                     .collect();
                 let rows: Vec<(AnyElement, usize)> = tree
                     .iter()
-                    .zip(crews)
                     .zip(&families)
                     .filter(|_| expansion.visible())
-                    .map(|(((session, depth), crew), (top, last))| {
-                        let row =
-                            self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                    .map(|((session, depth), (top, last))| {
+                        let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
                         let open = super::sidebar_filter::Open::Code(session.id.clone());
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {

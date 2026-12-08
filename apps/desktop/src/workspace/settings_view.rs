@@ -344,6 +344,12 @@ impl Workspace {
                 None,
                 cx,
             ))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("agent-logos", self.render_agent_logos(palette, cx), None, cx),
+            )
             .child(self.render_chat_width(palette, cx))
             .child(self.render_privacy(account, palette, cx))
     }
@@ -532,6 +538,39 @@ impl Workspace {
             );
         v_flex().child(row).children(
             self.row_failure("assistant-sounds")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
+    /// Agent logos: each session row in the sidebar shows its agent's mark (`session_menu.rs`). Kept on this computer.
+    fn render_agent_logos(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::agent_logos();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Agent logos")))
+                    .child(note(
+                        tr("Show which agent runs each session, as Claude's or Codex's mark."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("agent-logos", palette))
+            .child(
+                ui::switch("settings-agent-logos", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_agent_logos(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("agent-logos", status, cx);
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("agent-logos")
                 .map(|why| error_line(why, palette).mt(px(6.))),
         )
     }
