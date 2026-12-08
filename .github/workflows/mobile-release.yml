@@ -501,6 +501,8 @@ jobs:
           # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
           login="$GITHUB_TRIGGERING_ACTOR"
           id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
           if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
           if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
             echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
