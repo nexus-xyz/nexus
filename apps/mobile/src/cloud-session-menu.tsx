@@ -33,20 +33,7 @@ export function CloudSessionMenu({ step, title, canSleep, target, onAsk, onClose
 }) {
   return <Sheet visible={step !== null} onClose={onClose}>
     {step?.kind === "warning" ? (
-      <>
-        {step.worktrees.length ? <>
-          <SheetTitle>These worktrees have commits that aren't on GitHub:</SheetTitle>
-          <ScrollView style={styles.worktrees}>
-            {step.worktrees.map((path) => <Footnote key={path}>{path}</Footnote>)}
-          </ScrollView>
-        </> : <>
-          <SheetTitle>The phone can't check this machine for commits that aren't on GitHub.</SheetTitle>
-          <Footnote>To keep unpushed work, push it from the desktop first.</Footnote>
-        </>}
-        <Footnote>This permanently deletes the cloud machine and its files.</Footnote>
-        <SheetRow label="Keep the session" onPress={onClose} />
-        <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
-      </>
+      <CloudEndWarning step={step} onClose={onClose} onEnd={onEnd} />
     ) : step?.kind === "sideChats" ? (
       <CloudSideChatSheet key={`${target.machineId}:${target.threadId}`} target={target} />
     ) : (
@@ -60,6 +47,33 @@ export function CloudSessionMenu({ step, title, canSleep, target, onAsk, onClose
       </>
     )}
   </Sheet>;
+}
+
+export type CloudEndWarningStep = Extract<CloudSessionMenuStep, { kind: "warning" }>;
+
+/**
+ * The warning before Archive or Delete ends a machine that may hold unpushed work, for a sheet: the session's menu and
+ * a list row's long press (`cloud-row-menu.tsx`) show the same one.
+ */
+export function CloudEndWarning({ step, onClose, onEnd }: {
+  step: CloudEndWarningStep;
+  onClose: () => void;
+  onEnd: (action: EndAction, force: boolean) => void;
+}) {
+  return <>
+    {step.worktrees.length ? <>
+      <SheetTitle>These worktrees have commits that aren't on GitHub:</SheetTitle>
+      <ScrollView style={styles.worktrees}>
+        {step.worktrees.map((path) => <Footnote key={path}>{path}</Footnote>)}
+      </ScrollView>
+    </> : <>
+      <SheetTitle>The phone can't check this machine for commits that aren't on GitHub.</SheetTitle>
+      <Footnote>To keep unpushed work, push it from the desktop first.</Footnote>
+    </>}
+    <Footnote>This permanently deletes the cloud machine and its files.</Footnote>
+    <SheetRow label="Keep the session" onPress={onClose} />
+    <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
+  </>;
 }
 
 const styles = StyleSheet.create({

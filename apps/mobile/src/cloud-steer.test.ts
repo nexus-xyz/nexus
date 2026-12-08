@@ -245,6 +245,17 @@ describe("steering a cloud session from the phone", () => {
     expect(host.calls.map(({ call }) => call)).toEqual(["wb_send", "wb_approve", "wb_approve"]);
   });
 
+  it("renames through the host, waking a sleeping machine first, for a Gateway session too", async () => {
+    const host = new Host();
+    host.refuse = true;
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    await steer.rename(gateway, "Fix the login page");
+    expect(client.wakeCloudMachine).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual([{ call: "wb_thread_update", args: { threadId: "t_1", title: "Fix the login page" } }]);
+    await expect(steer.rename({ ...desk, threadId: null }, "x")).rejects.toThrow("isn't ready");
+  });
+
   it("opens the stream again after it closed", async () => {
     const host = new Host();
     const steer = new CloudSteer(core(host), host.socket, async () => undefined);

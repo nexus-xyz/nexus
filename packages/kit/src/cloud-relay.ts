@@ -282,6 +282,10 @@ export const relayApprove = (relay: CloudRelay, threadId: string, approval: Rela
 /** The desktop's Stop: the turn ends, and the agent keeps the conversation for the next message. */
 export const relayStop = (relay: CloudRelay, threadId: string) => relay.call("wb_interrupt", { threadId });
 
+/** The desktop's Rename: `wb_thread_update` with the title alone, so nothing else of the session changes. */
+export const relayRename = (relay: CloudRelay, threadId: string, title: string) =>
+  relay.call("wb_thread_update", { threadId, title });
+
 const THREAD_STATUSES = ["idle", "starting", "running", "approval", "interrupted", "error"] as const;
 
 /** The side chat fields of ThreadSummary in crates/nexus-workbench/contract.ts. */

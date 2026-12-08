@@ -56,6 +56,8 @@ export interface CloudRow {
   /** A session Gateway started: its `cs_…`. Null for a desktop session's machine. */
   sessionId: string | null;
   machineId: string | null;
+  /** The machine's state, null with no machine. Missing on a row this device cached before it kept the state. */
+  machineState?: CloudMachine["state"] | null;
   threadId: string | null;
   title: string;
   /** The project, as the desktop names it: the repository's name. Null when Gateway does not say. */
@@ -143,6 +145,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       key: `cloud:${machine?.id ?? session.id}`,
       sessionId: session.id,
       machineId: machine?.id ?? null,
+      machineState: machine?.state ?? null,
       threadId: session.threadId,
       title: cloudSessionTitle(session),
       project: projectOfRepo(session.repo),
@@ -164,6 +167,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       key: `cloud:${machine.id}`,
       sessionId: null,
       machineId: machine.id,
+      machineState: machine.state,
       threadId: machine.sessionId,
       title: machine.title?.trim() || machine.name || "Cloud session",
       project: null,
