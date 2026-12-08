@@ -5,16 +5,15 @@
 //!
 //! TODO: move the open Gateway chat's transcript into `code_view.rs`, then delete this file.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::code_picker::{Catalog, Model, Source};
 use super::model_menu::maker_mark;
-use super::new_code::{LaunchMenu, LaunchRow};
+use super::new_code::{LaunchMenu, LaunchRow, model_row_maker};
 use super::overlay::OverlaySlot;
 use super::{View, Workspace};
 use crate::model::{AUTO, ModelChoice, maker_name};
@@ -98,7 +97,8 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, label, open, palette)
+        let model = self.model.as_ref().map(|choice| choice.id.as_str());
+        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, model, label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -122,10 +122,7 @@ impl Workspace {
             .model
             .as_deref()
             .and_then(|id| self.models.iter().find(|model| model.id == id));
-        let maker = choice.map_or_else(
-            || super::new_code::agent_maker(row.agent),
-            |choice| choice.maker.as_str(),
-        );
+        let maker = model_row_maker(&row, choice.map_or(&[], std::slice::from_ref));
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let fact = |label: &'static str, value: String| {
             h_flex()
@@ -144,7 +141,7 @@ impl Workspace {
         facts = facts.child(fact(
             "Maker",
             if choice.is_some() {
-                maker_name(maker)
+                maker_name(&maker)
             } else {
                 "Nexus picks per message".into()
             },
@@ -178,7 +175,7 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(8.))
                             .bg(palette.raised)
-                            .child(maker_mark(maker, 16., palette)),
+                            .child(maker_mark(&maker, 16., palette)),
                     )
                     .child(
                         div()

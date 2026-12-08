@@ -3317,7 +3317,11 @@ impl Workspace {
                         }
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(model_row_maker(row), 13., palette))
+                    .child(maker_mark(
+                        &model_row_maker(row, if plain { &self.models } else { &[] }),
+                        13.,
+                        palette,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -3563,7 +3567,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(model_row_maker(&row), 16., palette)),
+                    .child(maker_mark(&model_row_maker(&row, &[]), 16., palette)),
             )
             .child(
                 div()
@@ -4116,10 +4120,16 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
 
-fn model_row_maker(row: &LaunchRow) -> &'static str {
+pub(super) fn model_row_maker(row: &LaunchRow, catalog: &[crate::model::ModelChoice]) -> String {
     match row.model.as_deref() {
-        None | Some(super::code_picker::AUTO) => agent_maker(row.agent),
-        Some(model) => super::answer_footer::maker_of(model).unwrap_or_default(),
+        None | Some(super::code_picker::AUTO) => agent_maker(row.agent).into(),
+        Some(model) => catalog
+            .iter()
+            .find(|choice| choice.id == model && !choice.maker.is_empty())
+            .map(|choice| choice.maker.clone())
+            .or_else(|| crate::model::provider_of(model))
+            .or_else(|| super::answer_footer::maker_of(model).map(str::to_owned))
+            .unwrap_or_else(|| agent_maker(row.agent).into()),
     }
 }
 
@@ -4462,10 +4472,12 @@ mod tests {
     #[test]
     fn session_model_chip_and_picker_use_different_mark_sources() {
         use super::*;
+        use crate::workspace::code_dock::session_model_chip_maker;
 
         for (agent, model, chip_maker, model_maker) in [
             (SessionAgent::Opencode, "xai/grok-4", "opencode", "xai"),
             (SessionAgent::Claude, "claude-opus-5-5", "anthropic", "anthropic"),
+            (SessionAgent::Antigravity, "claude-opus-5-5", "google", "anthropic"),
             #[cfg(feature = "grok")]
             (SessionAgent::Grok, "grok-4", "grok", "xai"),
         ] {
@@ -4473,9 +4485,57 @@ mod tests {
                 agent,
                 model: Some(model.into()),
             };
-            assert_eq!(agent_maker(row.agent), chip_maker);
-            assert_eq!(model_row_maker(&row), model_maker);
+            assert_eq!(session_model_chip_maker(row.agent, row.model.as_deref()), chip_maker);
+            assert_eq!(model_row_maker(&row, &[]), model_maker);
         }
+    }
+
+    #[test]
+    fn picker_rows_show_marks_for_qualified_model_ids() {
+        use super::*;
+
+        for (model, maker) in [("zai/glm-5.3", "zai"), ("deepseek/deepseek-v4.1-flash", "deepseek")] {
+            let row = LaunchRow {
+                agent: SessionAgent::Opencode,
+                model: Some(model.into()),
+            };
+            let actual = model_row_maker(&row, &[]);
+            assert_eq!(actual, maker);
+            assert!(crate::assets::mark(&actual).is_some());
+        }
+    }
+
+    #[test]
+    fn picker_rows_fall_back_to_the_agent_mark() {
+        use super::*;
+
+        for model in [None, Some("auto"), Some("mystery")] {
+            let row = LaunchRow {
+                agent: SessionAgent::Opencode,
+                model: model.map(str::to_owned),
+            };
+            assert_eq!(model_row_maker(&row, &[]), "opencode");
+        }
+    }
+
+    #[test]
+    fn gateway_picker_rows_use_the_catalog_maker() {
+        use super::*;
+
+        let choice = crate::model::ModelChoice {
+            id: "hosted/glm-5.3".into(),
+            name: "GLM 5.3".into(),
+            maker: "zai".into(),
+            hint: None,
+            usable: true,
+            off: false,
+            output_usd: None,
+        };
+        let row = LaunchRow {
+            agent: SessionAgent::Nexus,
+            model: Some(choice.id.clone()),
+        };
+        assert_eq!(model_row_maker(&row, &[choice]), "zai");
     }
 
     fn server_form(models: &[&str]) -> super::CodeForm {

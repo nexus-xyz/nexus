@@ -303,7 +303,7 @@ mod tests {
     fn xai_models_and_grok_and_opencode_agents_have_distinct_marks() {
         use nexus_workbench::event::SessionAgent;
 
-        assert_eq!(crate::model::provider_of("grok-4"), "xai");
+        assert_eq!(crate::model::provider_of("grok-4").as_deref(), Some("xai"));
         assert_eq!(crate::agents::ui(SessionAgent::Opencode).brand_slug(), "opencode");
         #[cfg(feature = "grok")]
         assert_eq!(crate::agents::ui(SessionAgent::Grok).brand_slug(), "grok");

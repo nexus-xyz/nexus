@@ -150,7 +150,7 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
 }
 
 /// Draws the mark in its brand colour or in the theme's ink.
-/// Shows a neutral initial chip when the app carries no mark for the key, such as the agent key `cursor`.
+/// Shows a neutral initial chip for a model maker without a mark, such as `example-ai`.
 pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
     // Nexus's mark is the app icon's spiral without its tile, in the theme's ink.
     if maker == "nexus" {

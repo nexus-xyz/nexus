@@ -1678,6 +1678,7 @@ impl Workspace {
                         chip(
                             "code-model-chip",
                             session.agent,
+                            shown.model.as_deref(),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2683,16 +2684,22 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
+/// The session keeps its agent's mark across model changes.
+pub(super) fn session_model_chip_maker(agent: SessionAgent, _model: Option<&str>) -> &'static str {
+    super::new_code::agent_maker(agent)
+}
+
 /// The model in the session's toolbar: the agent's mark, then the name as plain text in the bright ink, no chevron,
 /// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
 pub(super) fn chip(
     id: &'static str,
     agent: SessionAgent,
+    model: Option<&str>,
     label: SharedString,
     open: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let mark = super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette);
+    let mark = super::model_menu::maker_mark(session_model_chip_maker(agent, model), 14., palette);
     h_flex()
         .id(id)
         .role(Role::Button)
