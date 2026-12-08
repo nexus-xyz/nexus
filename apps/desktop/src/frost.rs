@@ -668,25 +668,19 @@ pub fn panel(look: Look) -> impl IntoElement {
     .size_full()
 }
 
-/// `veil` over the whole window except a box the sidebar card's size and shape: a ring as wide as any window, whose
-/// inner edge is the card's rounded edge. Put it in a box of the card's size.
-pub fn around_panel(veil: Hsla) -> impl IntoElement {
+/// `veil` over the whole window except `card`, the sidebar card's box and shape: a ring as wide as any window, whose
+/// inner edge is the card's rounded edge.
+pub fn paint_around_panel(card: gpui_kit::Bounds<gpui_kit::Pixels>, veil: Hsla, window: &mut Window) {
     /// Wider than any window, so the ring's own rounded outer corners stay off screen.
     const REACH: f32 = 20_000.;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            window.paint_quad(quad(
-                bounds.dilate(px(REACH)),
-                Corners::all(px(PANEL_RADIUS + REACH)),
-                transparent_black(),
-                px(REACH),
-                veil,
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .size_full()
+    window.paint_quad(quad(
+        card.dilate(px(REACH)),
+        Corners::all(px(PANEL_RADIUS + REACH)),
+        transparent_black(),
+        px(REACH),
+        veil,
+        BorderStyle::Solid,
+    ));
 }
 
 /// A soft desktop for `NEXUS_FROST_PREVIEW`: a diagonal wash and a few blurred blobs, as a blurred wallpaper looks

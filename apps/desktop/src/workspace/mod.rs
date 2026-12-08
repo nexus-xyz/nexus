@@ -139,6 +139,7 @@ mod file_picker;
 pub(crate) mod find_bar;
 mod floating_dock;
 mod folder_motion;
+mod foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
@@ -4372,6 +4373,9 @@ impl Render for Workspace {
         }
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
+        // The pane's veil leaves out the strip a Code session's transcript paints itself (`foot_fade.rs`); the dock
+        // marks it again as this frame lays out.
+        foot_fade::clear(window);
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
