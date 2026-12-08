@@ -89,6 +89,32 @@ pub struct Hello {
     /// With `resumed: true`: the highest number the computer processed from the phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u64>,
+    /// The direct listener over TLS (LINK.md 10.9): present only while `direct` is non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_tls: Option<DirectTls>,
+}
+
+/// `hello.directTls`: the pin of the direct listener's certificate, and `direct`'s URLs with the scheme `wss`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectTls {
+    /// `base64url(SHA-256(certificate DER))`, no padding.
+    pub cert: String,
+    pub urls: Vec<String>,
+}
+
+impl DirectTls {
+    /// The TLS twin of `direct`: the same addresses, port and order, with `wss`. None when `direct` is empty.
+    pub fn beside(cert: &str, direct: &[String]) -> Option<DirectTls> {
+        let urls: Vec<String> = direct
+            .iter()
+            .filter_map(|url| url.strip_prefix("ws://"))
+            .map(|rest| format!("wss://{rest}"))
+            .collect();
+        (!urls.is_empty()).then(|| DirectTls {
+            cert: cert.into(),
+            urls,
+        })
+    }
 }
 
 /// Why a side closes the link on purpose: the `reason` of a `bye`, and the WebSocket close code that stands for it.
@@ -285,6 +311,47 @@ mod tests {
         }))
         .expect("json");
         assert_eq!(hello["serverTime"], "2026-12-04T10:00:00.000Z");
+        assert!(hello.get("directTls").is_none(), "no direct path, no directTls");
+        let direct = vec![
+            "ws://192.168.1.20:49200/v1/link".to_string(),
+            "ws://[fd00::5]:49200/v1/link".to_string(),
+            "ws://[fe80::5%25en0]:49200/v1/link".to_string(),
+        ];
+        let pin = "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA";
+        let hello = serde_json::to_value(Message::Hello(Hello {
+            name: "Mac".into(),
+            generation: 3,
+            capabilities: vec![],
+            direct_tls: DirectTls::beside(pin, &direct),
+            direct,
+            server_time: "2026-12-04T10:00:00.000Z".into(),
+            ..Hello::default()
+        }))
+        .expect("json");
+        assert_eq!(
+            hello,
+            json!({
+                "type": "hello",
+                "name": "Mac",
+                "generation": 3,
+                "capabilities": [],
+                "direct": [
+                    "ws://192.168.1.20:49200/v1/link",
+                    "ws://[fd00::5]:49200/v1/link",
+                    "ws://[fe80::5%25en0]:49200/v1/link"
+                ],
+                "serverTime": "2026-12-04T10:00:00.000Z",
+                "directTls": {
+                    "cert": pin,
+                    "urls": [
+                        "wss://192.168.1.20:49200/v1/link",
+                        "wss://[fd00::5]:49200/v1/link",
+                        "wss://[fe80::5%25en0]:49200/v1/link"
+                    ]
+                }
+            })
+        );
+        assert_eq!(DirectTls::beside(pin, &[]), None);
         let thread = serde_json::to_value(Message::Thread(Thread {
             thread_id: "t".into(),
             summary: serde_json::from_value(json!({"title":"A","lastSeq":3})).expect("map"),
