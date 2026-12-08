@@ -130,8 +130,9 @@ impl Workspace {
         if open && !moving {
             return None;
         }
-        // The find bar takes the same corner (`find_bar.rs`).
-        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || self.find.open {
+        // The find bar takes the same corner (`find_bar.rs`): a chat's find, or a Code session's (`code_find.rs`).
+        let finding = self.find.open || matches!(&self.view, View::Code(view) if view.find.open);
+        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || finding {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);

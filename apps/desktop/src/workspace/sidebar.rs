@@ -196,6 +196,8 @@ pub(super) struct Sidebar {
     pub(super) aside_fold_motion: std::collections::HashMap<crate::code::Aside, super::folder_motion::Transition>,
     /// Each history head's icon-to-chevron reveal under the pointer (`sidebar_history.rs`), keyed by the group.
     pub(super) history_hover_motion: std::collections::HashMap<&'static str, super::folder_motion::Transition>,
+    /// The More place's menu (`sidebar_more.rs`).
+    pub(super) more: super::sidebar_more::MoreMenu,
 }
 
 impl Sidebar {
@@ -233,6 +235,7 @@ impl Sidebar {
             open_aside: Default::default(),
             aside_fold_motion: Default::default(),
             history_hover_motion: Default::default(),
+            more: Default::default(),
         }
     }
 
@@ -497,6 +500,7 @@ impl Workspace {
             (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
+        let selecting = self.selecting(sb);
         v_flex()
             .w(px(self.sidebar_width()))
             .h_full()
@@ -573,9 +577,14 @@ impl Workspace {
                             palette,
                         )
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
-                    })),
+                    }))
+                    // More, last: Find a session and the sidebar's other less used tools (`sidebar_more.rs`).
+                    .child(sb.render_more_row(palette))
+                    // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
+                    .when(selecting, |places| places.opacity(0.4)),
             )
-            .children(self.render_filter_field(sb, palette))
+            .children(self.render_select_head(sb, palette, cx))
+            .children(self.render_filter_field(sb, palette, cx))
             .child(
                 v_flex()
                     .id("sidebar-groups")

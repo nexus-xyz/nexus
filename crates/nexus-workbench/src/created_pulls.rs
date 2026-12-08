@@ -123,13 +123,13 @@ fn terminal_created(result: &str) -> Vec<String> {
 }
 
 /// Terminal output without its escape sequences (colors, cursor moves, `ESC ] … BEL` titles): a URL a PTY painted is
-/// still alone on its line.
+/// still alone on its line. Carriage returns separate redraws, so a spinner cannot prefix the URL.
 fn without_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\u{1b}' {
-            out.push(c);
+            out.push(if c == '\r' { '\n' } else { c });
             continue;
         }
         match chars.next() {

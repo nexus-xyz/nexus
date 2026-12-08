@@ -45,6 +45,7 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod controlled_from;
@@ -137,6 +138,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
+mod find_query;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -301,6 +303,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
+mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -588,6 +591,8 @@ pub struct Workspace {
     code_refresh: Option<Task<()>>,
     code_refresh_again: bool,
     projects: Vec<CodeProject>,
+    /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
+    gateway_tree: crate::code::cloud_children::GatewayTree,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
@@ -1169,6 +1174,7 @@ impl Workspace {
             code_refresh: None,
             code_refresh_again: false,
             projects: Vec::new(),
+            gateway_tree: Default::default(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
             code_error: None,
@@ -2100,6 +2106,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = None;
+        self.gateway_tree = Default::default();
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
@@ -2263,6 +2270,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
+        self.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
@@ -2478,6 +2486,24 @@ impl Workspace {
         }
     }
 
+    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
+    /// never lands: its rows belong to another organization.
+    fn gateway_tree_answered(
+        &mut self,
+        scope: &Option<String>,
+        sessions: Option<Vec<nexus_client::sessions::Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.code_scope != scope {
+            return;
+        }
+        self.gateway_tree.answered(sessions);
+        let mut projects = std::mem::take(&mut self.projects);
+        self.gateway_tree.nest(&mut projects);
+        self.projects = projects;
+        cx.notify();
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         if self.code_refresh.is_some() {
@@ -2503,6 +2529,21 @@ impl Workspace {
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
+        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
+        // a signed-out window keeps the window for the read it can make. The list never waits for them.
+        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let tree_read = tree_gateway
+            .filter(|_| self.gateway_tree.due(std::time::Instant::now()))
+            .map(|gateway| {
+                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
+                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
+                async move {
+                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
+                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
+                        _ => None,
+                    }
+                }
+            });
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -2544,6 +2585,15 @@ impl Workspace {
             });
             (projects, archived, archived_projects, local_error, reopened)
         });
+        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
+        if let Some(tree_read) = tree_read {
+            let scope = scope.clone();
+            cx.spawn(async move |this, cx| {
+                let sessions = tree_read.await;
+                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
+            })
+            .detach();
+        }
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -2552,6 +2602,9 @@ impl Workspace {
                 }
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
+                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
+                let mut projects = projects;
+                this.gateway_tree.nest(&mut projects);
                 this.projects = projects;
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
@@ -2701,6 +2754,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::cloud::CloudRefusal;
+use super::{Link, SPAWNED_BY_AGENT};
 use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_lookup::github_repo;
 use crate::{NewThread, NewWorktree, Workbench};
@@ -420,7 +421,7 @@ impl Workbench {
             text: prompt.to_string(),
             images: Vec::new(),
             worktree: Some(NewWorktree::default()),
-            parent: None,
+            parent: self.parent_link(session),
             orchestration: false,
             name: None,
         };
@@ -429,6 +430,19 @@ impl Workbench {
             log(format_args!("a local child's thread was not recorded: {error}"));
         }
         Ok(summary.id)
+    }
+
+    /// The link to the session that started `session`, when this computer runs that session as a local child. Another
+    /// parent leaves the link to the sidebar (`code::cloud_children::nest`), which files Gateway's own tree. A thread
+    /// that merely lists the session is no link: resume and fork leave two threads listing one session.
+    fn parent_link(&self, session: &LocalSession) -> Option<Link> {
+        let parent = session.parent_session_id.as_deref()?;
+        let thread = self.store().thread_of_local_child(parent).ok().flatten()?;
+        Some(Link {
+            thread_id: thread,
+            spawned_by: SPAWNED_BY_AGENT.into(),
+            group_id: None,
+        })
     }
 
     /// This computer's id, as its presence and its queue name it.
