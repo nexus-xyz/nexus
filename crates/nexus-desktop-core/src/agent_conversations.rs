@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::agent::{
-    conversation_id, conversation_path, conversations_list, cursor, CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE,
+    CONVERSATIONS_LIST_PATH, CONVERSATIONS_MAX_PAGE, conversation_id, conversation_path, conversations_list, cursor,
 };
 
 /// A conversation not used for this long is inactive.

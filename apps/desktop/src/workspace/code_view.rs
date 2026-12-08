@@ -123,6 +123,8 @@ pub(super) struct Restoring {
 /// The open Code session.
 pub(super) struct CodeView {
     pub id: String,
+    /// This session's `/compact` state (`compaction.rs`).
+    pub compaction: super::compaction::State,
     pub start_card: super::session_start::StartCard,
     pub blocks: Vec<Block>,
     /// The event each block starts at (`code::Transcript::starts`).
@@ -272,6 +274,7 @@ impl CodeView {
         }));
         CodeView {
             id,
+            compaction: Default::default(),
             start_card: super::session_start::StartCard::new(cx),
             blocks: Vec::new(),
             texts: Vec::new(),
@@ -907,8 +910,8 @@ impl Workspace {
             return;
         }
         // A new message leaves a failed compaction behind.
-        if let View::Code(view) = &self.view {
-            self.compactions.clear(&view.id);
+        if let View::Code(view) = &mut self.view {
+            view.compaction.clear();
         }
         if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
@@ -3042,7 +3045,7 @@ impl Workspace {
             }
         }
         // A failed `/compact`: what failed, with Try again (`compaction.rs`).
-        let failed = self.compaction_failed_line(cx);
+        let failed = self.compaction_failed_line(view, cx);
         let fixer = self.fixer(cx);
         tail.extend(crate::setup::slot("compaction-failed", failed, &fixer, palette, cx));
         if let Some(error) = view.error.clone().filter(|_| !view.is_draft()) {
