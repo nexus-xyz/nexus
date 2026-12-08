@@ -83,26 +83,6 @@ fn fan_out(child: &str) -> Option<FanOut> {
 }
 
 #[test]
-fn a_start_session_answer_names_the_session_it_started_for_any_agents_spelling() {
-    let answer = r#"{"choice":"new","session_id":"t_1","branch":"nexus/x","status":"starting"}"#;
-    assert_eq!(
-        started_session("mcp__nexus_app__start_session", Some(answer)),
-        Some("t_1".into())
-    );
-    assert_eq!(
-        started_session("nexus_app.start_session", Some(answer)),
-        Some("t_1".into())
-    );
-    assert_eq!(started_session("mcp__nexus_app__message_session", Some(answer)), None);
-    assert_eq!(
-        started_session("mcp__nexus_app__start_session", Some(r#"{"choice":"here"}"#)),
-        None
-    );
-    assert_eq!(started_session("mcp__nexus_app__start_session", Some("not json")), None);
-    assert_eq!(started_session("mcp__nexus_app__start_session", None), None);
-}
-
-#[test]
 fn siblings_of_one_turn_make_one_card_on_the_first_attempts_row() {
     let card = fan_out("b").unwrap_or_else(|| panic!("no fan-out"));
     assert_eq!(card.group, "turn-1");

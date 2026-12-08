@@ -286,10 +286,12 @@ impl Workspace {
                     self.open_pr_form(child, window, cx);
                 }
             }
-            // Workstream E wires these, and turns them on with `rules::merge_actions_ready`; no card shows them yet.
-            SubsessionCardAction::Merge | SubsessionCardAction::ReviewDiff | SubsessionCardAction::Discard => {
-                log::warn!("subsession card: {action:?} is not built yet");
-            }
+            // Its branch into the branch where this parent works; refused, and nothing changed, on a conflict or
+            // uncommitted work (`subsession_merge.rs`, `nexus_workbench::linked::merge`).
+            SubsessionCardAction::Merge => self.merge_subsession(child.to_string(), cx),
+            SubsessionCardAction::ReviewDiff => self.review_subsession_diff(child.to_string(), window, cx),
+            // Stop it if it runs, then archive it, with Undo. Its branch stays.
+            SubsessionCardAction::Discard => self.discard_subsession(child.to_string(), cx),
         }
     }
 

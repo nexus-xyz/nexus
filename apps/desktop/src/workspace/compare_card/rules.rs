@@ -70,17 +70,6 @@ pub enum CompareSlot {
     Folded,
 }
 
-/// The session a `start_session` call started, from its tool's name (any agent's spelling: `mcp__nexus_app__start_session`,
-/// `nexus_app.start_session`) and its answer. None for any other tool, an answer that started nothing (the person chose
-/// "Do it here"), or one not in yet.
-pub fn started_session(tool: &str, answer: Option<&str>) -> Option<String> {
-    if !tool.ends_with("start_session") {
-        return None;
-    }
-    let answer: serde_json::Value = serde_json::from_str(answer?).ok()?;
-    answer.get("session_id")?.as_str().map(str::to_string)
-}
-
 /// An attempt's state: archived is discarded; else its status, and once idle its last result's ending.
 pub fn state_of(session: &ThreadSummary, result: Option<&ReadResult>) -> AttemptState {
     if session.archived {

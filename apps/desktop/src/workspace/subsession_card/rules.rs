@@ -184,7 +184,7 @@ pub enum SubsessionCardAction {
     ReviewDiff,
     /// Commit, push its branch and open its pull request, or open the one it has.
     OpenPr,
-    /// Drop its branch and worktree (workstream E).
+    /// Stop it if it runs, then archive it, with Undo; its branch stays (workstream E).
     Discard,
 }
 
@@ -215,12 +215,6 @@ impl SubsessionCardAction {
     }
 }
 
-/// Whether Merge into this branch, Review diff and Discard show on a finished card. Workstream E builds them and turns
-/// this on; until then a finished card offers Open PR only.
-pub fn merge_actions_ready() -> bool {
-    false
-}
-
 /// What the card can do for its child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Reach {
@@ -238,7 +232,8 @@ pub struct Reach {
 /// The card's buttons, in the order they show. Live: Open, Message, Stop; needing the person: the approval card's
 /// Allow, Allow for this session (when the agent offers a session rule), Deny, then Open (a question or a plan is
 /// answered in its session); finished: Merge into this branch, Review diff, Open PR, Discard.
-pub fn actions(state: CardState, reach: Reach, merge_ready: bool) -> Vec<SubsessionCardAction> {
+/// `changed`: its branch changed something (`shown_changes`); Merge and Review diff have nothing to offer before.
+pub fn actions(state: CardState, reach: Reach, changed: bool) -> Vec<SubsessionCardAction> {
     use SubsessionCardAction::*;
     match state {
         CardState::Running => {
@@ -258,13 +253,15 @@ pub fn actions(state: CardState, reach: Reach, merge_ready: bool) -> Vec<Subsess
         CardState::Needs => vec![Open],
         CardState::Completed | CardState::Failed | CardState::Stopped => {
             let mut shown = Vec::new();
-            if merge_ready && reach.branch && reach.controlled {
+            // Its branch is in a worktree this app reaches: the merge and the archive run where it is.
+            let reached = reach.branch && reach.controlled;
+            if reached && changed {
                 shown.extend([Merge, ReviewDiff]);
             }
             if reach.branch {
                 shown.push(OpenPr);
             }
-            if merge_ready && reach.branch && reach.controlled {
+            if reached {
                 shown.push(Discard);
             }
             shown

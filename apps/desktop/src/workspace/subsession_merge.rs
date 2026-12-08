@@ -90,9 +90,6 @@ impl Workspace {
     }
 
     /// Merge into this branch: subsession `child`'s branch into the branch where its parent works.
-    // The subsession card's Merge into this branch calls this once it lands (workstream B); until then only the core
-    // and its tests reach the merge.
-    #[allow(dead_code)]
     pub(super) fn merge_subsession(&mut self, child: String, cx: &mut Context<Self>) {
         let title = self.subsession_title(&child);
         self.subsession_call("wb_subsession_merge", child, cx, move |this, answer, cx| {
@@ -129,8 +126,6 @@ impl Workspace {
     }
 
     /// Discard: stop subsession `child` if it runs, then archive it, with Undo. Its branch stays for the cleanup rules.
-    // The subsession card's Discard calls this once it lands (workstream B).
-    #[allow(dead_code)]
     pub(super) fn discard_subsession(&mut self, child: String, cx: &mut Context<Self>) {
         let title = self.subsession_title(&child);
         let id = child.clone();

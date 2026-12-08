@@ -1638,14 +1638,10 @@ impl Workspace {
                 depth => make_column().pl(px(24. + indent * depth as f32)),
             }
         };
-        // A fan-out's `start_session` rows: the first is its compare card, the others fold into it (`compare_card.rs`).
+        // A fan-out's `start_session` rows: the first is its compare card, the others fold into it, in place of each
+        // attempt's own subsession card (`compare_card.rs`).
         let mut compare = match view.blocks.get(ix).map(Block::inner) {
-            Some(Block::Tool {
-                name,
-                call,
-                error: None,
-                ..
-            }) => super::compare_card::compare_slot(self, name, call),
+            Some(Block::Tool { call, error: None, .. }) => super::compare_card::compare_slot(self, call),
             _ => None,
         };
         let item = match view.blocks.get(ix).map(Block::inner) {

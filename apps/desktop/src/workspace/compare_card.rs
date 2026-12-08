@@ -1,5 +1,6 @@
 //! The compare card (board P4): when one parent turn started two subsessions or more with one `group_id`, the parent's
-//! transcript shows one card in place of their `start_session` rows. Its header says what the attempts were for, how
+//! transcript shows one card in place of their `start_session` rows, where each would show its own subsession card
+//! (`subsession_card.rs`). Its header says what the attempts were for, how
 //! many there are and how many are done, with Stop all while any still works; a row per attempt gives its mark, agent,
 //! model and state, its summary, "+14 −3 · 1 file · Tests: …", and Keep this one and Diff once done, or Open ↗ while it
 //! works. Keep this one merges that attempt into the parent and discards the others (`subsession_merge.rs`).
@@ -12,20 +13,17 @@
 
 mod rules;
 
-use std::collections::HashMap;
-
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::event::{Sender, ThreadSummary};
-use nexus_workbench::session_results::{ReadResult, session_results};
+use nexus_workbench::event::ThreadSummary;
 
 use super::{View, Workspace};
-use crate::code::{Block, Mark, ToolCall};
+use crate::code::{Mark, ToolCall};
 use crate::pages::ui;
 use crate::palette::Palette;
 pub(super) use rules::CompareSlot;
-use rules::{Attempt, AttemptAction, AttemptState, FanOut, fan_out_of, slot, started_session};
+use rules::{Attempt, AttemptAction, AttemptState, FanOut, fan_out_of, slot};
 
 /// The canon mark for an attempt's state. A discarded attempt reads as stopped; its word says which.
 fn mark_of(state: AttemptState) -> Mark {
@@ -36,24 +34,6 @@ fn mark_of(state: AttemptState) -> Mark {
         AttemptState::Failed => Mark::Failed,
         AttemptState::Stopped | AttemptState::Discarded => Mark::Stopped,
     }
-}
-
-/// The latest result of each subsession in a transcript's batches, by session id.
-fn latest_results(blocks: &[Block]) -> HashMap<String, ReadResult> {
-    let mut latest = HashMap::new();
-    for block in blocks {
-        if let Block::User {
-            text,
-            from: Some(Sender::Session { .. }),
-            ..
-        } = block
-        {
-            for result in session_results(text).unwrap_or_default() {
-                latest.insert(result.session_id.clone(), result);
-            }
-        }
-    }
-    latest
 }
 
 /// The subsessions session `parent` started, as the app last read them.
@@ -68,22 +48,20 @@ fn own_subsessions<'a>(workspace: &'a Workspace, parent: &str) -> Vec<&'a Thread
         .collect()
 }
 
-/// Where the transcript row of tool call `name` sits among a fan-out: the compare card, folded into it, or None (its
-/// own row). Only a `start_session` row whose answer named a session of a fan-out is either.
-pub(super) fn compare_slot(workspace: &Workspace, name: &str, call: &ToolCall) -> Option<CompareSlot> {
+/// Where the transcript row of tool call `call` sits among a fan-out: the compare card, folded into it, or None (its
+/// own subsession card, `subsession_card.rs`). Only a `start_session` row that started a session of a fan-out is
+/// either, so a fan-out shows one compare card in place of its attempts' cards.
+pub(super) fn compare_slot(workspace: &Workspace, call: &ToolCall) -> Option<CompareSlot> {
     let View::Code(view) = &workspace.view else {
         return None;
     };
-    let child = started_session(name, call.output.as_ref().map(|output| output.text.as_str()))?;
+    let child = call.output.as_ref()?.subsession.as_deref()?;
     let sessions = own_subsessions(workspace, &view.id);
-    match slot(fan_out_of(&view.id, &child, &sessions, &HashMap::new()), &child)? {
-        // The card reads the attempts' results from the transcript; a folded row needs none.
-        CompareSlot::Card(_) => {
-            let results = latest_results(&view.blocks);
-            slot(fan_out_of(&view.id, &child, &sessions, &results), &child)
-        }
-        folded => Some(folded),
-    }
+    // The attempts' results, as the subsession cards read them when the blocks came in.
+    slot(
+        fan_out_of(&view.id, child, &sessions, view.subsessions.results()),
+        child,
+    )
 }
 
 /// The compare card for `fan_out`. Its actions go to the window (`subsession_merge.rs`).

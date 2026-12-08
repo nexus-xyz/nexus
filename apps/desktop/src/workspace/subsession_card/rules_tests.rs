@@ -161,8 +161,8 @@ fn the_actions_follow_the_state() {
         ..local
     };
     assert_eq!(actions(CardState::Needs, question, false), [Open]);
-    // Until workstream E turns them on, a finished card offers Open PR only.
-    assert_eq!(actions(CardState::Completed, local, false), [OpenPr]);
+    // A branch that changed nothing has nothing to merge or review; it can still be discarded.
+    assert_eq!(actions(CardState::Completed, local, false), [OpenPr, Discard]);
     assert_eq!(
         actions(CardState::Completed, local, true),
         [Merge, ReviewDiff, OpenPr, Discard]
@@ -176,7 +176,12 @@ fn the_actions_follow_the_state() {
     assert_eq!(actions(CardState::Running, cloud, true), [Open, Message]);
     assert_eq!(actions(CardState::Needs, cloud, true), [Open]);
     assert!(actions(CardState::Completed, cloud, true).is_empty());
-    assert!(!merge_actions_ready(), "workstream E turns these on");
+    // A branch on a computer this app does not control: Open PR only, as the merge runs where the branch is.
+    let elsewhere = Reach {
+        controlled: false,
+        ..local
+    };
+    assert_eq!(actions(CardState::Completed, elsewhere, true), [OpenPr]);
 }
 
 #[test]

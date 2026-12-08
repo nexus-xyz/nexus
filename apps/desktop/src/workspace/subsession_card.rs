@@ -148,6 +148,12 @@ impl Cards {
         self.starts.contains_key(child)
     }
 
+    /// The latest result each subsession sent back, by session id: the compare card reads its attempts' from here
+    /// (`compare_card.rs`).
+    pub(in crate::workspace) fn results(&self) -> &HashMap<String, ReadResult> {
+        &self.results
+    }
+
     /// The open approval of `child` its card answers.
     fn ask(&self, child: &str) -> Option<&Ask> {
         self.live.get(child)?.asks.as_ref()
@@ -210,6 +216,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
     let base = result
         .and_then(|result| result.base.clone())
         .or_else(|| worktree.map(|worktree| worktree.base.clone()));
+    let shown = rules::shown_changes(changes);
     let reach = Reach {
         controlled: session.is_some() && ws.runs(child).is_some(),
         inline_answer: ask.is_some_and(|ask| ask.inline),
@@ -237,12 +244,12 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         ),
         time: rules::time_label(state, created, updated, now),
         branch: rules::branch_line(branch.as_deref(), base.as_deref(), finished),
-        changes: rules::shown_changes(changes),
+        changes: shown,
         summary: result
             .filter(|_| finished)
             .and_then(|result| rules::summary(&result.text, result.tests.as_deref())),
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
-        actions: rules::actions(state, reach, rules::merge_actions_ready()),
+        actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
     }
 }
