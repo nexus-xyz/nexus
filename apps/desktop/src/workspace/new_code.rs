@@ -1114,6 +1114,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `probe_plans` on a Code session or the New session form, the views whose composer shows the plans. Not
+    /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
+    pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.probe_plans(cx);
+        }
+    }
+
     /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
     pub(super) fn probe_plans(&mut self, cx: &mut Context<Self>) {
         if self.connection_open() {
@@ -2936,6 +2944,8 @@ impl Workspace {
             return;
         }
         self.refresh_auto_route(cx);
+        // Another agent may read its plan on demand (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
         self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();

@@ -136,6 +136,8 @@ impl Workspace {
         }
         // Another session is open: ask who controlled it (`controlled_from.rs`).
         self.probe_controlled_from(cx);
+        // Another session or the New session form: its host's plans (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {

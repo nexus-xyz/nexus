@@ -995,9 +995,13 @@ impl Workspace {
                     if matches!(this.view, View::Code(_) | View::NewCode | View::Chat) {
                         this.probe_readiness(cx);
                     }
+                    // The plans on screen went stale or the plan book learned something: read again, and redraw. The
+                    // probe also meets any other change of what it reads that no event called it for.
+                    let plans_stale = matches!(&this.view, View::Code(_) | View::NewCode)
+                        && this.plan_probe.stale(crate::plan_book::changes());
+                    this.probe_plans_in_view(cx);
                     if matches!(&this.view, View::Code(view) if view.working_since.is_some())
-                        || (matches!(&this.view, View::Code(_) | View::NewCode)
-                            && this.plan_probe.stale(crate::plan_book::changes()))
+                        || plans_stale
                         || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
@@ -2579,8 +2583,10 @@ impl Workspace {
                 if let Ok(archived) = archived {
                     this.code_list.archived = archived;
                 }
-                // The open session's `updated_at` may have moved (`controlled_from.rs`).
+                // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
+                // (`plan_probe.rs`).
                 this.probe_controlled_from(cx);
+                this.probe_plans_in_view(cx);
                 if let Ok(archived_projects) = archived_projects {
                     this.code_list.archived_projects = archived_projects;
                 }
@@ -4300,11 +4306,6 @@ impl Render for Workspace {
             self.cite_window_changed(window);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
-        }
-        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, so the
-        // plans read only on a frame that may have changed.
-        if due && matches!(self.view, View::Code(_) | View::NewCode) {
-            self.probe_plans(cx);
         }
         if self.panel {
             if due {
