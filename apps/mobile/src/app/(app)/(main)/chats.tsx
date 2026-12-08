@@ -210,7 +210,11 @@ export default function Sessions() {
       contentInsetAdjustmentBehavior="automatic"
       refreshing={history.loading && history.sessions.length > 0}
       onRefresh={() => { history.refresh(); cloud.refresh(); }}
-      onEndReached={() => { if (!history.error) history.loadMore(); }}
+      onEndReached={() => {
+        if (!history.error) history.loadMore();
+        // Cloud rows mix into the list by date: its end reads the next older page of both.
+        if (cloud.hasMore && !cloud.error) cloud.loadMore();
+      }}
       onEndReachedThreshold={0.5}
       stickySectionHeadersEnabled={false}
       style={{ backgroundColor: theme.grouped }}
@@ -237,9 +241,13 @@ export default function Sessions() {
           ) : null}
         </View>
       }
-      ListFooterComponent={history.more ? (
-        <Pressable disabled={history.loading} onPress={() => { haptic("tap"); history.loadMore(); }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
-          {history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
+      ListFooterComponent={history.more || cloud.hasMore ? (
+        <Pressable disabled={history.loading || cloud.loadingMore} onPress={() => {
+          haptic("tap");
+          if (history.more) history.loadMore();
+          if (cloud.hasMore) cloud.loadMore();
+        }} style={styles.more} accessibilityRole="button" accessibilityLabel="Load earlier sessions">
+          {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
       ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
