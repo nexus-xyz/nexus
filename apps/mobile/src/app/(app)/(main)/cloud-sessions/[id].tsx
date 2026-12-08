@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
+import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
@@ -32,6 +33,7 @@ import { SessionOutputSummary } from "@/session-output-summary";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useCloudSession } from "@/use-cloud-session";
+import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
@@ -82,11 +84,12 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
   // transcript, and goes back to it when the agent starts again.
   const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId, history: converted });
+  const cloudFiles = useCloudSessionFiles(core, row?.sessionId, made.atRest);
   // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
   useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
   useEffect(() => { if (working) setPicked(null); }, [working]);
-  const tab = sessionTab(made.atRest && hasOutput(made.output), picked);
+  const tab = sessionTab(made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0), picked);
   const onSummary = tab === "summary";
 
   const [draft, setDraft] = useState("");
@@ -197,11 +200,12 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>
     <Stack.Screen options={{ title }} />
     <FlatList data={onSummary ? [] : items} keyExtractor={(item) => item.key} keyboardShouldPersistTaps="handled"
-      contentContainerStyle={styles.transcript} onRefresh={view.refresh} refreshing={false}
+      contentContainerStyle={styles.transcript} onRefresh={() => { view.refresh(); cloudFiles.refresh(); }} refreshing={false}
       ListHeaderComponent={<View style={styles.head}>
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
           {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
-          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }} /> : null}
+          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }}
+            files={row.sessionId && cloudFiles.files.length ? <CloudSessionFileSection core={core} sessionId={row.sessionId} files={cloudFiles.files} /> : undefined} /> : null}
         </CloudSessionHeader>
         {onSummary ? null : <>
           <Row label="Transcript view" value={transcriptView.label} chevron onPress={() => {
