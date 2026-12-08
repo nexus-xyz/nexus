@@ -43,7 +43,7 @@ describe("the text the person sends", () => {
   it("adds the sender's handle link to an invitation, and the code link when they have no handle", () => {
     const card = { to: "Ana", text: "Try Nexus with me", invite: true as const };
     const list = { code: "k3f7", rewardsActive: true, rewardUsdDecimal: "1.000000" };
-    expect(textToSend(card, referralOffer({ ...list, handle: "maya" }, "https://nexus.inc").link).text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/maya");
+    expect(textToSend(card, referralOffer({ ...list, handle: "maya" }, "https://nexus.inc", true, true).link).text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/maya");
     expect(textToSend(card, referralOffer(list, "https://nexus.inc").link).text).toBe("Try Nexus with me\n\nhttps://nexus.inc/r/k3f7");
   });
 

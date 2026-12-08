@@ -1535,14 +1535,18 @@ mod tests {
 
     #[test]
     fn the_pull_request_footer_is_off_unless_chosen_and_a_bad_value_is_off() {
-        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap();
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("settings");
         assert_eq!(read("{}").pr_footer_for(None), None);
         assert_eq!(read(r#"{"prFooter":"nonsense"}"#).pr_footer_for(None), None);
         assert_eq!(read(r#"{"prFooter":"off"}"#).pr_footer_for(None), None);
-        let own = read(r#"{"prFooter":"ownRepos"}"#).pr_footer_for(Some("maya")).unwrap();
+        let own = read(r#"{"prFooter":"ownRepos"}"#)
+            .pr_footer_for(Some("maya"))
+            .expect("own repos footer");
         assert!(own.own_repos_only);
         assert_eq!(own.text, "Made with Nexus · https://nexus.inc?via=maya");
-        let always = read(r#"{"prFooter":"always"}"#).pr_footer_for(None).unwrap();
+        let always = read(r#"{"prFooter":"always"}"#)
+            .pr_footer_for(None)
+            .expect("always footer");
         assert!(!always.own_repos_only);
         assert_eq!(always.text, "Made with Nexus · https://nexus.inc");
     }
