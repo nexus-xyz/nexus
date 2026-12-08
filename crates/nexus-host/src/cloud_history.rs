@@ -13,13 +13,7 @@
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
-mod redact;
-mod secrets;
 mod shrink;
-
-pub(crate) use secrets::HistorySecrets;
-
-pub(crate) const MIN_SECRET_CHARS: usize = 8;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -36,7 +30,7 @@ use crate::Result;
 use crate::agent_files::AgentFiles;
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
-use redact::Redactor;
+use crate::secrets::{HistorySecrets, Redactor};
 
 /// How often a machine with nothing to send looks at its log again.
 pub const TICK: Duration = Duration::from_secs(3);
@@ -653,8 +647,6 @@ mod tests {
 
     #[tokio::test]
     async fn upload_redacts_current_and_previous_values_only_in_the_sent_copy() {
-        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-
         const PREVIOUS: &str = "fake-previous-github-token";
         const CURRENT: &str = "fake-current-github-token";
         let secrets = HistorySecrets::default();
@@ -663,38 +655,7 @@ mod tests {
         let files = AgentFiles::new(folder.path().to_path_buf()).with_history_secrets(Some(secrets.clone()));
         crate::files::save_private(&env, &format!("GH_TOKEN={PREVIOUS}\n")).expect("previous credentials");
         let _ = files.agent_env();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let url = format!("http://{}", listener.local_addr().expect("address"));
-        let seen = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("request");
-            let mut stream = BufReader::new(stream);
-            let mut line = String::new();
-            stream.read_line(&mut line).await.expect("request line");
-            assert!(line.starts_with("POST /v1/cloud/machines/machine/history/a/events "));
-            let mut length = None;
-            loop {
-                line.clear();
-                let read = stream.read_line(&mut line).await.expect("header");
-                assert_ne!(read, 0, "missing body");
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = Some(value.trim().parse().expect("content length"));
-                }
-            }
-            let mut body = vec![0; length.expect("content length")];
-            stream.read_exact(&mut body).await.expect("request body");
-            let response = r#"{"enabled":true,"lastSeq":1}"#;
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
-                response.len()
-            );
-            stream.get_mut().write_all(reply.as_bytes()).await.expect("reply");
-            String::from_utf8(body).expect("JSON text")
-        });
+        let (url, seen) = crate::test_http::gateway(1, |_, _| json!({ "enabled": true, "lastSeq": 1 })).await;
         let log = Memory::with(&[("a", 1, false)]);
         let body = json!({
             "kind": "tool",
@@ -712,7 +673,13 @@ mod tests {
 
         assert_eq!(pusher.round().await, Outcome::Done);
 
-        let sent = seen.await.expect("Gateway received request");
+        let [(route, bytes)] = seen
+            .await
+            .expect("Gateway received request")
+            .try_into()
+            .expect("one request");
+        assert_eq!(route, "POST /v1/cloud/machines/machine/history/a/events");
+        let sent = String::from_utf8(bytes).expect("JSON text");
         assert!(!sent.contains(PREVIOUS) && !sent.contains(CURRENT));
         let request: Value = serde_json::from_str(&sent).expect("request JSON");
         let uploaded = &request["events"][0];

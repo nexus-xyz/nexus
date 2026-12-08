@@ -96,3 +96,13 @@ fn the_socket_budget_refuses_new_values_but_acknowledges_known_ones() {
     secrets.remember(["fake-host-value"]);
     assert!(secrets.remember_socket_token("fake-host-value", limit));
 }
+
+#[test]
+fn redacting_an_embedded_json_key_preserves_its_position() {
+    let mut secrets = SecretSet::default();
+    secrets.remember(["fake-json-key-token"]);
+    let redactor = secrets.snapshot();
+    let mut body = r#"{ "first": 1, "fake-json-key-token": 2, "last": 3 }"#.to_string();
+    assert!(redactor.content(&mut body).is_ok());
+    assert_eq!(body, r#"{"first":1,"[redacted]":2,"last":3}"#);
+}

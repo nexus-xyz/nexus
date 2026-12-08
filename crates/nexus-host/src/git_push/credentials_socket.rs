@@ -9,8 +9,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::cloud_history::{HistorySecrets, MIN_SECRET_CHARS};
 use crate::files::Paths;
+use crate::secrets::{HistorySecrets, MIN_SECRET_CHARS};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TOKEN_BYTES: u64 = 16 * 1024;

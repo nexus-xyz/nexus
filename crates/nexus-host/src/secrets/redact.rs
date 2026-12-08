@@ -51,15 +51,19 @@ impl SecretSet {
 }
 
 #[derive(Clone, Default)]
-pub(super) enum Redactor {
+pub(crate) enum Redactor {
     #[default]
     Empty,
     Ready(Arc<AhoCorasick>),
     Unavailable,
 }
 
+pub(crate) struct Unavailable;
+
+pub(crate) const UNAVAILABLE: &str = "Secret redaction is unavailable.";
+
 impl Redactor {
-    fn text(&self, text: &str) -> Option<String> {
+    pub(crate) fn text(&self, text: &str) -> Option<String> {
         let Self::Ready(matcher) = self else { return None };
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         // Matches arrive in end order. Merge overlaps so the longest match is covered in full.
@@ -90,23 +94,7 @@ impl Redactor {
 
     fn json(&self, value: &mut Value, parse_text_json: bool) -> bool {
         match value {
-            Value::String(text) => {
-                // Some tools return a JSON object or array as their text output.
-                if parse_text_json
-                    && text.trim_start().starts_with(['{', '['])
-                    && let Ok(mut output) = serde_json::from_str(text)
-                    && self.json(&mut output, false)
-                {
-                    let output = output.to_string();
-                    *text = self.text(&output).unwrap_or(output);
-                    true
-                } else if let Some(redacted) = self.text(text) {
-                    *text = redacted;
-                    true
-                } else {
-                    false
-                }
-            }
+            Value::String(text) => self.redact_string(text, parse_text_json),
             Value::Array(items) => {
                 let mut changed = false;
                 for item in items {
@@ -124,8 +112,12 @@ impl Redactor {
                     }
                 }
                 for (name, redacted) in renamed {
-                    if let Some(item) = fields.shift_remove(&name) {
-                        fields.entry(redacted).or_insert(item);
+                    let index = fields.keys().position(|key| key == &name);
+                    if let Some(index) = index
+                        && let Some(item) = fields.shift_remove(&name)
+                        && !fields.contains_key(&redacted)
+                    {
+                        fields.shift_insert(index, redacted, item);
                     }
                     changed = true;
                 }
@@ -135,7 +127,53 @@ impl Redactor {
         }
     }
 
-    pub(super) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
+    fn redact_string(&self, text: &mut String, parse_text_json: bool) -> bool {
+        // Some tools return a JSON object or array as their text output.
+        if parse_text_json
+            && text.trim_start().starts_with(['{', '['])
+            && let Ok(mut output) = serde_json::from_str(text)
+            && self.json(&mut output, false)
+        {
+            // Serializing the redacted JSON drops formatting and keeps content and key order.
+            let output = output.to_string();
+            *text = self.text(&output).unwrap_or(output);
+            true
+        } else if let Some(redacted) = self.text(text) {
+            *text = redacted;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn content(&self, text: &mut String) -> Result<(), Unavailable> {
+        self.require_available()?;
+        self.redact_string(text, true);
+        Ok(())
+    }
+
+    pub(crate) fn json_content(&self, value: &mut Value) -> Result<(), Unavailable> {
+        self.require_available()?;
+        self.json(value, true);
+        Ok(())
+    }
+
+    pub(crate) fn require_available(&self) -> Result<(), Unavailable> {
+        match self {
+            Self::Unavailable => Err(Unavailable),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Ready(left), Self::Ready(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
         match self {
             Self::Empty => return Some(Cow::Borrowed(body)),
             Self::Unavailable => return None,

@@ -1613,6 +1613,11 @@ impl Api {
         self.setup.view(|id| self.wb.project(id).ok())
     }
 
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
+    }
+
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
     /// only `.agents/setup` when that failed and the clone stands. Answers where it stands; a setup that had not
     /// failed goes on as it was.

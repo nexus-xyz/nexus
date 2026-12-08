@@ -74,7 +74,7 @@ use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
-use crate::cloud_history::HistorySecrets;
+use crate::secrets::HistorySecrets;
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
 pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;

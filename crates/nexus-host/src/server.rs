@@ -372,6 +372,16 @@ impl Server {
             };
         }
         match request.call.as_str() {
+            crate::mcp::REDACT_CALL if peer == Peer::Local => Reply {
+                id: request.id,
+                answer: match &self.tools_host {
+                    Some(host) => match host.redact_mcp_body(request.args).await {
+                        Ok(value) => Answer::Ok(value),
+                        Err(error) => Answer::Error(error),
+                    },
+                    None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
