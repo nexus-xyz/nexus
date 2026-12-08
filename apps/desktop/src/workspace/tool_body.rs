@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::code_find::Part;
 use super::code_view::tool_row;
+use super::diff_fold;
 use super::find_reveal::drawn_output;
 use super::{View, Workspace, glyph};
 use crate::code::ToolCall;
@@ -358,25 +359,150 @@ impl Workspace {
                     .into_any_element()
             }
         };
+        // A diff above the limit folds (`diff_fold.rs`); "Show diff" and "Hide diff" keep their state per diff.
+        let shown = match &self.view {
+            View::Code(view) => Some(&view.shown_diffs),
+            _ => None,
+        };
+        let path = text(&call.input, "file_path").to_string();
+        let input = tool_input_with(name, call, palette, &mut |index, rows| {
+            let (added, removed) = diff_fold::changed_lines(&rows);
+            if !diff_fold::foldable(added, removed) {
+                return diff_lines(rows, palette);
+            }
+            let key = diff_fold::fold_key(&call.id, index);
+            let open = shown.is_some_and(|shown| shown.contains(&key));
+            let header = fold_header(ix, &key, &path, (added, removed), open, palette, cx);
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .child(header)
+                .when(open, |column| column.child(diff_lines(rows, palette)))
+                .into_any_element()
+        });
         v_flex()
             .w_full()
             .pl(px(28.))
             .gap(px(6.))
-            .child(tool_input(name, call, palette))
+            .child(input)
             .child(output)
             .into_any_element()
     }
 }
 
+/// A folded diff's row: its file, "+N −M lines", "Show diff" (or "Hide diff" once open) and "Open in Changes", which
+/// shows the file in the Changes tool as following the agent's edits does, and leaves the fold as it is.
+fn fold_header(
+    ix: usize,
+    key: &str,
+    path: &str,
+    (added, removed): (usize, usize),
+    open: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let button = |id: String, label: &'static str| {
+        h_flex()
+            .id(SharedString::from(id))
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .bg(palette.hover)
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .cursor_pointer()
+            .hover(|style| style.text_color(palette.foreground))
+            .child(label)
+    };
+    let toggle_key = key.to_string();
+    let action = if open {
+        diff_fold::FoldAction::HideDiff
+    } else {
+        diff_fold::FoldAction::ShowDiff
+    };
+    let toggle = button(format!("diff-fold-{key}"), if open { "Hide diff" } else { "Show diff" }).on_click(
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let View::Code(view) = &mut this.view {
+                diff_fold::apply(&mut view.shown_diffs, &toggle_key, action);
+                view.list.remeasure_items(ix..ix + 1);
+                cx.notify();
+            }
+        }),
+    );
+    let changes = (!path.is_empty()).then(|| {
+        let path = path.to_string();
+        button(format!("diff-changes-{key}"), "Open in Changes").on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                let target = super::side_pane::navigation::Target::Changes(path.clone());
+                this.show_workbench_target(target, false, window, cx);
+            },
+        ))
+    });
+    h_flex()
+        .w_full()
+        .px(px(12.))
+        .py(px(6.))
+        .gap(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .bg(palette.raised)
+        .text_size(px(12.5))
+        .child(
+            div()
+                .min_w(px(0.))
+                .text_color(palette.foreground)
+                .font_family("Geist Mono")
+                .child(name),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(px(4.))
+                .child(div().text_color(gpui_kit::rgb(ADDED)).child(format!("+{added}")))
+                .child(
+                    div()
+                        .text_color(palette.destructive)
+                        .child(format!("\u{2212}{removed}")),
+                )
+                .child(
+                    div()
+                        .text_color(palette.faint)
+                        .child(if open { "lines" } else { "lines, folded" }),
+                ),
+        )
+        .child(div().flex_1())
+        .child(toggle)
+        .children(changes)
+        .into_any_element()
+}
+
 /// Shared input details for a tool call in either the session or a sidechat.
 pub(super) fn tool_input(name: &str, call: &ToolCall, palette: Palette) -> AnyElement {
+    tool_input_with(name, call, palette, &mut |_, rows| diff_lines(rows, palette))
+}
+
+/// A call's input, with each edit's diff (its index in the call, its rows) drawn by `diff`.
+fn tool_input_with(
+    name: &str,
+    call: &ToolCall,
+    palette: Palette,
+    diff: &mut dyn FnMut(usize, Vec<(Sign, String)>) -> AnyElement,
+) -> AnyElement {
+    let mut diff = |index: usize, before: &str, after: &str| {
+        let rows = tool_rows::diff_rows(before, after);
+        (!rows.is_empty()).then(|| diff(index, rows))
+    };
     let input = &call.input;
     let path = Some(text(input, "file_path"))
         .filter(|path| !path.is_empty())
         .or_else(|| Some(text(input, "notebook_path")).filter(|path| !path.is_empty()));
     let main: Option<AnyElement> = match name {
         "Bash" => Some(pre(format!("$ {}", text(input, "command")), palette).into_any_element()),
-        "Edit" => diff(text(input, "old_string"), text(input, "new_string"), palette),
+        "Edit" => diff(0, text(input, "old_string"), text(input, "new_string")),
         "MultiEdit" => {
             let edits = input
                 .get("edits")
@@ -385,7 +511,8 @@ pub(super) fn tool_input(name: &str, call: &ToolCall, palette: Palette) -> AnyEl
                 .unwrap_or_default();
             let diffs: Vec<_> = edits
                 .iter()
-                .filter_map(|edit| diff(text(edit, "old_string"), text(edit, "new_string"), palette))
+                .enumerate()
+                .filter_map(|(index, edit)| diff(index, text(edit, "old_string"), text(edit, "new_string")))
                 .collect();
             (!diffs.is_empty()).then(|| v_flex().gap(px(4.)).children(diffs).into_any_element())
         }
@@ -466,40 +593,34 @@ fn quiet(text: &'static str, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// An edit as the lines it takes out and puts in (`Diff`); None when it carries no strings.
-fn diff(before: &str, after: &str, palette: Palette) -> Option<AnyElement> {
-    let rows = tool_rows::diff_rows(before, after);
-    if rows.is_empty() {
-        return None;
-    }
-    Some(
-        v_flex()
-            .w_full()
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(crate::tokens::radius::CONTROL))
-            .bg(palette.raised)
-            .font_family("Geist Mono")
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .children(rows.into_iter().map(|(sign, line)| {
-                let (mark, color) = match sign {
-                    Sign::Same => (" ", palette.muted),
-                    Sign::Removed => ("-", palette.destructive),
-                    Sign::Added => ("+", gpui_kit::rgb(ADDED).into()),
-                };
-                h_flex()
-                    .gap(px(8.))
-                    .text_color(color)
-                    .child(div().flex_none().w(px(8.)).child(mark))
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .child(if line.is_empty() { " ".to_string() } else { line }),
-                    )
-            }))
-            .into_any_element(),
-    )
+/// An edit as the lines it takes out and puts in (`Diff`).
+fn diff_lines(rows: Vec<(Sign, String)>, palette: Palette) -> AnyElement {
+    v_flex()
+        .w_full()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .bg(palette.raised)
+        .font_family("Geist Mono")
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .children(rows.into_iter().map(|(sign, line)| {
+            let (mark, color) = match sign {
+                Sign::Same => (" ", palette.muted),
+                Sign::Removed => ("-", palette.destructive),
+                Sign::Added => ("+", gpui_kit::rgb(ADDED).into()),
+            };
+            h_flex()
+                .gap(px(8.))
+                .text_color(color)
+                .child(div().flex_none().w(px(8.)).child(mark))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .child(if line.is_empty() { " ".to_string() } else { line }),
+                )
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]

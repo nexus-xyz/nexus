@@ -204,6 +204,8 @@ pub(super) struct CodeView {
     pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
+    /// Folded diffs the person opened with "Show diff" (`diff_fold.rs`), by `diff_fold::fold_key`.
+    pub shown_diffs: HashSet<String>,
     /// Commands being moved to the background, by call id.
     pub moving: HashSet<String>,
     /// The last row action that failed (Move to background, open in the editor): its call id and why.
@@ -316,6 +318,7 @@ impl CodeView {
             open_tools: HashSet::new(),
             hovered_tool: None,
             all_output: HashSet::new(),
+            shown_diffs: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
             streamed: None,

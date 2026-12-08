@@ -51,6 +51,7 @@ mod code_pages;
 mod code_recovery;
 mod code_scrollback;
 mod controlled_from;
+mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
