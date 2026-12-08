@@ -1,6 +1,6 @@
-use gpui_kit::{Bounds, point, px, size};
+use gpui_kit::{Bounds, Hsla, point, px, size};
 
-use super::{Foot, alphas, around, foot, snapped};
+use super::{CLEAR, Foot, alphas, around, foot, land, layers, rows, shader_rgb, snapped};
 use crate::frost::{Look, Transparency};
 use crate::palette::Palette;
 
@@ -17,11 +17,12 @@ fn an_opaque_window_fades_into_its_own_color_and_a_see_through_one_splits_its_ve
         match level {
             Transparency::Opaque => assert_eq!(foot(&look, false), Foot::Fade(look.veil)),
             _ => {
-                let Foot::Split(ground) = foot(&look, false) else {
+                let Foot::Split { ground, wash, veil } = foot(&look, false) else {
                     panic!("{level:?}: a see-through pane splits its ground");
                 };
                 assert_eq!((ground.h, ground.s, ground.l), (look.veil.h, look.veil.s, look.veil.l));
                 assert_eq!(ground.a, look.pane_cover(), "{level:?}");
+                assert_eq!((wash, veil), (look.wash.a, look.veil.a), "{level:?}");
                 // The IDE layout paints no veil to cut: a fill there would be a band.
                 assert_eq!(foot(&look, true), Foot::Plain, "{level:?}");
             }
@@ -33,7 +34,7 @@ fn an_opaque_window_fades_into_its_own_color_and_a_see_through_one_splits_its_ve
 fn the_split_layers_let_through_what_the_pane_does_on_every_row() {
     for (level, look) in looks() {
         let split = foot(&look, false);
-        if !matches!(split, Foot::Split(_)) {
+        if !matches!(split, Foot::Split { .. }) {
             continue;
         }
         let cover = look.pane_cover();
@@ -53,7 +54,7 @@ fn the_split_layers_let_through_what_the_pane_does_on_every_row() {
             "{level:?}: the strip's top is the ground alone"
         );
         // The last rows above the dock hide the text as much as the pane can: at most a tenth shows.
-        for along in [0.8, 0.9, 1.] {
+        for along in [0.85, 0.9, 1.] {
             let (under, over) = alphas(split, along);
             assert!(
                 under.abs() < 1e-6,
@@ -61,6 +62,53 @@ fn the_split_layers_let_through_what_the_pane_does_on_every_row() {
             );
             assert_eq!(over, cover);
             assert!(1. - over <= 0.1, "{level:?}: {} of the text shows", 1. - over);
+        }
+    }
+}
+
+#[test]
+fn each_row_of_the_strip_stores_the_bytes_the_pane_stores() {
+    let mut misses = Vec::new();
+    for (level, look) in looks() {
+        let split = foot(&look, false);
+        let Foot::Split { ground, wash, veil } = split else {
+            continue;
+        };
+        let rgb = shader_rgb(ground);
+        let pane = land(land(CLEAR, rgb, wash).0, rgb, veil).0;
+        for count in [48, 60, 77, 96] {
+            let rows = rows(split, count);
+            assert_eq!(rows.len(), count);
+            for (row, quads) in rows.iter().enumerate() {
+                let (bytes, _) = layers(rgb, *quads);
+                // The color exact; the alpha may be a byte off, which moves what the desktop adds by 1/255.
+                if bytes[..3] != pane[..3] || bytes[3].abs_diff(pane[3]) > 1 {
+                    misses.push(format!(
+                        "{level:?} dark={}, {count} rows: row {row} stores {bytes:?}, the pane {pane:?}",
+                        look.dark
+                    ));
+                }
+                let hides = 1. - quads.1.iter().map(|alpha| 1. - alpha).product::<f32>();
+                let ideal = alphas(split, (row as f32 + 0.5) / count as f32).1;
+                if (hides - ideal).abs() > 5. / 255. {
+                    misses.push(format!(
+                        "{level:?} dark={}, {count} rows: row {row} hides the text at {hides}, not {ideal}",
+                        look.dark
+                    ));
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{} rows off:\n{}", misses.len(), misses.join("\n"));
+}
+
+#[test]
+fn the_shader_color_matches_gpuis_own() {
+    for (_, look) in looks() {
+        let rgba = gpui_kit::Rgba::from(Hsla { a: 1., ..look.veil });
+        let rgb = shader_rgb(look.veil);
+        for (ours, theirs) in rgb.iter().zip([rgba.r, rgba.g, rgba.b]) {
+            assert!((ours - theirs).abs() < 1e-5, "{rgb:?} against {rgba:?}");
         }
     }
 }

@@ -454,7 +454,9 @@ impl Look {
         } else {
             [1., 0.78, 0.65, 0.55]
         };
-        let at = |points: [f32; 4]| along(points, level.see_through);
+        // Each alpha on a whole byte: the window stores 8 bits, and an alpha between two bytes (0.9 is 229.5) rounds
+        // either way, so what the pane stores could not be told ahead (`foot_fade.rs` matches it byte for byte).
+        let at = |points: [f32; 4]| (along(points, level.see_through) * 255.).round() / 255.;
         let ink = |color: u32, alpha: f32| Hsla::from(rgb(color)).opacity(alpha);
         let (wash_alpha, panel_alpha, veil_alpha, surface_alpha) =
             (at(wash), at(panel_alpha), at(veil_alpha), at(surface_alpha));
@@ -855,8 +857,9 @@ mod tests {
             // As in Cursor's glass: the sidebar shows the desktop more than the pane, where the person reads.
             for look in [frost, glass] {
                 assert!(look.sidebar_cover() < look.pane_cover());
-                // Readable: the pane hides at least 94% of the desktop, the sidebar at least 80%.
-                assert!(look.pane_cover() >= 0.94 && look.sidebar_cover() >= 0.8);
+                // Readable: the pane hides at least 94% of the desktop, the sidebar at least 80% (each to within the
+                // byte its alphas are rounded to).
+                assert!(look.pane_cover() >= 0.939 && look.sidebar_cover() >= 0.799);
             }
         }
     }
