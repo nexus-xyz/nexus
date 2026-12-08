@@ -252,6 +252,9 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove_orphan",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
+    "wb_subsession_merge",
+    "wb_subsession_keep",
+    "wb_subsession_discard",
     "wb_thread_delete",
     "wb_thread_fork",
     "wb_send_back",
@@ -1153,6 +1156,19 @@ impl Api {
             "wb_move_to_worktree" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.move_to_worktree(&a.thread_id).await)
+            }
+            // A subsession's work back into its parent (linked/merge.rs).
+            "wb_subsession_merge" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.merge_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_keep" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.keep_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_discard" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.discard_subsession(&a.thread_id))
             }
             "wb_thread_delete" => {
                 let a: DeleteThreadArgs = args_of(name, args)?;
