@@ -212,9 +212,7 @@ impl Workspace {
             return;
         }
         if !self.journal.restoring && !self.settings.shell.restoring {
-            self.browser_return = None;
-            self.files_return = None;
-            self.commands_return = None;
+            self.returns.clear();
             self.journal.explicit = true;
             self.cancel_navigation_restore();
         }
