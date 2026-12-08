@@ -320,7 +320,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
         }))
         .expect("fixture thread");
-        workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
         workspace.projects = vec![crate::code::CodeProject {
             id: "unrelated-remote-project".into(),
             name: "Remote fixture".into(),
@@ -371,7 +371,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             workspace.session_pick().is_some(),
             "invalid selection leaves the menu open"
         );
-        workspace.archived_code[0].machine = Some("disconnected-session-fixture".into());
+        workspace.code_list.archived[0].machine = Some("disconnected-session-fixture".into());
         assert!(
             workspace.launch_rows(cx).is_empty(),
             "an unknown remote cannot borrow the local catalog"
@@ -384,8 +384,8 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             window,
             cx,
         );
-        assert_eq!(workspace.archived_code[0].model.as_deref(), Some("sonnet"));
-        workspace.archived_code[0].machine = None;
+        assert_eq!(workspace.code_list.archived[0].model.as_deref(), Some("sonnet"));
+        workspace.code_list.archived[0].machine = None;
         assert_eq!(
             workspace.launch_rows(cx).len(),
             1,
@@ -397,7 +397,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
         if let View::Code(view) = &mut workspace.view {
             view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         }
-        workspace.archived_code.clear();
+        workspace.code_list.archived.clear();
         assert!(
             workspace.launch_rows(cx).is_empty(),
             "a missing session summary is not a new-session picker"
@@ -445,7 +445,7 @@ fn session_picker_lists_only_agents_its_session_can_switch_to(cx: &mut TestAppCo
                 .expect("fixture thread"),
             )
         };
-        workspace.archived_code = vec![
+        workspace.code_list.archived = vec![
             session("claude-session", "claude", "opus", "nexus"),
             session("agy-session", "antigravity", "gemini-3.8-flash", "subscription"),
         ];
@@ -722,7 +722,7 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
         }))
         .expect("fixture thread");
-        workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
         let mut view = crate::workspace::code_view::CodeView::new("panel-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
@@ -992,8 +992,8 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
             .code_state
             .run_fixtures
             .insert("switch-ui-session".into(), transport.clone());
-        workspace.code_error = None;
-        workspace.code_overview_loaded = true;
+        workspace.code_list.error = None;
+        workspace.code_list.loaded = true;
         workspace.code_agents = vec![
             agent(SessionAgent::Claude, &["sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5"]),
@@ -1005,7 +1005,7 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
             "contextWindow":200000, "createdAt":0, "updatedAt":1, "archived":false
         }))
         .expect("summary");
-        workspace.archived_code = vec![crate::code::CodeSession::of(summary)];
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(summary)];
         let mut view = crate::workspace::code_view::CodeView::new("switch-ui-session".into(), window, cx);
         view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         workspace.view = View::Code(view);
@@ -1027,9 +1027,9 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
                 "confirmation must stay open"
             );
             assert!(
-                workspace.code_error.is_none(),
+                workspace.code_list.error.is_none(),
                 "unexpected store error: {:?}",
-                workspace.code_error
+                workspace.code_list.error
             );
             assert!(workspace.code_session().is_some(), "session must remain visible");
         });

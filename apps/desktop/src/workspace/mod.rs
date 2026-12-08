@@ -45,6 +45,7 @@ mod code_dock;
 mod code_find;
 mod code_folds;
 mod code_jump;
+mod code_list;
 mod code_media;
 mod code_nav;
 mod code_pages;
@@ -594,17 +595,14 @@ pub struct Workspace {
     chat_skills: chat_skills::SkillsState,
     /// The Nexus app's Code sessions store, for this Gateway and organization; `None` when there is none.
     code: Option<CodeStore>,
-    /// Project metadata reads repository files; never read it on the UI thread.
-    code_refresh: Option<Task<()>>,
-    code_refresh_again: bool,
+    /// The session list as last read: the read in flight, its error, the archived rows (`code_list.rs`).
+    code_list: code_list::CodeList,
     projects: Vec<CodeProject>,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    code_error: Option<SharedString>,
-    code_overview_loaded: bool,
     /// New session opened before the projects were read: it picks Code or a chat again once they are
     /// (`new_code.rs`, `settle_new_session`).
     new_session_unsettled: bool,
@@ -651,9 +649,6 @@ pub struct Workspace {
     custom_snooze: Option<session_menu::CustomSnooze>,
     /// The open chat's share sheet.
     chat_share: Option<Entity<chat_share::ChatShare>>,
-    archived_code: Vec<crate::code::CodeSession>,
-    /// This computer's archived projects, each with Unarchive in the "Archived" group.
-    archived_projects: Vec<crate::code::ArchivedProject>,
     /// The one title being renamed in place: a session's or chat's row, a session's title or the open chat's
     /// (`rename_form.rs`).
     rename: Option<rename_form::RenameSlot>,
@@ -1167,13 +1162,10 @@ impl Workspace {
             choices: Default::default(),
             chat_skills: Default::default(),
             code: None,
-            code_refresh: None,
-            code_refresh_again: false,
+            code_list: Default::default(),
             projects: Vec::new(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
-            code_error: None,
-            code_overview_loaded: false,
             new_session_unsettled: false,
             runner: None,
             machine_source: machines.clone(),
@@ -1208,8 +1200,6 @@ impl Workspace {
             session_anchor: None,
             custom_snooze: None,
             chat_share: None,
-            archived_code: Vec::new(),
-            archived_projects: Vec::new(),
             rename: None,
             project_dialog: None,
             artifact_picker: None,
@@ -2089,12 +2079,11 @@ impl Workspace {
         // starts from none.
         self.cloud_ui.reset_repos();
         self.overlay.close_person_menu();
-        self.code_refresh = None;
-        self.code_refresh_again = false;
+        self.code_list.cancel();
         self.code_scope = None;
         self.code_state.gateway_tree = Default::default();
-        self.code_overview_loaded = false;
-        self.code_error = None;
+        self.code_list.loaded = false;
+        self.code_list.error = None;
         self.code = None;
         self.set_view(View::Chat, cx);
         self.models.clear();
@@ -2247,14 +2236,13 @@ impl Workspace {
             self.side.clear_side_chats(cx);
             // Another scope's lists wait for their first read (`sidebar_loading`); the same scope opened again keeps
             // its rows on screen while they are read again.
-            self.code_overview_loaded = false;
+            self.code_list.loaded = false;
         }
         if let View::Code(view) = &mut self.view {
             view.reading = None;
             view.read_again = false;
         }
-        self.code_refresh = None;
-        self.code_refresh_again = false;
+        self.code_list.cancel();
         self.code_scope = Some(scope.as_str().to_owned());
         self.code_state.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
@@ -2278,11 +2266,11 @@ impl Workspace {
                     store.include_local();
                 }
                 self.code = store;
-                self.code_error = None;
+                self.code_list.error = None;
             }
             Err(error) => {
                 self.code = None;
-                self.code_error = Some(format!("Could not read Code sessions: {error}").into());
+                self.code_list.error = Some(format!("Could not read Code sessions: {error}").into());
             }
         }
         self.refresh_code(cx);
@@ -2492,14 +2480,13 @@ impl Workspace {
 
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
-        if self.code_refresh.is_some() {
-            self.code_refresh_again = true;
+        if !self.code_list.begin() {
             return;
         }
         let scope = self.code_scope.clone();
         let local = self.code.as_ref().map(CodeStore::reader);
         let opening_error = if local.is_none() {
-            self.code_error.as_ref().map(ToString::to_string)
+            self.code_list.error.as_ref().map(ToString::to_string)
         } else {
             None
         };
@@ -2580,14 +2567,14 @@ impl Workspace {
             })
             .detach();
         }
-        self.code_refresh = Some(cx.spawn(async move |this, cx| {
+        self.code_list.refresh = Some(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
                     return;
                 }
-                this.code_refresh = None;
-                this.code_overview_loaded = true;
+                // The running read has ended, so nothing below can owe another one: read the ask once here.
+                let again = this.code_list.landed();
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 let mut projects = projects;
                 this.code_state.gateway_tree.nest(&mut projects);
@@ -2598,9 +2585,9 @@ impl Workspace {
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);
                 this.read_linked_for_offer(cx);
-                this.code_error = local_error.map(Into::into);
+                this.code_list.error = local_error.map(Into::into);
                 // A project can be selected after this read started. Let the queued read validate that selection.
-                if !this.code_refresh_again {
+                if !again {
                     this.repick_project_after_overview();
                 }
                 if let Some(store) = reopened {
@@ -2608,17 +2595,17 @@ impl Workspace {
                     this.read_code_transcript(cx);
                 }
                 if let Ok(archived) = archived {
-                    this.archived_code = archived;
+                    this.code_list.archived = archived;
                 }
                 if let Ok(archived_projects) = archived_projects {
-                    this.archived_projects = archived_projects;
+                    this.code_list.archived_projects = archived_projects;
                 }
                 // A deleted row's slot goes once the lists no longer have its session: it has folded already.
                 let listed: HashSet<String> = this
                     .projects
                     .iter()
                     .flat_map(|project| &project.sessions)
-                    .chain(&this.archived_code)
+                    .chain(&this.code_list.archived)
                     .map(|session| session.id.clone())
                     .collect();
                 let reduced = cx.reduce_motion();
@@ -2637,7 +2624,7 @@ impl Workspace {
                     this.open_chat.set_title(title.into());
                 }
                 this.sync_working();
-                if std::mem::take(&mut this.code_refresh_again) {
+                if again {
                     this.refresh_code_overview(cx);
                 }
                 cx.notify();

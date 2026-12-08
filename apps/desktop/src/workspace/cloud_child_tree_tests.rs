@@ -156,7 +156,7 @@ fn a_sessions_tree_that_is_late_does_not_hold_the_list_and_files_when_it_lands(c
     workspace.update(cx, |workspace, cx| workspace.refresh_code_overview(cx));
     cx.run_until_parked();
     assert!(
-        workspace.read_with(cx, |workspace, _| workspace.code_overview_loaded),
+        workspace.read_with(cx, |workspace, _| workspace.code_list.loaded),
         "this computer's rows land while Gateway's sessions are still out"
     );
     assert!(

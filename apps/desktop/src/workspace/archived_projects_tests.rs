@@ -46,7 +46,7 @@ fn an_archived_project_waits_in_the_archive_with_unarchive(cx: &mut TestAppConte
     );
 
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.archived_projects = vec![ArchivedProject {
+        workspace.code_list.archived_projects = vec![ArchivedProject {
             id: "p-web".into(),
             name: "web".into(),
         }];
@@ -97,7 +97,7 @@ fn an_archived_project_is_deleted_after_its_row_asks(cx: &mut TestAppContext) {
     };
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.code_state.run_fixtures.insert("p-web".into(), runs);
-        workspace.archived_projects = vec![ArchivedProject {
+        workspace.code_list.archived_projects = vec![ArchivedProject {
             id: "p-web".into(),
             name: "web".into(),
         }];
