@@ -224,6 +224,7 @@ mod pane;
 mod pane_motion;
 mod panel_view;
 mod pay_bar;
+mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
