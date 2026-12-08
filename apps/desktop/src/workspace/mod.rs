@@ -2603,6 +2603,8 @@ impl Workspace {
                 this.sync_working();
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
+                // The place the last launch ended on opens now that its session can be found.
+                this.settle_last_place(cx);
                 if again {
                     this.refresh_code_overview(cx);
                 }
@@ -4291,7 +4293,6 @@ impl Render for Workspace {
             self.cite_window_changed(window);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
-            self.settle_last_place(window, cx);
         }
         // The working tick notifies the Workspace when the plans go stale or the plan book learns something, and
         // `controlled_from` wakes it when its next ask is due, so both read only on a frame that may have changed.
