@@ -3,14 +3,17 @@ import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
+import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
+import { cloudRelayFiles } from "@/cloud-attachments";
 import { cloudEnd } from "@/cloud-end";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
+import { cloudStartFiles } from "@/cloud-start-files";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CodeApprovalCard } from "@/code-controls";
@@ -47,6 +50,8 @@ import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
+const noDelivery = () => undefined;
+const noSubscription = () => () => undefined;
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
@@ -78,6 +83,10 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     return TRANSCRIPT_VIEWS.find(({ id }) => id === saved) ?? TRANSCRIPT_VIEWS[0];
   });
   const row = view.row;
+  const start = cloudStartFiles(core, row?.sessionId ?? id);
+  const snapshot = start?.snapshot ?? noDelivery;
+  const delivery = useSyncExternalStore(start?.subscribe ?? noSubscription, snapshot, snapshot);
+  const startPending = delivery?.kind === "waiting" || delivery?.kind === "sending";
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
   const converted = useMemo(() => cloudEventsToOpened(view.page?.events ?? [], {
     threadId: view.page?.threadId, title, repo: view.session?.repo,
@@ -107,6 +116,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   });
 
   const [draft, setDraft] = useState("");
+  const attachments = useCloudAttachments();
+  const hasFiles = attachments.items.length > 0;
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end">();
@@ -150,14 +161,18 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   };
   const send = () => {
     const message = draft.trim();
-    if (!message || !row) return;
+    if ((!message && !hasFiles) || !row || startPending || attachments.preparing || busy) return;
+    const files = cloudRelayFiles(attachments.items);
     Keyboard.dismiss();
     haptic("send");
-    const waitsForHost = (row.asleep || !!row.starting) && steerRoute("send", row) === "gateway";
+    const waitsForHost = (row.asleep || !!row.starting) && steerRoute("send", row, hasFiles) === "gateway";
     void act("send", async () => {
-      await steer.send(row, message, working);
-      if (mounted.current) setDraft((current) => current.trim() === message ? "" : current);
-      if (waitsForHost && mounted.current) setQueued(true);
+      await steer.send(row, message, working, files);
+      if (mounted.current) {
+        setDraft((current) => current.trim() === message ? "" : current);
+        attachments.clear();
+        if (waitsForHost) setQueued(true);
+      }
       return working ? "Sent. It runs after the current step." : null;
     });
   };
@@ -201,9 +216,18 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     });
   };
 
+  const startNote = delivery?.kind === "waiting" ? "Your files go in once the machine is up."
+    : delivery?.kind === "sending" ? "Sending your files…"
+    : delivery?.kind === "failed" ? delivery.message : undefined;
+  const startNotice = startNote ? <>
+    <Text style={[styles.note, { color: delivery?.kind === "failed" ? theme.danger : theme.muted }]}
+      accessibilityLiveRegion="polite">{startNote}</Text>
+    {delivery?.kind === "failed" ? <Row label="Retry sending files" disabled={!!busy} onPress={start?.retry} /> : null}
+  </> : null;
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
+    {startNotice}
   </>;
 
   const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
@@ -247,7 +271,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     : cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
   const activity = row.starting ? status : activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
-  const stopping = working && !draft.trim();
+  const hasDraft = !!draft.trim() || hasFiles;
+  const stopping = working && !hasDraft && !attachments.preparing;
   const cards = (list: typeof approvals) => list.map((approval) => (
     <CodeApprovalCard key={approval.requestId} approval={approval} disabled={!!busy} onSubmit={answer} />
   ));
@@ -297,15 +322,19 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       </View> : null}
       {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
-      <Composer theme={theme} focused={focused} box={lines > 1}>
+      {startNotice}
+      <Composer theme={theme} focused={focused} box={lines > 1 || hasFiles}>
+        <CloudAttachmentTray attachments={attachments} disabled={busy === "send"} />
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           editable={busy !== "send"} placeholder="Message" placeholderTextColor={theme.muted} multiline scrollEnabled textAlignVertical="top" maxLength={100_000}
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
-          <View style={composerControls.choices} />
+          <View style={composerControls.choices}>
+            <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
+          </View>
           <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : send} stopping={stopping}
-            disabled={!!busy || (!stopping && !draft.trim())} loading={busy === "send" || busy === "stop"}
+            disabled={!!busy || (!stopping && (!hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}
             label={stopping ? "Stop this turn" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
         </View>
       </Composer>

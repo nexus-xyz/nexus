@@ -1,13 +1,13 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relaySend, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
 
 /** How long the phone waits for a woken machine's host: 20 looks, 3 seconds apart. */
-const WAKE_LOOKS = 20;
-const WAKE_EVERY_MS = 3_000;
+export const WAKE_LOOKS = 20;
+export const WAKE_EVERY_MS = 3_000;
 
 /**
  * Steers one cloud session from the phone: Send, an approval's answer and Stop (`steerRoute` says which way each
@@ -27,14 +27,19 @@ export class CloudSteer {
     private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   ) {}
 
-  async send(target: SteerTarget, text: string, queued: boolean): Promise<void> {
-    if (steerRoute("send", target) === "gateway") {
+  async send(target: SteerTarget, text: string, queued: boolean, files: readonly RelayFile[] = []): Promise<void> {
+    if (steerRoute("send", target, files.length > 0) === "gateway") {
       if (this.sendKey?.text !== text) this.sendKey = { text, key: newIdempotencyKey() };
       await this.core.sendCloudSessionMessage(target.sessionId!, { text }, this.sendKey.key);
       this.sendKey = undefined;
       return;
     }
-    await relaySend(await this.host(target), thread(target), text, queued);
+    if (files.length) await this.sendFiles(target, text, files, queued);
+    else await relaySend(await this.host(target), thread(target), text, queued);
+  }
+
+  async sendFiles(target: SteerTarget, text: string, files: readonly RelayFile[], queued: boolean): Promise<void> {
+    await relaySendFiles(await this.host(target), thread(target), text, files, queued);
   }
 
   async approve(target: SteerTarget, approval: RelayApproval): Promise<void> {

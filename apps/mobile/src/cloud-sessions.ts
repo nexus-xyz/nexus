@@ -216,16 +216,17 @@ export function turnOpen(events: readonly { kind: string }[]): boolean {
   return false;
 }
 
-/**
- * How the phone steers a cloud session. For a session Gateway started, a message and a plain Allow or Deny go through
- * Gateway's own routes (`POST /v1/sessions/{id}/messages` and `/approvals`): Gateway wakes its machine and keeps the
- * order of its inputs. Everything else goes to the machine's host over its stream, as the desktop sends it: a desktop
- * session's input, Stop, and an answer Gateway's route does not take (Allow for the session, answers to questions).
- */
-export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">, approval?: Pick<RelayApproval, "decision" | "answers">): "gateway" | "host" {
+type SteerRow = Pick<CloudRow, "sessionId">;
+type SteerAction =
+  | ["send", SteerRow, hasFiles?: boolean]
+  | ["approve", SteerRow, approval?: Pick<RelayApproval, "decision" | "answers">]
+  | ["stop", SteerRow];
+
+/** Gateway takes text-only messages and plain approvals for sessions it started. The host takes the other calls. */
+export function steerRoute(...[action, row, input]: SteerAction): "gateway" | "host" {
   if (!row.sessionId || action === "stop") return "host";
-  if (action === "approve") return approval && approval.decision !== "allowSession" && !approval.answers ? "gateway" : "host";
-  return "gateway";
+  if (action === "approve") return input && input.decision !== "allowSession" && !input.answers ? "gateway" : "host";
+  return input ? "host" : "gateway";
 }
 
 /** What the screen says after a message or an answer reached a sleeping session, until its host is online (P-153). */

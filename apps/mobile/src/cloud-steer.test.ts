@@ -147,6 +147,21 @@ describe("steering a cloud session from the phone", () => {
     steer.dispose();
   });
 
+  it("wakes a Gateway session's sleeping machine before sending a message with files to the host", async () => {
+    const host = new Host();
+    host.refuse = true;
+    host.answer = (call) => call === "wb_attachment_chunk" ? { ok: { received: 2, done: true } } : { ok: null };
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    await steer.send(gateway, "", true, [{ name: "photo.jpg", mimeType: "image/jpeg", bytes: new Uint8Array([255, 216]) }]);
+    expect(client.wakeCloudMachine).toHaveBeenCalledOnce();
+    expect(client.sendCloudSessionMessage).not.toHaveBeenCalled();
+    expect(host.calls).toEqual([
+      { call: "wb_attachment_chunk", args: { threadId: "t_1", uploadId: expect.any(String), size: 2, offset: 0, data: "/9g=" } },
+      { call: "wb_send_files", args: { threadId: "t_1", text: "", images: [], files: [{ name: "photo.jpg", upload: host.calls[0]?.args.uploadId }], queued: true } },
+    ]);
+  });
+
   it("passes on a refusal from an awake host, and says when the machine is gone", async () => {
     const host = new Host();
     host.refuse = true;

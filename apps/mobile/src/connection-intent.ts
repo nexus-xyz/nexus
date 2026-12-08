@@ -1,4 +1,5 @@
 import type { CoreClient } from "@nexus/kit";
+import type { CloudAttachment } from "./cloud-attachments";
 
 /** Holds a system link just until the connection screen reads it. */
 let pending: string | undefined;
@@ -61,8 +62,8 @@ export function projectStart(core: CoreClient, computerId: string, route: string
   return start && start.route === route && start.computerId === computerId ? start.name : undefined;
 }
 
-/** A Cloud launch can prefill the form without putting the draft in the route. */
-type CloudDraft = { text: string; repo?: string; started?: () => void };
+/** A Cloud launch can prefill the form (text, repository, attachments) without putting the draft in the route. */
+type CloudDraft = { text: string; repo?: string; attachments?: readonly CloudAttachment[]; started?: () => void };
 const cloudDrafts = new WeakMap<CoreClient, CloudDraft>();
 export function keepCloudDraft(core: CoreClient, draft: CloudDraft): void {
   cloudDrafts.set(core, draft);

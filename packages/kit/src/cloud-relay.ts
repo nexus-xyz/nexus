@@ -8,8 +8,11 @@
  * 2. Then calls `{ "id", "call", "args" }`, each answered `{ "id", "ok" }` or `{ "id", "error" }` in the order they
  *    finish. Pushed events (`{ "event", "payload" }`) come between them.
  *
- * The phone uses the same calls as Desktop.
+ * The phone uses the same calls as Desktop, including sending files.
  */
+
+import { newIdempotencyKey } from "./core-client";
+import { base64 } from "./link/protocol";
 
 /** The host protocol this client speaks (nexus-workbench `api::PROTOCOL`). */
 export const HOST_PROTOCOL = 1;
@@ -56,7 +59,7 @@ export interface CloudRelay {
 }
 
 export class RelayError extends Error {
-  constructor(message: string, readonly kind: "refused" | "closed" | "timeout" | "host") {
+  constructor(message: string, readonly kind: "refused" | "closed" | "timeout" | "host" | "unconfirmed") {
     super(message);
     this.name = "RelayError";
   }
@@ -197,6 +200,77 @@ export interface RelayApproval {
 /** The desktop's Send: `wb_send` with the text alone. A message to a busy agent waits for its turn (`queued`). */
 export const relaySend = (relay: CloudRelay, threadId: string, text: string, queued = false) =>
   relay.call("wb_send", { threadId, text, images: [], files: [], queued });
+
+// Match nexus-workbench/src/attachments.rs. A 4 MiB piece with base64 and JSON fits the relay's 16 MiB frame.
+const MIB = 1024 * 1024;
+const CHUNK_BYTES = 4 * MIB;
+export const CLOUD_FILE_LIMITS = { count: 10, bytes: 100 * MIB, totalBytes: 200 * MIB };
+export const CLOUD_FILE_COUNT_ERROR = `A message takes at most ${CLOUD_FILE_LIMITS.count} files.`;
+export const cloudFileTooLarge = (name: string) => `${name} is too large. A file may be at most ${CLOUD_FILE_LIMITS.bytes / MIB} MB.`;
+
+export type RelayFile = {
+  name: string;
+  mimeType: string;
+  /** Raw bytes or standard padded base64, without a data URL prefix. */
+  bytes: Uint8Array | string;
+};
+
+export function cloudFileProblem(files: readonly { name: string; bytes: number }[]): string | undefined {
+  const { count, bytes, totalBytes } = CLOUD_FILE_LIMITS;
+  if (files.length > count) return CLOUD_FILE_COUNT_ERROR;
+  const big = files.find((file) => file.bytes > bytes);
+  if (big) return cloudFileTooLarge(big.name);
+  if (files.reduce((total, file) => total + file.bytes, 0) > totalBytes) {
+    return `Files may total at most ${totalBytes / MIB} MB.`;
+  }
+}
+
+function fileSize(bytes: RelayFile["bytes"]): number {
+  if (typeof bytes !== "string") return bytes.length;
+  const padding = bytes.endsWith("==") ? 2 : bytes.endsWith("=") ? 1 : 0;
+  return Math.floor(bytes.length * 3 / 4) - padding;
+}
+
+/** Uploads files for this thread before sending the message. The host takes the filename and upload reference. */
+export async function relaySendFiles(relay: CloudRelay, threadId: string, text: string, files: readonly RelayFile[], queued = false): Promise<void> {
+  const sized = files.map((file) => ({ ...file, size: fileSize(file.bytes) }));
+  const problem = cloudFileProblem(sized.map(({ name, size }) => ({ name, bytes: size })));
+  if (problem) throw new Error(problem);
+  const uploaded: { name: string; upload: string }[] = [];
+  try {
+    for (const { name, bytes, size } of sized) {
+      const uploadId = newIdempotencyKey();
+      uploaded.push({ name, upload: uploadId });
+      // Align already encoded pieces on base64's three-byte boundary.
+      const pieceBytes = typeof bytes === "string" ? CHUNK_BYTES - CHUNK_BYTES % 3 : CHUNK_BYTES;
+      let offset = 0;
+      do {
+        const end = Math.min(offset + pieceBytes, size);
+        const data = typeof bytes === "string"
+          ? bytes.slice(offset / 3 * 4, Math.ceil(end / 3) * 4)
+          : base64(bytes.subarray(offset, end));
+        const progress = await relay.call("wb_attachment_chunk", { threadId, uploadId, size, offset, data });
+        if (!progress || typeof progress !== "object"
+          || !("received" in progress) || progress.received !== end
+          || !("done" in progress) || progress.done !== (end === size)) {
+          throw new Error("The machine did not confirm the file upload.");
+        }
+        offset = end;
+      } while (offset < size);
+    }
+    try {
+      await relay.call("wb_send_files", { threadId, text, images: [], files: uploaded, queued });
+    } catch (error) {
+      if (error instanceof RelayError && (error.kind === "closed" || error.kind === "timeout")) {
+        throw new RelayError("The files may have been sent. Check the transcript before retrying.", "unconfirmed");
+      }
+      throw error;
+    }
+  } catch (error) {
+    await Promise.allSettled(uploaded.map(({ upload }) => relay.call("wb_attachment_cancel", { threadId, uploadId: upload })));
+    throw error;
+  }
+}
 
 /** An answer to the agent's request: allow, allow for the session, or deny with what to do instead. */
 export const relayApprove = (relay: CloudRelay, threadId: string, approval: RelayApproval) =>
