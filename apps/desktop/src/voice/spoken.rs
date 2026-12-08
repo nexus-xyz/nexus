@@ -27,7 +27,7 @@ fn inline(nodes: &[Node]) -> String {
 }
 
 /// A sentence ends with its mark: one is added when it has none.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() || text.ends_with(['.', '!', '?', ':', ';', '…']) {
         text.to_string()
@@ -37,28 +37,29 @@ fn sentence(text: &str) -> String {
 }
 
 /// A list item's sentences: its paragraphs, then its own list.
-fn list(items: &[Node]) -> Vec<String> {
+fn list(items: &[Node], place: &str) -> Vec<String> {
     items
         .iter()
         .filter_map(|item| match item {
-            Node::ListItem(item) => Some(blocks(&item.children)),
+            Node::ListItem(item) => Some(blocks(&item.children, place)),
             _ => None,
         })
         .flatten()
         .collect()
 }
 
-fn blocks(nodes: &[Node]) -> Vec<String> {
+/// `place`: where the answer shows, which the voice names for what it does not read out ("thread", "session").
+fn blocks(nodes: &[Node], place: &str) -> Vec<String> {
     nodes
         .iter()
         .flat_map(|node| match node {
             Node::Paragraph(block) => vec![sentence(&inline(&block.children))],
             Node::Heading(block) => vec![sentence(&inline(&block.children))],
-            Node::Blockquote(block) => blocks(&block.children),
-            Node::List(block) => list(&block.children),
-            Node::Code(_) => vec!["The code is in the thread.".into()],
-            Node::Math(_) => vec!["The formula is in the thread.".into()],
-            Node::Table(_) => vec!["The table is in the thread.".into()],
+            Node::Blockquote(block) => blocks(&block.children, place),
+            Node::List(block) => list(&block.children, place),
+            Node::Code(_) => vec![format!("The code is in the {place}.")],
+            Node::Math(_) => vec![format!("The formula is in the {place}.")],
+            Node::Table(_) => vec![format!("The table is in the {place}.")],
             _ => Vec::new(),
         })
         .filter(|part| !part.is_empty())
@@ -68,6 +69,11 @@ fn blocks(nodes: &[Node]) -> Vec<String> {
 /// An answer's Markdown as words to say: prose and list items as sentences, a link by its label. Code, maths and tables
 /// are not read out; the voice says where they are instead.
 pub fn spoken_text(source: &str) -> String {
+    spoken_text_in(source, "thread")
+}
+
+/// [`spoken_text`], naming `place` as where the code, maths and tables are.
+pub fn spoken_text_in(source: &str, place: &str) -> String {
     let options = markdown::ParseOptions {
         constructs: markdown::Constructs {
             math_flow: true,
@@ -77,7 +83,7 @@ pub fn spoken_text(source: &str) -> String {
         ..markdown::ParseOptions::gfm()
     };
     match markdown::to_mdast(source, &options) {
-        Ok(Node::Root(root)) => blocks(&root.children).join(" "),
+        Ok(Node::Root(root)) => blocks(&root.children, place).join(" "),
         // Plain Markdown never fails to parse; if it does, the words as written.
         _ => source.trim().to_string(),
     }
@@ -163,7 +169,7 @@ pub fn call_length(ms: i64) -> String {
     }
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(super) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() > max {
         let head: String = text.chars().take(max - 1).collect();
         format!("{}…", head.trim_end())

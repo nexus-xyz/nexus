@@ -277,6 +277,7 @@ mod session_share;
 mod session_snooze_drops;
 mod session_start;
 mod session_tree;
+mod session_voice;
 mod sessions_list;
 mod settings_access;
 mod settings_assistant;
@@ -2736,6 +2737,8 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
+                self.code_state.voice.follow(&view.id, &view.blocks, cx);
                 self.note_inbox_completion_seen(cx);
             }
             Some(Err(_)) if view.pending.is_some() || cloud_session => {}
@@ -2832,7 +2835,10 @@ impl Workspace {
                     text,
                     attachments,
                     error,
-                } => self.unsent(&thread_id, text, attachments, error, window, cx),
+                } => {
+                    self.code_state.voice.unsent(&thread_id, cx);
+                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                }
                 CodeEvent::StartFailed { draft, error } => {
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
@@ -4676,7 +4682,11 @@ impl Workspace {
         match &self.view {
             View::Chat => self.render_chat(palette, cx).into_any_element(),
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
-            View::Code(view) => self.render_code(view, palette, cx).into_any_element(),
+            View::Code(view) => {
+                let session = self.render_code(view, palette, cx);
+                // A voice call's pane beside the session (`session_voice.rs`).
+                session_voice::beside(self, session, window, palette, cx)
+            }
             View::NewCode => self.render_new_code(palette, cx).into_any_element(),
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),

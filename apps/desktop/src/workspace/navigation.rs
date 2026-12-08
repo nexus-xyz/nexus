@@ -115,6 +115,12 @@ impl Workspace {
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
+        // A session's voice call ends with its session's view (`session_voice.rs`).
+        let open = match &self.view {
+            View::Code(view) => Some(view.id.clone()),
+            _ => None,
+        };
+        self.code_state.voice.end_unless(open.as_deref(), cx);
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;

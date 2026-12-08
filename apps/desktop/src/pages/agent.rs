@@ -826,6 +826,8 @@ impl AgentPage {
                 }
             }
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
+            // The Assistant's call asks the agent API itself: it relays nothing.
+            VoiceEvent::Relay { .. } => {}
         }
         cx.notify();
     }
@@ -2176,25 +2178,11 @@ pub(crate) fn link(
         .child(text.into())
 }
 
-/// The composer's voice button (A18): quiet until hovered, as Nexus UI's `composer-voice`; dimmed while a call is open.
+/// The composer's voice button (A18, `voice::pane::button`): a click opens voice mode in this conversation.
 fn voice_button(in_call: bool, palette: Palette, cx: &mut Context<AgentPage>) -> Stateful<Div> {
-    div()
-        .id("agent-voice")
-        .size(px(30.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(in_call, |button| button.opacity(0.4))
-        .when(!in_call, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
-        })
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Talk to Nexus").build(window, cx))
-        .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
+    crate::voice::pane::button("agent-voice", in_call, palette).when(!in_call, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
+    })
 }
 
 /// The composer's 28px round button.
