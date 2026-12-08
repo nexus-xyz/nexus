@@ -3,8 +3,10 @@ import { cloudAgentForModel, defaultCloudModel, groupCloudModels, isValidRepo, n
 import { router, Stack, useIsFocused } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
-import { useAuth, useCore } from "@/auth";
+import { useAuth, useCore, useStored } from "@/auth";
 import { CLOUD_OFF, cloudOff } from "@/cloud-off";
+import { rememberCloudRepo } from "@/cloud-repo-picker";
+import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
 import { cloudError } from "@/cloud-sessions";
 import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
@@ -31,9 +33,20 @@ function CloudForm() {
   const [catalog, setCatalog] = useState<ModelEntry[]>();
   const [catalogError, setCatalogError] = useState("");
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [repo, setRepo] = useState("");
   const [handoff] = useState(() => cloudDraft(core));
   useEffect(() => { forgetCloudDraft(core, handoff); }, [core, handoff]);
+  const recentRepos = useStored<string[]>("choice", "cloud-recent-repos");
+  const savedRecents = useMemo(() => recentRepos.load() ?? [], [recentRepos]);
+  const [recentPicks, setRecentPicks] = useState<string[]>();
+  const recents = recentPicks ?? savedRecents;
+  const [repoInput, setRepoInput] = useState<{ kind: "picked" | "manual"; value: string }>();
+  const repo = repoInput?.value ?? handoff?.repo ?? savedRecents[0] ?? "";
+  const manualRepo = repoInput?.kind === "manual";
+  const rememberRepo = (fullName: string) => {
+    const next = rememberCloudRepo(recents, fullName);
+    setRecentPicks(next);
+    recentRepos.save(next);
+  };
   const [prompt, setPrompt] = useState(handoff?.text ?? "");
   const [selection, setSelection] = useState("");
   const [picker, setPicker] = useState(false);
@@ -85,7 +98,7 @@ function CloudForm() {
   };
   const submit = async () => {
     if (pending.current || !ready || !model) return;
-    const repository = normalizeRepoInput(repo);
+    const repository = manualRepo ? normalizeRepoInput(repo) : repo;
     const agent = cloudAgentForModel(model);
     if (!isValidRepo(repository)) { haptic("error"); setError("Enter a GitHub repository as owner/name."); return; }
     if (!agent || !prompt.trim()) return;
@@ -101,6 +114,7 @@ function CloudForm() {
     try {
       const session = await core.createCloudSession(body, { idempotencyKey: last.current.id, githubAccount });
       if (!active.current) return;
+      rememberRepo(repository);
       handoff?.started?.();
       haptic("success");
       router.replace({ pathname: "/cloud-sessions/[id]", params: { id: session.id } });
@@ -130,8 +144,15 @@ function CloudForm() {
     </Section> : null}
     {ready ? <>
       <Section title="GitHub repository">
-        <Field value={repo} onChangeText={setRepo} placeholder="owner/name" accessibilityLabel="GitHub repository"
-          autoCorrect={false} autoCapitalize="none" editable={!submitting} maxLength={320} />
+        <CloudRepoPickerRow selected={manualRepo ? undefined : repo} recents={recents} disabled={submitting}
+          onPick={(fullName) => {
+            setRepoInput({ kind: "picked", value: fullName });
+            rememberRepo(fullName);
+          }}
+          onType={() => setRepoInput({ kind: "manual", value: repo })} />
+        {manualRepo ? <Field value={repo} onChangeText={(value) => setRepoInput({ kind: "manual", value })}
+          placeholder="owner/name" accessibilityLabel="GitHub repository"
+          autoCorrect={false} autoCapitalize="none" editable={!submitting} maxLength={320} /> : null}
         <Row label="GitHub account" detail={accounts?.find((account) => account.account === githubAccount)?.name ?? "Automatic"}
           disabled={submitting || connecting} onPress={() => { haptic("tap"); void chooseGithubAccount(); }} chevron />
       </Section>
