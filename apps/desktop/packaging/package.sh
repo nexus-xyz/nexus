@@ -26,7 +26,7 @@ caller_pwd="$PWD"
 crate="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$crate"
 bin=nexus-desktop-gpui
-# The release sets NEXUS_DESKTOP_BUILD_VERSION (an internal build's `<version>-internal.<n>`); else Cargo.toml's.
+# The release sets NEXUS_DESKTOP_BUILD_VERSION (a beta's `<version>-beta.<n>`); else Cargo.toml's.
 version="${NEXUS_DESKTOP_BUILD_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
 
 # This crate is a member of the root workspace, so cargo writes to the root's target/.

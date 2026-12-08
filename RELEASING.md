@@ -35,7 +35,7 @@ releases, with its own token. Each workflow's header comment says what it publis
 | --- | --- | --- |
 | Desktop, stable | `release.yml`, channel `stable` | `v<x.y.z>` |
 | Desktop, beta | `release.yml`, channel `beta` | `v<x.y.z>-beta.<N>`, a prerelease |
-| Desktop, internal or rehearsal | `release.yml`, channel `internal` or `rehearsal` | none |
+| Desktop, rehearsal | `release.yml`, channel `rehearsal` | none |
 | CLI | `cli-release.yml`, `dry_run` off | `cli-v<VERSION>`; a beta (`cli-v<x.y.z>-<pre>`) is a prerelease |
 | Phone app | `mobile-release.yml`, `dry_run` off | `mobile-v<apps/mobile/VERSION>` |
 | Kit | `kit-release.yml`, on its own for each push to `main` that changes `packages/kit` | `kit-<commit sha>`, a prerelease |

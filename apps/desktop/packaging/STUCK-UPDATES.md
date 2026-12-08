@@ -27,7 +27,20 @@ The user is stuck when one of these is true:
 Builds from 0.11.4 on also read the stable feed on the internal and beta channels. Older builds read only their own
 channel's feed, so a frozen internal feed keeps them where they are. Builds with the Update channel choice for staff
 read no internal feed: an internal build follows the beta, so it moves at the first beta or stable release newer than
-it. `0.12.0-beta.2` sorts below `0.12.0-internal.22`, so such a build waits for `0.12.0` or a beta of `0.12.1`.
+it. `0.13.0-beta.2` sorts below `0.13.0-internal.28`, so such a build waits for `0.13.0` or a beta of `0.13.1`.
+
+## The retired internal feed
+
+No release writes `desktop/internal/` any more. The feed stays at `0.13.0-internal.28`, the first internal build with
+the Update channel choice. Builds older than that choice still read the feed. Never empty it or move it back: they
+would get no update again.
+
+1. When stable `0.13.0` ships, a bucket admin points the feed at it. They copy that version's own `latest.json`, from
+   the public bucket's `desktop/stable/0.13.0/`, over `desktop/internal/latest.json` in the staff bucket. Use the
+   header `Cache-Control: private, no-store, max-age=0`. The files stay in `desktop/stable/0.13.0/`.
+2. Old builds then update to stable `0.13.0`, which has the choice. They never read the feed again.
+3. Four weeks after stable `0.13.0`, and after a week with no read of the feed, the folder and its sign-in gate are
+   deleted.
 
 ## Help one user
 
@@ -40,7 +53,7 @@ it. `0.12.0-beta.2` sorts below `0.12.0-internal.22`, so such a build waits for 
 Use the smallest step that works, in this order.
 
 1. Publish a build that the stuck builds read. The feed they read must carry a version that sorts above theirs.
-   `RELEASE.md` says how to publish each channel.
+   `RELEASE.md` says how to publish each channel. For internal, see "The retired internal feed".
 2. Post a notice (below). Builds from 0.11.4 on show it, even when their updater is stuck.
 3. Withdraw the version on Nexus's Gateway, with `PUT /v1/desktop/revocations` (`docs/openapi/gateway.json`). A
    withdrawn build gets `426 desktop_revoked` on every Gateway call, except sign-in, sign-out and the update check. It
