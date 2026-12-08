@@ -718,7 +718,7 @@ pub(crate) fn agents_setup(
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    report_output: &mut Option<String>,
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     if !blobless() {
         return Ok(());
@@ -731,7 +731,7 @@ pub(crate) fn agents_setup(
         AGENTS_SETUP_LIMIT,
         true,
         &|_| {},
-        report_output,
+        failure_report,
     )
 }
 
@@ -771,7 +771,7 @@ fn run_setup(
     limit: Duration,
     separate: bool,
     progress: &dyn Fn(Progress),
-    report_output: &mut Option<String>,
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     let script = dest.join(AGENTS_SETUP);
     if !executable(&script) {
@@ -832,9 +832,6 @@ fn run_setup(
     };
     let (said, mut why) = match ran {
         Ok(Some(out)) => {
-            if !out.success {
-                *report_output = setup_report_output(&out);
-            }
             let why = (!out.success).then(|| {
                 let last = format!("{}\n{}", out.stdout, out.stderr)
                     .lines()
@@ -850,6 +847,12 @@ fn run_setup(
                 out.stdout,
                 out.stderr
             );
+            if !out.success {
+                *failure_report = Some(crate::cloud_setup::FailureReport {
+                    reason: format!("{AGENTS_SETUP} failed"),
+                    output: setup_report_output(out).map(std::sync::Arc::new),
+                });
+            }
             (said, why)
         }
         Ok(None) => (
@@ -875,6 +878,7 @@ fn run_setup(
             .filter_map(|repo| crate::setup_user::take_back(repo).err())
             .next()
     {
+        *failure_report = None;
         let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
@@ -901,6 +905,7 @@ fn run_setup(
     let said = if planted.is_empty() {
         said
     } else {
+        *failure_report = None;
         why = Some(format!(
             "{AGENTS_SETUP} changed the repository's git config or hooks ({}); those entries were removed",
             planted.join(", ")
@@ -923,31 +928,37 @@ fn run_setup(
     }
 }
 
-/// Keep the whole capture for the host to redact. A large capture can already have hit the pipe cap.
-fn setup_report_output(output: &git::Ran) -> Option<String> {
-    const MAX_REPORT_CAPTURE: usize = 8 * 1024;
-    if !output.complete || output.stdout.len().saturating_add(output.stderr.len()) > MAX_REPORT_CAPTURE {
-        return None;
-    }
-    Some(format!("{}\n{}", output.stdout, output.stderr))
+/// Keep both complete streams up to the capture limit enforced by the command runner.
+fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOutput> {
+    output.complete.then_some(crate::cloud_setup::ReportOutput {
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
 }
 
 #[cfg(test)]
 #[test]
 fn setup_report_keeps_complete_output_and_omits_partial_capture() {
-    let mut output = git::Ran {
+    let stdout = "x".repeat(git::OUTPUT_CAP);
+    let stderr = "fake-setup-token\nnext line".to_string();
+    let reported = setup_report_output(git::Ran {
         success: false,
-        stdout: "x".repeat(199),
-        stderr: "fake-setup-token\nnext line".into(),
+        stdout: stdout.clone(),
+        stderr: stderr.clone(),
         complete: true,
-    };
-    let reported = setup_report_output(&output).expect("complete capture");
-    assert_eq!(reported, format!("{}\n{}", output.stdout, output.stderr));
-    output.complete = false;
-    assert!(setup_report_output(&output).is_none());
-    output.complete = true;
-    output.stdout = "x".repeat(9 * 1024);
-    assert!(setup_report_output(&output).is_none());
+    })
+    .expect("complete capture");
+    assert_eq!(reported.stdout, stdout);
+    assert_eq!(reported.stderr, stderr);
+    assert!(
+        setup_report_output(git::Ran {
+            success: false,
+            stdout,
+            stderr,
+            complete: false,
+        })
+        .is_none()
+    );
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.

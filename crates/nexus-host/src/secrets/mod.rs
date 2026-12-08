@@ -119,12 +119,16 @@ impl HistorySecrets {
         let mut secrets = Vec::new();
         for server in servers.values() {
             if let Some(env) = server.get("env").and_then(Value::as_object) {
-                secrets.extend(
-                    env.iter()
-                        .filter(|(key, _)| credential_name(key))
-                        .filter_map(|(_, value)| value.as_str())
-                        .map(Cow::Borrowed),
-                );
+                for (key, value) in env.iter().filter_map(|(key, value)| Some((key, value.as_str()?))) {
+                    if credential_name(key) {
+                        secrets.push(Cow::Borrowed(value));
+                    }
+                    if let Ok(url) = Url::parse(value)
+                        && let Some(password) = url.password()
+                    {
+                        remember_url_part(&mut secrets, password);
+                    }
+                }
             }
             if let Some(headers) = server.get("headers").and_then(Value::as_object) {
                 for (name, value) in headers.iter().filter_map(|(name, value)| Some((name, value.as_str()?))) {
@@ -136,15 +140,24 @@ impl HistorySecrets {
                 .and_then(Value::as_str)
                 .and_then(|url| Url::parse(url).ok())
             {
-                if let Some(value) = url.password() {
-                    secrets.push(Cow::Owned(value.to_owned()));
-                    secrets.push(Cow::Owned(percent_decode_str(value).decode_utf8_lossy().into_owned()));
+                if let Some(password) = url.password() {
+                    remember_url_part(&mut secrets, password);
+                }
+                let username = url.username();
+                if url.password().is_none()
+                    || percent_decode_str(username)
+                        .decode_utf8_lossy()
+                        .chars()
+                        .take(20)
+                        .count()
+                        == 20
+                {
+                    remember_url_part(&mut secrets, username);
                 }
                 let raw_query = url.query().into_iter().flat_map(|query| query.split('&'));
                 for (key, value) in raw_query.filter_map(|pair| pair.split_once('=')) {
                     if credential_name(&percent_decode_str(key).decode_utf8_lossy()) {
-                        secrets.push(Cow::Owned(value.to_owned()));
-                        secrets.push(Cow::Owned(percent_decode_str(value).decode_utf8_lossy().into_owned()));
+                        remember_url_part(&mut secrets, value);
                     }
                 }
                 secrets.extend(
@@ -172,22 +185,37 @@ fn credential_variables() -> impl Iterator<Item = &'static str> {
         .chain(provider_keys.filter(|name| name.ends_with("_API_KEY") || *name == ANTHROPIC_CUSTOM_HEADERS))
 }
 
+fn remember_url_part(values: &mut Vec<Cow<'_, str>>, part: &str) {
+    if !part.is_empty() {
+        values.push(Cow::Owned(part.to_owned()));
+        values.push(Cow::Owned(percent_decode_str(part).decode_utf8_lossy().into_owned()));
+    }
+}
+
 fn credential_name(name: &str) -> bool {
+    if credential_variables().any(|registered| registered.eq_ignore_ascii_case(name)) {
+        return true;
+    }
     let name = name.to_ascii_uppercase();
-    credential_variables().any(|registered| registered.eq_ignore_ascii_case(&name))
-        || [
-            "KEY",
-            "TOKEN",
-            "SECRET",
-            "PASSWORD",
-            "PASS",
-            "AUTH",
-            "CREDENTIAL",
-            "COOKIE",
-            "SESSION",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
+    let segments: Vec<_> = name.split(['_', '-']).filter(|segment| !segment.is_empty()).collect();
+    segments.iter().any(|segment| {
+        matches!(
+            *segment,
+            "KEY"
+                | "TOKEN"
+                | "SECRET"
+                | "PASSWORD"
+                | "PASS"
+                | "PWD"
+                | "PAT"
+                | "DSN"
+                | "CREDENTIAL"
+                | "CREDENTIALS"
+                | "COOKIE"
+        )
+    }) || segments.last() == Some(&"AUTH")
+        || (segments.contains(&"SESSION") && segments.contains(&"ID"))
+        || segments.windows(2).any(|pair| pair == ["CONNECTION", "STRING"])
 }
 
 fn credential_header_values<'a>(name: &str, value: &'a str) -> impl Iterator<Item = &'a str> + use<'a> {

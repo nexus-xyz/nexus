@@ -1613,9 +1613,9 @@ impl Api {
         self.setup.view(|id| self.wb.project(id).ok())
     }
 
-    /// Complete command output for a setup report. The caller must redact it before sending it.
-    pub fn cloud_setup_report_output(&self) -> Option<String> {
-        self.setup.report_output()
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
     }
 
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or

@@ -58,6 +58,79 @@ fn mcp_credentials_keep_ordinary_environment_and_url_values() {
 }
 
 #[test]
+fn credential_names_match_segments_and_registered_names() {
+    for key in [
+        "custom-key",
+        "bearer_token",
+        "secret",
+        "a-password",
+        "PASS",
+        "service_pwd",
+        "github_pat",
+        "database_dsn",
+        "service_credential",
+        "database-credentials",
+        "cookie",
+        "service_auth",
+        "auth_token",
+        "session-id",
+        "session_key",
+        "cache_CONNECTION_STRING",
+        ANTHROPIC_CUSTOM_HEADERS,
+    ] {
+        assert!(credential_name(key), "{key}");
+    }
+    for key in [
+        "AUTH0_DOMAIN",
+        "AUTH_URL",
+        "SESSION_DIR",
+        "BYPASS_PROXY",
+        "PASSAGE",
+        "KEYBOARD_LAYOUT",
+    ] {
+        assert!(!credential_name(key), "{key}");
+    }
+}
+
+#[test]
+fn mcp_urls_learn_passwords_and_token_userinfo() {
+    let secrets = HistorySecrets::default();
+    let servers = json!({
+        "database": {
+            "env": {
+                "DATABASE_URL": "postgres://app:fake%2Fdatabase-password@db.invalid/x",
+                "AUTH0_DOMAIN": "ordinary-login-domain.invalid",
+                "AUTH_URL": "https://ordinary-auth.invalid/",
+                "SESSION_DIR": "/home/user/ordinary-sessions",
+                "BYPASS_PROXY": "ordinary-proxy.invalid",
+            }
+        },
+        "token": { "url": "https://fake-mcp-user-token@mcp.invalid/sse" },
+        "longUser": { "url": "https://fake-long-username-token:fake-mcp-password@mcp.invalid/sse" },
+        "shortUser": { "url": "https://normal-user:fake-mcp-password@mcp.invalid/sse" },
+    });
+    secrets.remember_mcp_credentials(servers.as_object().expect("servers"));
+    for value in [
+        "fake/database-password",
+        "fake%2Fdatabase-password",
+        "fake-mcp-user-token",
+        "fake-long-username-token",
+        "fake-mcp-password",
+    ] {
+        assert!(secrets.hides(value), "{value}");
+    }
+    for value in [
+        "ordinary-login-domain.invalid",
+        "https://ordinary-auth.invalid/",
+        "/home/user/ordinary-sessions",
+        "ordinary-proxy.invalid",
+        "normal-user",
+    ] {
+        assert!(!secrets.hides(value), "{value}");
+    }
+}
+
+#[test]
 fn provider_env_learns_the_auth_token_and_custom_header_value() {
     let secrets = HistorySecrets::default();
     let headers = "X-API-Key: fake-custom-token\nContent-Type: application/json";
