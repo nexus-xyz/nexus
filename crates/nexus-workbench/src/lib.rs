@@ -5570,6 +5570,19 @@ impl Workbench {
                 &launch.session_mcp,
                 allow_reads,
             );
+            // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
+            let dir = self
+                .config()
+                .instructions
+                .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
+            let text = harness::opencode::instructions_text(&launch.session_mcp);
+            match driver::instructions_file_with_text(&dir, &text) {
+                Ok(file) => harness::opencode::with_instructions(&mut launch.spawn.env, &file),
+                Err(error) => eprintln!(
+                    "nexus-workbench: could not write the agent instructions in {}: {error}",
+                    dir.display()
+                ),
+            }
         }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
