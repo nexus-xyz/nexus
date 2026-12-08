@@ -3,7 +3,7 @@
 //! back to it from the Workbench, and the Workbench browsed artifacts another way than the sidebar's Artifacts page.
 //!
 //! The page keeps the Library's state (tab, kind, search), with its toolbar on two rows and no title. In a session
-//! that made artifacts a This session filter leads the second row, on until × clears it for that session: the
+//! that made artifacts a This session line sits under the toolbar, on until Show all clears it for that session: the
 //! Library's rows for the session's pages, its pages the lists do not hold yet, then the images and videos it saved
 //! (those only here, under All and My drafts). This file reads the session's artifacts and picks those lines.
 //!
