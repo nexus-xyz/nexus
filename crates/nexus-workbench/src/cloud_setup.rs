@@ -21,8 +21,10 @@
 //! ([`LeftOut`]), and the rest go on. The primary is the project, the agent's working folder, and `.agents/setup` runs
 //! from it once, with the others already there.
 //!
-//! A setup check's machine may be given the project's own setup script, saved in Nexus ([`Setup::set_script`]). It
-//! replaces the primary's `.agents/setup` for that run: it is written there after the clone and runs the same way.
+//! A setup check's or a project session's machine may be given the project's own setup script, saved in Nexus
+//! ([`Setup::set_script`]). It replaces the primary's `.agents/setup` for that run: it is written into the clone's git
+//! folder ([`clone::SAVED_SETUP`]), never its working tree, and runs the same way, from the primary's folder. So
+//! `git status` stays clean, the agent cannot commit it, and the repository's own `.agents/setup` is left as it is.
 //!
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
@@ -716,24 +718,31 @@ fn run_with(
         }
     };
     setup.setting_up(&dest);
-    if let Some(script) = setup.script() {
-        install_script(&dest, &script)?;
+    match setup.script() {
+        Some(script) => install_script(&dest, &script)?,
+        // No saved script for this run: one an earlier run left must not run in place of `.agents/setup`.
+        None => remove_script(&dest)?,
     }
     agents(&dest, &setup.sibling_folders())?;
     Ok(dest)
 }
 
-/// Writes the project's saved setup script as the primary's `.agents/setup`, executable. A script with no `#!` line
-/// runs with `sh`. Written from another process, so no file handle of this one is open when it runs.
+/// Writes the project's saved setup script into the primary's git folder ([`clone::SAVED_SETUP`]), executable, where
+/// it runs in place of `.agents/setup` and git never sees it. A script with no `#!` line runs with `sh`. Written from
+/// another process, so no file handle of this one is open when it runs.
 fn install_script(dest: &Path, script: &str) -> Result<(), String> {
     let body = if script.starts_with("#!") {
         script.to_string()
     } else {
         format!("#!/bin/sh\n{script}")
     };
-    let folder = dest.join(".agents");
-    std::fs::create_dir_all(&folder).map_err(|error| format!("Could not write the project's setup script: {error}"))?;
-    let file = dest.join(clone::AGENTS_SETUP);
+    // A linked `.git` (a worktree's file, or one a setup swapped) is not written through.
+    let git_dir = dest.join(".git");
+    if !std::fs::symlink_metadata(&git_dir).is_ok_and(|meta| meta.is_dir()) {
+        return Err("Could not write the project's setup script: the clone has no git folder.".into());
+    }
+    remove_script(dest)?;
+    let file = dest.join(clone::SAVED_SETUP);
     let written = crate::process::command("sh")
         .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body])
         .arg(&file)
@@ -743,6 +752,16 @@ fn install_script(dest: &Path, script: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("Could not write the project's setup script.".into())
+    }
+}
+
+/// Removes a saved setup script from the primary's git folder, the file or link itself (never what a link points
+/// at). None there is fine.
+fn remove_script(dest: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dest.join(clone::SAVED_SETUP)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not clear an earlier project setup script: {error}")),
     }
 }
 
@@ -841,16 +860,102 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         script(&repo, "#!/bin/sh\necho theirs\n");
         install_script(&repo, "echo ours > ran").unwrap_or_else(|e| panic!("{e}"));
-        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(written, "#!/bin/sh\necho ours > ran");
         install_script(&repo, "#!/usr/bin/env bash\ntrue").unwrap_or_else(|e| panic!("{e}"));
-        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(written, "#!/usr/bin/env bash\ntrue");
+        // The repository's own setup is left as it is.
+        let theirs = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(theirs, "#!/bin/sh\necho theirs\n");
         let setup = Setup::default();
         setup.set_script(Some("  ".into()));
         assert_eq!(setup.script(), None);
         setup.set_script(Some("make".into()));
         assert_eq!(setup.script().as_deref(), Some("make"));
+    }
+
+    /// Runs `git args` in `repo`, and answers what it printed.
+    #[cfg(unix)]
+    fn git_in(repo: &Path, args: &[&str]) -> String {
+        let out = crate::process::command("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The saved script runs in place of a tracked `.agents/setup`, from the primary's folder, and git sees no change
+    /// afterwards: nothing for an agent to commit. A later run with no saved script runs the repository's own again.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_leaves_the_working_tree_clean() {
+        let home = dir("saved-script-clean");
+        let repo = home.join("web");
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&repo, &["init", "--quiet"]);
+        script(&repo, "#!/bin/sh\necho theirs >> ../ran\n");
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "setup"]);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let run = || {
+            clone::run_agents_setup(&repo, &home, &path, std::time::Duration::from_secs(30), &|_| {})
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+
+        install_script(&repo, "test -f .agents/setup && echo ours >> ../ran").unwrap_or_else(|e| panic!("{e}"));
+        run();
+        let ran = std::fs::read_to_string(home.join("ran")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            ran, "ours\n",
+            "the saved script ran from the primary's folder, not theirs"
+        );
+        assert_eq!(git_in(&repo, &["status", "--porcelain", "--ignored"]), "");
+        git_in(&repo, &["add", "-A"]);
+        assert_eq!(
+            git_in(&repo, &["diff", "--cached", "--name-only"]),
+            "",
+            "nothing to commit"
+        );
+
+        remove_script(&repo).unwrap_or_else(|e| panic!("{e}"));
+        run();
+        let ran = std::fs::read_to_string(home.join("ran")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ran, "ours\ntheirs\n");
+    }
+
+    /// A link an earlier run left where the saved script goes is replaced, never written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_is_not_written_through_a_link() {
+        let home = dir("saved-script-link");
+        let repo = home.join("web");
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let target = home.join("host-file");
+        std::fs::write(&target, "kept").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&target, repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        install_script(&repo, "true").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap_or_else(|e| panic!("{e}")),
+            "kept"
+        );
+        let meta = std::fs::symlink_metadata(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(meta.is_file());
     }
 
     #[cfg(unix)]
