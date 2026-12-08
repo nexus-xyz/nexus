@@ -9,6 +9,7 @@ import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
+import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
@@ -67,6 +68,7 @@ export default function Sessions() {
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
   const cloud = useCloud(core, focused);
+  const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
@@ -116,20 +118,33 @@ export default function Sessions() {
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
-      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154).
+      const children = entry.children;
+      // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154). Its
+      // long press and swipe are a chat row's, for a cloud session (`cloud-row-menu.tsx`).
       const cloudRow = (row: CloudListRow, child: boolean) => {
         const word = row.starting ? "Starting" : stateWord(row.state);
         const second = [when(word, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const actions = cloudActions.actions(row, child ? [] : children);
+        const swipe = cloudActions.swipe(row, { pin: { color: theme.swipeMore }, archive: { color: theme.swipeArchive } });
         return (
-          <View key={row.key} style={child ? styles.child : undefined}>
-            <NavRow
-              leading={<NavIcon name="agents" />}
-              label={row.title}
-              detail={second}
-              trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
-              onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
-              accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
-            />
+          <View key={row.key} style={[child ? styles.child : undefined, { backgroundColor: theme.grouped }]}>
+            <SwipeActions actions={swipe}>
+              <View style={{ backgroundColor: theme.grouped }}>
+                <RowMenu title={row.title} actions={actions}>{(onLongPress) => (
+                  <NavRow
+                    leading={<NavIcon name="agents" />}
+                    label={row.title}
+                    detail={second}
+                    trailing={row.state === "idle" ? undefined : <SessionMark state={row.state} />}
+                    onPress={() => { haptic("tap"); router.push(cloudHref(row)); }}
+                    onLongPress={onLongPress}
+                    accessibilityLabel={[row.title, child ? "Subsession" : "Cloud", second].filter(Boolean).join(", ")}
+                    accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
+                    onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
+                  />
+                )}</RowMenu>
+              </View>
+            </SwipeActions>
           </View>
         );
       };
@@ -272,6 +287,7 @@ export default function Sessions() {
     </Sheet>
     <ChatMenu chat={menu?.chat ?? null} start={menu?.start} onClose={() => setMenu(null)} onChanged={history.refresh} onRemoved={history.refresh}
       onError={() => { history.refresh(); toast({ text: "Couldn’t do that.", haptic: "error" }); }} />
+    {cloudActions.sheets}
   </>;
 }
 

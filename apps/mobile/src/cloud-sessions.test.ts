@@ -120,9 +120,11 @@ describe("the phone's cloud sessions, as one list", () => {
 
   it("reads a sleeping machine as asleep and not live, and a failed one as failed", () => {
     const [asleep] = cloudRows([], [machine("cm_1", { state: "sleeping", sleepingSince: at(1) })]);
-    expect(asleep).toMatchObject({ live: false, asleep: true, failed: false, updatedAt: at(1) });
+    expect(asleep).toMatchObject({ live: false, asleep: true, failed: false, updatedAt: at(1), machineState: "sleeping" });
     const [failed] = cloudRows([session("cs_1", { state: "failed" })], []);
-    expect(failed).toMatchObject({ live: false, failed: true });
+    expect(failed).toMatchObject({ live: false, failed: true, machineState: "ready" });
+    const [starting] = cloudRows([session("cs_2", { state: "starting", machine: null })], []);
+    expect(starting?.machineState).toBeNull();
   });
 
   const status = { asks: 0, working: false, waking: false, stopped: false };

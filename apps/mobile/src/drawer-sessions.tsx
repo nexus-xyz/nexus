@@ -6,7 +6,9 @@ import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { forgetTitle } from "@/code-reader";
 import { confirmLabel, UNCONFIRMED_TEXT, type TitleState } from "@/code-sessions";
-import { STALE, type CloudListRow } from "@/cloud-sessions";
+import { useCloudRowActions } from "@/cloud-row-menu";
+import { splitCloudPins } from "@/cloud-row-actions";
+import { STALE, type CloudListRow, type CloudTree } from "@/cloud-sessions";
 import { drawerEntries, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
@@ -186,7 +188,9 @@ export function DrawerSessions({
       drag.cancel();
     }
   }, [draggedKey, filtered, pinnedRows, drag.cancel]);
-  const groups = drawerEntries(organized.remaining, titles, grouping, cloud);
+  const cloudActions = useCloudRowActions(pins);
+  const cloudPins = splitCloudPins(cloud, pins.keys);
+  const groups = drawerEntries(organized.remaining, titles, grouping, cloudPins.rest);
   const toggle = (set: ReadonlySet<string>, name: string) => {
     const next = new Set(set);
     if (!next.delete(name)) next.add(name);
@@ -278,26 +282,50 @@ export function DrawerSessions({
   };
 
   // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (no badge, P-154).
-  const cloudRow = (cloudSession: CloudListRow, child = false) => {
+  // Its long press and swipe are a chat row's, for a cloud session (`cloud-row-menu.tsx`).
+  const cloudRow = (cloudSession: CloudListRow, child = false, children: readonly CloudListRow[] = []) => {
     const word = cloudSession.starting ? "Starting" : stateWord(cloudSession.state);
     const selected = currentCloud?.(cloudSession) ?? false;
+    const rowActions = cloudActions.actions(cloudSession, children);
+    const swipe = cloudActions.swipe(cloudSession, {
+      pin: { color: theme.fill, ink: theme.foreground }, archive: { color: theme.fill, ink: theme.foreground },
+    });
     return (
-      <View key={cloudSession.key} style={[styles.rowWithActions, child && styles.child, { backgroundColor: theme.sidebar }]}>
+      <View key={cloudSession.key} style={[styles.rowWithActions, child && styles.child]}>
         <View style={styles.rowBody}>
-          <NavRow
-            leading={<NavIcon name="agents" />}
-            label={cloudSession.title}
-            trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
-            selected={selected}
-            onPress={() => onOpenCloud?.(cloudSession)}
-            accessibilityLabel={[cloudSession.title, child ? "Subsession" : "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
-          />
+          <SwipeActions actions={swipe}>
+            <View style={{ backgroundColor: theme.sidebar }}>
+              <RowMenu title={cloudSession.title} actions={rowActions}>{(onLongPress) => (
+                <NavRow
+                  leading={<NavIcon name="agents" />}
+                  label={cloudSession.title}
+                  trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
+                  selected={selected}
+                  onPress={() => onOpenCloud?.(cloudSession)}
+                  onLongPress={onLongPress}
+                  accessibilityLabel={[cloudSession.title, child ? "Subsession" : "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
+                  accessibilityActions={rowActions.map(({ key, label }) => ({ name: key, label }))}
+                  onAccessibilityAction={({ nativeEvent }) => rowActions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
+                />
+              )}</RowMenu>
+            </View>
+          </SwipeActions>
         </View>
       </View>
     );
   };
-  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session)
-    : <Fragment key={item.key}>{cloudRow(item.cloud)}{item.children.map((child) => cloudRow(child, true))}</Fragment>;
+  const cloudTree = ({ row: root, children }: CloudTree<CloudListRow>) =>
+    <Fragment key={root.key}>{cloudRow(root, false, children)}{children.map((child) => cloudRow(child, true))}</Fragment>;
+  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session) : cloudTree({ row: item.cloud, children: item.children });
+  // Pinned holds sessions and cloud sessions alike, in the pins' order.
+  const pinnedSessions = new Map(organized.pinned.map((session) => [sessionKey(session), session]));
+  const pinnedTrees = new Map(cloudPins.pinned.map((tree) => [tree.row.key, tree]));
+  const pinned = pins.keys.flatMap((key) => {
+    const session = pinnedSessions.get(key);
+    if (session) return [row(session)];
+    const tree = pinnedTrees.get(key);
+    return tree ? [cloudTree(tree)] : [];
+  });
 
   const project = (group: EntryGroup) => {
     const key = group.key ?? group.name;
@@ -350,7 +378,7 @@ export function DrawerSessions({
 
   return (
     <View ref={drag.root} collapsable={false}>
-      {organized.pinned.length ? <><NavSection>Pinned</NavSection>{organized.pinned.map(row)}</> : null}
+      {pinned.length ? <><NavSection>Pinned</NavSection>{pinned}</> : null}
       {sections.map(({ name, sessions }) => (
         <View key={name} onLayout={({ nativeEvent }) => drag.layout(name, nativeEvent.layout)}>
           <NavSection>{name}</NavSection>

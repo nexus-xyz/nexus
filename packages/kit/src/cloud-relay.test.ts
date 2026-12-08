@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cloudFileProblem, openCloudRelay, relayApprove, relayChangedTurns, relayChanges, relayCloseSideChat, relayCommit,
-  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relaySend, relaySendFiles, relaySideChats,
-  relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelaySocket,
+  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relayRename, relaySend, relaySendFiles,
+  relaySideChats, relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay,
+  type RelaySocket,
 } from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
@@ -52,6 +53,14 @@ describe("a cloud machine's stream", () => {
     await expect(approving).resolves.toBeNull();
     await expect(stopping).rejects.toThrow("Nothing to stop.");
     await expect(sending).resolves.toEqual({ seq: 10 });
+  });
+
+  it("renames a session with the title alone, as the desktop does", async () => {
+    const { relay, socket } = await greeted();
+    const renaming = relayRename(relay, "t_1", "Fix the login page");
+    expect(socket.sent[1]).toEqual({ id: 1, call: "wb_thread_update", args: { threadId: "t_1", title: "Fix the login page" } });
+    socket.receive({ id: 1, ok: { id: "t_1" } });
+    await expect(renaming).resolves.toEqual({ id: "t_1" });
   });
 
   it("passes the host's refusal of the hello on, and closes", async () => {

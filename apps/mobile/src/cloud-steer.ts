@@ -1,5 +1,5 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relayRename, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
@@ -62,6 +62,11 @@ export class CloudSteer {
     }
     await relayStop(relay, thread(target));
     return "interrupted";
+  }
+
+  /** Rename through the host, as the desktop does: Gateway has no rename for a cloud session. */
+  async rename(target: SteerTarget, title: string): Promise<void> {
+    await relayRename(await this.host(target), thread(target), title);
   }
 
   /** End a session Gateway started after the person confirms. */
