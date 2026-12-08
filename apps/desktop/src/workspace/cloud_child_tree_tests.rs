@@ -160,14 +160,14 @@ fn a_sessions_tree_that_is_late_does_not_hold_the_list_and_files_when_it_lands(c
         "this computer's rows land while Gateway's sessions are still out"
     );
     assert!(
-        workspace.read_with(cx, |workspace, _| workspace.gateway_tree.rows().is_empty()),
+        workspace.read_with(cx, |workspace, _| workspace.code_state.gateway_tree.rows().is_empty()),
         "and their tree has none of them yet"
     );
 
     backend.release_hold(nexus_client::agent_routes::CLOUD_SESSIONS, one_session());
     cx.run_until_parked();
     assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.gateway_tree.rows().len()),
+        workspace.read_with(cx, |workspace, _| workspace.code_state.gateway_tree.rows().len()),
         1,
         "the tree files them when it answers"
     );
@@ -188,7 +188,10 @@ fn a_window_with_no_account_keeps_the_read_window_it_did_not_use(cx: &mut TestAp
         "a signed-out window reads no sessions"
     );
     assert!(
-        workspace.update(cx, |workspace, _| workspace.gateway_tree.due(std::time::Instant::now())),
+        workspace.update(cx, |workspace, _| workspace
+            .code_state
+            .gateway_tree
+            .due(std::time::Instant::now())),
         "and the first read it can make is due at once"
     );
 }
