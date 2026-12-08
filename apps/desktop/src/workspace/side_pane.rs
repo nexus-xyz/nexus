@@ -609,6 +609,12 @@ impl SidePane {
         self.has_commands() || self.draft_commands()
     }
 
+    /// Whether this folder's own shells reached the terminal limit, so New terminal is disabled. A session's shared
+    /// Commands have no such set.
+    fn terminal_full(&self, cx: &App) -> bool {
+        !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
+    }
+
     /// Whether the terminal tool shows: a folder's shells here, or a server's note.
     fn has_terminal(&self) -> bool {
         self.shows_commands() || self.terminal().is_some() || (self.server.is_some() && self.tool == Tool::Terminal)
@@ -3358,7 +3364,7 @@ impl Workspace {
                 );
             }
             let slug = entry.slug();
-            let refusal = self.entry_refusal(entry);
+            let refusal = self.entry_refusal(entry, cx);
             let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
                 .then(|| self.side_chat_state(cx))
                 .flatten();
