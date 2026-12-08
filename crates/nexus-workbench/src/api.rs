@@ -257,6 +257,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_send_back",
     "wb_side_chat",
     "wb_side_chat_close",
+    "wb_subsession_start",
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
@@ -1183,6 +1184,16 @@ impl Api {
             "wb_side_chat_close" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.side_chat_close(&a.thread_id).await)
+            }
+            "wb_subsession_start" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    text: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.subsession_start(&a.thread_id, &a.text).await)
             }
             "wb_thread_stream" => {
                 let a: EventsArgs = args_of(name, args)?;
@@ -2301,6 +2312,15 @@ impl Api {
     /// Closes a side chat, deleting it when the person never wrote in it (`Workbench::close_side_chat`).
     pub async fn side_chat_close(&self, thread_id: &str) -> Result<bool> {
         self.wb.close_side_chat(thread_id).await
+    }
+
+    /// Starts a subsession the person asked for under a session (`Workbench::start_person_child`). A refusal answers
+    /// with its message.
+    pub async fn subsession_start(&self, thread_id: &str, text: &str) -> Result<ThreadSummary> {
+        self.wb
+            .start_person_child(thread_id, text)
+            .await
+            .map_err(|refusal| refusal.message)
     }
 
     // The calls below run their store work off the async workers: reading a long session's log or rescanning it for an
