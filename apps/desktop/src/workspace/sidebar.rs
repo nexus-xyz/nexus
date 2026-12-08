@@ -141,6 +141,8 @@ pub(super) enum SidebarEvent {
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.
     ProjectHeadClicked,
+    /// More's New section: a section under all the others, its name to type (`sidebar_more.rs`).
+    NewSection,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -366,6 +368,7 @@ impl Workspace {
                 self.org_scope.projects_mode.update(cx, |mode, _| mode.set_made(None));
                 cx.notify();
             }
+            SidebarEvent::NewSection => self.new_section(None, window, cx),
         }
     }
 

@@ -50,6 +50,10 @@ const REFRESH: Duration = Duration::from_secs(30 * 60);
 const RETRY: Duration = Duration::from_secs(30);
 /// How long one ask to Gateway may take: git waits on it.
 const ASK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How many times the host asks for the person's author, and how long it waits between asks. The machine boots
+/// before Gateway records its session, so the first asks may be refused.
+const AUTHOR_TRIES: u32 = 20;
+const AUTHOR_WAIT: Duration = Duration::from_secs(15);
 
 /// The session's GitHub token, for each agent's `gh` ([`add_agent_token`]). In memory only, never on disk.
 static AGENT_TOKEN: Mutex<Option<String>> = Mutex::new(None);
@@ -356,6 +360,10 @@ pub async fn keep_token(paths: Paths) {
 /// Points git at this helper and sets the author, once `cloud.json` is there with a push grant. Best effort: a
 /// failure is one line on standard error, and the machine's setup goes on. A person's own `user.name` and
 /// `user.email` are kept.
+///
+/// The author. An unset name or email gets the default at once, so a commit never waits or asks. Then the host asks
+/// for the person's GitHub identity, up to [`AUTHOR_TRIES`] times: the machine boots before Gateway records its
+/// session, so the first asks may be refused. The person's identity replaces only a value that is still the default.
 pub async fn begin(paths: Paths) {
     let file = loop {
         if let Some(file) = CloudFile::load(&paths.cloud()) {
@@ -374,40 +382,64 @@ pub async fn begin(paths: Paths) {
         }
     };
     let pairs = config_pairs(&exe);
-    let (name_unset, email_unset) = tokio::task::spawn_blocking(move || {
+    let unset = tokio::task::spawn_blocking(move || {
         for (key, value) in pairs {
             if !set(key, &value) {
                 eprintln!("nexus-host: could not set git's {key}");
             }
         }
-        (git_value("user.name").is_none(), git_value("user.email").is_none())
+        let unset = (git_value("user.name").is_none(), git_value("user.email").is_none());
+        set_author(unset, (DEFAULT_NAME, DEFAULT_EMAIL));
+        unset
     })
     .await
     .unwrap_or((false, false));
-    if !name_unset && !email_unset {
+    if unset == (false, false) {
         return;
     }
-    let person = match (primary(&file), Ask::load(&paths)) {
-        (Some(repo), Some(ask)) => ask.author(&repo).await,
-        (None, _) => Err("cloud.json names no repository for the author".to_string()),
-        (Some(_), None) => Err("the push grant is gone".to_string()),
+    let Some(repo) = primary(&file) else {
+        eprintln!("nexus-host: git keeps the default author: cloud.json names no repository");
+        return;
     };
-    let (name, email) = match person {
-        Ok(person) => person,
-        Err(error) => {
-            eprintln!("nexus-host: git takes the default author: {error}");
-            (DEFAULT_NAME.to_string(), DEFAULT_EMAIL.to_string())
+    let mut last = String::new();
+    for _ in 0..AUTHOR_TRIES {
+        let person = match Ask::load(&paths) {
+            Some(ask) => ask.author(&repo).await,
+            None => Err("the push grant is gone".to_string()),
+        };
+        match person {
+            Ok((name, email)) => {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let now = (git_value("user.name"), git_value("user.email"));
+                    set_author(still_default(unset, &now), (&name, &email));
+                })
+                .await;
+                return;
+            }
+            Err(error) => last = error,
         }
-    };
-    let _ = tokio::task::spawn_blocking(move || {
-        if name_unset && !set("user.name", &name) {
-            eprintln!("nexus-host: could not set git's user.name");
-        }
-        if email_unset && !set("user.email", &email) {
-            eprintln!("nexus-host: could not set git's user.email");
-        }
-    })
-    .await;
+        tokio::time::sleep(AUTHOR_WAIT).await;
+    }
+    eprintln!("nexus-host: git keeps the default author: {last}");
+}
+
+/// Which of the author's values the host set to the default (`unset`) and are still the default (`now`): only those
+/// get the person's identity. A value someone set meanwhile stays.
+fn still_default(unset: (bool, bool), now: &(Option<String>, Option<String>)) -> (bool, bool) {
+    (
+        unset.0 && now.0.as_deref() == Some(DEFAULT_NAME),
+        unset.1 && now.1.as_deref() == Some(DEFAULT_EMAIL),
+    )
+}
+
+/// Sets git's global `user.name` and `user.email` where `which` says so.
+fn set_author(which: (bool, bool), (name, email): (&str, &str)) {
+    if which.0 && !set("user.name", name) {
+        eprintln!("nexus-host: could not set git's user.name");
+    }
+    if which.1 && !set("user.email", email) {
+        eprintln!("nexus-host: could not set git's user.email");
+    }
 }
 
 /// `nexus-host git-credential <get|store|erase>`: git's credential protocol on standard input and output. `get`
@@ -735,6 +767,18 @@ mod tests {
         assert!(matches!(ask.token("acme/web").await, Err(AskError::Failed(_))));
         assert_eq!(seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(), 1);
         let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn the_persons_author_replaces_only_the_hosts_default() {
+        let default = (Some(DEFAULT_NAME.to_string()), Some(DEFAULT_EMAIL.to_string()));
+        assert_eq!(still_default((true, true), &default), (true, true));
+        // The host set only the email: the name was the person's own, and stays.
+        assert_eq!(still_default((false, true), &default), (false, true));
+        // Someone set the name meanwhile: it stays.
+        let changed = (Some("Ada".to_string()), Some(DEFAULT_EMAIL.to_string()));
+        assert_eq!(still_default((true, true), &changed), (false, true));
+        assert_eq!(still_default((true, true), &(None, None)), (false, false));
     }
 
     #[test]

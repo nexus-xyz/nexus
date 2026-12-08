@@ -31,6 +31,8 @@ pub(super) struct CodeSessionState {
     /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
     /// the keys rest on (`agents_tool/crew_waiting.rs`). A line that leaves drops its entry.
     pub(super) crew_lines: HashMap<String, super::agents_tool::CrewLine>,
+    /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
+    pub(super) gateway_tree: crate::code::cloud_children::GatewayTree,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -50,6 +52,7 @@ impl CodeSessionState {
             title_fit: Default::default(),
             controlled_from: Default::default(),
             crew_lines: HashMap::new(),
+            gateway_tree: Default::default(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }
