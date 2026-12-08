@@ -184,6 +184,7 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_list;
 mod artifact_media;
 mod artifact_slots;
 #[cfg(test)]
@@ -4691,7 +4692,7 @@ impl Workspace {
                     // A row opened from the list fills the main view, in place of the list.
                     self.render_library_reader(width, palette, cx)
                 } else {
-                    self.render_library(width, palette, cx).into_any_element()
+                    self.render_library(width, palette, false, cx).into_any_element()
                 }
             }
             View::Settings(section) => {

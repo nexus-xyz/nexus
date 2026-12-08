@@ -415,6 +415,32 @@ impl Workspace {
         full.is_file().then_some(full)
     }
 
+    /// ‹ in an open artifact's header: back to the Library page in the Artifacts tab (`artifact_list.rs`), its row
+    /// marked. A page stays loaded for a while, so opening it again is quick (`keep_shown_page`).
+    pub(super) fn show_artifact_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.page.as_ref().and_then(|panel| panel.opened_row.clone()) {
+            self.library.last_read = Some(row);
+        }
+        self.keep_shown_page(cx);
+        self.page = None;
+        self.side.page_returned(false);
+        cx.notify();
+    }
+
+    /// Where `path`, one of the session's images or videos, is on this computer, for its line's ⋯ on the Artifacts
+    /// tab's Library page (`artifact_list.rs`). Looked up as the menu opens, not as the page draws.
+    pub(super) fn media_file(&self, path: &str) -> Option<std::path::PathBuf> {
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let media = view
+            .media
+            .get(path)
+            .cloned()
+            .unwrap_or(crate::code_media::Media::Loading);
+        self.answer_file(path, &media)
+    }
+
     /// The image or video the Artifacts tab shows, if it shows one.
     pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
         self.page.as_ref()?.media()

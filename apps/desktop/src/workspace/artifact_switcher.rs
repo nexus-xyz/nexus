@@ -30,7 +30,15 @@ pub(super) enum SessionArtifact {
 }
 
 impl SessionArtifact {
-    fn label(&self) -> String {
+    /// What names it among the session's artifacts: a page's id, or a file's path.
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Self::Page { id, .. } => id,
+            Self::Media { path } => path,
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
         match self {
             Self::Page { title, .. } => title.clone(),
             Self::Media { path } => path.rsplit('/').next().unwrap_or(path).to_string(),
@@ -38,7 +46,7 @@ impl SessionArtifact {
     }
 
     /// The quiet note at the row's end: a page's kind and version, or a file's kind.
-    fn note(&self) -> String {
+    pub(super) fn note(&self) -> String {
         match self {
             Self::Page { format, version, .. } => {
                 let kind = crate::library::Kind::of_format(format.as_deref()).name();
@@ -52,7 +60,7 @@ impl SessionArtifact {
         }
     }
 
-    fn icon(&self) -> gpui_kit::assets::IconName {
+    pub(super) fn icon(&self) -> gpui_kit::assets::IconName {
         use gpui_kit::assets::IconName as Lucide;
         match self {
             Self::Page { format, .. } if format.as_deref() == Some("md") => Lucide::FileText,
@@ -181,7 +189,7 @@ impl Workspace {
     }
 
     /// Whether `artifact` is what the Artifacts tab shows.
-    fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
+    pub(super) fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
         match artifact {
             SessionArtifact::Page { id, .. } => self.page_id().is_some_and(|shown| shown == id),
             SessionArtifact::Media { path } => self.artifact_media().is_some_and(|shown| shown.path() == path),

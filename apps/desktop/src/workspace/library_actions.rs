@@ -262,7 +262,11 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_library_dialog(&self, cx: &App) -> Option<AnyElement> {
-        let beside = self.library.dialog_beside_page && (self.page.is_some() || self.library.dialog_from_card);
+        // A row's action on the Artifacts tab's Library page (`artifact_list.rs`) shows its dialog beside it too.
+        let beside = self.library.dialog_beside_page
+            && (self.page.is_some()
+                || self.library.dialog_from_card
+                || self.side.showing(crate::workspace::side_pane::Tool::Artifacts));
         if !matches!(self.view, View::Library) && !beside {
             return None;
         }
