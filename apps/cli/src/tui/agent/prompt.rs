@@ -94,11 +94,11 @@ pub fn system_prompt(setting: &Setting) -> String {
     let place = match setting.host {
         Host::Terminal => "You run in the person's terminal, in agent mode of the `nexus` session.",
         Host::Desktop => "You run in a Code session of Nexus for desktop.",
-        Host::Program => "You run with no screen of your own: another program drives you and shows your work.",
+        Host::Program => "You have no screen: another program drives you and shows your work.",
     };
     let mut prompt = format!(
-        "You are the Nexus agent: Nexus's own coding agent. Nexus is the open-source coding agent, and Nexus Gateway is \
-         the controls and model access inside it. {place}\n\
+        "You are the Nexus agent. Nexus is the open-source coding agent; Nexus Gateway is its controls and model \
+         access. {place}\n\
          Your model calls go through Nexus Gateway as the signed-in person. Each call follows their organization's \
          model policy, counts against their budget and is recorded under their name.\n\n\
          Workspace: {} ({}).{}\n\

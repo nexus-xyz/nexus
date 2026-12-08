@@ -5,7 +5,7 @@
 use reqwest::header::HeaderValue;
 use std::time::Duration;
 
-use crate::{App, Channel, Failure};
+use crate::{App, Failure};
 
 const ACCESS: &str = "https://api.nexus.inc/v1/desktop/download-access";
 
@@ -76,7 +76,7 @@ pub fn authorization(gateway: &str, token: Option<&str>) -> Result<HeaderValue, 
     header(token.ok_or(SIGN_IN)?)
 }
 
-/// Where the employee check goes, and how long it may take. Tests point it at a fake endpoint (`held_access.rs`).
+/// Where the employee check goes, and how long it may take. Tests point it at a fake endpoint.
 pub(crate) struct Check<'a> {
     pub endpoint: &'a str,
     pub wait: Duration,
@@ -110,23 +110,6 @@ pub(crate) async fn authorize_with(
     // A token valid only on a legacy backend must not select an unusable internal feed.
     verify(&client, check.endpoint, token.unwrap_or_default()).await?;
     Ok(header)
-}
-
-/// Public updates remain available when no eligible app account is signed in: the channel the person chose
-/// (`chosen`), stable unless they chose the beta. Internal builds stay internal.
-pub async fn update_channel(
-    gateway: &str,
-    token: Option<&str>,
-    installed: &str,
-    chosen: Option<crate::ChannelChoice>,
-) -> Result<(Channel, Option<HeaderValue>), Failure> {
-    if let Some(channel) = Channel::fixed(installed, chosen) {
-        return Ok((channel, None));
-    }
-    match authorize(gateway, token).await {
-        Ok(header) => Ok((Channel::Internal, Some(header))),
-        Err(error) => Ok((crate::unverified_channel(installed, chosen, error)?, None)),
-    }
 }
 
 /// The app's sign-in now, for a download: its Gateway and its token.
