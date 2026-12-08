@@ -13,6 +13,7 @@ pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
 mod list_projects;
 pub mod local_child;
+pub mod merged;
 pub mod messages;
 mod reports;
 pub mod results;

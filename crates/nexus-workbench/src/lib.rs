@@ -6551,6 +6551,8 @@ impl Workbench {
                         },
                     )?;
                     self.checkpoint_after(thread_id, ended.seq, written);
+                    // Its agent may have merged a subsession's branch: that subsession archives itself.
+                    self.after_turn_merges(thread_id);
                     self.keep_transcript(thread_id, live);
                     if let Some(turn_id) = next {
                         self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })?;

@@ -696,6 +696,9 @@ export interface ThreadSummary {
   settledBy?: number;
   /** "Keep in list": a merge never settles it. */
   keepListed?: boolean;
+  /** A subsession: the head of its branch whose merge into its parent's branch archived it. Kept after it is
+   * restored, so no merge archives it again. */
+  mergedHead?: string;
   /** null: the session works in its project's folder. */
   worktree: Worktree | null;
   /** Changes the running agent has not answered yet, shown over the values above. Absent when there are none. */
