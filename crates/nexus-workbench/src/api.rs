@@ -282,6 +282,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_settle_merged",
     "wb_check_failed",
     "wb_link_pull_request",
+    "wb_voice_call",
 ];
 
 /// The remote protocol's number (a private plan doc, sections 1 and 2): a client and a host with different
@@ -1403,6 +1404,17 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.link_pull_request(&a.thread_id, &a.url))
             }
+            // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
+            "wb_voice_call" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    call: crate::event::VoiceCall,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.voice_call(a.thread_id, a.call).await.map(drop))
+            }
             "wb_worktree_cleanup" => {
                 #[derive(Deserialize)]
                 struct CleanupArgs {
@@ -2412,6 +2424,12 @@ impl Api {
         self.wb
             .answer(&thread_id, &request_id, decision, message, suggestion, answers)
             .await
+    }
+
+    /// Records the end-of-call card of a voice call held in the session ([`Workbench::record_voice_call`]).
+    pub async fn voice_call(&self, thread_id: String, call: crate::event::VoiceCall) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_voice_call(&thread_id, call)).await
     }
 
     /// Takes back a message queued behind the running turn (`seq`: its event's number) before the agent reads it.

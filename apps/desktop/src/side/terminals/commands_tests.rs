@@ -92,3 +92,27 @@ fn maximize_gives_one_well_the_pane(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("draft-command-row-1").is_some());
 }
+
+#[gpui_kit::test]
+fn a_full_set_offers_to_close_its_oldest_idle_terminal(cx: &mut TestAppContext) {
+    let (set, cx) = open(cx);
+    assert!(cx.debug_bounds("commands-close-idle").is_none(), "room left: no offer");
+    set.update(cx, |set, cx| {
+        while set.add(cx) {}
+        // A session's shared terminal can't say what runs in it: it stands in for a busy one.
+        let busy = cx.new(|cx| super::Terminal::attached(std::rc::Rc::new(|_, _| {}), cx));
+        set.groups[0].shells = vec![busy];
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let offer = cx.debug_bounds("commands-close-idle").expect("the offer drew").center();
+    cx.simulate_click(offer, Modifiers::none());
+    set.read_with(cx, |set, _| {
+        assert_eq!(set.groups.len(), super::MAX_TERMINALS - 1);
+        assert!(
+            set.groups.iter().all(|group| group.id != 2),
+            "the oldest idle one closed"
+        );
+        assert!(set.can_add(), "New shell works again");
+    });
+}

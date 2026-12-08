@@ -40,6 +40,7 @@ pub(super) enum BlockKind {
     Error,
     Omitted,
     Notice,
+    Voice,
     Queued,
 }
 
@@ -106,6 +107,10 @@ pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
             seq,
             kind: BlockKind::Notice,
         },
+        Block::Voice(_) => BlockKey::Event {
+            seq,
+            kind: BlockKind::Voice,
+        },
         Block::Queued { .. } => BlockKey::Event {
             seq,
             kind: BlockKind::Queued,
@@ -141,6 +146,7 @@ pub(super) fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize)
         Block::Turn { .. } => ("code-row-turn", seq),
         Block::Error(..) => ("code-row-error", seq),
         Block::Notice(_) => ("code-row-notice", seq),
+        Block::Voice(_) => ("code-row-voice", seq),
         Block::Queued { .. } => ("code-row-queued", seq),
         Block::Setup(_)
         | Block::AgentEnd(_)

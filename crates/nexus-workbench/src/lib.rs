@@ -156,6 +156,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+mod voice_call;
 pub mod wake;
 pub mod work_folds;
 
@@ -2578,6 +2579,9 @@ impl Workbench {
                 .filter(|account| self.account_dir(choice.agent, account).is_ok());
             self.use_account_of(choice.agent, account);
             self.set_rotation_of(choice.agent, choice.rotate);
+            if let Some(mut rotation) = self.rotation_of(choice.agent) {
+                rotation.skip = choice.skip.clone();
+            }
         }
     }
 

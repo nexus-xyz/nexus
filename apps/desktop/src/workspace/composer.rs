@@ -830,6 +830,10 @@ impl Workspace {
                         motion::reveal_width("composer-activity-slot", shown, pill)
                     })
                     .child(self.render_mic(palette, cx))
+                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's.
+                    .when(session && !trading && super::session_voice::available(self), |bar| {
+                        bar.child(super::session_voice::button(self, palette, cx))
+                    })
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading,

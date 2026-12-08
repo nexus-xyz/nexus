@@ -1686,6 +1686,11 @@ impl CodeRunner {
         self.ask(move |api| async move { api.revert_to_turn(&thread_id, turn).await })
     }
 
+    /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
+        self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
+    }
+
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });
@@ -2116,6 +2121,7 @@ fn account_choices(settings: &nexus_desktop_core::settings::Settings) -> Vec<nex
         agent,
         account: account.clone(),
         rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+        skip: settings.rotation_skips_of(agent.as_str()),
     })
     .collect()
 }
@@ -3636,6 +3642,7 @@ mod tests {
         let settings = nexus_desktop_core::settings::Settings {
             claude_account: Some("a_1".into()),
             rotate_codex_accounts: Some(true),
+            rotation_skips: vec!["claude:a_2".into(), "codex:own".into()],
             ..Default::default()
         };
         assert_eq!(
@@ -3645,11 +3652,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: nexus_workbench::rotate::auto_rotate_by_default(SessionAgent::Claude),
+                    skip: vec![Some("a_2".into())],
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: vec![None],
                 },
             ]
         );

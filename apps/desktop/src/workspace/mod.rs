@@ -51,7 +51,9 @@ mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
+pub(crate) mod compaction;
 mod controlled_from;
+mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
@@ -143,7 +145,8 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
-mod find_query;
+pub(crate) mod find_query;
+mod find_reveal;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -285,6 +288,7 @@ mod session_share;
 mod session_snooze_drops;
 mod session_start;
 mod session_tree;
+mod session_voice;
 mod sessions_list;
 mod settings_access;
 mod settings_assistant;
@@ -321,6 +325,7 @@ mod stacked_replies;
 mod start_blockers;
 mod start_hints;
 mod start_readiness;
+mod started_from;
 mod startup;
 mod stash;
 mod team_following;
@@ -345,7 +350,7 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -380,6 +385,8 @@ use transcript::Entry;
 pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
+// The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
+actions!(workspace, [FindNext, FindPrevious]);
 // Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
 // browser, the page's history. Named actions, so a changed shortcut can bind them.
 actions!(workspace, [GoBack, GoForward]);
@@ -1866,6 +1873,7 @@ impl Workspace {
             }
             Event::SearchingWeb { turn } if self.chat_turns.asking == Some(turn) => {}
             Event::OrgSettings(settings) => {
+                crate::setup::setting_locks::set(settings.as_ref(), cx);
                 if settings.is_some() {
                     self.choices.org_settings = settings;
                     self.capture_gateway_choices(cx);
@@ -2567,7 +2575,7 @@ impl Workspace {
             })
             .detach();
         }
-        self.code_list.refresh = Some(cx.spawn(async move |this, cx| {
+        self.code_list.started(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
@@ -2600,19 +2608,26 @@ impl Workspace {
                 if let Ok(archived_projects) = archived_projects {
                     this.code_list.archived_projects = archived_projects;
                 }
-                // A deleted row's slot goes once the lists no longer have its session: it has folded already.
-                let listed: HashSet<String> = this
+                // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
+                // asked: it has folded already (`row_exit.rs`).
+                let listed: HashMap<String, (bool, bool)> = this
                     .projects
                     .iter()
                     .flat_map(|project| &project.sessions)
                     .chain(&this.code_list.archived)
-                    .map(|session| session.id.clone())
+                    .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
                 let reduced = cx.reduce_motion();
                 this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar
-                        .row_exits
-                        .forget(|id| listed.contains(id), std::time::Instant::now(), reduced);
+                    sidebar.row_exits.forget(
+                        |id, leave| {
+                            listed
+                                .get(id)
+                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
+                        },
+                        std::time::Instant::now(),
+                        reduced,
+                    );
                     cx.notify();
                 });
                 this.note_seen(cx);
@@ -2711,6 +2726,8 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
+                self.code_state.voice.follow(&view.id, &view.blocks, cx);
                 self.note_inbox_completion_seen(cx);
             }
             Some(Err(_)) if view.pending.is_some() || cloud_session => {}
@@ -2809,7 +2826,10 @@ impl Workspace {
                     text,
                     attachments,
                     error,
-                } => self.unsent(&thread_id, text, attachments, error, window, cx),
+                } => {
+                    self.code_state.voice.unsent(&thread_id, cx);
+                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                }
                 CodeEvent::StartFailed { draft, error } => {
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
@@ -3761,8 +3781,9 @@ impl Workspace {
         let key = keystroke.key.as_str();
         self.note_composer_key(window, cx);
         self.prepare_slash_key(window, cx);
-        // Esc in a Code session's find field closes find, not the agent's turn (`code_find.rs`).
-        if plain && self.code_find_key(key, window, cx) {
+        // Esc in a Code session's find field closes find, not the agent's turn; Alt+C, W and R flip its toggles
+        // (`code_find.rs`).
+        if self.code_find_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -4478,6 +4499,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
             .on_action(cx.listener(Self::on_find_in_chat))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
@@ -4640,7 +4663,11 @@ impl Workspace {
         match &self.view {
             View::Chat => self.render_chat(palette, cx).into_any_element(),
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
-            View::Code(view) => self.render_code(view, palette, cx).into_any_element(),
+            View::Code(view) => {
+                let session = self.render_code(view, palette, cx);
+                // A voice call's pane beside the session (`session_voice.rs`).
+                session_voice::beside(self, session, window, palette, cx)
+            }
             View::NewCode => self.render_new_code(palette, cx).into_any_element(),
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
