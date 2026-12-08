@@ -2,6 +2,7 @@ import type { CloudMachine } from "@nexus/kit";
 import { RELAY_CALL_MS, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "./cloud-sessions";
+import { cloudSideChats } from "./cloud-side-chats";
 import { CloudSteer } from "./cloud-steer";
 import { CloudTasks } from "./cloud-tasks";
 
@@ -160,6 +161,18 @@ describe("steering a cloud session from the phone", () => {
       { call: "wb_attachment_chunk", args: { threadId: "t_1", uploadId: expect.any(String), size: 2, offset: 0, data: "/9g=" } },
       { call: "wb_send_files", args: { threadId: "t_1", text: "", images: [], files: [{ name: "photo.jpg", upload: host.calls[0]?.args.uploadId }], queued: true } },
     ]);
+  });
+
+  it.each([gateway, desk])("wakes and lists side chats through the host for session $sessionId", async (target) => {
+    const host = new Host();
+    host.refuse = true;
+    host.answer = (call) => call === "wb_threads" ? { ok: [] } : { error: "Unexpected call." };
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    await expect(cloudSideChats(steer, target).list()).resolves.toEqual([]);
+    expect(client.wakeCloudMachine).toHaveBeenCalledWith(target.machineId, expect.any(String));
+    expect(host.calls).toEqual([{ call: "wb_threads", args: {} }]);
+    steer.dispose();
   });
 
   it("passes on a refusal from an awake host, and says when the machine is gone", async () => {

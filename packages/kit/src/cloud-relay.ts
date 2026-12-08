@@ -8,7 +8,7 @@
  * 2. Then calls `{ "id", "call", "args" }`, each answered `{ "id", "ok" }` or `{ "id", "error" }` in the order they
  *    finish. Pushed events (`{ "event", "payload" }`) come between them.
  *
- * The phone uses the same calls as Desktop, including sending files.
+ * The phone uses the same calls as Desktop to steer sessions, send files, read tasks and open side chats.
  */
 
 import { newIdempotencyKey } from "./core-client";
@@ -179,11 +179,15 @@ export function openCloudRelay(
   });
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function parse(data: unknown): Record<string, unknown> | undefined {
   if (typeof data !== "string") return undefined;
   try {
     const value = JSON.parse(data) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+    return isRecord(value) ? value : undefined;
   } catch {
     return undefined;
   }
@@ -279,12 +283,25 @@ export const relayApprove = (relay: CloudRelay, threadId: string, approval: Rela
 /** The desktop's Stop: the turn ends, and the agent keeps the conversation for the next message. */
 export const relayStop = (relay: CloudRelay, threadId: string) => relay.call("wb_interrupt", { threadId });
 
+const THREAD_STATUSES = ["idle", "starting", "running", "approval", "interrupted", "error"] as const;
+
+/** The side chat fields of ThreadSummary in crates/nexus-workbench/contract.ts. */
+export interface RelaySideChat {
+  id: string;
+  title: string;
+  status: typeof THREAD_STATUSES[number];
+  createdAt: number;
+  sideChat: true;
+  sourceThreadId: string;
+}
+
 // Wire fields from nexus-workbench/contract.ts. The reader parses event bodies it knows.
+/** The StoredEvent envelope. The transcript reader checks the body of each event it uses. */
 export interface RelayThreadEvent {
   threadId: string;
   seq: number;
   at: number;
-  event: object;
+  event: Record<string, unknown> & { kind: string };
 }
 
 export interface RelayTaskOutput {
@@ -295,18 +312,18 @@ export interface RelayTaskOutput {
 
 type TaskArgs = { threadId: string; taskId: string };
 
+/** The thread's events after `afterSeq`. Each row must belong to `threadId` and name its event's `kind`. */
 export async function relayThreadEvents(relay: CloudRelay, args: { threadId: string; afterSeq: number }): Promise<RelayThreadEvent[]> {
-  const result = await relay.call("wb_thread_events", args);
-  if (!Array.isArray(result) || !result.every(isThreadEvent)) throw new RelayError("The host sent invalid thread events.", "host");
-  return result;
-}
-
-function isThreadEvent(value: unknown): value is RelayThreadEvent {
-  return !!value && typeof value === "object" &&
-    "threadId" in value && typeof value.threadId === "string" &&
-    "seq" in value && typeof value.seq === "number" && Number.isSafeInteger(value.seq) &&
-    "at" in value && typeof value.at === "number" && Number.isFinite(value.at) &&
-    "event" in value && !!value.event && typeof value.event === "object" && !Array.isArray(value.event);
+  const { threadId } = args;
+  const rows = await relay.call("wb_thread_events", args);
+  if (!Array.isArray(rows)) throw new RelayError("The host sent invalid thread events.", "host");
+  return rows.map((row: unknown) => {
+    if (isRecord(row) && row.threadId === threadId && typeof row.seq === "number" && Number.isSafeInteger(row.seq) &&
+        typeof row.at === "number" && Number.isFinite(row.at) && isRecord(row.event) && typeof row.event.kind === "string") {
+      return { threadId, seq: row.seq, at: row.at, event: { ...row.event, kind: row.event.kind } };
+    }
+    throw new RelayError("The host sent invalid thread events.", "host");
+  });
 }
 
 export async function relayTaskOutput(relay: CloudRelay, args: TaskArgs): Promise<RelayTaskOutput> {
@@ -324,4 +341,33 @@ export async function relayTaskStop(relay: CloudRelay, args: TaskArgs): Promise<
   const result = await relay.call("wb_task_stop", args);
   if (result !== null) throw new RelayError("The host sent an invalid task stop response.", "host");
   return result;
+}
+
+function readSideChat(value: unknown): RelaySideChat {
+  if (isRecord(value)) {
+    const { id, sourceThreadId, sideChat, title, createdAt } = value;
+    const status = THREAD_STATUSES.find((status) => status === value.status);
+    if (typeof id === "string" && id && typeof sourceThreadId === "string" && sourceThreadId &&
+        sideChat === true && typeof title === "string" && typeof createdAt === "number" && Number.isFinite(createdAt) && status) {
+      return { id, sourceThreadId, sideChat, title, createdAt, status };
+    }
+  }
+  throw new RelayError("The machine sent an invalid side chat.", "host");
+}
+
+export async function relaySideChats(relay: CloudRelay): Promise<RelaySideChat[]> {
+  const rows = await relay.call("wb_threads", {});
+  if (!Array.isArray(rows)) throw new RelayError("The machine sent an invalid side chat list.", "host");
+  return rows.filter((row: unknown) => isRecord(row) && row.sideChat === true).map(readSideChat);
+}
+
+export async function relayStartSideChat(relay: CloudRelay, threadId: string): Promise<RelaySideChat> {
+  return readSideChat(await relay.call("wb_side_chat", { threadId }));
+}
+
+/** True when the host deleted an unused chat. False when the host kept it. */
+export async function relayCloseSideChat(relay: CloudRelay, threadId: string): Promise<boolean> {
+  const deleted = await relay.call("wb_side_chat_close", { threadId });
+  if (typeof deleted !== "boolean") throw new RelayError("The machine sent an invalid close response.", "host");
+  return deleted;
 }
