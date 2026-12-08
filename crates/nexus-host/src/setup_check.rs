@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::cloud::{CloudFile, Sources};
 use crate::files::Credentials;
-use crate::secrets::{HistorySecrets, UNAVAILABLE};
+use crate::secrets::{UNAVAILABLE, UploadSecrets};
 use crate::server::Server;
 
 /// `cloud.json`'s `check`.
@@ -154,7 +154,7 @@ pub(crate) async fn watch(
     sources: Sources,
     file: CloudFile,
     repo: String,
-    secrets: HistorySecrets,
+    secrets: UploadSecrets,
 ) {
     let Some(check) = file.check.clone() else {
         return;
@@ -164,6 +164,11 @@ pub(crate) async fn watch(
     loop {
         let view = server.api.cloud_setup();
         let folder = server.api.cloud_setup_folder();
+        let output = if view.state == "failed" {
+            server.api.cloud_setup_report_output()
+        } else {
+            None
+        };
         let script = check.script.is_some()
             || folder
                 .as_ref()
@@ -177,7 +182,11 @@ pub(crate) async fn watch(
                 None => Seen::Running,
             },
             "failed" => Seen::Failed {
-                reason: view.reason.as_deref().unwrap_or("The setup failed"),
+                // The local display reason may already contain truncated command output.
+                reason: output
+                    .as_deref()
+                    .filter(|output| !output.trim().is_empty())
+                    .unwrap_or("The setup failed"),
                 folder: folder
                     .as_ref()
                     .filter(|(_, kept)| *kept)
@@ -211,7 +220,7 @@ async fn send(
     file: &CloudFile,
     check: &CheckFile,
     outcome: Option<&Outcome>,
-    secrets: &HistorySecrets,
+    secrets: &UploadSecrets,
 ) {
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a setup check without the machine's Nexus key; no report");
@@ -226,7 +235,7 @@ async fn send(
         &gateway,
         Some(credentials.token.clone()),
     ));
-    secrets.remember([credentials.token.as_str()]);
+    secrets.values.remember([credentials.token.as_str()]);
     send_report(&client, &file.machine_id, check, outcome, secrets).await;
 }
 
@@ -235,11 +244,14 @@ async fn send_report(
     machine_id: &str,
     check: &CheckFile,
     outcome: Option<&Outcome>,
-    secrets: &HistorySecrets,
+    secrets: &UploadSecrets,
 ) {
     for attempt in 0..5u32 {
         let mut report = outcome.cloned();
-        let redactor = secrets.snapshot();
+        let Ok(redactor) = secrets.snapshot().await else {
+            eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
+            return;
+        };
         let ready = match report.as_mut().and_then(|outcome| outcome.step.as_mut()) {
             Some(step) => redactor.content(step),
             None => redactor.require_available(),
@@ -274,11 +286,17 @@ mod tests {
     #[tokio::test]
     async fn setup_status_redacts_captured_output_before_bounding_the_step() {
         const TOKEN: &str = "fake-setup-token-with-spaces   kept";
-        let secrets = HistorySecrets::default();
-        secrets.remember([TOKEN]);
+        let directory = tempfile::tempdir().expect("host folder");
+        let secrets = UploadSecrets::for_test(directory.path());
+        crate::files::save_private(
+            &directory.path().join(nexus_credentials::AGENT_ENV_FILE),
+            &format!("GH_TOKEN={TOKEN}\n"),
+        )
+        .expect("credential file");
         let (url, seen) = crate::test_http::gateway(1, |_, _| json!({})).await;
         let client = Client::new(crate::gateway::client_options(&url, None));
-        let step = format!("command failed: {TOKEN}");
+        let prefix = "x".repeat(199);
+        let step = format!("{prefix}{TOKEN}");
         let outcome = Outcome {
             ok: false,
             commit: None,
@@ -290,7 +308,7 @@ mod tests {
         let [(route, bytes)] = seen.await.expect("requests").try_into().expect("one request");
         assert_eq!(route, "POST /v1/projects/prj_1/setup/status");
         let body: Value = serde_json::from_slice(&bytes).expect("report JSON");
-        assert_eq!(body["failedStep"], "command failed: [redacted]");
+        assert_eq!(body["failedStep"], format!("{prefix}[redacted]"));
         assert_eq!(outcome.step.as_deref(), Some(step.as_str()));
     }
 

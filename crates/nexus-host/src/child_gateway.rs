@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use futures::future::BoxFuture;
 use nexus_workbench::linked::cloud::{CloudRefusal, CloudSession, CloudSessions, CloudStart, GatewaySessions};
 use nexus_workbench::linked::local_child::{
@@ -5,9 +7,9 @@ use nexus_workbench::linked::local_child::{
 };
 use serde_json::Value;
 
-use crate::secrets::{HistorySecrets, UNAVAILABLE};
+use crate::secrets::{UNAVAILABLE, Unavailable, UploadSecrets};
 
-fn unavailable() -> CloudRefusal {
+fn unavailable(_: Unavailable) -> CloudRefusal {
     CloudRefusal {
         status: 0,
         code: None,
@@ -15,18 +17,17 @@ fn unavailable() -> CloudRefusal {
     }
 }
 
-pub(crate) struct CloudChildren(pub GatewaySessions, pub HistorySecrets);
+pub(crate) struct CloudChildren(pub Arc<GatewaySessions>, pub UploadSecrets);
 
 impl CloudSessions for CloudChildren {
     fn start(&self, mut start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-        let redactor = self.1.snapshot();
-        let result = redactor
-            .content(&mut start.prompt)
-            .and_then(|()| redactor.content(&mut start.title));
-        match result {
-            Ok(()) => self.0.start(start),
-            Err(_) => Box::pin(async { Err(unavailable()) }),
-        }
+        let (gateway, secrets) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            let redactor = secrets.snapshot().await.map_err(unavailable)?;
+            redactor.content(&mut start.prompt).map_err(unavailable)?;
+            redactor.content(&mut start.title).map_err(unavailable)?;
+            gateway.start(start).await
+        })
     }
 
     fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
@@ -34,10 +35,16 @@ impl CloudSessions for CloudChildren {
     }
 
     fn message(&self, id: String, mut text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-        match self.1.snapshot().content(&mut text) {
-            Ok(()) => self.0.message(id, text),
-            Err(_) => Box::pin(async { Err(unavailable()) }),
-        }
+        let (gateway, secrets) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            secrets
+                .snapshot()
+                .await
+                .map_err(unavailable)?
+                .content(&mut text)
+                .map_err(unavailable)?;
+            gateway.message(id, text).await
+        })
     }
 
     fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
@@ -49,7 +56,7 @@ impl CloudSessions for CloudChildren {
     }
 }
 
-pub(crate) struct LocalChildren(pub GatewayLocalChildren, pub HistorySecrets);
+pub(crate) struct LocalChildren(pub Arc<GatewayLocalChildren>, pub UploadSecrets);
 
 impl LocalRoutes for LocalChildren {
     fn queue(&self, computer: String) -> BoxFuture<'static, Result<Vec<Queued>, CloudRefusal>> {
@@ -61,21 +68,28 @@ impl LocalRoutes for LocalChildren {
     }
 
     fn delivered(&self, session: String, mut delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>> {
-        let redactor = self.1.snapshot();
-        let result = match &mut delivered.error {
-            Some(error) => redactor.content(error),
-            None => redactor.require_available(),
-        };
-        match result {
-            Ok(()) => self.0.delivered(session, delivered),
-            Err(_) => Box::pin(async { Err(unavailable()) }),
-        }
+        let (gateway, secrets) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            let redactor = secrets.snapshot().await.map_err(unavailable)?;
+            match &mut delivered.error {
+                Some(error) => redactor.content(error),
+                None => redactor.require_available(),
+            }
+            .map_err(unavailable)?;
+            gateway.delivered(session, delivered).await
+        })
     }
 
     fn turn(&self, session: String, mut turn: Turn) -> BoxFuture<'static, Result<(), CloudRefusal>> {
-        match self.1.snapshot().content(&mut turn.text) {
-            Ok(()) => self.0.turn(session, turn),
-            Err(_) => Box::pin(async { Err(unavailable()) }),
-        }
+        let (gateway, secrets) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            secrets
+                .snapshot()
+                .await
+                .map_err(unavailable)?
+                .content(&mut turn.text)
+                .map_err(unavailable)?;
+            gateway.turn(session, turn).await
+        })
     }
 }

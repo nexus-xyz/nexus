@@ -16,17 +16,25 @@ use serde_json::Value;
 use crate::files::Paths;
 use crate::secrets::UNAVAILABLE;
 
-pub(crate) const REDACTION_DIR_ARG: &str = "--mcp-redaction-dir=";
+pub(crate) const REDACTION_DIR_ENV: &str = "NEXUS_MCP_REDACTION_DIR";
+
+pub(crate) fn with_redaction(
+    server: &mut nexus_workbench::mcp_servers::McpServer,
+    values: &mut nexus_workbench::mcp_servers::Values,
+    directory: &std::path::Path,
+) {
+    server.secrets.push(REDACTION_DIR_ENV.into());
+    values
+        .entry(server.name.clone())
+        .or_default()
+        .insert(REDACTION_DIR_ENV.into(), directory.to_string_lossy().into_owned());
+}
 pub(crate) const REDACT_CALL: &str = "host_redact_mcp_body";
 
 /// Serves one of the app's tools when `args` start one of them, and answers its exit code; `None` otherwise.
 pub fn serve(args: &[String]) -> Option<i32> {
     if args.iter().any(|arg| arg == SERVE_ARG) {
-        let paths = args
-            .iter()
-            .find_map(|arg| arg.strip_prefix(REDACTION_DIR_ARG))
-            .map(PathBuf::from)
-            .map(Paths::at);
+        let paths = std::env::var_os(REDACTION_DIR_ENV).map(PathBuf::from).map(Paths::at);
         return Some(builtin(paths.as_ref()));
     }
     nexus_workbench::mcp_bridge::serve_browser().or_else(nexus_workbench::mcp_launch::serve)
@@ -110,19 +118,10 @@ async fn call_gateway(
     body: Option<Value>,
 ) -> Result<Value> {
     let body = match (redaction, body) {
-        (Some(paths), Some(body)) if stores_content(&method, path) => Some(redact(paths, body).await?),
+        (Some(paths), Some(body)) => Some(redact(paths, body).await?),
         (_, body) => body,
     };
     client.call(method, path, body).await
-}
-
-fn stores_content(method: &Method, path: &str) -> bool {
-    *method == Method::POST
-        && (matches!(path, "/v1/pages" | "/v1/agent-links")
-            || path
-                .strip_prefix("/v1/pages/")
-                .and_then(|suffix| suffix.split_once('/'))
-                .is_some_and(|(_, suffix)| suffix == "versions"))
 }
 
 async fn redact(paths: &Paths, body: Value) -> Result<Value> {
@@ -176,7 +175,7 @@ mod tests {
             },
         ));
         listening.await.expect("host is listening");
-        let (url, seen) = crate::test_http::gateway(3, |_, _| json!({})).await;
+        let (url, seen) = crate::test_http::gateway(6, |_, _| json!({})).await;
         let client = Client::new(crate::gateway::client_options(&url, None));
         let body = json!({ "title": format!("Page {TOKEN}"), "content": format!("Report: {TOKEN}") });
         crate::files::save_private(
@@ -185,34 +184,30 @@ mod tests {
         )
         .expect("test credentials");
 
-        for path in ["/v1/pages", "/v1/pages/art_test/versions"] {
-            call_gateway(client.clone(), Some(&paths), Method::POST, path, Some(body.clone()))
-                .await
-                .expect("page write");
+        let cases = [
+            ("/v1/pages", "content"),
+            ("/v1/pages/art_test/versions", "content"),
+            ("/v1/agent-links", "label"),
+            ("/v1/chat/ask", "question"),
+            ("/v1/connectors/test/write", "text"),
+            ("/v1/policies/controls", "reason"),
+        ];
+        for (path, field) in cases {
+            call_gateway(
+                client.clone(),
+                Some(&paths),
+                Method::POST,
+                path,
+                Some(json!({ (field): TOKEN })),
+            )
+            .await
+            .expect("tool write");
         }
 
-        call_gateway(
-            client,
-            Some(&paths),
-            Method::POST,
-            "/v1/agent-links",
-            Some(json!({ "label": format!("Session in {TOKEN}") })),
-        )
-        .await
-        .expect("agent link");
-
-        let mut requests = seen.await.expect("tool requests");
-        let (route, bytes) = requests.pop().expect("link request");
-        assert_eq!(route, "POST /v1/agent-links");
-        let sent: Value = serde_json::from_slice(&bytes).expect("link JSON");
-        assert_eq!(sent["label"], "Session in [redacted]");
-        for ((route, bytes), path) in requests.into_iter().zip(["/v1/pages", "/v1/pages/art_test/versions"]) {
+        for ((route, bytes), (path, field)) in seen.await.expect("tool requests").into_iter().zip(cases) {
             assert_eq!(route, format!("POST {path}"));
-            let sent: Value = serde_json::from_slice(&bytes).expect("page JSON");
-            assert_eq!(
-                sent,
-                json!({ "title": "Page [redacted]", "content": "Report: [redacted]" })
-            );
+            let sent: Value = serde_json::from_slice(&bytes).expect("tool JSON");
+            assert_eq!(sent[field], "[redacted]");
         }
         assert_eq!(body["content"], format!("Report: {TOKEN}"));
         stop.send(true).expect("stop host");

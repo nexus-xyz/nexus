@@ -112,8 +112,12 @@ impl Redactor {
                     }
                 }
                 for (name, redacted) in renamed {
-                    if let Some(item) = fields.shift_remove(&name) {
-                        fields.entry(redacted).or_insert(item);
+                    let index = fields.keys().position(|key| key == &name);
+                    if let Some(index) = index
+                        && let Some(item) = fields.shift_remove(&name)
+                        && !fields.contains_key(&redacted)
+                    {
+                        fields.shift_insert(index, redacted, item);
                     }
                     changed = true;
                 }
@@ -130,6 +134,7 @@ impl Redactor {
             && let Ok(mut output) = serde_json::from_str(text)
             && self.json(&mut output, false)
         {
+            // Serializing the redacted JSON drops formatting and keeps content and key order.
             let output = output.to_string();
             *text = self.text(&output).unwrap_or(output);
             true

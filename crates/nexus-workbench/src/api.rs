@@ -1613,6 +1613,11 @@ impl Api {
         self.setup.view(|id| self.wb.project(id).ok())
     }
 
+    /// Complete command output for a setup report. The caller must redact it before sending it.
+    pub fn cloud_setup_report_output(&self) -> Option<String> {
+        self.setup.report_output()
+    }
+
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
     /// only `.agents/setup` when that failed and the clone stands. Answers where it stands; a setup that had not
     /// failed goes on as it was.

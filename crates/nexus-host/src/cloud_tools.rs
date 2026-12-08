@@ -68,9 +68,7 @@ pub fn launch(
     else {
         return CloudTools::default();
     };
-    server
-        .args
-        .push(format!("{}{}", crate::mcp::REDACTION_DIR_ARG, host_dir.display()));
+    crate::mcp::with_redaction(&mut server, &mut values, host_dir);
     mcp_servers::with_fence(&mut server, &mut values, fence);
     let (args, env) = mcp_servers::launch(agent, std::slice::from_ref(&server), &values);
     if args.is_empty() {

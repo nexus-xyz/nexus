@@ -713,17 +713,26 @@ fn refresh(
 /// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
 /// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
 /// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike.
-pub fn agents_setup(
+pub(crate) fn agents_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    progress: &dyn Fn(Progress),
+    report_output: &mut Option<String>,
 ) -> Result<(), String> {
     if !blobless() {
         return Ok(());
     }
-    run_setup(dest, others, home, path, AGENTS_SETUP_LIMIT, true, progress)
+    run_setup(
+        dest,
+        others,
+        home,
+        path,
+        AGENTS_SETUP_LIMIT,
+        true,
+        &|_| {},
+        report_output,
+    )
 }
 
 /// `.agents/setup` run as the host's own user: tests of what does not depend on the user.
@@ -735,7 +744,7 @@ pub(crate) fn run_agents_setup(
     limit: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(dest, &[], home, path, limit, false, progress)
+    run_setup(dest, &[], home, path, limit, false, progress, &mut None)
 }
 
 /// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
@@ -747,12 +756,13 @@ pub(crate) fn run_agents_setup_as_user(
     path: &str,
     limit: Duration,
 ) -> Result<(), String> {
-    run_setup(dest, others, home, path, limit, true, &|_| {})
+    run_setup(dest, others, home, path, limit, true, &|_| {}, &mut None)
 }
 
 /// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
 /// machine's setup is. Where that user cannot be had (not Linux, no passwordless sudo), the setup fails: it never runs
 /// as the host's user instead.
+#[allow(clippy::too_many_arguments)]
 fn run_setup(
     dest: &Path,
     others: &[PathBuf],
@@ -761,6 +771,7 @@ fn run_setup(
     limit: Duration,
     separate: bool,
     progress: &dyn Fn(Progress),
+    report_output: &mut Option<String>,
 ) -> Result<(), String> {
     let script = dest.join(AGENTS_SETUP);
     if !executable(&script) {
@@ -821,6 +832,9 @@ fn run_setup(
     };
     let (said, mut why) = match ran {
         Ok(Some(out)) => {
+            if !out.success {
+                *report_output = setup_report_output(&out);
+            }
             let why = (!out.success).then(|| {
                 let last = format!("{}\n{}", out.stdout, out.stderr)
                     .lines()
@@ -907,6 +921,33 @@ fn run_setup(
             Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
         }
     }
+}
+
+/// Keep the whole capture for the host to redact. A large capture can already have hit the pipe cap.
+fn setup_report_output(output: &git::Ran) -> Option<String> {
+    const MAX_REPORT_CAPTURE: usize = 8 * 1024;
+    if !output.complete || output.stdout.len().saturating_add(output.stderr.len()) > MAX_REPORT_CAPTURE {
+        return None;
+    }
+    Some(format!("{}\n{}", output.stdout, output.stderr))
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_keeps_complete_output_and_omits_partial_capture() {
+    let mut output = git::Ran {
+        success: false,
+        stdout: "x".repeat(199),
+        stderr: "fake-setup-token\nnext line".into(),
+        complete: true,
+    };
+    let reported = setup_report_output(&output).expect("complete capture");
+    assert_eq!(reported, format!("{}\n{}", output.stdout, output.stderr));
+    output.complete = false;
+    assert!(setup_report_output(&output).is_none());
+    output.complete = true;
+    output.stdout = "x".repeat(9 * 1024);
+    assert!(setup_report_output(&output).is_none());
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.

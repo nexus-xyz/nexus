@@ -10,6 +10,9 @@
 //!   straight to Nexus's storage with the headers Gateway named. They never pass through Gateway.
 //! - Hidden files and folders, links, and files over [`MAX_BYTES`] are skipped. A failed call waits and retries, from
 //!   2 seconds up to 5 minutes. With agent files off on Gateway, the task asks again every 10 minutes.
+//!
+//! PDF, raster image, audio, video, archive, and Office formats upload with their original bytes. The same applies
+//! to non-UTF-8 files, files with NUL bytes (including UTF-16), and files over 8 MiB.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use tokio::io::AsyncReadExt as _;
 
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
-use crate::secrets::{HistorySecrets, Redactor, UNAVAILABLE};
+use crate::secrets::{Redactor, UNAVAILABLE, UploadSecrets};
 
 /// The variable that names the folder to an agent.
 pub const ENV: &str = "NEXUS_OUTPUTS_DIR";
@@ -186,7 +189,7 @@ struct Link {
 struct Gateway {
     client: Client,
     machine_id: String,
-    secrets: HistorySecrets,
+    secrets: UploadSecrets,
 }
 
 async fn upload_body(
@@ -235,7 +238,11 @@ impl Remote for Gateway {
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
         Box::pin(async move {
             let file = tokio::fs::File::open(root.join(path)).await.map_err(file_error)?;
-            let redactor = self.secrets.snapshot();
+            let redactor = self
+                .secrets
+                .snapshot()
+                .await
+                .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?;
             redactor
                 .require_available()
                 .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?;
@@ -244,8 +251,15 @@ impl Remote for Gateway {
             if size > MAX_BYTES {
                 return Err(Failure::Retry("The redacted output exceeds the upload limit.".into()));
             }
+            // Two names that differ only by a secret can map to the same Gateway path.
             let upload_path = redactor.text(path);
-            if !redactor.same_snapshot(&self.secrets.snapshot()) {
+            if !redactor.same_snapshot(
+                &self
+                    .secrets
+                    .snapshot()
+                    .await
+                    .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?,
+            ) {
                 return Err(Failure::Retry("Known secret values changed before upload.".into()));
             }
             // Inline, so scripts/api-requirement.mjs reads the operation.
@@ -259,7 +273,13 @@ impl Remote for Gateway {
                 .map_err(|error| failure(&error))?;
             let link: Link = serde_json::from_value(answer).map_err(|error| Failure::Retry(error.to_string()))?;
             // A new secret can change the bytes and the size bound to the signed link.
-            if !redactor.same_snapshot(&self.secrets.snapshot()) {
+            if !redactor.same_snapshot(
+                &self
+                    .secrets
+                    .snapshot()
+                    .await
+                    .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?,
+            ) {
                 return Err(Failure::Retry("Known secret values changed before upload.".into()));
             }
             let mut request = self.client.http().put(&link.url).header("content-length", size);
@@ -346,7 +366,7 @@ impl<R: Remote> Copier<R> {
 }
 
 /// Starts once `cloud.json` is there, with the machine's own token, then runs until the host stops.
-pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf, secrets: HistorySecrets) {
+pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf, secrets: UploadSecrets) {
     let Some(root) = folder() else {
         return;
     };
@@ -360,7 +380,7 @@ pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf,
         eprintln!("{NO_KEY}");
         return;
     };
-    secrets.remember([credentials.token.as_str()]);
+    secrets.values.remember([credentials.token.as_str()]);
     let _ = std::fs::create_dir_all(&root);
     let gateway = file
         .gateway_url
@@ -475,7 +495,7 @@ mod tests {
         let path = format!("{TOKEN}.txt");
         let contents = format!("report: {TOKEN}");
         std::fs::write(dir.path().join(&path), &contents).expect("write");
-        let secrets = HistorySecrets::default();
+        let secrets = UploadSecrets::for_test(dir.path());
         let (url, seen) = crate::test_http::gateway(2, |route, url| {
             if route.starts_with("POST ") {
                 json!({ "url": format!("{url}/signed-upload") })
@@ -489,7 +509,11 @@ mod tests {
             machine_id: "cm_1".into(),
             secrets: secrets.clone(),
         };
-        secrets.remember([TOKEN]);
+        crate::files::save_private(
+            &dir.path().join(nexus_credentials::AGENT_ENV_FILE),
+            &format!("GH_TOKEN={TOKEN}\n"),
+        )
+        .expect("credential file");
 
         remote
             .send(dir.path(), &path, contents.len() as u64)

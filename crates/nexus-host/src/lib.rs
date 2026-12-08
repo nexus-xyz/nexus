@@ -517,12 +517,12 @@ pub async fn serve_as(
     });
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
-    let outputs = host.history_secrets().map(|secrets| {
+    let outputs = host.upload_secrets().map(|secrets| {
         tokio::spawn(outputs::begin(
             paths.cloud(),
             paths.credentials(),
             paths.dir.join("outputs.json"),
-            secrets.clone(),
+            secrets,
         ))
     });
 

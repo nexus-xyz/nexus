@@ -289,6 +289,7 @@ pub async fn begin_setup(
         })
         .collect();
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
+    let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
     // A setup check runs the project's saved script, when it has one, and reports how it went.
     server
@@ -299,7 +300,7 @@ pub async fn begin_setup(
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
     if file.check.is_some()
-        && let Some(secrets) = history_secrets
+        && let Some(secrets) = report_secrets
     {
         tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }

@@ -232,21 +232,27 @@ pub(crate) const OUTPUT_CAP: usize = 4 * 1024 * 1024;
 pub(crate) const GIT_LISTING_CAP: usize = 64 * 1024 * 1024;
 
 /// Reads `pipe` to its end, keeping at most `cap` bytes: the rest is read and dropped so the writer never blocks.
-fn read_capped(mut pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+fn read_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+    capture_capped(pipe, cap).0
+}
+
+fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
+    let mut complete = true;
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 let room = cap.saturating_sub(kept.len());
+                complete &= n <= room;
                 kept.extend_from_slice(&chunk[..n.min(room)]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+            Err(_) => return (kept, false),
         }
     }
-    kept
+    (kept, complete)
 }
 
 /// Runs `command` to its end with nothing on its input, each output kept to [`GIT_LISTING_CAP`] (stderr on a thread of
@@ -269,6 +275,7 @@ fn output_capped(mut command: std::process::Command) -> std::io::Result<Ran> {
     let stderr = stderr.and_then(|reader| reader.join().ok()).unwrap_or_default();
     let status = child.wait()?;
     Ok(Ran {
+        complete: false,
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -1722,6 +1729,7 @@ pub fn base_tracking(dir: &Path) -> Option<Tracking> {
 
 /// What a command run by [`output_within`] did.
 pub(crate) struct Ran {
+    pub(crate) complete: bool,
     pub(crate) success: bool,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
@@ -1790,7 +1798,7 @@ fn run_within(
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let bytes = pipe.map(|pipe| read_capped(pipe, cap)).unwrap_or_default();
+            let bytes = pipe.map(|pipe| capture_capped(pipe, cap)).unwrap_or_default();
             let _ = tx.send(bytes);
         });
         rx
@@ -1820,16 +1828,21 @@ fn run_within(
         std::thread::sleep(Duration::from_millis(50));
     };
     let drained = Instant::now() + OUTPUT_DRAIN;
-    let take = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let bytes = rx
+    let take = |rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>| {
+        let (bytes, complete) = rx
             .recv_timeout(drained.saturating_duration_since(Instant::now()))
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        let text = String::from_utf8_lossy(&bytes);
+        let complete = complete && matches!(text, std::borrow::Cow::Borrowed(_));
+        (text.into_owned(), complete)
     };
+    let (stdout, stdout_complete) = take(stdout);
+    let (stderr, stderr_complete) = take(stderr);
     Ok(Some(Ran {
         success: status.success(),
-        stdout: take(stdout),
-        stderr: take(stderr),
+        stdout,
+        stderr,
+        complete: stdout_complete && stderr_complete,
     }))
 }
 

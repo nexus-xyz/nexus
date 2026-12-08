@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::agent_files::AgentFiles;
 use crate::child_gateway::{CloudChildren, LocalChildren};
-use crate::secrets::HistorySecrets;
+use crate::secrets::{HistorySecrets, UNAVAILABLE, UploadSecrets};
 use crate::server::Hub;
 
 /// OpenCode reads its Gateway model from `OPENCODE_CONFIG_CONTENT` rather than a CLI flag, so a requested model must
@@ -319,18 +319,20 @@ impl HeadlessHost {
         self.history_secrets.as_ref()
     }
 
+    pub(crate) fn upload_secrets(&self) -> Option<UploadSecrets> {
+        let (files, values) = self.history_inputs()?;
+        Some(UploadSecrets { files, values })
+    }
+
     pub(crate) async fn redact_mcp_body(&self, mut body: Value) -> Result<Value, String> {
-        let (files, secrets) = self.history_inputs().ok_or(crate::secrets::UNAVAILABLE)?;
+        let secrets = self.upload_secrets().ok_or(UNAVAILABLE)?;
+        let redactor = secrets.snapshot().await.map_err(|_| UNAVAILABLE)?;
         tokio::task::spawn_blocking(move || {
-            files.learn_history_secrets();
-            secrets
-                .snapshot()
-                .json_content(&mut body)
-                .map_err(|_| crate::secrets::UNAVAILABLE)?;
+            redactor.json_content(&mut body).map_err(|_| UNAVAILABLE)?;
             Ok(body)
         })
         .await
-        .map_err(|_| crate::secrets::UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?
         .map_err(str::to_owned)
     }
 
@@ -341,7 +343,8 @@ impl HeadlessHost {
 
     /// Gives the agents started from now on the built-in Nexus server. The desktop app's service only.
     pub fn set_app_tools(&self, tools: crate::app_relay::AppTools) {
-        let _ = self.app_tools.set(Arc::new(tools));
+        let redaction_dir = self.history_secrets().map(|_| self.data.clone());
+        let _ = self.app_tools.set(Arc::new(tools.with_redaction_dir(redaction_dir)));
     }
 
     /// Gives the agents started from now on the built-in Nexus server, served by `program`. A cloud machine only.
@@ -527,16 +530,16 @@ impl Host for HeadlessHost {
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
-        Some(match self.history_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(sessions, secrets.clone())),
+        Some(match self.upload_secrets() {
+            Some(secrets) => Arc::new(CloudChildren(Arc::new(sessions), secrets)),
             None => Arc::new(sessions),
         })
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
-        Some(match self.history_secrets() {
-            Some(secrets) => Arc::new(LocalChildren(children, secrets.clone())),
+        Some(match self.upload_secrets() {
+            Some(secrets) => Arc::new(LocalChildren(Arc::new(children), secrets)),
             None => Arc::new(children),
         })
     }
@@ -1405,6 +1408,41 @@ mod tests {
         assert!(request.contains("authorization: bearer nx_test"), "{request}");
     }
 
+    #[test]
+    fn server_app_tools_keep_redaction_when_cloud_config_arrives_late() {
+        let directory = tempfile::tempdir().expect("host data");
+        let paths = crate::files::Paths::at(directory.path().to_path_buf());
+        let hub = Hub::new();
+        let relay = crate::app_relay::AppRelay::bind(hub.clone(), Arc::new(|| ("test".into(), "test".into())))
+            .expect("app relay");
+        let host = HeadlessHost::new(
+            None,
+            paths.dir.clone(),
+            hub,
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        assert!(!paths.cloud().exists());
+        host.set_app_tools(crate::app_relay::AppTools::new("nexus-host".into(), relay));
+        std::fs::write(paths.cloud(), br#"{"machineId":"cm_test"}"#).expect("late cloud config");
+
+        let launch = host.app_tools().expect("app tools").launch(
+            SessionAgent::Codex,
+            "thread",
+            "scope",
+            "run",
+            "https://example.invalid",
+            "fake-mcp-token",
+            Default::default(),
+            &[],
+        );
+        assert!(launch.env.iter().any(|(name, value)| {
+            name == crate::mcp::REDACTION_DIR_ENV && std::path::Path::new(value) == paths.dir
+        }));
+        assert!(launch.args.join(" ").contains(crate::mcp::REDACTION_DIR_ENV));
+    }
+
     #[tokio::test]
     async fn child_session_requests_redact_their_content() {
         use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
@@ -1444,7 +1482,11 @@ mod tests {
         };
         sessions.start(start.clone()).await.expect("child started");
         assert_eq!(start.prompt, format!("Start with {OLD}"));
-        secrets.remember([NEW]);
+        crate::files::save_private(
+            &dir.path().join(nexus_credentials::AGENT_ENV_FILE),
+            &format!("GH_TOKEN={NEW}\n"),
+        )
+        .expect("rotated credential file");
         sessions
             .message(SESSION.into(), format!("{OLD} and {NEW}"))
             .await
