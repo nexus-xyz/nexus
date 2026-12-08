@@ -166,6 +166,7 @@ mod library_view;
 mod limit_line;
 mod link_menu;
 mod logo;
+mod machine_retry;
 mod machine_source;
 mod measure_send;
 mod menu_side;
@@ -1017,7 +1018,10 @@ impl Workspace {
                     if matches!(this.view, View::Code(_) | View::NewCode | View::Chat) {
                         this.probe_readiness(cx);
                     }
-                    if matches!(&this.view, View::Code(view) if view.working_since.is_some())
+                    let machine_waits =
+                        matches!(this.view, View::Code(_) | View::NewCode) && this.retry_waiting_machine();
+                    if machine_waits
+                        || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || (matches!(&this.view, View::Code(_) | View::NewCode)
                             && this.plan_probe.stale(crate::plan_book::changes()))
                         || this.crew_clock_shown()

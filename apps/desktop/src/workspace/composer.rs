@@ -550,6 +550,46 @@ impl Workspace {
             }
         }
     }
+
+    /// "Can't reach the machine. Retrying in N s" and "Try now" over an open session's composer. The working tick
+    /// counts it down (`retry_waiting_machine`); "Try now" tries at once ([`crate::machines::Machines::reconnect`]).
+    fn render_machine_retry(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.view, View::Code(_)) {
+            return None;
+        }
+        let (machine, left) = self.machine_retry_in()?;
+        Some(
+            h_flex()
+                .debug_selector(|| "machine-retry".into())
+                .px(px(14.))
+                .py(px(10.))
+                .gap(px(12.))
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(super::machine_retry::retry_line(left)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .id("machine-retry-now")
+                        .text_color(palette.foreground)
+                        .cursor_pointer()
+                        .child("Try now")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(error) = this.machine_source.reconnect(&machine) {
+                                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 /// Container breakpoints, based on this composer's measured width.
@@ -703,6 +743,7 @@ impl Workspace {
                     .child(section(
                         "composer-blockers",
                         self.render_start_blockers(palette, cx)
+                            .or_else(|| self.render_machine_retry(palette, cx))
                             .or_else(|| self.render_limit_line(palette, cx)),
                     ))
                     // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
