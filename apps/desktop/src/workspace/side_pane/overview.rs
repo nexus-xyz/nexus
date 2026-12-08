@@ -101,7 +101,7 @@ impl Workspace {
     pub(super) fn can_pick_tool(&self, tool: Tool) -> bool {
         let available = match tool {
             Tool::Changes | Tool::Files => self.side.has_folder(),
-            Tool::Artifacts => self.page.is_some(),
+            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts(),
             Tool::Agents => matches!(self.view, View::Code(_)),
             Tool::Terminal | Tool::Browser => true,
         };
