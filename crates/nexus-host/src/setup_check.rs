@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::cloud::{CloudFile, Sources};
 use crate::files::Credentials;
+use crate::secrets::{HistorySecrets, UNAVAILABLE};
 use crate::server::Server;
 
 /// `cloud.json`'s `check`.
@@ -148,7 +149,13 @@ fn head(folder: &Path) -> Option<String> {
 
 /// Runs the check's reports while the machine's setup runs: `verifying` first, then how it ended. Returns at once when
 /// `file` names no check.
-pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo: String) {
+pub(crate) async fn watch(
+    server: Arc<Server>,
+    sources: Sources,
+    file: CloudFile,
+    repo: String,
+    secrets: HistorySecrets,
+) {
     let Some(check) = file.check.clone() else {
         return;
     };
@@ -182,11 +189,11 @@ pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo:
         };
         match outcome(seen, &repo, &head) {
             Some(outcome) => {
-                send(&sources, &file, &check, Some(&outcome)).await;
+                send(&sources, &file, &check, Some(&outcome), &secrets).await;
                 return;
             }
             None if !said_verifying => {
-                send(&sources, &file, &check, None).await;
+                send(&sources, &file, &check, None, &secrets).await;
                 said_verifying = true;
             }
             None => {}
@@ -199,7 +206,13 @@ pub async fn watch(server: Arc<Server>, sources: Sources, file: CloudFile, repo:
 }
 
 /// Sends a report, a few times when Gateway does not answer. Gateway's refusal is only logged.
-async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: Option<&Outcome>) {
+async fn send(
+    sources: &Sources,
+    file: &CloudFile,
+    check: &CheckFile,
+    outcome: Option<&Outcome>,
+    secrets: &HistorySecrets,
+) {
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a setup check without the machine's Nexus key; no report");
         return;
@@ -213,11 +226,32 @@ async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: O
         &gateway,
         Some(credentials.token.clone()),
     ));
-    let body = body(&file.machine_id, check, outcome);
+    secrets.remember([credentials.token.as_str()]);
+    send_report(&client, &file.machine_id, check, outcome, secrets).await;
+}
+
+async fn send_report(
+    client: &Client,
+    machine_id: &str,
+    check: &CheckFile,
+    outcome: Option<&Outcome>,
+    secrets: &HistorySecrets,
+) {
     for attempt in 0..5u32 {
+        let mut report = outcome.cloned();
+        let redactor = secrets.snapshot();
+        let ready = match report.as_mut().and_then(|outcome| outcome.step.as_mut()) {
+            Some(step) => redactor.content(step),
+            None => redactor.require_available(),
+        };
+        if ready.is_err() {
+            eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
+            return;
+        }
+        let body = body(machine_id, check, report.as_ref());
         // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/projects/{}/setup/status`).
         match client
-            .post(&format!("/v1/projects/{}/setup/status", check.project_id), body.clone())
+            .post(&format!("/v1/projects/{}/setup/status", check.project_id), body)
             .await
         {
             Ok(_) => return,
@@ -236,6 +270,29 @@ async fn send(sources: &Sources, file: &CloudFile, check: &CheckFile, outcome: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn setup_status_redacts_captured_output_before_bounding_the_step() {
+        const TOKEN: &str = "fake-setup-token-with-spaces   kept";
+        let secrets = HistorySecrets::default();
+        secrets.remember([TOKEN]);
+        let (url, seen) = crate::test_http::gateway(1, |_, _| json!({})).await;
+        let client = Client::new(crate::gateway::client_options(&url, None));
+        let step = format!("command failed: {TOKEN}");
+        let outcome = Outcome {
+            ok: false,
+            commit: None,
+            step: Some(step.clone()),
+        };
+
+        send_report(&client, "cm_1", &check(), Some(&outcome), &secrets).await;
+
+        let [(route, bytes)] = seen.await.expect("requests").try_into().expect("one request");
+        assert_eq!(route, "POST /v1/projects/prj_1/setup/status");
+        let body: Value = serde_json::from_slice(&bytes).expect("report JSON");
+        assert_eq!(body["failedStep"], "command failed: [redacted]");
+        assert_eq!(outcome.step.as_deref(), Some(step.as_str()));
+    }
 
     fn check() -> CheckFile {
         CheckFile {

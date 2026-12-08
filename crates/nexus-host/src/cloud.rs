@@ -298,8 +298,10 @@ pub async fn begin_setup(
     server
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
-    if file.check.is_some() {
-        tokio::spawn(crate::setup_check::watch(server.clone(), sources.clone(), file, repo));
+    if file.check.is_some()
+        && let Some(secrets) = history_secrets
+    {
+        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 

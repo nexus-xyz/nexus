@@ -11,8 +11,8 @@ use url::Url;
 
 mod redact;
 
-pub(crate) use redact::Redactor;
 use redact::SecretSet;
+pub(crate) use redact::{Redactor, UNAVAILABLE};
 
 pub(crate) const MIN_SECRET_CHARS: usize = 8;
 

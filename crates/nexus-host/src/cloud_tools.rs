@@ -35,6 +35,7 @@ pub struct CloudTools {
 pub fn launch(
     agent: SessionAgent,
     program: &Path,
+    host_dir: &Path,
     gateway: &str,
     token: &str,
     taken: &[String],
@@ -67,6 +68,9 @@ pub fn launch(
     else {
         return CloudTools::default();
     };
+    server
+        .args
+        .push(format!("{}{}", crate::mcp::REDACTION_DIR_ARG, host_dir.display()));
     mcp_servers::with_fence(&mut server, &mut values, fence);
     let (args, env) = mcp_servers::launch(agent, std::slice::from_ref(&server), &values);
     if args.is_empty() {
@@ -93,6 +97,7 @@ mod tests {
         launch(
             agent,
             Path::new(PROGRAM),
+            Path::new("/home/nexus/.nexus/host"),
             "https://api.nexus.test",
             "nx_machine",
             &taken,
