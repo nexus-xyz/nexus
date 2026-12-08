@@ -86,6 +86,7 @@
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
 //!
 //! `FAKE_CLAUDE_FAIL_START`: exits with code 1 before it reads anything, as a Claude Code that can't start does.
+//! `FAKE_CLAUDE_INIT_ONLY`: emits initialization and leaves prompts unacknowledged.
 //!
 //! `/rename <name>` renames the session with no model turn, as Claude Code 2.1.312 does: the line comes back, then a
 //! `session_title_changed`, a `<synthetic>` assistant message ("Session renamed to: <name>") and a result with
@@ -561,6 +562,7 @@ fn main() {
                     );
                 }
             }
+            Some("user") if std::env::var_os("FAKE_CLAUDE_INIT_ONLY").is_some() => {}
             Some("user") => {
                 let text = message
                     .pointer("/message/content")

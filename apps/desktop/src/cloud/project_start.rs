@@ -135,34 +135,43 @@ pub async fn start(
     if !start.new.attachments.images.is_empty() || !start.new.attachments.files.is_empty() {
         return Err(refuse(run, FILES_FIRST.to_string()));
     }
-    let mut clock = StartClock::new(&format!("{} in {}", start.session_id(), run.name));
-    let started = match cloud.start_project(&ask(start, run)).await {
+    let mut clock = StartClock::new();
+    let started = match clock.step_gateway("create", cloud.start_project(&ask(start, run)).await, |error| {
+        error.code()
+    }) {
         Ok(started) => started,
         Err(error) => return Err(refuse(run, refusal(&error))),
     };
     let session = started.session.id.clone();
     run.with(|state| state.session = Some(session.clone()));
-    clock.lap("create");
     if started.session.ended() {
+        clock.failed("ended", None);
         run.attempt.fetch_add(1, Ordering::SeqCst);
         return Err(ended_line(started.session.error));
     }
     let machine = match started.machine {
         Some(machine) => machine.machine.id,
-        None => machine_of(machines, cloud, &session).await?,
+        None => clock.step("machine", machine_of(machines, cloud, &session).await)?,
     };
     run.with(|state| state.machine = Some(machine.clone()));
     machines.sync(&settings());
-    running(machines, &machine, None, &start.waiting).await?;
-    clock.lap("machine");
+    clock.step("running", running(machines, &machine, None, &start.waiting).await)?;
     let thread = match started.session.thread_id {
-        Some(thread) => thread,
-        None => thread_of(start, run, Patience::START, || cloud.project_session(&session)).await?,
+        Some(thread) => {
+            clock.lap("session");
+            thread
+        }
+        None => clock.step(
+            "session",
+            thread_of(start, run, Patience::START, || cloud.project_session(&session)).await,
+        )?,
     };
     run.with(|state| state.thread = Some(thread.clone()));
-    clock.lap("session");
+    clock.step(
+        "message",
+        send_waiting(machines, &machine, &thread, &start.waiting).await,
+    )?;
     clock.report();
-    send_waiting(machines, &machine, &thread, &start.waiting).await?;
     Ok(thread)
 }
 

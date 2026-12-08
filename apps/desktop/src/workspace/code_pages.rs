@@ -88,6 +88,7 @@ impl Workspace {
         self.code_state.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
         self.page_opening = Some((id.to_string(), LATEST));
         self.page_opening_auto = auto;
+        let path = self.artifact_requested(path);
         account_gateway.frame_page(id.to_string(), path);
         cx.notify();
     }
@@ -219,6 +220,8 @@ mod tests {
             let mut view = CodeView::new("session".into(), window, cx);
             view.blocks = vec![page("pag_1", 1, 3)];
             workspace.view = View::Code(view);
+            // The Workbench follows the session before the person clicks in it: the page is the session's.
+            workspace.sync_side(window, cx);
 
             // The person opens version 1, and its frame arrives.
             workspace.open_code_card("pag_1", window, cx);

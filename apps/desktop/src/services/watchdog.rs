@@ -3,7 +3,10 @@
 //! more late, the thread was busy: it writes one line to `ui-stalls.log` in this build's data folder, with the labelled
 //! work ([`span`]) that ran longest since the last wake.
 //!
-//! It runs in debug builds, or with `NEXUS_UI_WATCHDOG=1`. Off, [`span`] costs one atomic load and nothing wakes.
+//! It runs in debug builds, or with `NEXUS_UI_WATCHDOG=1`. Every other build runs it for the first [`LAUNCH`] after
+//! the app starts and logs only stalls of [`LAUNCH_STALL`] or more, so a window that freezes while it loads leaves a
+//! line in the log (and the journal) on any computer. Off, [`span`] costs one atomic load and nothing wakes.
+//! `scripts/ui_stacks.py` names the code a stall ran ("Diagnose a frozen window" in the app's README).
 
 use std::cell::RefCell;
 use std::io::Write as _;
@@ -19,6 +22,10 @@ const TICK: Duration = Duration::from_millis(100);
 const STALL: Duration = Duration::from_millis(50);
 /// The log moves to `ui-stalls.log.old` past this size, so it never grows without bound.
 const MAX_LOG: u64 = 1024 * 1024;
+/// How long a build that does not ask for the watchdog runs it after the app starts.
+const LAUNCH: Duration = Duration::from_secs(60);
+/// The shortest stall logged in that time: long enough that a person may notice it.
+const LAUNCH_STALL: Duration = Duration::from_millis(250);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -67,8 +74,8 @@ fn take_longest() -> Option<(&'static str, Duration)> {
 }
 
 /// The log line for a wake `late` past its time, None when that is no stall.
-fn stall_line(late: Duration, longest: Option<(&'static str, Duration)>) -> Option<String> {
-    if late < STALL {
+fn stall_line(late: Duration, longest: Option<(&'static str, Duration)>, least: Duration) -> Option<String> {
+    if late < least {
         return None;
     }
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -94,18 +101,34 @@ fn write(line: &str) {
     }
 }
 
-/// Starts the watchdog on the UI thread when this build wants it. Call it once, from the application's run closure.
+/// How long the watchdog runs and the shortest stall it logs: always and [`STALL`] when this build wants it, else
+/// until [`LAUNCH`] after the start and [`LAUNCH_STALL`].
+fn plan(wanted: bool) -> (Option<Duration>, Duration) {
+    if wanted {
+        (None, STALL)
+    } else {
+        (Some(LAUNCH), LAUNCH_STALL)
+    }
+}
+
+/// Starts the watchdog on the UI thread. Call it once, from the application's run closure.
 pub fn start(cx: &mut App) {
-    if !wanted() || RUNNING.swap(true, Ordering::Relaxed) {
+    if RUNNING.swap(true, Ordering::Relaxed) {
         return;
     }
+    let (until, least) = plan(wanted());
     cx.spawn(async move |cx| {
         loop {
             let asleep = Instant::now();
             cx.background_executor().timer(TICK).await;
             let late = asleep.elapsed().saturating_sub(TICK);
-            if let Some(line) = stall_line(late, take_longest()) {
+            if let Some(line) = stall_line(late, take_longest(), least) {
                 write(&line);
+            }
+            if until.is_some_and(|until| crate::logging::since_start_ms() >= until.as_millis()) {
+                RUNNING.store(false, Ordering::Relaxed);
+                take_longest();
+                return;
             }
         }
     })
@@ -119,9 +142,23 @@ mod tests {
     #[test]
     fn a_wake_on_time_is_no_stall() {
         assert_eq!(
-            stall_line(Duration::from_millis(49), Some(("render", Duration::from_millis(40)))),
+            stall_line(
+                Duration::from_millis(49),
+                Some(("render", Duration::from_millis(40))),
+                STALL
+            ),
             None
         );
+    }
+
+    #[test]
+    fn a_build_that_does_not_ask_logs_only_long_stalls_while_it_launches() {
+        assert_eq!(plan(true), (None, STALL));
+        let (until, least) = plan(false);
+        assert_eq!(until, Some(LAUNCH));
+        assert_eq!(stall_line(Duration::from_millis(200), None, least), None);
+        let line = stall_line(Duration::from_millis(4400), None, least).unwrap();
+        assert!(line.ends_with("UI thread stalled 4400 ms; no span ran"), "{line}");
     }
 
     #[test]
@@ -130,14 +167,14 @@ mod tests {
             record("render", Duration::from_millis(12));
             record("refresh_code", Duration::from_millis(410));
             record("render", Duration::from_millis(30));
-            let line = stall_line(Duration::from_millis(420), take_longest()).unwrap();
+            let line = stall_line(Duration::from_millis(420), take_longest(), STALL).unwrap();
             assert!(
                 line.ends_with("UI thread stalled 420 ms; longest span: refresh_code 410 ms"),
                 "{line}"
             );
             // Each wake starts over.
             assert_eq!(take_longest(), None);
-            let line = stall_line(Duration::from_millis(60), take_longest()).unwrap();
+            let line = stall_line(Duration::from_millis(60), take_longest(), STALL).unwrap();
             assert!(line.ends_with("UI thread stalled 60 ms; no span ran"), "{line}");
         })
         .join()

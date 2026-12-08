@@ -276,6 +276,20 @@ jobs:
             fi
           fi
 
+          # A beta or internal version must sort above the stable feed's version. Installed builds compare versions as
+          # semver, where `0.11.4-internal.15` sorts below `0.11.4`, so they would call the new build "up to date" and
+          # never offer it. A dry run checks too. The daily build checks only when it has a commit to build, so a day
+          # with nothing new stays quiet. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable version has its
+          # own check: the `publish` job refuses a version that is not newer than the stable feed. This job has no other
+          # read of the stable feed, so a feed it cannot read stops the request (no tolerance, no retry beyond curl's).
+          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]] && [[ "$EVENT" != schedule || "$build" == true ]]; then
+            feed="$RUNNER_TEMP/stable-latest.json"
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --max-time 20 \
+              --output "$feed" https://downloads.nexus.inc/desktop/stable/latest.json ||
+              stop "Could not read the stable feed (https://downloads.nexus.inc/desktop/stable/latest.json), so $version was not checked. Nothing was built."
+            refused="$(python3 -I apps/desktop/packaging/above_stable.py "$version" "$feed" 2>&1)" || stop "$refused Nothing was built."
+          fi
+
           if [[ "$publish" == true && -z "$CLIENT_ID" ]]; then
             stop "The repository variable NEXUS_DESKTOP_CLIENT_ID is not set. A release needs Nexus's OAuth client id."
           fi

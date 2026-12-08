@@ -307,6 +307,31 @@ It records CPU, resident memory, disk I/O, page faults and the system's memory a
 - `nexus-desktop-gpui resources --log --since=30` reads the log back: stalls, peaks and the worst moments.
   A sample that came much later than 5 s marks a stall of the whole computer.
 
+### Diagnose a frozen window
+
+GPUI draws every frame on the app's main thread. When work there runs long, the window stops drawing, and KDE or
+GNOME marks it "Not Responding" as soon as a move or a resize asks it for an answer.
+
+- **Is there a stall?** The watchdog (`src/services/watchdog.rs`) logs a line for each stall:
+  `UI thread stalled 4400 ms; longest span: …`. Every build logs stalls of 250 ms or more in the first minute after
+  launch. Debug builds, and `NEXUS_UI_WATCHDOG=1`, log stalls of 50 ms or more for as long as the app runs.
+  The lines go to stderr (on Linux, `journalctl --user | grep stalled`) and to `ui-stalls.log` in the app's data folder.
+  The start's own marks are in the same log: `window opened (+N ms)` and `first frame on screen (+N ms)`.
+- **What ran?** On Linux, `scripts/ui_stacks.py` samples the main thread's stack about ten times a second with
+  `eu-stack` and names the code with `eu-addr2line` (elfutils):
+
+  ```sh
+  python3 -I apps/desktop/scripts/ui_stacks.py launch    # then start the app: it samples the first 15 s
+  python3 -I apps/desktop/scripts/ui_stacks.py attach    # sample the running app now, while it freezes
+  python3 -I apps/desktop/scripts/ui_stacks.py report /tmp/ui-stacks-<pid>-<time>.json
+  ```
+
+  It prints a timeline (which code ran, and whether the thread was running, asleep or waiting on the disk) and the
+  app's functions found most often on the stack. A shipped build is stripped, so the samples hold addresses only. The
+  names come from an unstripped binary with the same build id: a local `target/{release,fast,dist,debug}` build,
+  gpui-dev's builder (`~/.local/state/gpui-dev/checkout/target/release`), or `--binary <path>`.
+  Each run saves its samples, so `report` can name them again later with another binary.
+
 ## Package it
 
 Package a build with CEF, from this folder:
@@ -352,11 +377,12 @@ package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_6
 and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
-The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexus employees) and beta
-(`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). Settings › App's Update channel picks Stable or
-Beta, and a beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release. Each feed is
-checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than it. Nexus
-employees follow the internal channel and get no choice. A version without the choice refuses a beta: install a beta by
+There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this
+repository). Settings › App's Update channel picks Stable or Beta, for everyone, Nexus employees included. A stable
+build starts on Stable. A beta build, and an internal build from before the beta replaced it, starts on Beta. Beta
+reads the beta and stable feeds and takes the newer release. Each feed is checked with its own channel's key. Back on
+Stable, a beta or internal build stays until a stable release is newer than it. No build reads the internal feed
+(`desktop/internal/`) any more. A version without the choice refuses a beta: install a beta by
 hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
 sends you to that page too, not to the stable download page.
 

@@ -8,6 +8,7 @@
 //!   [`nexus_workbench::api::Machine`].
 //! - [`server`]: the hello, the requests and the pushed events. [`client`]: the same from the other end.
 //! - [`cloud`]: a cloud machine's heartbeat to Gateway, which decides when the machine sleeps.
+//!   [`git_push`]: a cloud session's `git push` and `gh`, with the person's own GitHub account.
 //! - [`cloud_history`]: a cloud machine's session history, sent to Gateway.
 //! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
@@ -25,6 +26,7 @@ pub mod cloud_history;
 pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
+pub mod git_push;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
@@ -477,6 +479,15 @@ pub async fn serve_as(
         tokio::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
     });
 
+    // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
+    // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
+    let pushing = local.is_none().then(|| {
+        (
+            tokio::spawn(git_push::begin(paths.clone())),
+            tokio::spawn(git_push::keep_token(paths.clone())),
+        )
+    });
+
     // A cloud machine's session history, sent to Gateway so the apps read it while the machine sleeps. A
     // server without `cloud.json` looks for one, as the setup does; the app's own service never sends it.
     let history = local
@@ -552,6 +563,10 @@ pub async fn serve_as(
     }
     if let Some(setup) = setup {
         setup.abort();
+    }
+    if let Some((configuring, tokens)) = pushing {
+        configuring.abort();
+        tokens.abort();
     }
     if let Some(idle) = idle {
         idle.abort();
