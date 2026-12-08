@@ -222,11 +222,14 @@ import type {
   CloudLink,
   CloudLinkRequest,
   CloudMachine,
+  CloudMachineDeleted,
   CloudMachineList,
   CreateSession,
   Session,
   SessionHistoryAdvanced,
   SessionList,
+  SessionListQuery,
+  SessionPage,
   CloudSessionFileLink,
   CloudSessionFiles,
   SessionMessage,
@@ -841,9 +844,15 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ThreadAnswerRatings>("GET", `/v1/threads/${encodeURIComponent(threadId)}/org-answer-ratings${search({ before })}`, undefined, undefined, signal),
     setThreadAnswerRating: (threadId: string, answerSeq: number, body: SetThreadAnswerRating, signal?: AbortSignal) =>
       call<ThreadAnswerRating>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings/${encodeURIComponent(answerSeq)}`, body, undefined, signal),
-    /** Your cloud agent sessions, newest first. Answers 404 when `NEXUS_SESSIONS_API` is off. */
-    cloudSessions: (signal?: AbortSignal) => call<SessionList>("GET", "/v1/sessions", undefined, undefined, signal),
-    /** Start a cloud coding agent session on a GitHub repository. Always sends `Idempotency-Key`. */
+    /**
+     * One page of your cloud agent sessions, newest first. Pass a page's `nextCursor` as `cursor` for the next one.
+     * `nextCursor` is null on the last page and from an older Gateway. Answers 404 when `NEXUS_SESSIONS_API` is off.
+     */
+    cloudSessions: async (query: SessionListQuery = {}, signal?: AbortSignal): Promise<SessionPage> => {
+      const page = await call<SessionList>("GET", `/v1/sessions${search({ ...query })}`, undefined, undefined, signal);
+      return { sessions: page.sessions, nextCursor: page.nextCursor ?? null };
+    },
+    /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
       call<Session>(
         "POST",
@@ -898,10 +907,16 @@ export function createCoreClient(options: CoreClientOptions) {
     cloudMachines: (signal?: AbortSignal) => call<CloudMachineList>("GET", "/v1/cloud/machines", undefined, undefined, signal),
     /** Rust gateway: one of your cloud machines, its state read from the provider. */
     cloudMachine: (id: string, signal?: AbortSignal) =>
-      call<CloudMachine>("GET", `/v1/cloud/machines/${encodeURIComponent(id)}`, undefined, undefined, signal),
+      call<CloudMachine>("GET", cloudMachinePath(id), undefined, undefined, signal),
     /** Rust gateway: wake your sleeping cloud machine; 202 while the wake waits in the queue. Always sends `Idempotency-Key`. */
     wakeCloudMachine: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
-      call<CloudMachine>("POST", `/v1/cloud/machines/${encodeURIComponent(id)}/wake`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+      call<CloudMachine>("POST", `${cloudMachinePath(id)}/wake`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Put your cloud machine to sleep and keep its disk. Always sends `Idempotency-Key`. */
+    sleepCloudMachine: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
+      call<CloudMachine>("POST", `${cloudMachinePath(id)}/sleep`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Delete your cloud machine and its disk. */
+    deleteCloudMachine: (id: string, signal?: AbortSignal) =>
+      call<CloudMachineDeleted>("DELETE", cloudMachinePath(id), undefined, undefined, signal),
     /**
      * Rust gateway: `GET /v1/cloud/machines/{id}/connect`, the WebSocket to your machine's host that the desktop app
      * uses (no SSH). `open` makes the socket from the address and the headers this client signs in with: the
@@ -1462,6 +1477,8 @@ export function createCoreClient(options: CoreClientOptions) {
 }
 
 export type CoreClient = ReturnType<typeof createCoreClient>;
+
+const cloudMachinePath = (id: string) => `/v1/cloud/machines/${encodeURIComponent(id)}`;
 export type { SearchGroup, SearchQuery, SearchResponse, SearchResult, SearchSnippet, SearchType } from "./search";
 
 /**

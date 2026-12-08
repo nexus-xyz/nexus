@@ -2699,7 +2699,12 @@ impl Workspace {
                 .w_full()
                 .pt(px(4.))
                 .gap(px(4.))
-                .child(output_box(palette).child(error.to_string()))
+                .child(
+                    output_box(palette).child(StyledText::new(error.to_string()).with_highlights(match &self.view {
+                        View::Code(view) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
+                        _ => Vec::new(),
+                    })),
+                )
                 .child(
                     h_flex()
                         .gap(px(6.))

@@ -11,8 +11,7 @@ who release Nexus for desktop and for the people who set up the repository. The 
 - Nothing waits for an approval: no environment of a desktop release has a reviewer.
 - An internal build signs in `release`, as stable does. It uploads from its own environment, `release-internal`,
   which holds no secret, with its own publisher account. It has no tag and no GitHub release.
-- The internal build also runs each day at 08:00 in São Paulo, with no person. It builds only when `main` has a green
-  commit that is newer than the last internal build.
+- Nothing runs on a schedule. Every run is a person's request.
 - The app already reads an internal feed. Nothing in this repository published one until now.
 - A request also publishes beta and stable. The `publish` job creates the tag.
 
@@ -33,7 +32,6 @@ ref's copy of the workflow, which no review checked, so it must not reach a secr
 | --- | --- | --- |
 | Ask for a `dry_run` or a rehearsal | Anyone in `eng` | It publishes nothing. A rehearsal signs with `release`'s secrets, as a beta would |
 | Ask for an internal build | Anyone in `eng` | The commit is on `main` and green. The files go to Nexus staff only |
-| Run the daily internal build | Nobody: the schedule | The same checks |
 | Start a stable or beta release | Anyone in `eng`, by request | The same checks. The tag ruleset stops a change or deletion of a tag |
 | Move a feed back | Anyone in `eng` | See "Rollback" |
 
@@ -63,7 +61,6 @@ request builds nothing.
    run. Then it uploads, creates the GitHub release and moves the feed.
 7. One internal run builds and publishes at a time. A second one waits, and a third one replaces the one that
    waits. The feed moves only forward.
-8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
 
 A rehearsal does steps 1, 3, 4 and 6 in `release`, and publishes nothing. It signs with what `release` holds, and a
 missing secret is a notice, not a failure: see [RELEASE.md](RELEASE.md), "Rehearse".
@@ -78,7 +75,7 @@ missing secret is a notice, not a failure: see [RELEASE.md](RELEASE.md), "Rehear
   account sign in only from its own environment, so an internal run never gets the beta or stable account.
 - **The workflow.** `plan` sets the folder from the channel, and `feed.py` refuses a version or a folder of another
   channel. An internal build makes no tag and no GitHub release, because this repository's releases are public.
-- **The lock.** Internal builds queue on their own group. A daily build never replaces a release that waits.
+- **The lock.** Internal builds queue on their own group. An internal build never replaces a release that waits.
 
 One limit is real. An internal build is signed with the stable updater key, as Nexus's internal builds always were. A
 stable install of a Nexus employee reads the internal feed, and it trusts only that key. So an internal run reads a
@@ -87,14 +84,7 @@ another environment. An internal run still cannot write the stable folder: the b
 the limit, the app must check each channel's files against that channel's own key. That is later work, and it needs
 an app change and a key rotation.
 
-## The daily build
-
-The schedule is `0 11 * * *` (11:00 UTC, 08:00 in São Paulo). GitHub can start a scheduled run late. The run does
-nothing while `DESKTOP_INTERNAL_RELEASES` is not `true`: every job is skipped, and no runner starts.
-
-It takes the newest commit of `main` with a green `desktop` run. It builds only when that commit is newer than the
-commit of the last internal build. It shares the internal lock with requests, so two internal builds never run at
-once.
+## Cost
 
 Measured on the first rehearsal run of this workflow (2026-11-30):
 
@@ -108,8 +98,8 @@ Measured on the first rehearsal run of this workflow (2026-11-30):
 | `release` | macOS | not measured yet (its limit is 60) |
 | `publish` | Linux | not measured yet (its limit is 20) |
 
-A day with a build costs at least 95 runner minutes, plus the `release` and `publish` jobs. A day with nothing new costs under one
-minute. The cost is five runner slots for about 40 minutes, one of them a macOS runner.
+A build costs at least 95 runner minutes, plus the `release` and `publish` jobs. The cost is five runner slots for
+about 40 minutes, one of them a macOS runner.
 
 ## The app and the internal feed
 
@@ -182,7 +172,7 @@ The app never installs an older version than the one it runs. So a rollback has 
   leave a public tag.
 - A team `release-desktop` and a check of the requester. GitHub already asks write access for "Run workflow". The
   check would need a GitHub App that reads teams, its secrets and one more environment.
-- Reviewers on `release-internal`. The daily build has no person to approve it.
+- Reviewers on `release-internal`. No release environment has a reviewer.
 - A separate updater key for internal builds now. Stable installs of employees read the internal feed and trust only
   the stable key, so they would stop updating.
 - A full build for `dry_run`. The `rehearsal` channel does that. `dry_run` answers in one minute.
@@ -198,7 +188,7 @@ Each row is what a part needs. The rows on `release` and the ruleset are set.
 | Environment `release-internal` | Branch `main` only, no reviewer, no secret. Variables: see [RELEASE.md](RELEASE.md), "Release on request" | An internal build is signed, then its `publish` job stops at "Check the environment", before it uploads anything |
 | The internal publisher | A service account that may write `desktop/internal/` only, and that the identity provider lets sign in only from `release-internal` | The upload fails, and nothing is published |
 | The earlier internal pipeline | Off | Two pipelines write `desktop/internal/` |
-| Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
+| Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused |
 | Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" in its `publish` job |
 | `release` deployment branches | The branch `main` only, no tag | A run on a tag or another branch reads the signing secrets |
 | The beta and stable publishers | The identity provider lets them sign in only from `release.yml` on `main`, in `release` | A beta or stable run, or a move back, is signed and then stops at "Sign in to the downloads bucket", before the tag and before it writes |

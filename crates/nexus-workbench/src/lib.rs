@@ -2579,6 +2579,9 @@ impl Workbench {
                 .filter(|account| self.account_dir(choice.agent, account).is_ok());
             self.use_account_of(choice.agent, account);
             self.set_rotation_of(choice.agent, choice.rotate);
+            if let Some(mut rotation) = self.rotation_of(choice.agent) {
+                rotation.skip = choice.skip.clone();
+            }
         }
     }
 

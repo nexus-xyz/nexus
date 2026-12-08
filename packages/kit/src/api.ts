@@ -1148,7 +1148,9 @@ export interface SessionRunner {
   leaseExpiresAt: string;
 }
 
-/** `POST /v1/sessions`: start a cloud coding agent session on a GitHub repository. */
+export type SessionPayer = "nexus" | "plan" | "key";
+
+/** `POST /v1/sessions`: start a cloud coding agent session. */
 export interface CreateSession {
   repo?: string;
   projectId?: string;
@@ -1158,6 +1160,7 @@ export interface CreateSession {
   model?: string;
   prompt: string;
   title?: string;
+  payer?: SessionPayer;
   idempotencyKey?: string;
   startedBy?: SessionStartedBy;
 }
@@ -1169,6 +1172,7 @@ export interface Session {
   agent: string;
   model: string | null;
   title: string | null;
+  payer?: SessionPayer;
   state: SessionState;
   /** The session's lifecycle. An older Gateway omits it, and null means a row state it does not know. */
   lifecycle?: SessionLifecycle | null;
@@ -1189,9 +1193,23 @@ export interface Session {
   depth?: number;
 }
 
-/** `GET /v1/sessions`: the caller's cloud agent sessions, newest first. */
+/** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
+  nextCursor?: string | null;
+}
+
+/** `GET /v1/sessions` query: `limit` is 1 to 200 (Gateway's default is 50), `cursor` is a page's `nextCursor`. */
+export interface SessionListQuery {
+  cursor?: string;
+  limit?: number;
+}
+
+/** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
+export interface SessionPage {
+  sessions: Session[];
+  nextCursor: string | null;
 }
 
 /** One file a cloud session's agent handed back, as Gateway keeps it. */

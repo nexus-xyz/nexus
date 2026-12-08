@@ -142,7 +142,8 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
-mod find_query;
+pub(crate) mod find_query;
+mod find_reveal;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -345,7 +346,7 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -380,6 +381,8 @@ use transcript::Entry;
 pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
+// The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
+actions!(workspace, [FindNext, FindPrevious]);
 // Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
 // browser, the page's history. Named actions, so a changed shortcut can bind them.
 actions!(workspace, [GoBack, GoForward]);
@@ -2614,19 +2617,26 @@ impl Workspace {
                 if let Ok(archived_projects) = archived_projects {
                     this.archived_projects = archived_projects;
                 }
-                // A deleted row's slot goes once the lists no longer have its session: it has folded already.
-                let listed: HashSet<String> = this
+                // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
+                // asked: it has folded already (`row_exit.rs`).
+                let listed: HashMap<String, (bool, bool)> = this
                     .projects
                     .iter()
                     .flat_map(|project| &project.sessions)
                     .chain(&this.archived_code)
-                    .map(|session| session.id.clone())
+                    .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
                 let reduced = cx.reduce_motion();
                 this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar
-                        .row_exits
-                        .forget(|id| listed.contains(id), std::time::Instant::now(), reduced);
+                    sidebar.row_exits.forget(
+                        |id, leave| {
+                            listed
+                                .get(id)
+                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
+                        },
+                        std::time::Instant::now(),
+                        reduced,
+                    );
                     cx.notify();
                 });
                 this.note_seen(cx);
@@ -3780,8 +3790,9 @@ impl Workspace {
         let key = keystroke.key.as_str();
         self.note_composer_key(window, cx);
         self.prepare_slash_key(window, cx);
-        // Esc in a Code session's find field closes find, not the agent's turn (`code_find.rs`).
-        if plain && self.code_find_key(key, window, cx) {
+        // Esc in a Code session's find field closes find, not the agent's turn; Alt+C, W and R flip its toggles
+        // (`code_find.rs`).
+        if self.code_find_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -4497,6 +4508,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
             .on_action(cx.listener(Self::on_find_in_chat))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
