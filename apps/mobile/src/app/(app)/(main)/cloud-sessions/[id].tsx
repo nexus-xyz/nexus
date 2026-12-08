@@ -74,21 +74,21 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   }), [view.page, title, view.session?.repo]);
   const timeline = useMemo(() => syncedTimeline(converted.opened), [converted]);
   const working = !!row?.live && (view.session?.state === "starting" || turnOpen(timeline.events));
+  const inProgress = !!row?.starting || working;
   const items = useMemo(() => foldTimeline(timeline.events, working), [timeline, working]);
   const images = useMemo(() => new Map(timeline.images.map((image) => [image.id, image])), [timeline]);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const approvals = useMemo(() => pendingCodeApprovals(timeline.events).filter((approval) => !answered.has(approval.requestId)), [timeline, answered]);
   const startedAt = turnStartedAt(converted.opened);
   const now = useNow(working && !approvals.length);
-  const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
-  // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
-  // transcript, and goes back to it when the agent starts again.
-  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId, history: converted });
+  // What it made (the Summary): a finished or paused session opens on it; one whose machine is starting, or that works
+  // or waits on you, opens on the transcript, and goes back to it when the agent starts again.
+  const made = useSessionOutput({ core, timeline, running: inProgress || approvals.length > 0, machineId: row?.machineId, history: converted });
   const cloudFiles = useCloudSessionFiles(core, row?.sessionId, made.atRest);
   // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
   useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
-  useEffect(() => { if (working) setPicked(null); }, [working]);
+  useEffect(() => { if (inProgress) setPicked(null); }, [inProgress]);
   const tab = sessionTab(made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0), picked);
   const onSummary = tab === "summary";
 
@@ -106,7 +106,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     endSheetOpen.current = open;
     setEndSheet(open);
   };
-  // Gateway took a message or an answer for a sleeping session: it waits there until the host is online.
+  // Gateway holds the input until the host is online.
   const [queued, setQueued] = useState(false);
   const hostMachine = view.session?.machine ?? view.machine;
   const waking = queued && stillWaking(hostMachine);
@@ -137,11 +137,11 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     if (!message || !row) return;
     Keyboard.dismiss();
     haptic("send");
-    const asleep = row.asleep && steerRoute("send", row) === "gateway";
+    const waitsForHost = (row.asleep || !!row.starting) && steerRoute("send", row) === "gateway";
     void act("send", async () => {
       await steer.send(row, message, working);
       if (mounted.current) setDraft((current) => current.trim() === message ? "" : current);
-      if (asleep && mounted.current) setQueued(true);
+      if (waitsForHost && mounted.current) setQueued(true);
       return working ? "Sent. It runs after the current step." : null;
     });
   };
@@ -191,6 +191,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   </>;
 
   const status = cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
+  const activity = row.starting ? status : activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
   const stopping = working && !draft.trim();
   const cards = (list: typeof approvals) => list.map((approval) => (
@@ -227,8 +228,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         {cards(approvals)}
       </ScrollView> : null}
       {activity ? <View style={styles.activity} accessible accessibilityLabel={activity} accessibilityLiveRegion="polite">
-        <SessionMark state={approvals.length ? "needsYou" : "working"} />
-        <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={1}>{activity}</Text>
+        <SessionMark state={!row.starting && approvals.length ? "needsYou" : "working"} />
+        <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={row.starting ? undefined : 1}>{activity}</Text>
       </View> : null}
       {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}

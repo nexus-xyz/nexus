@@ -63,8 +63,10 @@ export interface CloudRow {
   /** The Gateway session's agent. Null for a desktop session's machine. */
   agent: string | null;
   updatedAt: string;
-  /** Its agent may be working: a session that starts or runs, or a machine that is up. */
+  /** Its agent may be working: the machine is up and the session can run. */
   live: boolean;
+  starting: "queued" | "creating" | "starting" | null;
+  queuedUntil: string | null;
   /** It ended in a failure: the session, or its machine. */
   failed: boolean;
   /** The machine sleeps, or is gone: no host answers until it wakes. */
@@ -74,6 +76,10 @@ export interface CloudRow {
 }
 
 const MACHINE_DOWN: ReadonlySet<CloudMachine["state"]> = new Set(["sleeping", "stopping", "failed", "gone"]);
+
+function machineStarting(state: CloudMachine["state"]): CloudRow["starting"] {
+  return state === "queued" || state === "creating" || state === "starting" ? state : null;
+}
 
 /** `owner/name` (or a URL) as the desktop's project name: `name`. */
 export function projectOfRepo(repo: string | null | undefined): string | null {
@@ -94,6 +100,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
     const machine = session.machine;
     if (machine) held.add(machine.id);
     const down = !!machine && MACHINE_DOWN.has(machine.state);
+    const starting = machine ? machineStarting(machine.state) : session.state === "starting" ? "creating" : null;
     rows.push({
       key: `cloud:${machine?.id ?? session.id}`,
       sessionId: session.id,
@@ -103,7 +110,9 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       project: projectOfRepo(session.repo),
       agent: session.agent,
       updatedAt: session.updatedAt,
-      live: (session.state === "running" || session.state === "starting") && !down,
+      live: (session.state === "running" || session.state === "starting") && !down && !starting,
+      starting,
+      queuedUntil: machine?.queuedUntil ?? null,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
       asleep: down,
       rootId: session.depth ? session.rootSessionId ?? session.parentSessionId ?? null : null,
@@ -111,6 +120,8 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
   }
   for (const machine of machines) {
     if (held.has(machine.id) || !machine.sessionId) continue;
+    const down = MACHINE_DOWN.has(machine.state);
+    const starting = machineStarting(machine.state);
     rows.push({
       key: `cloud:${machine.id}`,
       sessionId: null,
@@ -120,9 +131,11 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       project: null,
       agent: null,
       updatedAt: machine.sleepingSince ?? machine.createdAt,
-      live: !MACHINE_DOWN.has(machine.state),
+      live: !down && !starting,
+      starting,
+      queuedUntil: machine.queuedUntil ?? null,
       failed: machine.state === "failed",
-      asleep: MACHINE_DOWN.has(machine.state),
+      asleep: down,
       rootId: null,
     });
   }
@@ -166,7 +179,8 @@ export function latestOf(body: string | null | undefined, at?: number): LatestEv
  * (an approval or a question), its agent works, it failed, or it rests. The row reads only that one event, as the
  * computer sessions' list does.
  */
-export function cloudRowState(row: Pick<CloudRow, "live" | "failed">, latest: LatestEvent | undefined): "working" | "needsYou" | "failed" | "idle" {
+export function cloudRowState(row: Pick<CloudRow, "live" | "failed" | "starting">, latest: LatestEvent | undefined): "working" | "needsYou" | "failed" | "idle" {
+  if (row.starting) return "working";
   if (row.failed) return "failed";
   if (!row.live) return "idle";
   if (latest?.kind === "approval") return "needsYou";
@@ -204,8 +218,25 @@ export function stillWaking(machine: Pick<CloudMachine, "state" | "hostOnline"> 
   return !machine?.hostOnline && machine?.state !== "failed" && machine?.state !== "gone";
 }
 
-/** The status word of a session's header. */
-export function cloudStatusWord(row: Pick<CloudRow, "failed" | "asleep">, at: { asks: number; working: boolean; waking: boolean; stopped: boolean }): string {
+type RetryClock = { locale?: string; timeZone?: string };
+
+export function formatCloudRetryTime(queuedUntil: string | null, { locale, timeZone }: RetryClock = {}): string | null {
+  const at = new Date(queuedUntil ?? "");
+  if (Number.isNaN(at.getTime())) return null;
+  return at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", timeZone });
+}
+
+/** The status of a session on its screen. */
+export function cloudStatusWord(
+  row: Pick<CloudRow, "failed" | "asleep" | "starting" | "queuedUntil">,
+  at: { asks: number; working: boolean; waking: boolean; stopped: boolean },
+  clock?: RetryClock,
+): string {
+  if (row.starting === "queued") {
+    const retry = formatCloudRetryTime(row.queuedUntil, clock);
+    return retry ? `Waiting for a machine · tries again at ${retry}` : "Waiting for a machine";
+  }
+  if (row.starting) return "Starting machine";
   if (row.failed) return "Failed";
   if (at.asks) return "Needs you";
   if (at.working) return "Working";

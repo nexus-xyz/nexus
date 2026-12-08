@@ -213,7 +213,7 @@ describe("the pure parts", () => {
     expect(stillWaking({ state: "starting", hostOnline: false })).toBe(true);
     expect(stillWaking({ state: "ready", hostOnline: true })).toBe(false);
     expect(stillWaking({ state: "gone", hostOnline: false })).toBe(false);
-    const asleep = { failed: false, asleep: true };
+    const asleep = { failed: false, asleep: true, starting: null, queuedUntil: null };
     expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
     expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: false, stopped: false })).toBe("Asleep");
     expect(cloudStatusWord(asleep, { asks: 1, working: false, waking: true, stopped: false })).toBe("Needs you");
