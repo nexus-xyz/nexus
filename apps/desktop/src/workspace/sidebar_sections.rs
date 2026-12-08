@@ -87,6 +87,8 @@ impl Workspace {
         if let Some(session) = moving {
             self.move_to_section(&session, Some(id.clone()), cx);
         }
+        // Its head can be out of the list's sight: the list was scrolled down to the menu it came from.
+        self.reveal_in_sidebar(&section_key(&id), cx);
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -215,6 +217,7 @@ impl Workspace {
             .add_section(&tr("New section"), crate::code::now_ms());
         self.save_groups();
         self.groups.section_pending = Some(id.clone());
+        self.reveal_in_sidebar(&section_key(&id), cx);
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -879,6 +882,11 @@ impl Workspace {
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
             .child(actions)
+            // A section just made scrolls the list to its head (`sidebar_reveal.rs`).
+            .children(
+                sb.reveal
+                    .marker(|key| key == section_key(&section.id), &sb.filter.scroll),
+            )
             .when(menu_open, |head| {
                 head.child(self.render_section_menu(section, palette, cx))
             });

@@ -162,6 +162,8 @@ pub(super) struct Sidebar {
     pub(super) marks: super::sidebar_marks::Marks,
     /// The cue on the list's edge to a waiting session out of its sight (`sidebar_edge_cue.rs`).
     pub(super) edge_cue: Entity<super::sidebar_edge_cue::EdgeCue>,
+    /// The section or project just made, which the list scrolls to when its head draws (`sidebar_reveal.rs`).
+    pub(super) reveal: super::sidebar_reveal::Reveal,
     /// The sidebar's session rows, held while the pointer is on the card, and their glides (`sidebar_hold.rs`).
     pub(super) hold: super::sidebar_hold::SidebarHold,
     /// The chat row under the pointer: its "…" shows beside its state.
@@ -218,6 +220,7 @@ impl Sidebar {
             filter,
             marks,
             edge_cue,
+            reveal: Default::default(),
             hold: Default::default(),
             hovered_chat: None,
             folded_projects: Default::default(),
@@ -1285,6 +1288,11 @@ impl Workspace {
                         .w(px(action_width))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
+                // A project just made or added scrolls the list to its head (`sidebar_reveal.rs`).
+                .children(sb.reveal.marker(
+                    |key| key == project.id || members.iter().any(|member| member == key),
+                    &sb.filter.scroll,
+                ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
                 .child(if gateway {
                     glyph(Lucide::Folder, palette.icon).into_any_element()

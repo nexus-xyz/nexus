@@ -309,6 +309,7 @@ mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
+mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
@@ -2811,6 +2812,8 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|runner| runner.owns_project_result(&scope, generation))
                     {
+                        // Its head joins the list wherever its order puts it: the list scrolls to it.
+                        self.reveal_in_sidebar(&id, cx);
                         self.open_new_code_in(id, window, cx);
                     } else {
                         self.project_add_refused("The project was added, but the active workspace changed.", cx);
