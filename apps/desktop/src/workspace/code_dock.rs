@@ -1646,12 +1646,6 @@ impl Workspace {
                 .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
                 .into(),
         };
-        // The model's maker, else the agent's (Default, or a model id that does not say).
-        let maker = shown
-            .model
-            .as_deref()
-            .and_then(super::answer_footer::maker_of)
-            .unwrap_or_else(|| super::new_code::agent_maker(session.agent));
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1683,7 +1677,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            maker,
+                            session.agent,
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2689,26 +2683,16 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
-/// The model in the composer's toolbar: the `maker`'s mark, then the name as plain text in the bright ink, no chevron,
+/// The model in the session's toolbar: the agent's mark, then the name as plain text in the bright ink, no chevron,
 /// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
-pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
-    chip_with_mark(
-        id,
-        super::model_menu::maker_mark(maker, 14., palette),
-        label,
-        open,
-        palette,
-    )
-}
-
-/// [`chip`] with any mark before the name (Auto's sparkle).
-pub(super) fn chip_with_mark(
+pub(super) fn chip(
     id: &'static str,
-    mark: AnyElement,
+    agent: SessionAgent,
     label: SharedString,
     open: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    let mark = super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette);
     h_flex()
         .id(id)
         .role(Role::Button)

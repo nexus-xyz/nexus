@@ -90,22 +90,15 @@ impl Workspace {
         self.pick_model(model, window, cx);
     }
 
-    /// The open chat's model chip, as a session's (`code_dock::chip`): the maker's mark (a sparkle for Auto) and the
-    /// name. It opens the one model panel over the docked composer.
+    /// The open chat's model chip shows the Nexus agent's mark and opens the model panel.
     pub(super) fn render_chat_model_chip(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = self.overlay.launch_menu() == Some(LaunchMenu::Model);
-        let (label, mark): (SharedString, AnyElement) = match self.model.as_ref() {
-            Some(choice) => (choice.name.clone().into(), maker_mark(&choice.maker, 14., palette)),
-            None => (
-                "Auto".into(),
-                Icon::new(Lucide::Sparkles)
-                    .size(px(14.))
-                    .text_color(palette.icon)
-                    .into_any_element(),
-            ),
-        };
+        let label: SharedString = self
+            .model
+            .as_ref()
+            .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let chip = super::code_dock::chip_with_mark("chat-model-chip", mark, label, open, palette)
+        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -129,7 +122,10 @@ impl Workspace {
             .model
             .as_deref()
             .and_then(|id| self.models.iter().find(|model| model.id == id));
-        let maker = choice.map_or("nexus", |choice| choice.maker.as_str()).to_string();
+        let maker = choice.map_or_else(
+            || super::new_code::agent_maker(row.agent),
+            |choice| choice.maker.as_str(),
+        );
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let fact = |label: &'static str, value: String| {
             h_flex()
@@ -148,7 +144,7 @@ impl Workspace {
         facts = facts.child(fact(
             "Maker",
             if choice.is_some() {
-                maker_name(&maker)
+                maker_name(maker)
             } else {
                 "Nexus picks per message".into()
             },
@@ -182,7 +178,7 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(8.))
                             .bg(palette.raised)
-                            .child(maker_mark(&maker, 16., palette)),
+                            .child(maker_mark(maker, 16., palette)),
                     )
                     .child(
                         div()

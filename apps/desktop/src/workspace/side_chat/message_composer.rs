@@ -163,12 +163,6 @@ impl SideChat {
             .or_else(|| self.summary.model.clone())
             .unwrap_or_else(|| nexus_workbench::driver::label(self.summary.agent).to_string())
             .into();
-        let maker = self
-            .summary
-            .model
-            .as_deref()
-            .and_then(crate::workspace::answer_footer::maker_of)
-            .unwrap_or_else(|| crate::workspace::new_code::agent_maker(self.summary.agent));
         let efforts = self.efforts();
         let (mode, _) = code_dock::permission_copy(self.summary.agent, self.summary.permission_mode);
         let effort: SharedString = if efforts.is_empty() {
@@ -193,7 +187,7 @@ impl SideChat {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        code_dock::chip("side-model", maker, model, open == Some(Section::Model), p)
+                        code_dock::chip("side-model", self.summary.agent, model, open == Some(Section::Model), p)
                             .debug_selector(|| "side-model".into())
                             .min_w_0()
                             .flex_shrink(1.)

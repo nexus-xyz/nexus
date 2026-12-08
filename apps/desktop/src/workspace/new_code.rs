@@ -3317,7 +3317,7 @@ impl Workspace {
                         }
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(agent_maker(row.agent), 13., palette))
+                    .child(maker_mark(model_row_maker(row), 13., palette))
                     .child(
                         div()
                             .flex_1()
@@ -3563,7 +3563,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(model_detail_maker(&row), 16., palette)),
+                    .child(maker_mark(model_row_maker(&row), 16., palette)),
             )
             .child(
                 div()
@@ -4116,11 +4116,11 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
 
-fn model_detail_maker(row: &LaunchRow) -> &'static str {
-    row.model
-        .as_deref()
-        .and_then(super::answer_footer::maker_of)
-        .unwrap_or_else(|| agent_maker(row.agent))
+fn model_row_maker(row: &LaunchRow) -> &'static str {
+    match row.model.as_deref() {
+        None | Some(super::code_picker::AUTO) => agent_maker(row.agent),
+        Some(model) => super::answer_footer::maker_of(model).unwrap_or_default(),
+    }
 }
 
 /// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
@@ -4460,24 +4460,21 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn launch_rows_and_model_details_show_their_own_marks() {
+    fn session_model_chip_and_picker_use_different_mark_sources() {
         use super::*;
 
-        let row = LaunchRow {
-            agent: SessionAgent::Opencode,
-            model: Some("xai/grok-4".into()),
-        };
-        assert_eq!(agent_maker(row.agent), "opencode");
-        assert_eq!(model_detail_maker(&row), "xai");
-
-        #[cfg(feature = "grok")]
-        {
+        for (agent, model, chip_maker, model_maker) in [
+            (SessionAgent::Opencode, "xai/grok-4", "opencode", "xai"),
+            (SessionAgent::Claude, "claude-opus-5-5", "anthropic", "anthropic"),
+            #[cfg(feature = "grok")]
+            (SessionAgent::Grok, "grok-4", "grok", "xai"),
+        ] {
             let row = LaunchRow {
-                agent: SessionAgent::Grok,
-                model: Some("grok-4".into()),
+                agent,
+                model: Some(model.into()),
             };
-            assert_eq!(agent_maker(row.agent), "grok");
-            assert_eq!(model_detail_maker(&row), "xai");
+            assert_eq!(agent_maker(row.agent), chip_maker);
+            assert_eq!(model_row_maker(&row), model_maker);
         }
     }
 
