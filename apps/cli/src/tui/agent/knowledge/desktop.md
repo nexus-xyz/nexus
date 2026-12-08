@@ -55,7 +55,7 @@ Your prompt lists the available MCP servers.
 | `nexus` | Publish pages and call connectors. Shared memory on this computer | Claude Code, Codex, Antigravity, Grok and OpenCode |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Claude Code, Codex, Antigravity, Grok and OpenCode |
 
-- OpenCode asks for Nexus reads in Ask first and Accept edits. On Linux, allow them in Settings > Agents > OpenCode.
+- OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
 - Asked to use the Browser tab, say you have no browser tools yet.

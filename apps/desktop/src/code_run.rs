@@ -284,6 +284,11 @@ impl AgentAccess {
                 .to_string();
             return (Payer::Plan, format!("{plan} plan"));
         }
+        // An agent on its configured provider reaches Gateway through the provider Nexus injects at launch
+        // (OpenCode's `nexus`), so the organization's budget pays. Gateway's answer lists no Gateway route for it.
+        if agent.configured_provider().is_some() {
+            return (Payer::Credits, "Credits".into());
+        }
         let gateway = nexus_client::agent_setup::route_of(&entry, Route::Gateway);
         match gateway.and_then(|view| view["access"].as_str()) {
             Some("byok") => (
@@ -3555,6 +3560,29 @@ mod tests {
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    /// Production's answer lists no OpenCode row, so the built-in entry marks its Gateway route unavailable. OpenCode
+    /// still runs on the budget through the provider Nexus injects, so the budget pays, never "no key yet".
+    #[test]
+    fn the_budget_pays_for_opencode_on_gateway_with_no_opencode_row_in_the_answer() {
+        let access = AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({ "agentSubscriptions": true, "agents": [] })),
+        };
+        assert_eq!(
+            access.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Credits
+        );
+        assert_eq!(
+            access.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
+            Payer::Plan
+        );
+        assert_eq!(
+            access.payer(SessionAgent::Antigravity, Via::Nexus, "Acme").0,
+            Payer::None,
+            "an agent with no Gateway route still has no payer there"
+        );
+    }
 
     /// No test can reach the person's own agents: the runner's lookup (`find` on `agent_env`, then `--version`) finds
     /// the stand-ins under the test root, and no other folder on the test `PATH` holds an agent to fall back to.

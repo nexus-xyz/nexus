@@ -433,14 +433,22 @@ impl Workspace {
                 match reference.version {
                     Some(version) => {
                         self.page_opening = Some((id.clone(), version));
+                        let at = self.artifact_requested(at);
                         account_gateway.frame_page_version(id.clone(), version, at);
                     }
-                    None => account_gateway.frame_page(id.clone(), at),
+                    None => {
+                        let at = self.artifact_requested(at);
+                        account_gateway.frame_page(id.clone(), at)
+                    }
                 }
             }
-            Target::Share(id) => account_gateway.frame_artifact(id.clone(), path(format!("/artifacts/{id}"))),
+            Target::Share(id) => {
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.frame_artifact(id.clone(), at)
+            }
             Target::Chat(id) => {
-                account_gateway.chat_text(id.clone(), reference.title.clone(), path(format!("/artifacts/{id}")))
+                let at = self.artifact_requested(path(format!("/artifacts/{id}")));
+                account_gateway.chat_text(id.clone(), reference.title.clone(), at)
             }
         }
         cx.notify();

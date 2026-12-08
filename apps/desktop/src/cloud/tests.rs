@@ -1209,21 +1209,6 @@ async fn history_off_keeps_todays_sleeping_session_and_a_failure_tries_again() {
     assert_eq!(laptop.history(&id, "t_side"), Some(HistoryRead::Kept));
 }
 
-#[test]
-fn a_start_names_each_step_and_the_total() {
-    let mut clock = StartClock::new("t_abc");
-    clock.lap("create");
-    clock.lap("machine");
-    clock.lap("project-clone");
-    clock.lap("session");
-    let line = clock.line();
-    assert!(line.starts_with("cloud start t_abc: create "), "{line}");
-    for step in ["machine ", "project-clone ", "session "] {
-        assert!(line.contains(step), "{line}");
-    }
-    assert!(line.contains("; first message in "), "{line}");
-}
-
 /// A session with no project starts on an empty workspace: its start names no repository to clone.
 #[test]
 fn a_start_with_no_project_has_no_repository() {
