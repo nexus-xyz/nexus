@@ -4121,7 +4121,7 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
 }
 
 pub(super) fn model_row_maker(row: &LaunchRow, catalog: &[crate::model::ModelChoice]) -> String {
-    let has_mark = |maker: &str| crate::ui::assets::mark(maker).is_some();
+    use crate::assets::has_mark;
     match row.model.as_deref() {
         None | Some(super::code_picker::AUTO) => agent_maker(row.agent).into(),
         Some(model) => catalog
@@ -4522,7 +4522,7 @@ mod tests {
             };
             let actual = model_row_maker(&row, &[]);
             assert_eq!(actual, maker, "{model}");
-            assert!(crate::assets::mark(&actual).is_some());
+            assert!(crate::assets::has_mark(&actual));
         }
     }
 
@@ -4542,7 +4542,7 @@ mod tests {
             };
             let actual = model_row_maker(&row, &[]);
             assert_eq!(actual, "opencode", "{model:?}");
-            assert!(crate::ui::assets::mark(&actual).is_some());
+            assert!(crate::assets::has_mark(&actual));
         }
     }
 

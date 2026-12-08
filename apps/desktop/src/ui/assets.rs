@@ -1,7 +1,7 @@
 //! The app's assets: GPUI Kit's Lucide icons, Nexus's wordmark, the panel's resize grip, and the model makers' marks the model menu draws (`assets/marks/`,
 //! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA is
 //! simple-icons' too; Z.ai, which simple-icons lacks, is lobe-icons' (`@lobehub/icons-static-svg`, MIT),
-//! as are xAI, Grok and OpenCode.
+//! as are xAI and Grok. OpenCode uses the light and dark logos from its brand kit.
 
 use std::borrow::Cow;
 
@@ -82,9 +82,11 @@ const MARKS: &[(&str, &[u8])] = &[
     ("zhipu", held!("marks/zai.svg")),
     ("xai", held!("marks/xai.svg")),
     ("grok", held!("marks/grok.svg")),
-    ("opencode", held!("marks/opencode.svg")),
     ("nexus", held!("marks/nexus.svg")),
 ];
+
+const OPENCODE_LIGHT: &str = "marks/opencode-light.svg";
+const OPENCODE_DARK: &str = "marks/opencode-dark.svg";
 
 /// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
 /// colours of Nexus UI's `session-timeline/mcp-marks.tsx` (simple-icons 16.35, CC0). Slack uses the same existing
@@ -204,8 +206,7 @@ fn connector_asset((_, id, _, color): &(&str, &str, &[u8], Option<u32>)) -> (Sha
     )
 }
 
-/// A maker's brand colour (simple-icons' `hex`), as `model-mark.ts` fills it; `None` draws the mark in the strongest
-/// foreground (OpenAI, Z.ai and Nexus are black or white marks).
+/// The brand colour for a tinted mark. The caller uses theme ink when this returns `None`.
 pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     let hex = match maker {
         "anthropic" => 0xD97757,
@@ -220,12 +221,22 @@ pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     Some(gpui_kit::rgb(hex).into())
 }
 
-/// The asset path of a maker's mark, when the app carries one.
-pub fn mark(maker: &str) -> Option<SharedString> {
-    MARKS
-        .iter()
-        .any(|(name, _)| *name == maker)
-        .then(|| format!("marks/{maker}.svg").into())
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mark {
+    Tinted(SharedString),
+    Colored(&'static str),
+}
+
+pub fn has_mark(maker: &str) -> bool {
+    maker == "opencode" || MARKS.iter().any(|(name, _)| *name == maker)
+}
+
+pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
+    match maker {
+        "opencode" => Some(Mark::Colored(if dark { OPENCODE_DARK } else { OPENCODE_LIGHT })),
+        _ if has_mark(maker) => Some(Mark::Tinted(format!("marks/{maker}.svg").into())),
+        _ => None,
+    }
 }
 
 impl AssetSource for Assets {
@@ -238,6 +249,12 @@ impl AssetSource for Assets {
         }
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
+        }
+        if path == OPENCODE_LIGHT {
+            return Ok(Some(Cow::Borrowed(held!("marks/opencode-light.svg"))));
+        }
+        if path == OPENCODE_DARK {
+            return Ok(Some(Cow::Borrowed(held!("marks/opencode-dark.svg"))));
         }
         if path == PANEL_GRIP {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/panel/grip.svg"))));
@@ -300,18 +317,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xai_models_and_grok_and_opencode_agents_have_distinct_marks() {
+    fn xai_models_and_grok_agents_have_distinct_tinted_marks() {
         use nexus_workbench::event::SessionAgent;
 
         assert_eq!(crate::model::provider_of("grok-4").as_deref(), Some("xai"));
-        assert_eq!(crate::agents::ui(SessionAgent::Opencode).brand_slug(), "opencode");
         #[cfg(feature = "grok")]
         assert_eq!(crate::agents::ui(SessionAgent::Grok).brand_slug(), "grok");
 
-        for maker in ["xai", "grok", "opencode"] {
-            let path = mark(maker).expect("registered mark");
+        for maker in ["xai", "grok"] {
+            let path: SharedString = format!("marks/{maker}.svg").into();
+            for dark in [false, true] {
+                assert_eq!(mark(maker, dark), Some(Mark::Tinted(path.clone())));
+            }
             assert!(Assets.load(&path).unwrap().is_some(), "missing mark for {maker}");
             assert!(mark_color(maker).is_none(), "expected theme ink for {maker}");
+        }
+    }
+
+    #[test]
+    fn opencode_agent_uses_a_colored_mark_for_each_theme() {
+        let maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Opencode).brand_slug();
+        for (dark, path) in [(false, "marks/opencode-light.svg"), (true, "marks/opencode-dark.svg")] {
+            assert_eq!(mark(maker, dark), Some(Mark::Colored(path)));
+            assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
         }
     }
 
