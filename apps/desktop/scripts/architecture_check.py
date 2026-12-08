@@ -143,6 +143,7 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     src = desktop / "src"
     files = rust_files(src)
     lines = {p: code_lines(p) for p in files}
+    workspace_impl = {p: any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines[p]) for p in files}
     shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
     items: dict[str, list[Item]] = {k: [] for k in ADVICE}
     mod = src / "workspace" / "mod.rs"
@@ -164,8 +165,10 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
                         items["nexus_env_names"].append((name, shown(p), n))
             for name in re.findall(r"\bself\.(sync_[a-z_]+)\(", line):
                 items["sync_calls"].append((name, shown(p), n))
-            for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
-                items["direct_view_assignments"].append(("view", shown(p), n))
+            # Only Workspace's own `view`: the Assistant pages and other views keep a `view` field of their own.
+            if workspace_impl[p]:
+                for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
+                    items["direct_view_assignments"].append(("view", shown(p), n))
     return items, layer_violations(src, files)
 
 

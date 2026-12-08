@@ -65,6 +65,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(counts["top_level_modules"], 1)
         self.assertEqual(violations, [])
 
+    def test_view_assignments_count_only_workspace_files(self):
+        root = make({
+            "workspace/mod.rs": STRUCT,
+            "workspace/nav.rs": "impl Workspace { fn set_view(&mut self) { self.view = 1; } }",
+            "pages/assistant.rs": "impl Page { fn show(&mut self) { self.view = 2; } }",
+        })
+        counts, _ = ac.count(root)
+        self.assertEqual(counts["direct_view_assignments"], 1)
+
     def test_env_names_skip_config_and_tests(self):
         root = make({
             "services/config.rs": 'const A: &str = "NEXUS_IN_CONFIG";',
