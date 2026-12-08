@@ -1,0 +1,150 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nexus_client::agent_entries::Agent;
+use nexus_credentials::{Delivery, Kind};
+use percent_encoding::percent_decode_str;
+use serde_json::{Map, Value};
+use url::Url;
+
+use super::redact::{Redactor, SecretSet};
+
+const MAX_SOCKET_SECRET_BYTES: usize = 256 * 1024;
+const ANTHROPIC_CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
+/// Values already seen by the host. Keep rotations in memory for events waiting to upload.
+#[derive(Clone, Default)]
+pub(crate) struct HistorySecrets(Arc<Mutex<SecretSet>>);
+
+impl HistorySecrets {
+    #[cfg(test)]
+    pub(crate) fn hides(&self, text: &str) -> bool {
+        self.snapshot().body(text).as_deref() == Some("[redacted]")
+    }
+
+    pub(crate) fn remember<'a>(&self, values: impl IntoIterator<Item = &'a str>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remember(values);
+    }
+
+    pub(crate) fn remember_socket_token(&self, token: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remember_socket_token(token, MAX_SOCKET_SECRET_BYTES)
+    }
+
+    pub(super) fn snapshot(&self) -> Redactor {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).snapshot()
+    }
+
+    pub(super) fn remember_process_env(&self) {
+        let env: HashMap<_, _> = credential_variables()
+            .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+            .collect();
+        self.remember_credential_env(|name| env.get(name).map(String::as_str));
+    }
+
+    pub(crate) fn remember_agent_env(&self, env: &HashMap<String, String>) {
+        self.remember_credential_env(|name| env.get(name).map(String::as_str));
+    }
+
+    fn remember_credential_env<'a>(&self, get: impl Fn(&str) -> Option<&'a str>) {
+        let custom_headers = get(ANTHROPIC_CUSTOM_HEADERS)
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(|line| line.split_once(':'))
+            .flat_map(|(name, value)| credential_header_values(name.trim(), value));
+        self.remember(credential_variables().filter_map(&get).chain(custom_headers));
+    }
+
+    pub(super) async fn remember_gh_token(&self, command: std::process::Command) {
+        let mut command = tokio::process::Command::from(command);
+        command
+            .env_remove(crate::git_push::TOKEN_KEY)
+            .env_remove(crate::git_push::OTHER_TOKEN_KEY);
+        command
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await
+            && output.status.success()
+            && let Ok(token) = std::str::from_utf8(&output.stdout)
+            && crate::git_push::usable(token.trim())
+        {
+            self.remember([token.trim()]);
+        }
+    }
+
+    pub(crate) fn remember_mcp_credentials(&self, servers: &Map<String, Value>) {
+        let mut secrets = Vec::new();
+        for server in servers.values() {
+            if let Some(env) = server.get("env").and_then(Value::as_object) {
+                secrets.extend(env.values().filter_map(Value::as_str).map(Cow::Borrowed));
+            }
+            if let Some(headers) = server.get("headers").and_then(Value::as_object) {
+                for (name, value) in headers.iter().filter_map(|(name, value)| Some((name, value.as_str()?))) {
+                    secrets.extend(credential_header_values(name, value).map(Cow::Borrowed));
+                }
+            }
+            if let Some(url) = server
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(|url| Url::parse(url).ok())
+            {
+                let raw_query = url.query().into_iter().flat_map(|query| query.split('&'));
+                let parts = [Some(url.username()), url.password()].into_iter().flatten();
+                for value in parts.chain(raw_query.filter_map(|pair| pair.split_once('=').map(|(_, value)| value))) {
+                    secrets.push(Cow::Owned(value.to_owned()));
+                    secrets.push(Cow::Owned(percent_decode_str(value).decode_utf8_lossy().into_owned()));
+                }
+                secrets.extend(url.query_pairs().map(|(_, value)| Cow::Owned(value.into_owned())));
+            }
+        }
+        self.remember(secrets.iter().map(|value| value.as_ref()));
+    }
+}
+
+#[cfg(test)]
+#[path = "secrets_tests.rs"]
+mod tests;
+
+fn credential_variables() -> impl Iterator<Item = &'static str> {
+    let provider_keys = Agent::ALL
+        .into_iter()
+        .flat_map(|agent| agent.entry().billing.plan_overrides.iter().copied());
+    Kind::ALL
+        .into_iter()
+        .flat_map(Kind::env_names)
+        .chain(provider_keys.filter(|name| name.ends_with("_API_KEY") || *name == ANTHROPIC_CUSTOM_HEADERS))
+}
+
+fn credential_header_values<'a>(name: &str, value: &'a str) -> impl Iterator<Item = &'a str> + use<'a> {
+    let name = name.to_ascii_lowercase();
+    let sensitive = credential_headers().any(|header| header.eq_ignore_ascii_case(&name))
+        || ["auth", "token", "key", "secret", "cookie", "session"]
+            .into_iter()
+            .any(|part| name.contains(part));
+    let trimmed = value.trim();
+    let token = trimmed.split_once(char::is_whitespace).and_then(|(scheme, token)| {
+        (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic")).then_some(token.trim())
+    });
+    [Some(value), Some(trimmed), token]
+        .into_iter()
+        .flatten()
+        .filter(move |_| sensitive)
+}
+
+fn credential_headers() -> impl Iterator<Item = &'static str> {
+    Kind::ALL
+        .into_iter()
+        .flat_map(|kind| kind.definition().deliveries())
+        .filter_map(|(_, delivery)| match delivery {
+            Delivery::Header(name) => Some(*name),
+            _ => None,
+        })
+}

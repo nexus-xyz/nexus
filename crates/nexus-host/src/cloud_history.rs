@@ -13,11 +13,18 @@
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
+mod redact;
+mod secrets;
 mod shrink;
+
+pub(crate) use secrets::HistorySecrets;
+
+pub(crate) const MIN_SECRET_CHARS: usize = 8;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -26,8 +33,10 @@ use nexus_workbench::store::{EventText, LoggedThread, Reader};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::agent_files::AgentFiles;
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
+use redact::Redactor;
 
 /// How often a machine with nothing to send looks at its log again.
 pub const TICK: Duration = Duration::from_secs(3);
@@ -59,7 +68,14 @@ const NO_KEY: &str = "nexus-host: a cloud machine without its Nexus key; no sess
 const LOOK: Duration = Duration::from_secs(2);
 
 /// Starts once `cloud.json` is there, with the machine's own token, then runs until the host stops.
-pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
+pub(crate) async fn begin(
+    log: Reader,
+    cloud: PathBuf,
+    credentials: PathBuf,
+    home: PathBuf,
+    files: Arc<AgentFiles>,
+    secrets: HistorySecrets,
+) {
     let file = loop {
         if let Some(file) = CloudFile::load(&cloud) {
             break file;
@@ -70,6 +86,11 @@ pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
         eprintln!("{NO_KEY}");
         return;
     };
+    secrets.remember([credentials.token.as_str()]);
+    secrets.remember_process_env();
+    secrets
+        .remember_gh_token(crate::provision::github_token_command(&home))
+        .await;
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
@@ -84,6 +105,8 @@ pub async fn begin(log: Reader, cloud: PathBuf, credentials: PathBuf) {
             client,
             machine_id: file.machine_id,
         },
+        files,
+        secrets,
     )
     .await;
 }
@@ -186,13 +209,16 @@ fn appended_of(answer: &Value) -> Option<i64> {
 
 /// One event as Gateway takes it: its stored text, else that text with smaller images ([`shrink`]), else only its
 /// size when Gateway would not keep the text.
-fn wire(event: &EventText) -> (Value, usize) {
+fn wire(event: &EventText, redactor: &Redactor) -> (Value, usize) {
     let bytes = event.body.len();
-    let body = if bytes > MAX_EVENT_BYTES {
-        shrink::fit(&event.body, MAX_EVENT_BYTES).map(Cow::Owned)
-    } else {
-        Some(Cow::Borrowed(event.body.as_str()))
-    };
+    let body = redactor.body(&event.body).and_then(|body| {
+        if body.len() <= MAX_EVENT_BYTES {
+            return Some(body);
+        }
+        let fitted = shrink::fit(&body, MAX_EVENT_BYTES)?;
+        let fitted = redactor.body(&fitted)?.into_owned();
+        (fitted.len() <= MAX_EVENT_BYTES).then_some(Cow::Owned(fitted))
+    });
     let value = match body {
         Some(body) => json!({ "seq": event.seq, "at": event.at, "body": body }),
         None => json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes }),
@@ -208,11 +234,11 @@ fn wire(event: &EventText) -> (Value, usize) {
 }
 
 /// The events of one call: in order, at least one, at most [`BATCH_BYTES`] of JSON.
-fn batch(events: &[EventText]) -> Vec<Value> {
+fn batch(events: &[EventText], redactor: &Redactor) -> Vec<Value> {
     let mut out = Vec::new();
     let mut total = 0;
     for event in events {
-        let (value, size) = wire(event);
+        let (value, size) = wire(event, redactor);
         if !out.is_empty() && total + size > BATCH_BYTES {
             break;
         }
@@ -245,16 +271,25 @@ pub enum Outcome {
 pub struct Pusher<L, R> {
     log: L,
     remote: R,
+    secrets: HistorySecrets,
+    agent_files: Option<Arc<AgentFiles>>,
     marks: Option<HashMap<String, i64>>,
     /// Threads Gateway refused for good, already logged: the log says it once, not every round.
     skipped: HashSet<String>,
 }
 
 impl<L: Log, R: Remote> Pusher<L, R> {
-    pub fn new(log: L, remote: R) -> Self {
+    #[cfg(test)]
+    fn new(log: L, remote: R) -> Self {
+        Self::with_secrets(log, remote, HistorySecrets::default())
+    }
+
+    fn with_secrets(log: L, remote: R, secrets: HistorySecrets) -> Self {
         Pusher {
             log,
             remote,
+            secrets,
+            agent_files: None,
             marks: None,
             skipped: HashSet::new(),
         }
@@ -313,7 +348,17 @@ impl<L: Log, R: Remote> Pusher<L, R> {
                 return Outcome::Done;
             }
             // Drawing screenshots smaller takes a moment of CPU: off the runtime's threads.
-            let Ok(sent) = tokio::task::spawn_blocking(move || batch(&events)).await else {
+            let secrets = self.secrets.clone();
+            let files = self.agent_files.clone();
+            let Ok(sent) = tokio::task::spawn_blocking(move || {
+                // A provision or edit can replace the files before the next agent launch reads them.
+                if let Some(files) = files {
+                    files.learn_history_secrets();
+                }
+                batch(&events, &secrets.snapshot())
+            })
+            .await
+            else {
                 return Outcome::Local;
             };
             match self.remote.append(&thread.id, sent).await {
@@ -425,8 +470,9 @@ fn said(outcome: Outcome) -> Option<&'static str> {
 }
 
 /// Runs until the host stops (the caller aborts it). Logs each new state once, not each retry.
-pub async fn run<L: Log, R: Remote>(log: L, remote: R) {
-    let mut pusher = Pusher::new(log, remote);
+async fn run<L: Log, R: Remote>(log: L, remote: R, files: Arc<AgentFiles>, secrets: HistorySecrets) {
+    let mut pusher = Pusher::with_secrets(log, remote, secrets);
+    pusher.agent_files = Some(files);
     let mut backoff = FIRST_BACKOFF;
     let mut last_said = None;
     let mut resyncs = 0;
@@ -606,6 +652,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upload_redacts_current_and_previous_values_only_in_the_sent_copy() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        const PREVIOUS: &str = "fake-previous-github-token";
+        const CURRENT: &str = "fake-current-github-token";
+        let secrets = HistorySecrets::default();
+        let folder = tempfile::tempdir().expect("host folder");
+        let env = folder.path().join(nexus_credentials::AGENT_ENV_FILE);
+        let files = AgentFiles::new(folder.path().to_path_buf()).with_history_secrets(Some(secrets.clone()));
+        crate::files::save_private(&env, &format!("GH_TOKEN={PREVIOUS}\n")).expect("previous credentials");
+        let _ = files.agent_env();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let seen = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("request");
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.expect("request line");
+            assert!(line.starts_with("POST /v1/cloud/machines/machine/history/a/events "));
+            let mut length = None;
+            loop {
+                line.clear();
+                let read = stream.read_line(&mut line).await.expect("header");
+                assert_ne!(read, 0, "missing body");
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = Some(value.trim().parse().expect("content length"));
+                }
+            }
+            let mut body = vec![0; length.expect("content length")];
+            stream.read_exact(&mut body).await.expect("request body");
+            let response = r#"{"enabled":true,"lastSeq":1}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                response.len()
+            );
+            stream.get_mut().write_all(reply.as_bytes()).await.expect("reply");
+            String::from_utf8(body).expect("JSON text")
+        });
+        let log = Memory::with(&[("a", 1, false)]);
+        let body = json!({
+            "kind": "tool",
+            "input": { "items": [{ "token": PREVIOUS }, CURRENT] },
+        });
+        log.threads.lock().expect("threads")[0].1[0] = body.to_string();
+        let gateway = Gateway {
+            client: Client::new(crate::gateway::client_options(&url, Some("fake-machine-key".into()))),
+            machine_id: "machine".into(),
+        };
+        let mut pusher = Pusher::with_secrets(log, gateway, secrets);
+        pusher.agent_files = Some(Arc::new(files));
+        pusher.marks = Some(HashMap::new());
+        crate::files::save_private(&env, &format!("GH_TOKEN={CURRENT}\n")).expect("current credentials");
+
+        assert_eq!(pusher.round().await, Outcome::Done);
+
+        let sent = seen.await.expect("Gateway received request");
+        assert!(!sent.contains(PREVIOUS) && !sent.contains(CURRENT));
+        let request: Value = serde_json::from_str(&sent).expect("request JSON");
+        let uploaded = &request["events"][0];
+        let sent_body: Value = serde_json::from_str(uploaded["body"].as_str().expect("body")).expect("event");
+        assert_eq!(
+            sent_body["input"]["items"],
+            json!([{ "token": "[redacted]" }, "[redacted]"])
+        );
+        assert_eq!(
+            pusher.log.events_after("a", 0, 1).expect("events")[0].body,
+            body.to_string()
+        );
+    }
+
+    #[tokio::test]
     async fn backfills_from_gateways_last_number_in_batches() {
         let fake = Fake::default();
         // Gateway already has the first 10 of `a`, from before the machine slept.
@@ -735,12 +857,13 @@ mod tests {
 
     #[test]
     fn large_bodies_go_as_their_size_and_batches_stay_under_the_limit() {
+        let redactor = Redactor::default();
         let event = |seq: i64, bytes: usize| EventText {
             seq,
             at: 1,
             body: format!(r#"{{"t":"{}"}}"#, "a".repeat(bytes)),
         };
-        let (big, _) = wire(&event(1, 300 * 1024));
+        let (big, _) = wire(&event(1, 300 * 1024), &redactor);
         assert_eq!(big["body"], Value::Null);
         assert_eq!(big["omittedBytes"], 300 * 1024 + 8);
         // A control character escapes to six bytes: a body under Gateway's cap can still be too large for one call.
@@ -749,12 +872,12 @@ mod tests {
             at: 1,
             body: "\u{1}".repeat(MAX_EVENT_BYTES),
         };
-        assert_eq!(wire(&escaped).0["omittedBytes"], MAX_EVENT_BYTES);
+        assert_eq!(wire(&escaped, &redactor).0["omittedBytes"], MAX_EVENT_BYTES);
         let events: Vec<EventText> = (1..=10).map(|seq| event(seq, 200 * 1024)).collect();
-        let sent = batch(&events);
+        let sent = batch(&events, &redactor);
         assert_eq!(sent.len(), 3);
         assert!(sent.iter().map(|value| value.to_string().len()).sum::<usize>() <= BATCH_BYTES);
-        assert_eq!(batch(&events[..1]).len(), 1);
+        assert_eq!(batch(&events[..1], &redactor).len(), 1);
     }
 
     #[test]

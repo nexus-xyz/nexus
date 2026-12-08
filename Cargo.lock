@@ -5900,6 +5900,7 @@ dependencies = [
 name = "nexus-host"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "chrono",
  "futures",
@@ -5911,6 +5912,7 @@ dependencies = [
  "nexus-remote",
  "nexus-workbench",
  "nix 0.31.3",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -5919,6 +5921,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "toml 1.1.8+spec-1.1.0",
+ "url",
  "zeroize",
 ]
 
