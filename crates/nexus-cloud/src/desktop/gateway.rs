@@ -4,19 +4,19 @@
 //! organization it belongs to, an `Idempotency-Key` on every write), and Gateway calls boat.
 //!
 //! [`GatewayCloud`] is `nexus_cloud::Provider` for the cloud link (wake, wait, register this device's SSH key, pin the
-//! host key), plus what only Gateway has: the person's machines ([`GatewayCloud::list`]), and a create for one desktop
-//! session that answers the session's machine at once, or a place in the queue when Nexus has no room yet.
-//! Gateway decides when a machine sleeps, from its host's heartbeat.
+//! host key), plus what only Gateway has: the person's machines ([`GatewayCloud::list`]). Gateway makes a machine only
+//! for a session (`nexus_cloud::desktop::sessions::start`), never on its own. Gateway decides when a machine sleeps,
+//! from its host's heartbeat.
 
 use std::time::Duration;
 
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
-use nexus_client::{Client, CoreError, Error as ClientError, Method, Transport};
-use nexus_credentials::person_github::TOKEN_HEADER as GITHUB_TOKEN_HEADER;
+use nexus_client::{Client, CoreError, Error as ClientError, Transport};
 use nexus_remote::relay::RelayLink;
 use serde_json::{Value, json};
 
+use super::MACHINE_ONLY_FOR_A_SESSION;
 use super::history::{HistoryPage, Page};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
@@ -247,35 +247,6 @@ impl GatewayCloud {
         Ok(items.iter().filter_map(GatewayMachine::from_json).collect())
     }
 
-    /// The machine for desktop session `session_id`: Gateway makes one, or answers the one the session has. It answers
-    /// at once (`creating`, or `queued` when Nexus has no room yet), and it becomes ready later. `repo` is the
-    /// repository the session clones: Gateway may start the machine from a saved copy of it, only when
-    /// GitHub lets the person read it. `github` is the person's own GitHub token, which Gateway asks GitHub that with
-    /// (`x-nexus-github-token`). It goes only with a repository.
-    pub async fn create_machine(
-        &self,
-        session_id: &str,
-        title: &str,
-        repo: Option<&str>,
-        github: Option<&str>,
-    ) -> Result<GatewayMachine> {
-        let title = title.trim();
-        let mut body = json!({ "sessionId": session_id, "title": (!title.is_empty()).then_some(title) });
-        let mut headers = Vec::new();
-        if let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) {
-            body["repo"] = json!(repo);
-            if let Some(github) = github.map(str::trim).filter(|github| !github.is_empty()) {
-                headers.push((GITHUB_TOKEN_HEADER.to_string(), github.to_string()));
-            }
-        }
-        let answer = self
-            .client
-            .call_with(Method::POST, "/v1/cloud/machines", &headers, Some(body))
-            .await
-            .map_err(start_error)?;
-        GatewayMachine::from_json(&answer).ok_or_else(|| Error::Other("Nexus answered no machine.".into()))
-    }
-
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
         let id = checked(id)?;
         let answer = self
@@ -397,9 +368,9 @@ impl GatewayCloud {
 }
 
 impl Provider for GatewayCloud {
-    fn create(&self, spec: Spec) -> BoxFuture<'_, Result<String>> {
-        // Gateway makes a machine for a desktop session only; the spec's name stands for the session.
-        Box::pin(async move { Ok(self.create_machine(&spec.name, &spec.name, None, None).await?.id) })
+    /// Gateway makes a machine only for a session (`nexus_cloud::desktop::sessions::start`).
+    fn create(&self, _spec: Spec) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async { Err(Error::Other(MACHINE_ONLY_FOR_A_SESSION.into())) })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Machine>> {

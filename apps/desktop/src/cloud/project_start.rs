@@ -69,6 +69,8 @@ struct RunState {
     thread: Option<String>,
     /// Why Gateway refused the start, in the person's words.
     refused: Option<String>,
+    /// The start's files as its first message, made once: Try again does not send them again.
+    files: Option<Waiting>,
 }
 
 impl ProjectRun {
@@ -127,6 +129,22 @@ impl ProjectRun {
         self.with(|state| state.refused.take())
     }
 
+    /// The start's files as its first message, queued once: Try again sends them only if they did not go.
+    fn files(&self, attachments: &Draft) -> Waiting {
+        self.with(|state| {
+            state
+                .files
+                .get_or_insert_with(|| {
+                    let files = Waiting::default();
+                    if let Some(message) = first_message(attachments) {
+                        let _ = files.push(message);
+                    }
+                    files
+                })
+                .clone()
+        })
+    }
+
     /// The start's idempotency key: the same on a retry, a new one after Gateway's session ended.
     fn key(&self, request_id: &str) -> String {
         match self.attempt.load(Ordering::SeqCst) {
@@ -180,6 +198,10 @@ pub async fn start(
     start: &CloudStart,
 ) -> Result<String, String> {
     let run = &start.run;
+    // The person ended it before Gateway made anything: no session, no machine, and nothing sent.
+    if start.waiting.ended() {
+        return Err(ENDED.into());
+    }
     let mut clock = StartClock::new();
     let started = match clock.step_gateway("create", cloud.start_session(&ask(start, run)).await, |error| {
         error.code()
@@ -219,8 +241,9 @@ pub async fn start(
         )?,
     };
     run.with(|state| state.thread = Some(thread.clone()));
+    let files = run.files(&start.new.attachments);
     let sent = async {
-        send_first(machines, &machine, &thread, &start.new.attachments).await?;
+        send_first(machines, &machine, &thread, &files).await?;
         send_waiting(machines, &machine, &thread, &start.waiting).await
     };
     clock.step("message", sent.await)?;
@@ -243,13 +266,8 @@ fn first_message(attachments: &Draft) -> Option<Message> {
 
 /// Sends the start's files before the messages that waited: Gateway's start takes the text only. Each goes once, and
 /// an answer that was lost is not sent again ([`send_each`]).
-async fn send_first(machines: &Machines, machine: &str, id: &str, attachments: &Draft) -> Result<(), String> {
-    let Some(message) = first_message(attachments) else {
-        return Ok(());
-    };
-    let first = Waiting::default();
-    first.push(message);
-    send_each(&first, |message| async move {
+async fn send_first(machines: &Machines, machine: &str, id: &str, files: &Waiting) -> Result<(), String> {
+    send_each(files, |message| async move {
         send(machines, machine, id, &message.text, &message.attachments).await
     })
     .await

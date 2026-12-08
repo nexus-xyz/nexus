@@ -19,8 +19,10 @@ pub(crate) struct Host {
     pub(crate) threads: Vec<Value>,
     /// The texts `wb_send` took, in order.
     pub(crate) sent: Vec<String>,
-    /// The next `wb_send` is refused by the host (and not taken).
-    pub(crate) refuse_send: bool,
+    /// The arguments each `wb_send_files` took, in order: a message with files.
+    pub(crate) files_sent: Vec<Value>,
+    /// The next send is refused by the host (and not taken), after `n` of them are taken.
+    pub(crate) refuse_send: Option<u32>,
     /// What `wb_cloud_setup` answers, in turn (the last one stays); none: an older host, which does not know it.
     pub(crate) setup: Vec<Value>,
     /// How many `wb_cloud_setup_retry` calls came.
@@ -105,12 +107,27 @@ impl Fake {
 }
 
 /// A session on the fake host, as `wb_overview` lists it.
-pub(crate) fn thread(id: &str, status: &str) -> Value {
+fn thread(id: &str, status: &str) -> Value {
     json!({
         "id": id, "projectId": "p1", "title": "Fix the build", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
         "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 2, "archived": false,
     })
+}
+
+/// Whether the host refuses this send: `refuse_send` counts the sends it takes first.
+fn refuses(host: &mut Host) -> bool {
+    match host.refuse_send {
+        None => false,
+        Some(0) => {
+            host.refuse_send = None;
+            true
+        }
+        Some(left) => {
+            host.refuse_send = Some(left - 1);
+            false
+        }
+    }
 }
 
 /// Answers one call as nexus-host's workbench would, for the calls these tests make.
@@ -174,9 +191,13 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                     .collect(),
             ))
         }
-        "wb_send" if std::mem::take(&mut host.refuse_send) => Err("The host refused the message.".into()),
+        "wb_send" | "wb_send_files" if refuses(&mut host) => Err("The host refused the message.".into()),
         "wb_send" => {
             host.sent.push(args["text"].as_str().unwrap_or_default().to_string());
+            Ok(Value::Null)
+        }
+        "wb_send_files" => {
+            host.files_sent.push(args.clone());
             Ok(Value::Null)
         }
         "wb_project_add" => Ok(json!({

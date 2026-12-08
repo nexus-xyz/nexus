@@ -250,6 +250,18 @@ fn only(machines: &Machines) -> CloudView {
     machines.cloud().into_iter().next().expect("a cloud machine")
 }
 
+/// A file the person attached.
+fn file(name: &str) -> crate::attachments::Attachment {
+    crate::attachments::Attachment {
+        id: 1,
+        name: name.into(),
+        bytes: Arc::new(vec![b'a'; 4]),
+        media_type: None,
+        thumbnail: None,
+        artifact: None,
+    }
+}
+
 fn now() -> i64 {
     1_793_534_400_000
 }
@@ -321,6 +333,54 @@ async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs
         "the same session, the same machine"
     );
     assert_eq!(machines.cloud().len(), 1);
+}
+
+/// A start with neither a repository nor a project: an empty workspace, made through Gateway's sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_workspace_start_reaches_its_session() {
+    let dir = Scratch::new("plain");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let mut plan = start(SESSION_2);
+    plan.repo = String::new();
+    plan.run = crate::cloud::run_of("");
+    let thread = project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect("started");
+    assert!(thread.starts_with("t_"), "Gateway named the session's thread: {thread}");
+    let session = plan.machine_session().expect("Gateway's session");
+    assert_eq!(only(&machines).info.session_id.as_deref(), Some(session.as_str()));
+    let asked = gateway
+        .calls()
+        .into_iter()
+        .find(|call| call.method == "POST" && call.path == "/sessions")
+        .expect("a session start");
+    assert!(asked.body.get("repo").is_none(), "no repository picked: {}", asked.body);
+    assert!(asked.body.get("projectId").is_none(), "no project: {}", asked.body);
+}
+
+/// End while the start waits for its machine: its line names the start by Gateway's session, before a thread exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
+    let dir = Scratch::new("end-no-thread");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    // The host does not start: Gateway answered with a session and a machine, and no thread came.
+    host.up.store(false, Ordering::SeqCst);
+    let plan = start(SESSION_5);
+    assert!(project_start::start(&machines, &cloud, &settings, &plan).await.is_err());
+    let session = plan.machine_session().expect("Gateway's session");
+    assert_eq!(plan.thread(), None, "the host named no thread");
+    let named = plan.end_id("draft-1");
+    assert_eq!(named, session, "End names Gateway's session");
+    assert!(
+        plan.is_session(&named),
+        "the start is found by it, so End ends its start"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -640,7 +700,7 @@ async fn a_refused_waiting_message_is_sent_once_on_try_again() {
     for text in ["And the docs", "And the changelog"] {
         assert!(matches!(start.waiting.push(typed(text)), Push::Queued));
     }
-    host.host.lock().expect("the host").refuse_send = true;
+    host.host.lock().expect("the host").refuse_send = Some(0);
     let failed = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(failed, Err("The host refused the message.".into()));
     assert!(sent().is_empty());
@@ -651,6 +711,35 @@ async fn a_refused_waiting_message_is_sent_once_on_try_again() {
     let made = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(made.ok(), start.thread(), "the session Gateway started");
     assert_eq!(sent(), ["And the docs", "And the changelog"]);
+}
+
+/// A start's files go once: Try again sends only the messages that waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_starts_files_go_once_across_try_again() {
+    let dir = Scratch::new("files-once");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let mut plan = start(SESSION_6);
+    plan.new.attachments.files.push(file("notes.txt"));
+    assert!(matches!(plan.waiting.push(typed("And the docs")), Push::Queued));
+    // The host takes the files and refuses the message after them.
+    host.host.lock().expect("the host").refuse_send = Some(1);
+    let failed = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert_eq!(failed, Err("The host refused the message.".into()));
+    assert_eq!(
+        host.host.lock().expect("the host").files_sent.len(),
+        1,
+        "the files went before the refused message"
+    );
+
+    // Try again: the files went already, so only the message goes.
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert_eq!(made.ok(), plan.thread(), "the session Gateway started");
+    let host = host.host.lock().expect("the host");
+    assert_eq!(host.files_sent.len(), 1, "the files went once: {:?}", host.files_sent);
+    assert_eq!(host.sent, ["And the docs"]);
 }
 
 /// A lost answer is the case that must not resend: the host may have the message, so it is tried once, not put back,
@@ -691,6 +780,13 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
     start.waiting.end();
     let made = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(made, Err("The session was ended.".into()));
+    assert!(
+        !gateway
+            .calls()
+            .iter()
+            .any(|call| call.method == "POST" && call.path == "/sessions"),
+        "no session is made for a start the person ended"
+    );
     let host = host.host.lock().expect("the host");
     assert!(host.sent.is_empty());
     assert!(host.threads.is_empty());

@@ -1073,7 +1073,7 @@ impl Workspace {
         let start = pending.and_then(|pending| pending.cloud.as_ref());
         let end = match &machine {
             Some(machine) => {
-                let session = start.and_then(CloudStart::thread).unwrap_or_else(|| view.id.clone());
+                let session = start.map_or_else(|| view.id.clone(), |start| start.end_id(&view.id));
                 let machine = machine.id.clone();
                 Some(
                     text_button("start-end", "End", false, palette)
@@ -1185,10 +1185,7 @@ impl Workspace {
             move |this, ended, window, cx| match ended {
                 Ok(crate::cloud::Ended::Gone) => {
                     // Ended while it started: its waiting messages go, and so does its start.
-                    let ours = |start: &CloudStart| {
-                        start.thread().is_some_and(|thread| thread == session)
-                            || start.machine_session().is_some_and(|machine| machine == session)
-                    };
+                    let ours = |start: &CloudStart| start.is_session(&session);
                     if let Some(start) = this.cloud_ui.starting.take_if(|start| ours(start)) {
                         start.waiting.end();
                         this.code_form.starting = None;

@@ -1,6 +1,6 @@
 //! The messages a person sends to a new cloud session while its machine starts. They wait here in order, and
-//! [`super::start_session`] sends them once the session is made, each once, each answered before the next. Ending the
-//! session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
+//! [`super::project_start::start`] sends them once the session is made, each once, each answered before the next.
+//! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
 
 use std::collections::VecDeque;
 use std::fmt;
