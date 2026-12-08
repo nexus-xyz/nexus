@@ -17,11 +17,15 @@ const LATEST: &str = "/desktop/stable/latest.json";
 const FILE: &str = "/desktop/stable/1.0.0/update.txt";
 
 type Routes = Vec<(String, u16, Vec<u8>)>;
+/// Each request's path and `User-Agent`, in order.
+type Agents = Vec<(String, Option<String>)>;
 
-/// A fake feed: each path's status and body, built from the server's own address. Counts the requests per path.
+/// A fake feed: each path's status and body, built from the server's own address. Counts the requests per path and
+/// keeps the `User-Agent` each one carried (`None` for a request that sent none).
 struct Server {
     address: String,
     hits: Arc<Mutex<HashMap<String, usize>>>,
+    agents: Arc<Mutex<Agents>>,
 }
 
 fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
@@ -33,6 +37,8 @@ fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
         .collect();
     let hits = Arc::new(Mutex::new(HashMap::new()));
     let counted = hits.clone();
+    let agents = Arc::new(Mutex::new(Vec::new()));
+    let seen = agents.clone();
     std::thread::spawn(move || {
         for connection in listener.incoming() {
             let Ok(mut connection) = connection else { return };
@@ -44,13 +50,20 @@ fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
             if reader.read_line(&mut first).is_err() {
                 continue;
             }
+            let mut agent = None;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("user-agent")
+                {
+                    agent = Some(value.trim().to_string());
+                }
             }
             let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+            seen.lock().unwrap().push((path.clone(), agent));
             *counted.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
             let (status, body) = routes.get(&path).cloned().unwrap_or((404, Vec::new()));
             let _ = write!(
@@ -61,12 +74,22 @@ fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
             let _ = connection.write_all(&body);
         }
     });
-    Server { address, hits }
+    Server { address, hits, agents }
 }
 
 impl Server {
     fn hits(&self, path: &str) -> usize {
         self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+
+    /// The `User-Agent` of each request to `path`, in order.
+    fn agents(&self, path: &str) -> Vec<Option<String>> {
+        let agents = self.agents.lock().unwrap();
+        agents
+            .iter()
+            .filter(|(requested, _)| requested == path)
+            .map(|(_, agent)| agent.clone())
+            .collect()
     }
 }
 
@@ -113,6 +136,7 @@ fn feed(server: &Server, installed: &str, mode: Mode, cache: Option<&Scratch>) -
     Feed {
         client: client().expect("client"),
         app: App::Desktop,
+        channel: Channel::Stable,
         endpoint: format!("{}{LATEST}", server.address),
         target: "test".into(),
         installed: installed.into(),
@@ -291,6 +315,7 @@ async fn a_missing_feed_or_a_redirect_is_not_reported_as_unreachable() {
     let closed = Server {
         address,
         hits: Arc::default(),
+        agents: Arc::default(),
     };
     let failure = check(&feed(&closed, "0.9.0", Mode::Install, None))
         .await
@@ -398,4 +423,85 @@ async fn a_refused_internal_feed_beside_an_answering_stable_feed_is_up_to_date()
         .expect_err("the internal feed alone");
     assert_eq!(failure.code, "release_not_found");
     assert!(failure.message.contains("(HTTP 401)"), "{}", failure.message);
+}
+
+/// The `User-Agent` has the installed version, the platform and the channel, and nothing else.
+#[test]
+fn the_user_agent_names_the_version_the_platform_and_the_channel() {
+    assert_eq!(
+        user_agent("0.12.0-beta.1", "darwin-aarch64", Channel::Beta),
+        "nexus-desktop/0.12.0-beta.1 (darwin-aarch64; beta)"
+    );
+    assert_eq!(
+        user_agent("0.11.4", "linux-x86_64", Channel::Stable),
+        "nexus-desktop/0.11.4 (linux-x86_64; stable)"
+    );
+    assert_eq!(
+        user_agent("0.12.0-internal.7", "windows-x86_64", Channel::Internal),
+        "nexus-desktop/0.12.0-internal.7 (windows-x86_64; internal)"
+    );
+}
+
+/// The manifest request and the update file's request both carry it, with this computer's platform.
+#[tokio::test]
+async fn the_manifest_and_the_download_carry_the_user_agent() {
+    let server = release(BYTES);
+    let feed = Feed {
+        channel: Channel::Beta,
+        ..feed(&server, "0.9.0", Mode::Install, None)
+    };
+    check(&feed).await.expect("checked").expect("a newer release");
+    let platform = crate::manifest::target().unwrap_or("unknown");
+    let expected = Some(format!("nexus-desktop/0.9.0 ({platform}; beta)"));
+    assert_eq!(server.agents(LATEST), vec![expected.clone()]);
+    assert_eq!(server.agents(FILE), vec![expected]);
+}
+
+/// Each feed of a check names its own channel: an internal build reads the internal feed and the stable one.
+#[tokio::test]
+async fn each_feed_names_its_own_channel() {
+    const INTERNAL: &str = "/desktop/internal/latest.json";
+    let server = serve(|address| {
+        vec![
+            (
+                INTERNAL.into(),
+                200,
+                manifest("0.9.0-internal.5", &format!("{address}/old/update.txt")),
+            ),
+            (
+                LATEST.into(),
+                200,
+                manifest("0.9.0-internal.5", &format!("{address}{FILE}")),
+            ),
+        ]
+    });
+    let installed = "0.9.0-internal.5";
+    let at = |path: &str, channel| Feed {
+        channel,
+        endpoint: format!("{}{path}", server.address),
+        ..feed(&server, installed, Mode::Install, None)
+    };
+    let (internal, stable) = (at(INTERNAL, Channel::Internal), at(LATEST, Channel::Stable));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+        .await
+        .expect("up to date");
+    let platform = crate::manifest::target().unwrap_or("unknown");
+    let agent = |channel: &str| Some(format!("nexus-desktop/{installed} ({platform}; {channel})"));
+    assert_eq!(server.agents(INTERNAL), vec![agent("internal")]);
+    assert_eq!(server.agents(LATEST), vec![agent("stable")]);
+}
+
+/// A version a header cannot carry costs the request its `User-Agent`, not the check.
+#[tokio::test]
+async fn a_version_a_header_cannot_carry_does_not_stop_the_check() {
+    let server = release(BYTES);
+    let installed = "0.9.0\n";
+    let feed = feed(&server, installed, Mode::Install, None);
+    assert!(feed.agent().is_none());
+    // The manifest is read, and the request carried no agent.
+    super::manifest(&feed.client, &feed.endpoint, None, feed.agent().as_ref())
+        .await
+        .expect("the manifest");
+    assert_eq!(server.agents(LATEST), vec![None]);
 }

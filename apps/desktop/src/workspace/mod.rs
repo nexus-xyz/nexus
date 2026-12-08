@@ -46,8 +46,10 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
+mod code_scrollback;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
@@ -122,6 +124,8 @@ mod drafts;
 pub(crate) mod files_detach;
 #[cfg(test)]
 mod frame_cost_tests;
+#[cfg(test)]
+mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
@@ -138,6 +142,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
+mod find_query;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -183,7 +188,12 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_chip_menu;
+mod artifact_list;
 mod artifact_media;
+mod artifact_slots;
+#[cfg(test)]
+mod artifact_slots_tests;
 mod artifact_switcher;
 mod notice_host;
 mod open_chat;
@@ -298,6 +308,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
+mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -1934,11 +1945,13 @@ impl Workspace {
             Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
-                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
-                self.open_page(frame, window, cx);
+                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
+                // scope the person left meanwhile waits there (`artifact_slots.rs`).
+                self.page_framed(frame, window, cx);
                 self.library_opening = None;
             }
             Event::Framed(Err(error)) => {
+                self.artifact_failed();
                 self.page_opening = None;
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
@@ -1954,8 +1967,9 @@ impl Workspace {
                 self.library_loaded(lists);
                 self.share_pending_card(window, cx);
             }
-            Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
+            Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
+                self.artifact_failed();
                 self.library_opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
@@ -2094,6 +2108,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = None;
+        self.code_state.gateway_tree = Default::default();
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
@@ -2257,6 +2272,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
+        self.code_state.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
@@ -2472,6 +2488,24 @@ impl Workspace {
         }
     }
 
+    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
+    /// never lands: its rows belong to another organization.
+    fn gateway_tree_answered(
+        &mut self,
+        scope: &Option<String>,
+        sessions: Option<Vec<nexus_client::sessions::Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.code_scope != scope {
+            return;
+        }
+        self.code_state.gateway_tree.answered(sessions);
+        let mut projects = std::mem::take(&mut self.projects);
+        self.code_state.gateway_tree.nest(&mut projects);
+        self.projects = projects;
+        cx.notify();
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         if self.code_refresh.is_some() {
@@ -2497,6 +2531,21 @@ impl Workspace {
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
+        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
+        // a signed-out window keeps the window for the read it can make. The list never waits for them.
+        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let tree_read = tree_gateway
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .map(|gateway| {
+                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
+                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
+                async move {
+                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
+                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
+                        _ => None,
+                    }
+                }
+            });
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -2538,6 +2587,15 @@ impl Workspace {
             });
             (projects, archived, archived_projects, local_error, reopened)
         });
+        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
+        if let Some(tree_read) = tree_read {
+            let scope = scope.clone();
+            cx.spawn(async move |this, cx| {
+                let sessions = tree_read.await;
+                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
+            })
+            .detach();
+        }
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -2546,6 +2604,9 @@ impl Workspace {
                 }
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
+                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
+                let mut projects = projects;
+                this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
@@ -2695,6 +2756,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -4634,7 +4697,7 @@ impl Workspace {
                     // A row opened from the list fills the main view, in place of the list.
                     self.render_library_reader(width, palette, cx)
                 } else {
-                    self.render_library(width, palette, cx).into_any_element()
+                    self.render_library(width, palette, false, cx).into_any_element()
                 }
             }
             View::Settings(section) => {

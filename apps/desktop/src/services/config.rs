@@ -279,7 +279,7 @@ pub(crate) fn keychain_service() -> Option<String> {
     std::env::var(DESKTOP_KEYCHAIN_SERVICE).ok()
 }
 
-/// `NEXUS_UI_WATCHDOG=1`: a release build runs the UI stall watchdog too.
+/// `NEXUS_UI_WATCHDOG=1`: a release build runs the UI stall watchdog for as long as it runs, not just at launch.
 pub(crate) fn ui_watchdog_is_on() -> bool {
     is(UI_WATCHDOG, "1")
 }
