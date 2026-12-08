@@ -225,6 +225,8 @@ import type {
   CreateSession,
   Session,
   SessionList,
+  CloudSessionFileLink,
+  CloudSessionFiles,
   SessionMessage,
   SessionAnswer,
   VoiceSpeechRequest,
@@ -305,6 +307,10 @@ export class ExportCutError extends Error {
     this.timedOut = timedOut;
     this.name = "ExportCutError";
   }
+}
+
+function cloudSessionFilesPath(id: string): string {
+  return `/v1/cloud/sessions/${encodeURIComponent(id)}/files`;
 }
 
 export function createCoreClient(options: CoreClientOptions) {
@@ -816,6 +822,20 @@ export function createCoreClient(options: CoreClientOptions) {
     /** One cloud agent session and its cloud machine state. */
     cloudSession: (id: string, signal?: AbortSignal) =>
       call<Session>("GET", `/v1/sessions/${encodeURIComponent(id)}`, undefined, undefined, signal),
+    /** Older Gateways return 404 when they do not keep session files. */
+    cloudSessionFiles: async (id: string, signal?: AbortSignal): Promise<CloudSessionFiles> => {
+      try {
+        return await call<CloudSessionFiles>("GET", cloudSessionFilesPath(id), undefined, undefined, signal);
+      } catch (error) {
+        if (error instanceof CoreError && error.status === 404) return { sessionId: id, enabled: false, files: [] };
+        throw error;
+      }
+    },
+    /** Ask for a fresh link on each open. */
+    cloudSessionFile: (id: string, fileId: string, signal?: AbortSignal) =>
+      call<CloudSessionFileLink>("GET", `${cloudSessionFilesPath(id)}/${encodeURIComponent(fileId)}`, undefined, undefined, signal, {
+        "cache-control": "no-cache, no-store",
+      }),
     /** Send a follow-up message to a cloud agent session (wakes a sleeping machine). */
     sendCloudSessionMessage: (id: string, body: SessionMessage, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/messages`, body, idempotencyKey ?? newIdempotencyKey(), signal),

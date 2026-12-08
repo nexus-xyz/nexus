@@ -1185,6 +1185,30 @@ export interface SessionList {
   sessions: Session[];
 }
 
+/** One file a cloud session's agent handed back, as Gateway keeps it. */
+export interface CloudSessionFile {
+  id: string;
+  /** Where the agent wrote it on the machine; its last part is the file's name. */
+  path: string;
+  /** Bytes. */
+  size: number;
+  contentType: string;
+  createdAt: string;
+}
+
+/** `GET /v1/cloud/sessions/{id}/files`: the files Gateway kept from the session. `enabled` is false where it keeps none. */
+export interface CloudSessionFiles {
+  sessionId: string;
+  enabled: boolean;
+  files: CloudSessionFile[];
+}
+
+/** `GET /v1/cloud/sessions/{id}/files/{fileId}`: the file, and a link that downloads it until `expiresAt` (10 minutes). */
+export interface CloudSessionFileLink extends CloudSessionFile {
+  url: string;
+  expiresAt: string;
+}
+
 /** `POST /v1/sessions/{id}/messages`: a follow-up message sent to a running or sleeping cloud agent session. */
 export interface SessionMessage {
   text: string;

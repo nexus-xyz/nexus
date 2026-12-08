@@ -99,6 +99,11 @@ describe("the Summary", () => {
     expect(host.textContent).toBe("");
   });
 
+  it("shows files when they are the only Summary output", async () => {
+    await render({ output: EMPTY, files: createElement("div", null, "Files: report.pdf") });
+    expect(host.textContent).toBe("Files: report.pdf");
+  });
+
   it("opens a screenshot full screen, with the others to swipe to", async () => {
     await render({});
     await press("Open screenshot: Settings before");
