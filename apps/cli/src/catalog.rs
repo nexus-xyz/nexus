@@ -1203,6 +1203,47 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 
 /// What a flag means, by command (`"team create --level"`), then by name.
 const FLAG_TEXT: &[(&str, &str)] = &[
+    ("notices --title", "The notice's first line, at most 80 characters"),
+    ("notices --message", "What to do or know, at most 280 characters"),
+    (
+        "notices --url",
+        "A link the notice opens: https, on nexus.inc or this project's GitHub repository",
+    ),
+    (
+        "notices --ends",
+        "When the notice stops: a time from now such as 7d or 12h, or an ISO time",
+    ),
+    (
+        "notices --starts",
+        "When the notice starts, as an ISO time (default: now)",
+    ),
+    (
+        "notices --reason",
+        "Why: kept with the notice, the withdrawal or the switch, for staff to read later",
+    ),
+    ("notices --severity", "info, warning or critical (default: warning)"),
+    (
+        "notices --surface",
+        "Who sees it: cli, desktop or both, comma-separated (default: cli)",
+    ),
+    (
+        "notices --channel",
+        "Only these release channels, comma-separated (default: every channel)",
+    ),
+    ("notices --from", "Only from this version up"),
+    (
+        "notices --below",
+        "Only below this version; a block lets this version through",
+    ),
+    (
+        "notices --orgs",
+        "Only these organizations, by id, comma-separated (default: everyone)",
+    ),
+    (
+        "notices --block",
+        "Refuse the versions below --below until they update; critical and one surface only",
+    ),
+    ("notices --dry-run", "Check the notice and show it, and send nothing"),
     ("memory --repo", "Choose the repository whose notes to use"),
     (
         "memory list --all",

@@ -171,6 +171,15 @@ pub fn notice_line(notice: &Value) -> String {
     line
 }
 
+/// How severe: critical before warning before info.
+fn rank(notice: &Value) -> u8 {
+    match s(notice, "severity") {
+        Some("critical") => 2,
+        Some("warning") => 1,
+        _ => 0,
+    }
+}
+
 fn is_critical(notice: &Value) -> bool {
     s(notice, "severity") == Some("critical")
 }
@@ -213,13 +222,14 @@ pub fn client_notices(
         let answer = fetch(cache.etag.as_deref());
         cache.apply(answer, now);
     }
-    let picked: Vec<Value> = cache
+    // The Gateway sends the most severe first; sort again so an older answer never hides a critical one.
+    let mut due: Vec<&Value> = cache
         .notices
         .iter()
         .filter(|notice| wanted(&cache, notice, now))
-        .take(MOST_PER_RUN)
-        .cloned()
         .collect();
+    due.sort_by_key(|notice| std::cmp::Reverse(rank(notice)));
+    let picked: Vec<Value> = due.into_iter().take(MOST_PER_RUN).cloned().collect();
     let mut shown = Vec::new();
     for notice in picked {
         let id = s(&notice, "id").unwrap_or_default().to_string();
@@ -474,10 +484,11 @@ mod tests {
     #[test]
     fn two_at_most_most_severe_first() {
         let (cache, dir) = cache_file();
+        // Out of order on purpose: the CLI sorts again.
         let list = vec![
-            notice("ntc_1", "critical"),
-            notice("ntc_2", "warning"),
             notice("ntc_3", "info"),
+            notice("ntc_2", "warning"),
+            notice("ntc_1", "critical"),
         ];
         let first = client_notices(&cache, CORE, false, now(), &|_| fresh(list.clone()));
         let severities: Vec<&str> = first.iter().map(|one| one.severity.as_str()).collect();

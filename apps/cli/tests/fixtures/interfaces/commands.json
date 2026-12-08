@@ -2808,70 +2808,70 @@
             {
               "name": "--title",
               "value": "<T>",
-              "description": ""
+              "description": "The notice's first line, at most 80 characters"
             },
             {
               "name": "--message",
               "value": "<M>",
-              "description": "A note for the author"
+              "description": "What to do or know, at most 280 characters"
             },
             {
               "name": "--ends",
               "value": "<7d>",
-              "description": ""
+              "description": "When the notice stops: a time from now such as 7d or 12h, or an ISO time"
             },
             {
               "name": "--reason",
               "value": "<R>",
-              "description": "Why the control is needed; the audit log and the people it applies to can read it"
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
             },
             {
               "name": "--severity",
               "value": "<info|warning|critical>",
-              "description": ""
+              "description": "info, warning or critical (default: warning)"
             },
             {
               "name": "--url",
               "value": "<U>",
-              "description": "The Gateway to sign in to, saved as the default (default: NEXUS_GATEWAY, else the saved one, else NEXUS_URL, else https://api.nexus.inc)"
+              "description": "A link the notice opens: https, on nexus.inc or this project's GitHub repository"
             },
             {
               "name": "--surface",
               "value": "<cli,desktop>",
-              "description": ""
+              "description": "Who sees it: cli, desktop or both, comma-separated (default: cli)"
             },
             {
               "name": "--channel",
               "value": "<stable,beta,internal>",
-              "description": ""
+              "description": "Only these release channels, comma-separated (default: every channel)"
             },
             {
               "name": "--from",
               "value": "<V>",
-              "description": "A whole rule from a YAML or JSON file"
+              "description": "Only from this version up"
             },
             {
               "name": "--below",
               "value": "<V>",
-              "description": ""
+              "description": "Only below this version; a block lets this version through"
             },
             {
               "name": "--orgs",
               "value": "<ID,…>",
-              "description": ""
+              "description": "Only these organizations, by id, comma-separated (default: everyone)"
             },
             {
               "name": "--block",
-              "description": ""
+              "description": "Refuse the versions below --below until they update; critical and one surface only"
             },
             {
               "name": "--starts",
               "value": "<ISO>",
-              "description": ""
+              "description": "When the notice starts, as an ISO time (default: now)"
             },
             {
               "name": "--dry-run",
-              "description": "Show what would change, change nothing"
+              "description": "Check the notice and show it, and send nothing"
             }
           ],
           "examples": []
@@ -2891,7 +2891,7 @@
             {
               "name": "--reason",
               "value": "<R>",
-              "description": "Why the control is needed; the audit log and the people it applies to can read it"
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
             }
           ],
           "examples": []
@@ -2904,7 +2904,7 @@
             {
               "name": "--reason",
               "value": "<R>",
-              "description": "Why the control is needed; the audit log and the people it applies to can read it"
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
             }
           ],
           "examples": []
