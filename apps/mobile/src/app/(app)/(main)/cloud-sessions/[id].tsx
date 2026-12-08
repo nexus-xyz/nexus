@@ -8,6 +8,7 @@ import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-na
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
 import { cloudRelayFiles } from "@/cloud-attachments";
+import { CloudDesktopRow } from "@/cloud-desktop-row";
 import { cloudEnd } from "@/cloud-end";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionFileSection } from "@/cloud-session-file-section";
@@ -107,12 +108,14 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
   useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
-  useEffect(() => { if (inProgress) setPicked(null); }, [inProgress]);
-  const tab = sessionTab(made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0), picked);
+  useEffect(() => { if (inProgress) setPicked((current) => current === "transcript" ? null : current); }, [inProgress]);
+  const hostMachine = view.session?.machine ?? view.machine;
+  const summaryHasOutput = made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0);
+  const tab = sessionTab(summaryHasOutput || !!hostMachine, picked ?? (summaryHasOutput ? null : "transcript"));
   const onSummary = tab === "summary";
   const tasks = useCloudTasks({
     steer, target: row, visible: !onSummary, pollCount: view.pollCount, history: converted.opened,
-    online: (view.session?.machine ?? view.machine)?.hostOnline === true, refresh: view.refresh,
+    online: hostMachine?.hostOnline === true, refresh: view.refresh,
   });
 
   const [draft, setDraft] = useState("");
@@ -135,7 +138,6 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   };
   // Gateway holds the input until the host is online.
   const [queued, setQueued] = useState(false);
-  const hostMachine = view.session?.machine ?? view.machine;
   const waking = queued && stillWaking(hostMachine);
   useEffect(() => { if (queued && !stillWaking(hostMachine)) setQueued(false); }, [queued, hostMachine]);
   const mounted = useRef(false);
@@ -292,6 +294,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
           {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
           {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }}
+            desktop={hostMachine ? <CloudDesktopRow key={hostMachine.id} core={core} machine={hostMachine} onWatch={() => setPicked("summary")} /> : undefined}
             files={row.sessionId && cloudFiles.files.length ? <CloudSessionFileSection core={core} sessionId={row.sessionId} files={cloudFiles.files} /> : undefined} /> : null}
         </CloudSessionHeader>
         {onSummary ? null : <>
