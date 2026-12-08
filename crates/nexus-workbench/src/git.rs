@@ -2051,6 +2051,39 @@ pub fn pull_request(dir: &Path, base: &str, title: &str, body: &str, path: &str)
     pull_request_with(host, Path::new(host.program()), dir, base, title, body, path)
 }
 
+/// Whether a new pull request from `dir` may carry the Nexus footer. Anywhere when the person chose
+/// `always`; else only a GitHub repository, not a fork, whose owner is the person's own login. A repository that cannot be read, a
+/// GitLab project or an unknown login says no: the footer never goes where ownership is not shown.
+pub fn may_carry_footer(dir: &Path, own_repos_only: bool, path: &str) -> bool {
+    if !own_repos_only {
+        return true;
+    }
+    if Host::of_repo(dir) != Host::GitHub {
+        return false;
+    }
+    let host = Host::GitHub;
+    let program = Path::new(host.program());
+    let run = |args: &[&str]| cli_within(host, program, dir, path, args, GH_LIMIT, "");
+    match (
+        run(&[
+            "repo",
+            "view",
+            "--json",
+            "owner,isFork",
+            "--jq",
+            "(.isFork|tostring) + \" \" + .owner.login",
+        ]),
+        run(&["api", "user", "--jq", ".login"]),
+    ) {
+        // A fork of someone else's project: its pull request goes into their repository, so no footer there.
+        (Ok(repo), Ok(login)) => match repo.trim().split_once(' ') {
+            Some(("false", owner)) => crate::attribution::owns(owner, &login),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn pull_request_with(
     host: Host,
     program: &Path,
