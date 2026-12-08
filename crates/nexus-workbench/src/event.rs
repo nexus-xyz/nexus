@@ -15,8 +15,6 @@ pub enum SessionAgent {
     Nexus,
     /// Google's Antigravity (`agy acp`, [`crate::acp`]): on the person's Google plan only, with no Gateway route.
     Antigravity,
-    #[cfg(feature = "cursor")]
-    Cursor,
     #[cfg(feature = "opencode")]
     Opencode,
     #[cfg(feature = "grok")]
@@ -25,14 +23,11 @@ pub enum SessionAgent {
 
 impl SessionAgent {
     /// Every agent, in the order the app lists them.
-    pub const ALL: [SessionAgent;
-        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
+    pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
         SessionAgent::Nexus,
         SessionAgent::Antigravity,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
@@ -45,8 +40,6 @@ impl SessionAgent {
             SessionAgent::Codex => "codex",
             SessionAgent::Nexus => "nexus",
             SessionAgent::Antigravity => "antigravity",
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => "cursor",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
             #[cfg(feature = "grok")]
@@ -60,8 +53,6 @@ impl SessionAgent {
             "codex" => Some(SessionAgent::Codex),
             "nexus" => Some(SessionAgent::Nexus),
             "antigravity" => Some(SessionAgent::Antigravity),
-            #[cfg(feature = "cursor")]
-            "cursor" => Some(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             "opencode" => Some(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
@@ -84,8 +75,6 @@ impl SessionAgent {
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
@@ -146,14 +135,10 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Claude => Ok(SessionAgent::Claude),
             nexus_agents::Agent::Codex => Ok(SessionAgent::Codex),
             nexus_agents::Agent::Antigravity => Ok(SessionAgent::Antigravity),
-            #[cfg(feature = "cursor")]
-            nexus_agents::Agent::Cursor => Ok(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             nexus_agents::Agent::Grok => Ok(SessionAgent::Grok),
-            #[cfg(not(feature = "cursor"))]
-            nexus_agents::Agent::Cursor => Err(agent),
             #[cfg(not(feature = "opencode"))]
             nexus_agents::Agent::Opencode => Err(agent),
             #[cfg(not(feature = "grok"))]
@@ -998,6 +983,13 @@ pub enum WbEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<LeftConversation>,
     },
+    /// The session's saved permission mode changed. The change applies to this session alone. A surface with its own
+    /// names for the modes labels `mode` for `agent`; any other shows `text` ("Mode: Ask first").
+    ModeChanged {
+        agent: SessionAgent,
+        mode: PermissionMode,
+        text: String,
+    },
     TurnStart {
         turn_id: String,
     },
@@ -1320,8 +1312,6 @@ mod tests {
                 "codex",
                 "nexus",
                 "antigravity",
-                #[cfg(feature = "cursor")]
-                "cursor",
                 #[cfg(feature = "opencode")]
                 "opencode",
                 #[cfg(feature = "grok")]
@@ -1338,16 +1328,13 @@ mod tests {
             SessionAgent::Codex => 1,
             SessionAgent::Nexus => 2,
             SessionAgent::Antigravity => 3,
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => 4,
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => 4 + cfg!(feature = "cursor") as usize,
+            SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
-            SessionAgent::Grok => 4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize,
+            SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
         }
     }
-    const PLACES: usize =
-        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
+    const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
     /// `ALL` is written by hand: every variant is in it once, at its place.
     #[test]
@@ -1362,13 +1349,10 @@ mod tests {
     /// Every coding agent offered in a local session uses the same id as the catalog.
     #[test]
     fn coding_agents_round_trip_through_session_agents() {
-        use nexus_agents::Agent::{Cursor, Grok, Opencode};
+        use nexus_agents::Agent::{Grok, Opencode};
 
-        #[cfg(not(feature = "cursor"))]
-        {
-            assert_eq!(SessionAgent::try_from(Cursor), Err(Cursor));
-            assert_eq!(SessionAgent::parse(Cursor.as_str()), None);
-        }
+        assert_eq!(SessionAgent::parse("cursor"), None);
+
         #[cfg(not(feature = "opencode"))]
         {
             assert_eq!(SessionAgent::try_from(Opencode), Err(Opencode));
@@ -1381,7 +1365,6 @@ mod tests {
         }
         for coding in nexus_agents::Agent::ALL
             .into_iter()
-            .filter(|&agent| cfg!(feature = "cursor") || agent != Cursor)
             .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
             .filter(|&agent| cfg!(feature = "grok") || agent != Grok)
         {
@@ -1410,8 +1393,6 @@ mod tests {
             SessionAgent::Codex => SessionKind::Coding(nexus_agents::Agent::Codex),
             SessionAgent::Nexus => SessionKind::Nexus,
             SessionAgent::Antigravity => SessionKind::Coding(nexus_agents::Agent::Antigravity),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]

@@ -216,8 +216,6 @@ impl Machine for SlowDiscovery {
                     gate.notified().await;
                     Some(one_model("gemini-9-pro"))
                 }
-                #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => Some(one_model("cursor-model")),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
@@ -759,8 +757,6 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "codex", "path": null, "version": null }),
         json!({ "agent": "nexus", "path": null, "version": null }),
         json!({ "agent": "antigravity", "path": null, "version": null }),
-        #[cfg(feature = "cursor")]
-        json!({ "agent": "cursor", "path": null, "version": null }),
         #[cfg(feature = "opencode")]
         json!({ "agent": "opencode", "path": null, "version": null }),
         #[cfg(feature = "grok")]

@@ -23,7 +23,7 @@ fn factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx: &mut
                     if ready {
                         install_source(&mut workspace, &source, &rpc);
                     }
-                    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+                    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
                     workspace
                 })
             })
@@ -181,7 +181,7 @@ fn explicit_navigation_cancels_pending_return_but_exact_session_recovers_plain_s
     fresh.update_in(&mut visual, |workspace, window, cx| {
         assert!(workspace.files_return.is_none());
         install_source(workspace, &source.source(), &rpc);
-        workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+        workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
         workspace.sync_files_return(window, cx);
         assert!(matches!(workspace.view, crate::workspace::View::Chat));
     });

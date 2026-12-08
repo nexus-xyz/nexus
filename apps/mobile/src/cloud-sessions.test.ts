@@ -1,10 +1,10 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SessionLifecycle, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
-import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
+import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst, stateWord } from "./drawer-groups";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 30, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -100,9 +100,9 @@ describe("the phone's cloud sessions, as one list", () => {
       [session("cs_1")],
       [machine("cm_cs_1"), machine("cm_desk", { createdAt: at(5) }), machine("cm_old", { sessionId: null })],
     );
-    expect(rows.map(({ key, sessionId, machineId, threadId, project }) => ({ key, sessionId, machineId, threadId, project }))).toEqual([
-      { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null },
-      { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page" },
+    expect(rows.map(({ key, sessionId, machineId, threadId, project, agent }) => ({ key, sessionId, machineId, threadId, project, agent }))).toEqual([
+      { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null, agent: null },
+      { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page", agent: "claude" },
     ]);
   });
 
@@ -119,6 +119,44 @@ describe("the phone's cloud sessions, as one list", () => {
     expect(failed).toMatchObject({ live: false, failed: true });
   });
 
+  const status = { asks: 0, working: false, waking: false, stopped: false };
+  it.each([
+    ["queued", "queued", false, false, "Waiting for a machine · tries again at 12:05"],
+    ["creating", "creating", false, false, "Starting machine"],
+    ["starting", "starting", false, false, "Starting machine"],
+    ["ready", null, true, false, "Working"],
+    ["sleeping", null, false, true, "Asleep"],
+    ["stopping", null, false, true, "Asleep"],
+    ["failed", null, false, true, "Failed"],
+    ["gone", null, false, true, "Failed"],
+  ] satisfies [CloudMachine["state"], CloudListRow["starting"], boolean, boolean, string][])(
+    "lists a %s machine and gives its session the matching status",
+    (state, starting, live, asleep, word) => {
+      const retryAt = state === "queued" ? "2026-11-30T17:05:00Z" : null;
+      const [gateway, desktop] = cloudRows(
+        [session("cs_1", { state: "starting", machine: machine("cm_cs_1", { state, queuedUntil: retryAt }) })],
+        [machine("cm_desk", { state, queuedUntil: retryAt })],
+      );
+      expect(gateway).toMatchObject({ starting, live, asleep, queuedUntil: retryAt, failed: state === "failed" || state === "gone" });
+      expect(desktop).toMatchObject({ starting, live, asleep, queuedUntil: retryAt, failed: state === "failed" });
+      const display = { ...status, working: live || !!starting };
+      const clock = { locale: "en-GB", timeZone: "America/New_York" };
+      expect(cloudStatusWord(gateway!, display, clock)).toBe(word);
+      expect(cloudStatusWord(desktop!, display, clock)).toBe(state === "gone" ? "Asleep" : word);
+    },
+  );
+
+  it("shows a starting Gateway session as creating before its machine exists", () => {
+    const [row] = cloudRows([session("cs_1", { state: "starting", machine: null })], []);
+    expect(row).toMatchObject({ starting: "creating", live: false, asleep: false, queuedUntil: null });
+    expect(cloudStatusWord(row!, status)).toBe("Starting machine");
+  });
+
+  it("shows a queued machine without a retry time", () => {
+    const [row] = cloudRows([], [machine("cm_1", { state: "queued" })]);
+    expect(cloudStatusWord(row!, { ...status, working: true })).toBe("Waiting for a machine");
+  });
+
   it("names the project as the desktop does: the repository's name", () => {
     expect(projectOfRepo("acme/landing-page")).toBe("landing-page");
     expect(projectOfRepo("https://github.com/acme/api.git")).toBe("api");
@@ -129,15 +167,45 @@ describe("the phone's cloud sessions, as one list", () => {
 });
 
 describe("a cloud session's mark, from its latest event", () => {
-  const live = { live: true, failed: false };
+  const live = { live: true, failed: false, starting: null };
   it("needs you while its latest event asks, works otherwise, and rests after its turn", () => {
     expect(cloudRowState(live, { kind: "approval" })).toBe("needsYou");
     expect(cloudRowState(live, { kind: "text" })).toBe("working");
     expect(cloudRowState(live, undefined)).toBe("working");
     expect(cloudRowState(live, { kind: "turnEnd", status: "completed" })).toBe("idle");
     expect(cloudRowState(live, { kind: "turnEnd", status: "error" })).toBe("failed");
-    expect(cloudRowState({ live: false, failed: false }, { kind: "approval" })).toBe("idle");
-    expect(cloudRowState({ live: true, failed: true }, { kind: "approval" })).toBe("failed");
+    expect(cloudRowState({ ...live, live: false }, { kind: "approval" })).toBe("idle");
+    expect(cloudRowState({ ...live, failed: true }, { kind: "approval" })).toBe("failed");
+  });
+
+  it("keeps the working mark while a machine starts, even with old approval or failure events", () => {
+    const [row] = cloudRows([], [machine("cm_1", { state: "starting" })]);
+    expect(cloudRowState(row!, { kind: "approval" })).toBe("working");
+    expect(cloudRowState(row!, { kind: "turnEnd", status: "error" })).toBe("working");
+  });
+
+  it("reads Gateway's lifecycle when it says one: a needs-you session shows Needs you in its row", () => {
+    const [row] = cloudRows([session("cs_1", { state: "running", lifecycle: "needs-you" })], []);
+    expect(row?.lifecycle).toBe("needs-you");
+    expect(cloudRowState(row!, { kind: "text" })).toBe("needsYou");
+    expect(stateWord(cloudRowState(row!, undefined))).toBe("Needs you");
+    // An older Gateway omits it: the row reads its latest event, as it did.
+    const [older] = cloudRows([session("cs_2")], []);
+    expect(older?.lifecycle).toBeNull();
+    expect(cloudRowState(older!, { kind: "text" })).toBe("working");
+    expect(cloudRowState(older!, { kind: "approval" })).toBe("needsYou");
+  });
+
+  it("says each lifecycle in the header's words, as a row and the web do", () => {
+    const words = (lifecycle: SessionLifecycle) => cloudStatusWord({ failed: false, asleep: false, lifecycle }, { asks: 0, working: true, waking: false, stopped: false });
+    expect((["starting", "running", "needs-you", "idle", "asleep", "failed", "stopped"] as SessionLifecycle[]).map(words))
+      .toEqual(["Starting", "Working", "Needs you", "Idle", "Asleep", "Failed", "Stopped"]);
+    // A message that waits for a sleeping machine's host says Waking, and an open approval says Needs you.
+    expect(cloudStatusWord({ failed: false, asleep: true, lifecycle: "asleep" }, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
+    expect(cloudStatusWord({ failed: false, asleep: false, lifecycle: "running" }, { asks: 1, working: true, waking: false, stopped: false })).toBe("Needs you");
+    // An older Gateway's words come from its state, its machine and the transcript, as before.
+    expect(cloudStatusWord({ failed: false, asleep: false }, { asks: 0, working: true, waking: false, stopped: false })).toBe("Working");
+    expect(cloudStatusWord({ failed: true, asleep: false }, { asks: 0, working: false, waking: false, stopped: false })).toBe("Failed");
   });
 
   it("reads the latest event's kind and status, and nothing from a body that does not read", () => {
@@ -153,8 +221,22 @@ describe("a cloud session's mark, from its latest event", () => {
   });
 });
 
+describe("the machine's retry time", () => {
+  it("formats the same instant in the person's time zone and locale", () => {
+    const retryAt = "2026-11-30T17:05:00Z";
+    expect(formatCloudRetryTime(retryAt, { locale: "en-GB", timeZone: "UTC" })).toBe("17:05");
+    expect(formatCloudRetryTime(retryAt, { locale: "en-US", timeZone: "America/New_York" })).toBe("12:05 PM");
+  });
+
+  it("omits a missing or invalid timestamp", () => {
+    expect(formatCloudRetryTime(null)).toBeNull();
+    expect(formatCloudRetryTime("invalid")).toBeNull();
+  });
+});
+
 const cloud = (key: string, state: CloudListRow["state"], project: string | null, minutesAgo: number): CloudListRow => ({
-  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, rootId: null, state,
+  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, agent: null, updatedAt: at(minutesAgo),
+  live: true, starting: null, queuedUntil: null, failed: false, asleep: false, rootId: null, state,
 });
 const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
   source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
@@ -166,6 +248,19 @@ const open = (projectName: string, waiting = false): TitleState => ({ state: "op
 const keys = (entries: { key: string }[]) => entries.map(({ key }) => key);
 
 describe("the drawer with cloud sessions in it", () => {
+  it("lists cloud agents and keeps matching cloud rows when a filter is active", () => {
+    const rows = cloudRows(
+      [session("cs_claude"), session("cs_codex", { agent: "codex" })],
+      [machine("cm_desk")],
+    ).map((row): CloudListRow => ({ ...row, state: "idle" }));
+    expect(drawerAgents([chat("one", 1)], rows)).toEqual([
+      { id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "nexus", label: "Nexus" },
+    ]);
+    expect(keys(filterCloudSessions(rows, "agent: CLAUDE CODE"))).toEqual(["cloud:cm_cs_claude"]);
+    expect(keys(filterCloudSessions(rows, "agent: codex"))).toEqual(["cloud:cm_cs_codex"]);
+    expect(filterCloudSessions(rows, "")).toEqual(rows);
+  });
+
   it("puts a cloud session under its project by name, and the sessions that need you first", () => {
     const sessions = [code("a", 1), code("b", 2), code("c", 3, "running"), chat("chat", 4)];
     const titles = { a: open("landing-page"), b: open("landing-page"), c: open("landing-page", true) };

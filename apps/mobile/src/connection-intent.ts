@@ -61,10 +61,11 @@ export function projectStart(core: CoreClient, computerId: string, route: string
   return start && start.route === route && start.computerId === computerId ? start.name : undefined;
 }
 
-/** A Cloud launch can prefill text held in another composer without putting it in the route. */
-const cloudDrafts = new WeakMap<CoreClient, { text: string; started?: () => void }>();
-export function keepCloudDraft(core: CoreClient, text: string, started?: () => void): void {
-  cloudDrafts.set(core, { text, started });
+/** A Cloud launch can prefill the form without putting the draft in the route. */
+type CloudDraft = { text: string; repo?: string; started?: () => void };
+const cloudDrafts = new WeakMap<CoreClient, CloudDraft>();
+export function keepCloudDraft(core: CoreClient, draft: CloudDraft): void {
+  cloudDrafts.set(core, draft);
 }
 export function cloudDraft(core: CoreClient) { return cloudDrafts.get(core); }
 export function forgetCloudDraft(core: CoreClient, draft: ReturnType<typeof cloudDraft>): void {

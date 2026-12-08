@@ -32,7 +32,7 @@ import { openWeb, webLinkKind } from "@/web-links";
  * `useSessionOutput` gives `output`, `atRest` and `openPreview`. `onAsk` fills the composer with Ask to fix's or Ask for
  * a pull request's words; it never sends.
  */
-export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, now }: {
+export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, now, files }: {
   output: SessionOutput;
   atRest: boolean;
   /** A link the phone can open for the preview; absent when the session's machine forwards no port. */
@@ -41,10 +41,12 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
   /** Opens the session on the desktop or the web. */
   onReview?: () => void;
   now?: number;
+  files?: React.ReactNode;
 }) {
   const theme = useTheme();
   const [viewing, setViewing] = useState<number | null>(null);
-  if (!atRest || !hasOutput(output)) return null;
+  const showOutput = hasOutput(output);
+  if (!atRest || (!showOutput && !files)) return null;
   const { summary, preview, screenshots, pr, changedFiles, tooLarge } = output;
   const viewed = screenshots.map((shot) => ({ key: shot.id, uri: shot.uri, name: shot.caption, detail: "Screenshot" }));
   // One line: under See it when screenshots were left out, else above the foot.
@@ -100,13 +102,14 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
         </Part>
       ) : null}
       {tooLarge.screenshots ? null : leftOutLine}
-      {onReview ? (
+      {files}
+      {showOutput && (onReview ? (
         <Pressable onPress={onReview} accessibilityRole="link" hitSlop={8} style={styles.foot}>
           <Text style={[styles.small, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
         </Pressable>
       ) : (
         <Text style={[styles.small, styles.foot, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
-      )}
+      ))}
     </View>
   );
 }

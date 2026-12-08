@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openCloudRelay, relayApprove, relaySend, relayStop, RelayError, type RelaySocket } from "./cloud-relay";
+import { openCloudRelay, relayApprove, relaySend, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket } from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
 /** A socket the test drives: what the client sent, and the host's side as calls. */
@@ -57,6 +57,37 @@ describe("a cloud machine's stream", () => {
     socket.receive({ error: "This Nexus host speaks protocol 2, not 1: update it." });
     await expect(opening).rejects.toMatchObject({ kind: "host", message: "This Nexus host speaks protocol 2, not 1: update it." });
     expect(socket.closed).toBe(true);
+  });
+
+  it("reads incremental thread events, reads task output and stops one task", async () => {
+    const { relay, socket } = await greeted();
+    const task = { threadId: "t_1", taskId: "b1" };
+    const events = relayThreadEvents(relay, { threadId: "t_1", afterSeq: 4 });
+    const output = relayTaskOutput(relay, task);
+    const stop = relayTaskStop(relay, task);
+    expect(socket.sent.slice(1)).toEqual([
+      { id: 1, call: "wb_thread_events", args: { threadId: "t_1", afterSeq: 4 } },
+      { id: 2, call: "wb_task_output", args: task },
+      { id: 3, call: "wb_task_stop", args: task },
+    ]);
+    const log = [{ threadId: "t_1", seq: 5, at: 1200, event: { kind: "backgroundTasks", tasks: [] } }];
+    socket.receive({ id: 1, ok: log });
+    socket.receive({ id: 2, ok: { output: "ready\n", totalBytes: 8700, truncated: true } });
+    socket.receive({ id: 3, ok: null });
+    await expect(events).resolves.toEqual(log);
+    await expect(output).resolves.toEqual({ output: "ready\n", totalBytes: 8700, truncated: true });
+    await expect(stop).resolves.toBeNull();
+  });
+
+  it("rejects missing output fields and passes on a task stop refusal", async () => {
+    const { relay, socket } = await greeted();
+    const task = { threadId: "t_1", taskId: "b1" };
+    const output = relayTaskOutput(relay, task);
+    const stop = relayTaskStop(relay, task);
+    socket.receive({ id: 1, ok: { output: "ready" } });
+    socket.receive({ id: 2, error: "That task is not running." });
+    await expect(output).rejects.toThrow("The host sent invalid task output.");
+    await expect(stop).rejects.toThrow("That task is not running.");
   });
 
   it("refuses when the stream closes before the hello: an asleep machine's host is not there", async () => {

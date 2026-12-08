@@ -359,7 +359,7 @@ function StoredTile({
  * Full size, one of `images` at a time, on black: swipe between them, pinch to zoom on iOS, and Close (or Android's
  * Back) to leave. Its name, place and size are under it, as the web's viewer has them.
  */
-export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void }) {
+export function ImageViewer({ images, index, onIndex, onClose, onImageError }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void; onImageError?: () => void }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const shown = index === null ? undefined : images[index];
@@ -387,7 +387,7 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
               showsVerticalScrollIndicator={false}
             >
               {item.uri ? (
-                <Image source={{ uri: item.uri }} style={{ width, height }} resizeMode="contain" accessibilityLabel={item.name} />
+                <Image source={{ uri: item.uri }} style={{ width, height }} resizeMode="contain" accessibilityLabel={item.name} onError={onImageError} />
               ) : (
                 <Text style={styles.viewerWait}>Loading the image…</Text>
               )}

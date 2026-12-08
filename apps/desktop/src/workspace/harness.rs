@@ -348,7 +348,6 @@ mod tests {
         assert!(offers_agent_on(SessionAgent::Nexus, true));
         assert!(offers_agent_on(SessionAgent::Opencode, true));
         assert!(!offers_agent_on(SessionAgent::Antigravity, true));
-        assert!(!offers_agent_on(SessionAgent::Cursor, true));
 
         // Local targets match the local platform's support.
         for agent in SessionAgent::ALL {

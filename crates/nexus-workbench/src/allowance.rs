@@ -574,11 +574,6 @@ mod tests {
         );
         assert_eq!(line(claude, Reading::Checking), "Claude · Checking plan usage…");
         assert_eq!(line(claude, Reading::Failed), "Claude · Usage unavailable");
-        #[cfg(feature = "cursor")]
-        assert_eq!(
-            line(Source::Plan(SessionAgent::Cursor), Reading::NotReported),
-            "Cursor · Usage unavailable"
-        );
         assert_eq!(
             line(Source::Plan(SessionAgent::Codex), Reading::Read(None)),
             "Codex · Usage unavailable"

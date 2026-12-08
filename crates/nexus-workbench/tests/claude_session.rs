@@ -2505,6 +2505,8 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(thread(&s.workbench, &id).permission_mode, PermissionMode::AcceptEdits);
+    // The transcript marks the change in one line.
+    wait_for(&s.workbench, &id, |e| mode_marks(e) == ["Mode: Auto-accept edits"]).await;
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
 
@@ -2527,6 +2529,57 @@ async fn saves_a_mode_change_only_once_claude_code_accepts_it() {
     })
     .await;
     assert_eq!(thread(&s.workbench, &id).permission_mode, PermissionMode::AcceptEdits);
+    // A refused mode never ran, so it is not marked.
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert_eq!(mode_marks(&events), ["Mode: Auto-accept edits"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The transcript's mode markers, in order, as a surface without its own mode names shows them. Each names the
+/// session's agent and the mode it saved.
+fn mode_marks(events: &[StoredEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match &e.event {
+            WbEvent::ModeChanged { agent, mode, text } => {
+                assert_eq!(*agent, SessionAgent::Claude);
+                assert_eq!(text, &nexus_workbench::connection_view::mode_notice(*mode));
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stopped_sessions_mode_change_is_marked_once() {
+    let s = setup("mode-mark");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
+    let patch = |mode| nexus_workbench::ThreadPatch {
+        permission_mode: Some(mode),
+        ..Default::default()
+    };
+    // Saved at once, and marked at once.
+    let summary = s
+        .workbench
+        .update(&id, patch(PermissionMode::Plan))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(summary.permission_mode, PermissionMode::Plan);
+    // The same mode again changes nothing, so nothing more is marked.
+    s.workbench
+        .update(&id, patch(PermissionMode::Plan))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert_eq!(mode_marks(&events), ["Mode: Plan only"]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -7,7 +7,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
+import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
+import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
 import { TimelineItemView } from "@/code-timeline-view";
@@ -29,10 +31,12 @@ import { activityText, turnStartedAt } from "@/session-activity";
 import { hasOutput, sessionTab, type SessionTab } from "@/session-output";
 import { sessionElsewhere } from "@/session-elsewhere";
 import { SessionOutputSummary } from "@/session-output-summary";
-import { Sheet, SheetTitle } from "@/sheet";
+import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useCloudSession } from "@/use-cloud-session";
+import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
+import { useCloudTasks } from "@/use-cloud-tasks";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
 import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
@@ -42,7 +46,7 @@ const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summ
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
- * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`); Stop asks nothing. `id` is a
+ * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`). `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
  * waiting requests as a sheet.
  */
@@ -72,30 +76,43 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   }), [view.page, title, view.session?.repo]);
   const timeline = useMemo(() => syncedTimeline(converted.opened), [converted]);
   const working = !!row?.live && (view.session?.state === "starting" || turnOpen(timeline.events));
+  const inProgress = !!row?.starting || working;
   const items = useMemo(() => foldTimeline(timeline.events, working), [timeline, working]);
   const images = useMemo(() => new Map(timeline.images.map((image) => [image.id, image])), [timeline]);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const approvals = useMemo(() => pendingCodeApprovals(timeline.events).filter((approval) => !answered.has(approval.requestId)), [timeline, answered]);
   const startedAt = turnStartedAt(converted.opened);
   const now = useNow(working && !approvals.length);
-  const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
-  // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
-  // transcript, and goes back to it when the agent starts again.
-  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId, history: converted });
+  // What it made (the Summary): a finished or paused session opens on it; one whose machine is starting, or that works
+  // or waits on you, opens on the transcript, and goes back to it when the agent starts again.
+  const made = useSessionOutput({ core, timeline, running: inProgress || approvals.length > 0, machineId: row?.machineId, history: converted });
+  const cloudFiles = useCloudSessionFiles(core, row?.sessionId, made.atRest);
   // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
   useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
-  useEffect(() => { if (working) setPicked(null); }, [working]);
-  const tab = sessionTab(made.atRest && hasOutput(made.output), picked);
+  useEffect(() => { if (inProgress) setPicked(null); }, [inProgress]);
+  const tab = sessionTab(made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0), picked);
   const onSummary = tab === "summary";
+  const tasks = useCloudTasks({
+    steer, target: row, visible: !onSummary, pollCount: view.pollCount, history: converted.opened,
+    online: (view.session?.machine ?? view.machine)?.hostOnline === true, refresh: view.refresh,
+  });
 
   const [draft, setDraft] = useState("");
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState<"send" | "stop" | "approve">();
+  const acting = useRef(false);
   const [note, setNote] = useState<{ text: string; tone: "muted" | "danger" }>();
   const [askSheet, setAskSheet] = useState(ask);
-  // Gateway took a message or an answer for a sleeping session: it waits there until the host is online.
+  const [endSheet, setEndSheet] = useState(false);
+  // Sheet keeps its rows mounted while it closes. Clear their permission to end the session immediately.
+  const endSheetOpen = useRef(false);
+  const showEndSheet = (open: boolean) => {
+    endSheetOpen.current = open;
+    setEndSheet(open);
+  };
+  // Gateway holds the input until the host is online.
   const [queued, setQueued] = useState(false);
   const hostMachine = view.session?.machine ?? view.machine;
   const waking = queued && stillWaking(hostMachine);
@@ -103,19 +120,21 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  const act = async (kind: "send" | "stop" | "approve", work: () => Promise<string | null>) => {
-    if (busy || !row) return;
+  const act = async (kind: "send" | "stop" | "approve", work: () => Promise<string | null | undefined>) => {
+    if (acting.current || !mounted.current || !row) return;
+    acting.current = true;
     setBusy(kind);
     setNote(undefined);
     try {
       const done = await work();
-      if (!mounted.current) return;
+      if (!mounted.current || done === undefined) return;
       haptic("success");
       if (done) setNote({ text: done, tone: "muted" });
       view.refresh();
     } catch (error) {
       if (mounted.current) { haptic("error"); setNote({ text: cloudError(error, "session"), tone: "danger" }); }
     } finally {
+      acting.current = false;
       if (mounted.current) setBusy(undefined);
     }
   };
@@ -124,21 +143,40 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     if (!message || !row) return;
     Keyboard.dismiss();
     haptic("send");
-    const asleep = row.asleep && steerRoute("send", row) === "gateway";
+    const waitsForHost = (row.asleep || !!row.starting) && steerRoute("send", row) === "gateway";
     void act("send", async () => {
       await steer.send(row, message, working);
       if (mounted.current) setDraft((current) => current.trim() === message ? "" : current);
-      if (asleep && mounted.current) setQueued(true);
+      if (waitsForHost && mounted.current) setQueued(true);
       return working ? "Sent. It runs after the current step." : null;
     });
   };
-  // Stop asks nothing: the turn ends, and one line says what was kept.
-  const stop = () => {
-    if (!row) return;
+  const stop = (retry: boolean) => {
+    if (!row || (retry && !endSheetOpen.current)) return;
+    Keyboard.dismiss();
     haptic("tap");
-    void act("stop", async () => (await steer.stop(row)) === "ended"
-      ? "Stopped. This session ended; everything it did is kept."
-      : "Stopped. Everything so far is kept; your next message continues the session.");
+    void act("stop", async () => {
+      const result = await steer.stop(row).catch((error: unknown) => {
+        if (mounted.current) showEndSheet(false);
+        throw error;
+      });
+      if (!mounted.current) return;
+      if (result === "unreachable") {
+        if (!retry) showEndSheet(true);
+        return;
+      }
+      showEndSheet(false);
+      return "Stopped. Everything so far is kept; your next message continues the session.";
+    });
+  };
+  const end = () => {
+    const sessionId = row?.sessionId;
+    if (!endSheetOpen.current || !sessionId) return;
+    void act("stop", async () => {
+      showEndSheet(false);
+      await steer.end(sessionId);
+      return "Stopped. This session ended; everything it did is kept.";
+    });
   };
   const answer = (action: CodeAction) => {
     if (action.kind !== "approve" || !row) return;
@@ -159,6 +197,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   </>;
 
   const status = cloudStatusWord(row, { asks: approvals.length, working, waking, stopped: view.session?.state === "stopped" });
+  const activity = row.starting ? status : activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   const place = ["Cloud", row.project].filter(Boolean).join(" · ");
   const stopping = working && !draft.trim();
   const cards = (list: typeof approvals) => list.map((approval) => (
@@ -168,11 +207,12 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>
     <Stack.Screen options={{ title }} />
     <FlatList data={onSummary ? [] : items} keyExtractor={(item) => item.key} keyboardShouldPersistTaps="handled"
-      contentContainerStyle={styles.transcript} onRefresh={view.refresh} refreshing={false}
+      contentContainerStyle={styles.transcript} onRefresh={() => { view.refresh(); cloudFiles.refresh(); }} refreshing={false}
       ListHeaderComponent={<View style={styles.head}>
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
           {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
-          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }} /> : null}
+          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }}
+            files={row.sessionId && cloudFiles.files.length ? <CloudSessionFileSection core={core} sessionId={row.sessionId} files={cloudFiles.files} /> : undefined} /> : null}
         </CloudSessionHeader>
         {onSummary ? null : <>
           <Row label="Transcript view" value={transcriptView.label} chevron onPress={() => {
@@ -180,13 +220,16 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
             haptic("tap");
             setShowTranscriptViews(true);
           }} />
+          {tasks.tasks.length ? <Row label="Tasks" value={String(tasks.tasks.length)} chevron
+            onPress={() => tasks.show({ kind: "list" })} /> : null}
+          {!tasks.tasks.length && tasks.listError ? <Footnote tone="danger">{tasks.listError}</Footnote> : null}
           {view.more ? <Row label={view.loadingEarlier ? "Loading earlier events…" : "Show earlier events"}
             disabled={view.loadingEarlier} onPress={() => void view.loadEarlier()} /> : null}
           {converted.omitted || converted.unreadable ? <Footnote>{converted.omitted + converted.unreadable} events are unavailable.</Footnote> : null}
         </>}
       </View>}
       ListEmptyComponent={onSummary ? undefined : <Footnote>{view.page?.enabled === false ? "Cloud history storage is off for this organization." : "Transcript events will appear here."}</Footnote>}
-      renderItem={({ item }) => <TimelineItemView item={item} images={images} model={(model) => nameOf(models, model)} view={transcriptView.id} />}
+      renderItem={({ item }) => <TimelineItemView item={item} images={images} model={(model) => nameOf(models, model)} view={transcriptView.id} taskOutput={tasks.taskOutput} />}
     />
     <View style={styles.dock}>
       {approvals.length ? <ScrollView style={styles.approvals} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">
@@ -194,8 +237,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         {cards(approvals)}
       </ScrollView> : null}
       {activity ? <View style={styles.activity} accessible accessibilityLabel={activity} accessibilityLiveRegion="polite">
-        <SessionMark state={approvals.length ? "needsYou" : "working"} />
-        <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={1}>{activity}</Text>
+        <SessionMark state={!row.starting && approvals.length ? "needsYou" : "working"} />
+        <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={row.starting ? undefined : 1}>{activity}</Text>
       </View> : null}
       {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
@@ -206,12 +249,22 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
           <View style={composerControls.choices} />
-          <ComposerSend theme={theme} onPress={stopping ? stop : send} stopping={stopping}
+          <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : send} stopping={stopping}
             disabled={!!busy || (!stopping && !draft.trim())} loading={busy === "send" || busy === "stop"}
-            label={stopping ? "Stop this session" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
+            label={stopping ? "Stop this turn" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
         </View>
       </Composer>
     </View>
+    <CloudTaskSheet {...tasks} />
+    <Sheet visible={endSheet} onClose={() => showEndSheet(false)}>
+      <SheetTitle>Couldn't reach the session's machine to stop this turn.</SheetTitle>
+      <Footnote>End the whole session instead? Everything it did is kept, but it can't continue.</Footnote>
+      {busy === "stop" ? <Busy /> : <>
+        <SheetRow label="Try again" tone="primary" onPress={() => stop(true)} />
+        <SheetRow label="End session" tone="danger" onPress={end} />
+      </>}
+      <SheetRow label="Cancel" onPress={() => showEndSheet(false)} />
+    </Sheet>
     <Sheet visible={askSheet && approvals.length > 0} onClose={() => setAskSheet(false)}>
       <SheetTitle>{approvals.length > 1 ? `${approvals.length} asks` : "Needs you"}</SheetTitle>
       <ScrollView style={styles.sheet} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">{cards(approvals)}</ScrollView>

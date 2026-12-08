@@ -1050,6 +1050,8 @@ export type WbEvent =
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
   /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
   | ({ kind: "voiceCall" } & VoiceCall)
+  /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
+  | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
 
 /** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */

@@ -437,7 +437,7 @@ async fn run(
                         let reader: Option<Box<dyn Reader>> = match agent {
                             SessionAgent::Claude => Some(Box::new(Claude::new(prices.clone()))),
                             SessionAgent::Codex => Some(Box::new(Codex::new(prices.clone(), start.model.as_deref()))),
-                            SessionAgent::Nexus | SessionAgent::Antigravity | SessionAgent::Cursor => None,
+                            SessionAgent::Nexus | SessionAgent::Antigravity => None,
                             // nexus-workbench's `opencode` and `grok` features add variants; neither keeps a
                             // transcript. This crate leaves `opencode` off (turning it on changes `nexus help` and so
                             // commands.json) and turns `grok` on with its own `grok` feature, but a workspace that also

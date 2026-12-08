@@ -274,7 +274,7 @@ impl Workspace {
 
     /// Remember the session on screen as where page `id` came from: a page a session's card or switcher opened.
     pub(super) fn note_page_origin(&mut self, id: &str) {
-        let here = self.history.get(self.history_at);
+        let here = self.journal.current();
         if let Some(place @ (Place::Code(_) | Place::Chat(Some(_)))) = here {
             self.library.origins.insert(id.to_string(), place.clone());
         }

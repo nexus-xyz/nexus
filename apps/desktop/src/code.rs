@@ -1607,6 +1607,9 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::VoiceCall(call) => {
                 blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
             }
+            WbEvent::ModeChanged { agent, mode, .. } => {
+                blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
+            }
             WbEvent::QueueEdit { seq, text } => {
                 if let Some(Block::User { text: previous, .. }) = users
                     .get(&seq)
@@ -1652,7 +1655,13 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     blocks.extend_top(plan.visible().map(|plan| (i64::MAX, Block::Plan(plan))));
     let (blocks, starts) = subagents::flatten_at(blocks);
     let (blocks, starts) = place_pages(blocks, starts);
+    let (blocks, starts) = mark_model_switches(blocks, starts);
     (blocks, starts, running.then_some(spent.0))
+}
+
+/// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
+pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
+    format!("Mode: {}", crate::workspace::mode_words(agent, mode).0)
 }
 
 /// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.
@@ -1811,6 +1820,43 @@ pub fn default_model_name(models: &[nexus_workbench::agent_models::Model]) -> Op
 /// shared with the model keys' step (`nexus_workbench::cycle`).
 pub fn model_label(id: &str) -> String {
     nexus_workbench::cycle::model_label(id)
+}
+
+/// `blocks` with a one-line notice ("Switched to Opus 5.5") after the person's message that opens a turn on another
+/// model than the turn before it. The notice takes the message's event, so it keeps its place as the list updates. A
+/// turn still running names no model yet, so its notice comes when it ends. Only the top level counts: a sub-agent's
+/// own model is not a switch.
+fn mark_model_switches(blocks: Vec<Block>, starts: Vec<i64>) -> (Vec<Block>, Vec<i64>) {
+    // Each top-level turn's model, as a name, by the index of the message that opens it.
+    let mut opened_on: HashMap<usize, String> = HashMap::new();
+    let mut opener: Option<usize> = None;
+    for (ix, block) in blocks.iter().enumerate() {
+        match block {
+            Block::User { from: None, .. } => opener = Some(ix),
+            Block::Turn { model, .. } => {
+                if let (Some(at), Some(model)) = (opener.take(), model.as_deref()) {
+                    opened_on.insert(at, model_label(model));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut marked = Vec::with_capacity(blocks.len());
+    let mut marked_starts = Vec::with_capacity(starts.len());
+    let mut last: Option<&String> = None;
+    for (ix, (block, start)) in blocks.into_iter().zip(starts).enumerate() {
+        marked.push(block);
+        marked_starts.push(start);
+        let Some(model) = opened_on.get(&ix) else {
+            continue;
+        };
+        if last.is_some_and(|last| last != model) {
+            marked.push(Block::Notice(format!("Switched to {model}")));
+            marked_starts.push(start);
+        }
+        last = Some(model);
+    }
+    (marked, marked_starts)
 }
 
 /// `blocks` with a card after each answer for the pages it links to, and one card per page in a turn: a later one
@@ -2145,6 +2191,66 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn message(seq: i64) -> Block {
+        Block::User {
+            seq,
+            at: 0,
+            text: "hi".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: Vec::new(),
+        }
+    }
+
+    fn turn_on(seq: i64, model: Option<&str>) -> Block {
+        Block::Turn {
+            seq,
+            at: 0,
+            status: TurnStatus::Completed,
+            duration_ms: 0,
+            cost_usd: None,
+            tokens: 0,
+            model: model.map(str::to_string),
+            reverted: false,
+        }
+    }
+
+    #[test]
+    fn a_turn_on_another_model_opens_with_a_switch_notice() {
+        let blocks = vec![
+            message(1),
+            Block::Text("a".into()),
+            turn_on(2, Some("claude-sonnet-5-5")),
+            message(3),
+            Block::Text("b".into()),
+            turn_on(4, Some("claude-opus-5-5")),
+        ];
+        let (blocks, starts) = mark_model_switches(blocks, vec![1, 1, 2, 3, 3, 4]);
+        assert_eq!(blocks[4], Block::Notice("Switched to Opus 5.5".into()));
+        assert_eq!(starts, vec![1, 1, 2, 3, 3, 3, 4]);
+        assert_eq!(
+            blocks.iter().filter(|block| matches!(block, Block::Notice(_))).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_same_model_the_first_turn_and_a_running_turn_mark_nothing() {
+        let blocks = vec![
+            message(1),
+            turn_on(2, Some("claude-opus-5-5")),
+            message(3),
+            turn_on(4, Some("claude-opus-5-5-20261101")),
+            message(5),
+            turn_on(6, None),
+            message(7),
+            Block::Text("still writing".into()),
+        ];
+        let (marked, _) = mark_model_switches(blocks.clone(), (1..=8).collect());
+        assert_eq!(marked, blocks);
     }
 
     #[test]
@@ -2824,6 +2930,30 @@ mod tests {
             blocks.iter().filter(|block| matches!(block, Block::Notice(_))).count(),
             2,
             "the compaction and one bypass: {blocks:#?}"
+        );
+    }
+
+    /// A mode change shows as one divider in the words the composer's picker used, not the shared `text`.
+    #[test]
+    fn a_mode_change_reads_as_the_picker_named_it() {
+        use nexus_workbench::event::PermissionMode;
+        let changed = |agent, mode| WbEvent::ModeChanged {
+            agent,
+            mode,
+            text: nexus_workbench::connection_view::mode_notice(mode),
+        };
+        let blocks = blocks(vec![
+            (1, changed(SessionAgent::Claude, PermissionMode::Default)),
+            (2, changed(SessionAgent::Claude, PermissionMode::BypassPermissions)),
+            (3, changed(SessionAgent::Codex, PermissionMode::Auto)),
+        ]);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::Notice("Mode: Manual".into()),
+                Block::Notice("Mode: Bypass permissions".into()),
+                Block::Notice("Mode: Approve for me".into()),
+            ]
         );
     }
 

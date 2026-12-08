@@ -8,8 +8,7 @@
  * 2. Then calls `{ "id", "call", "args" }`, each answered `{ "id", "ok" }` or `{ "id", "error" }` in the order they
  *    finish. Pushed events (`{ "event", "payload" }`) come between them.
  *
- * The phone makes three calls, the desktop's own: Send (`wb_send`), an approval's answer (`wb_approve`) and Stop
- * (`wb_interrupt`: the turn ends and the agent keeps the conversation, as the desktop's Stop does).
+ * The phone uses the same calls as Desktop.
  */
 
 /** The host protocol this client speaks (nexus-workbench `api::PROTOCOL`). */
@@ -205,3 +204,50 @@ export const relayApprove = (relay: CloudRelay, threadId: string, approval: Rela
 
 /** The desktop's Stop: the turn ends, and the agent keeps the conversation for the next message. */
 export const relayStop = (relay: CloudRelay, threadId: string) => relay.call("wb_interrupt", { threadId });
+
+// Wire fields from nexus-workbench/contract.ts. The reader parses event bodies it knows.
+export interface RelayThreadEvent {
+  threadId: string;
+  seq: number;
+  at: number;
+  event: object;
+}
+
+export interface RelayTaskOutput {
+  output: string;
+  totalBytes: number;
+  truncated: boolean;
+}
+
+type TaskArgs = { threadId: string; taskId: string };
+
+export async function relayThreadEvents(relay: CloudRelay, args: { threadId: string; afterSeq: number }): Promise<RelayThreadEvent[]> {
+  const result = await relay.call("wb_thread_events", args);
+  if (!Array.isArray(result) || !result.every(isThreadEvent)) throw new RelayError("The host sent invalid thread events.", "host");
+  return result;
+}
+
+function isThreadEvent(value: unknown): value is RelayThreadEvent {
+  return !!value && typeof value === "object" &&
+    "threadId" in value && typeof value.threadId === "string" &&
+    "seq" in value && typeof value.seq === "number" && Number.isSafeInteger(value.seq) &&
+    "at" in value && typeof value.at === "number" && Number.isFinite(value.at) &&
+    "event" in value && !!value.event && typeof value.event === "object" && !Array.isArray(value.event);
+}
+
+export async function relayTaskOutput(relay: CloudRelay, args: TaskArgs): Promise<RelayTaskOutput> {
+  const result = await relay.call("wb_task_output", args);
+  if (result && typeof result === "object" &&
+    "output" in result && typeof result.output === "string" &&
+    "totalBytes" in result && typeof result.totalBytes === "number" && Number.isSafeInteger(result.totalBytes) && result.totalBytes >= 0 &&
+    "truncated" in result && typeof result.truncated === "boolean") {
+    return { output: result.output, totalBytes: result.totalBytes, truncated: result.truncated };
+  }
+  throw new RelayError("The host sent invalid task output.", "host");
+}
+
+export async function relayTaskStop(relay: CloudRelay, args: TaskArgs): Promise<null> {
+  const result = await relay.call("wb_task_stop", args);
+  if (result !== null) throw new RelayError("The host sent an invalid task stop response.", "host");
+  return result;
+}

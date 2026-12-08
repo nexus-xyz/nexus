@@ -12,7 +12,6 @@ use crate::pages::subscriptions::login::Mode;
 mod antigravity;
 mod claude;
 mod codex;
-mod cursor;
 #[cfg(feature = "grok")]
 mod grok;
 mod nexus;
@@ -100,7 +99,6 @@ pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
         SessionAgent::Codex => &codex::Codex,
         SessionAgent::Nexus => &nexus::Nexus,
         SessionAgent::Antigravity => &antigravity::Antigravity,
-        SessionAgent::Cursor => &cursor::Cursor,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &grok::Grok,
         SessionAgent::Opencode => &opencode::Opencode,
@@ -176,7 +174,6 @@ mod tests {
                 "Codex",
                 "Nexus",
                 "Antigravity",
-                "Cursor",
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",

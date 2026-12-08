@@ -19,7 +19,6 @@ mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
-pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
@@ -392,8 +391,6 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         SessionAgent::Claude => &nexus_agents::Claude,
         SessionAgent::Codex => &nexus_agents::Codex,
         SessionAgent::Antigravity => &nexus_agents::Antigravity,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => &nexus_agents::Cursor,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => &nexus_agents::Opencode,
         #[cfg(feature = "grok")]
@@ -477,8 +474,6 @@ mod tests {
                 "anthropic/claude-fable-5.1",
             ),
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => ("Cursor", "Cursor", "default", "default"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
             #[cfg(feature = "opencode")]
@@ -510,8 +505,6 @@ mod tests {
                 SessionAgent::Nexus => &[],
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => &[Low, Medium, High],
-                #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => &[],
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => &[],
             };
@@ -528,8 +521,6 @@ mod tests {
                 SessionAgent::Nexus => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
-                #[cfg(feature = "cursor")]
-                SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };

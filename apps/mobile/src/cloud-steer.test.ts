@@ -3,6 +3,7 @@ import { RELAY_CALL_MS, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "./cloud-sessions";
 import { CloudSteer } from "./cloud-steer";
+import { CloudTasks } from "./cloud-tasks";
 
 /** A host that greets each stream and answers each call as `answer` says. */
 class Host {
@@ -116,20 +117,67 @@ describe("steering a cloud session from the phone", () => {
     expect(waits.length).toBeGreaterThan(0);
   });
 
+  it("wakes once to read background tasks, reads their output and refreshes after a stop", async () => {
+    const host = new Host();
+    host.refuse = true;
+    let stopped = false;
+    host.answer = (call) => {
+      switch (call) {
+        case "wb_thread_events": return { ok: [{
+          threadId: "t_1", seq: stopped ? 2 : 1, at: stopped ? 2200 : 1000,
+          event: { kind: "task", taskId: "b1", taskType: "local_bash", description: "npm test",
+            status: stopped ? "stopped" : "running", detail: { backgrounded: true } },
+        }] };
+        case "wb_task_output": return { ok: { output: "\x1b[31mOne failure\x1b[0m\n", totalBytes: 21, truncated: false } };
+        case "wb_task_stop": stopped = true; return { ok: null };
+        default: return { error: "Unexpected call." };
+      }
+    };
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    const tasks = new CloudTasks(steer, desk);
+
+    const log = await tasks.read();
+    expect(log.tasks()).toMatchObject([{ id: "b1", command: "npm test", status: "running" }]);
+    await expect(tasks.output("b1")).resolves.toEqual({ output: "One failure\n", truncated: false });
+    expect((await tasks.stop("b1")).tasks()).toMatchObject([{ id: "b1", status: "stopped", endedAt: 2200 }]);
+    expect(client.wakeCloudMachine).toHaveBeenCalledTimes(1);
+    expect(host.opened).toBe(2);
+    expect(host.calls.at(-1)).toEqual({ call: "wb_thread_events", args: { threadId: "t_1", afterSeq: 1 } });
+    steer.dispose();
+  });
+
   it("passes on a refusal from an awake host, and says when the machine is gone", async () => {
     const host = new Host();
     host.refuse = true;
-    await expect(new CloudSteer(core(host), host.socket, async () => undefined).stop(desk)).rejects.toThrow();
+    const client = core(host);
+    await expect(new CloudSteer(client, host.socket, async () => undefined).stop(desk)).rejects.toThrow();
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
     const gone = core(host, [machine({ state: "gone", hostOnline: false })]);
     await expect(new CloudSteer(gone, host.socket, async () => undefined).send(desk, "hi", false)).rejects.toThrow("gone");
   });
 
-  it("stops a Gateway session through Gateway when no host can be reached", async () => {
+  it("reports an unreachable host without ending the Gateway session", async () => {
     const host = new Host();
     host.refuse = true;
     const client = core(host);
-    expect(await new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).toBe("ended");
-    expect(client.stopCloudSession).toHaveBeenCalledWith("cs_1", expect.any(String));
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await expect(steer.stop(gateway)).resolves.toBe("unreachable");
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+
+    host.refuse = false;
+    await expect(steer.stop(gateway)).resolves.toBe("interrupted");
+    expect(host.calls).toEqual([{ call: "wb_interrupt", args: { threadId: "t_1" } }]);
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+  });
+
+  it("ends a Gateway session on an explicit call with an idempotency key", async () => {
+    const host = new Host();
+    const client = core(host);
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await expect(steer.end(gateway.sessionId)).resolves.toBe("ended");
+    expect(client.stopCloudSession).toHaveBeenCalledExactlyOnceWith(gateway.sessionId, expect.stringMatching(/\S/));
+    expect(host.opened).toBe(0);
   });
 
   it("ends nothing when the host answers Stop with an error: the error is passed on", async () => {
@@ -196,7 +244,7 @@ describe("the pure parts", () => {
     expect(stillWaking({ state: "starting", hostOnline: false })).toBe(true);
     expect(stillWaking({ state: "ready", hostOnline: true })).toBe(false);
     expect(stillWaking({ state: "gone", hostOnline: false })).toBe(false);
-    const asleep = { failed: false, asleep: true };
+    const asleep = { failed: false, asleep: true, starting: null, queuedUntil: null };
     expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
     expect(cloudStatusWord(asleep, { asks: 0, working: false, waking: false, stopped: false })).toBe("Asleep");
     expect(cloudStatusWord(asleep, { asks: 1, working: false, waking: true, stopped: false })).toBe("Needs you");

@@ -21,7 +21,7 @@ type CloudView = Awaited<ReturnType<typeof readCloud>>;
 
 // The drawer, Chats, Run on and New Cloud session share one read of the cloud lists, and a failed read keeps the rows.
 
-const session = { id: "cs_1", repo: "acme/app", title: "Fix it", state: "stopped", threadId: "t_1", updatedAt: "2026-12-01T00:00:00Z", machine: null };
+const session = { id: "cs_1", repo: "acme/app", agent: "codex", title: "Fix it", state: "stopped", threadId: "t_1", updatedAt: "2026-12-01T00:00:00Z", machine: null };
 
 function gateway(sessions: () => Promise<unknown>) {
   const core = {
@@ -78,11 +78,16 @@ it("keeps the last rows when a read fails, and says why", async () => {
 });
 
 it("shows the rows this device read last at once, keeps them when a read fails, and says the read failed", async () => {
-  cache.set("cache:cloud-rows", [{ key: "cloud:cs_old", sessionId: "cs_old", title: "From last time" } as CloudListRow]);
+  const oldRow: Omit<CloudListRow, "agent"> = {
+    key: "cloud:cs_old", sessionId: "cs_old", machineId: null, threadId: "t_old", title: "From last time",
+    project: "app", updatedAt: "2026-12-01T00:00:00Z", live: false, starting: null, queuedUntil: null,
+    failed: false, asleep: false, rootId: null, state: "idle",
+  };
+  cache.set("cache:cloud-rows", [oldRow]);
   let fail = true;
   const core = gateway(async () => { if (fail) throw new Error("offline"); return session; });
   await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
-  expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_old"]);
+  expect(seen.drawer?.rows).toEqual([{ ...oldRow, agent: null }]);
   expect(seen.drawer?.error).toBe("offline");
   fail = false;
   await act(async () => seen.drawer && (seen.drawer as unknown as { refresh: () => void }).refresh());

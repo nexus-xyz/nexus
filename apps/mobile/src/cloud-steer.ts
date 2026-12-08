@@ -1,5 +1,5 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relaySend, relayStop, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relaySend, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
@@ -46,22 +46,35 @@ export class CloudSteer {
     await relayApprove(await this.host(target), thread(target), approval);
   }
 
-  /**
-   * The desktop's Stop: the turn ends and the session goes on with the next message. When no host can be reached, a
-   * session Gateway started is stopped through Gateway instead, which ends it. A host that was reached but answered
-   * with an error, or did not answer in time, ends nothing: the error is passed on.
-   */
-  async stop(target: SteerTarget): Promise<"interrupted" | "ended"> {
+  /** Stop interrupts the current turn through the host. The next message continues the session. */
+  async stop(target: SteerTarget): Promise<"interrupted" | "unreachable"> {
     let relay: CloudRelay;
     try {
       relay = await this.host(target);
     } catch (error) {
       if (!target.sessionId) throw error;
-      await this.core.stopCloudSession(target.sessionId, newIdempotencyKey());
-      return "ended";
+      return "unreachable";
     }
     await relayStop(relay, thread(target));
     return "interrupted";
+  }
+
+  /** End a session Gateway started after the person confirms. */
+  async end(sessionId: string): Promise<"ended"> {
+    await this.core.stopCloudSession(sessionId, newIdempotencyKey());
+    return "ended";
+  }
+
+  async taskEvents(target: SteerTarget, afterSeq: number) {
+    return relayThreadEvents(await this.host(target), { threadId: thread(target), afterSeq });
+  }
+
+  async taskOutput(target: SteerTarget, taskId: string) {
+    return relayTaskOutput(await this.host(target), { threadId: thread(target), taskId });
+  }
+
+  async stopTask(target: SteerTarget, taskId: string): Promise<void> {
+    await relayTaskStop(await this.host(target), { threadId: thread(target), taskId });
   }
 
   /** Closes the stream; the next action opens it again. */
