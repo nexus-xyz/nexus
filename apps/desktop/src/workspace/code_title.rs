@@ -90,7 +90,8 @@ impl Workspace {
     }
 
     /// Asks this computer's workbench who controlled the open session, when it changed or the last answer is old
-    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked.
+    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked. Not drawing:
+    /// the view changing, the Code list landing, a runner starting and this state's own timers call it.
     pub(super) fn probe_controlled_from(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;

@@ -2290,6 +2290,8 @@ impl Workspace {
         };
         self.runner = Some(runner);
         self._take_over = None;
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
         // Cloud machines and organization notifications only run for an account.
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
@@ -2308,6 +2310,8 @@ impl Workspace {
         self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
         self.runner = Some(runner);
         self._take_over = None;
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
         }
@@ -2452,6 +2456,7 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
+        self.probe_controlled_from(cx);
         cx.notify();
     }
 
@@ -2574,6 +2579,8 @@ impl Workspace {
                 if let Ok(archived) = archived {
                     this.code_list.archived = archived;
                 }
+                // The open session's `updated_at` may have moved (`controlled_from.rs`).
+                this.probe_controlled_from(cx);
                 if let Ok(archived_projects) = archived_projects {
                     this.code_list.archived_projects = archived_projects;
                 }
@@ -4294,11 +4301,10 @@ impl Render for Workspace {
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
         }
-        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, and
-        // `controlled_from` wakes it when its next ask is due, so both read only on a frame that may have changed.
+        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, so the
+        // plans read only on a frame that may have changed.
         if due && matches!(self.view, View::Code(_) | View::NewCode) {
             self.probe_plans(cx);
-            self.probe_controlled_from(cx);
         }
         if self.panel {
             if due {
