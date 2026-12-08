@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn memory_off_names_the_org_and_who_locked_it() {
         let locks = org_locks_of(&acme());
-        let lock = locks.get(LockedSetting::PersonalMemory).unwrap();
+        let lock = locks.get(LockedSetting::PersonalMemory).expect("memory is locked");
         assert_eq!(
             memory_off_text("Acme", lock),
             "Memory is off in Acme. Ana Souza locked it."
