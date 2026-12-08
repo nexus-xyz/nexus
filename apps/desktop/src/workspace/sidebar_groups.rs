@@ -367,7 +367,7 @@ impl Workspace {
                     this.groups.adding = None;
                     if let Some(id) = this.groups.groups.add(&name, code::now_ms()) {
                         this.save_groups();
-                        this.reveal_in_sidebar(&id, cx);
+                        this.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
                         if this.groups.adding_in_menu {
                             this.overlay.close_launch_menu();
                             this.new_chat_in(id, window, cx);
@@ -392,7 +392,7 @@ impl Workspace {
     pub(super) fn add_project_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.groups.groups.add(name, code::now_ms()) {
             self.save_groups();
-            self.reveal_in_sidebar(&id, cx);
+            self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
             self.overlay.close_launch_menu();
             self.new_chat_in(id, window, cx);
         }
@@ -582,7 +582,7 @@ impl Workspace {
             .update(cx, |mode, _| mode.set_made(Some(lead.clone())));
         self.sidebar
             .edit(cx, |sidebar, cx| sidebar.fold_project(&lead, false, cx));
-        self.reveal_in_sidebar(&lead, cx);
+        self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&lead, cx));
     }
 
     /// What Import's plan reads now (`GatewayGroups::import_inputs`); `paths` reads each folder's path, which the

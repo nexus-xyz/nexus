@@ -2813,7 +2813,7 @@ impl Workspace {
                             .is_some_and(|runner| runner.owns_project_result(&scope, generation))
                     {
                         // Its head joins the list wherever its order puts it: the list scrolls to it.
-                        self.reveal_in_sidebar(&id, cx);
+                        self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
                         self.open_new_code_in(id, window, cx);
                     } else {
                         self.project_add_refused("The project was added, but the active workspace changed.", cx);

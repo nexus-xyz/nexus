@@ -88,7 +88,8 @@ impl Workspace {
             self.move_to_section(&session, Some(id.clone()), cx);
         }
         // Its head can be out of the list's sight: the list was scrolled down to the menu it came from.
-        self.reveal_in_sidebar(&section_key(&id), cx);
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -217,7 +218,8 @@ impl Workspace {
             .add_section(&tr("New section"), crate::code::now_ms());
         self.save_groups();
         self.groups.section_pending = Some(id.clone());
-        self.reveal_in_sidebar(&section_key(&id), cx);
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
     }
 
