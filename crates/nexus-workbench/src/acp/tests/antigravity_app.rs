@@ -7,10 +7,10 @@ fn antigravity_checks_the_live_version_without_an_http_advertisement() {
         driver.session_mcp(SessionMcp {
             servers: vec![json!({"name": crate::orchestra::SERVER, "type": "http"})],
             app_servers: crate::mcp_servers::AppServers {
+                tool_access: crate::orchestra::AppToolAccess::SubsessionsOnly,
                 session_tools: Some(crate::orchestra::Toolsets {
                     crew: true,
                     report: true,
-                    terminal: true,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -33,9 +33,10 @@ fn antigravity_checks_the_live_version_without_an_http_advertisement() {
             .as_str()
             .expect("Antigravity system prompt");
         assert!(append.contains("viewer link"));
-        for hint in ["Prefer terminal_run", "Call list_projects", "report_to_parent"] {
+        for hint in ["Call list_projects", "report_to_parent"] {
             assert_eq!(append.contains(hint), offered, "{version}: {hint}");
         }
-        assert!(!append.contains("nexus_app__terminal_run"));
+        assert!(append.contains("run_command"));
+        assert!(!append.contains("terminal_"));
     }
 }

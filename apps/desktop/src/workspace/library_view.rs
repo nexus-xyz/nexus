@@ -158,9 +158,18 @@ impl Workspace {
             self.page_opening_auto = false;
         }
         match &row.open {
-            Open::SharedPage(id) => account_gateway.frame_artifact(id.clone(), self.org_path(&row.path, cx)),
-            Open::Page(id) => account_gateway.frame_page(id.clone(), self.org_path(&row.path, cx)),
-            Open::Chat(id) => account_gateway.chat_text(id.clone(), row.title.clone(), self.org_path(&row.path, cx)),
+            Open::SharedPage(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.frame_artifact(id.clone(), path)
+            }
+            Open::Page(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.frame_page(id.clone(), path)
+            }
+            Open::Chat(id) => {
+                let path = self.artifact_requested(self.org_path(&row.path, cx));
+                account_gateway.chat_text(id.clone(), row.title.clone(), path)
+            }
             Open::Browser(url) => {
                 if let Some(url) = library::reader_url(&self.gateway.site_url(), url) {
                     crate::external_link::open(&url, cx);
@@ -240,6 +249,7 @@ impl Workspace {
         // The page stays open: leaving the Library ends the reader, and the session's Workbench opens on it.
         self.library.reader = None;
         self.side.page_replaced();
+        self.carry_artifact();
         self.open_place(place, window, cx);
         cx.notify();
     }

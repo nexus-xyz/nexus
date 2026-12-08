@@ -36,10 +36,10 @@ fn a_session_in_a_section_leaves_its_project_and_shows_only_there() {
     let (filed, rest) = split(&groups, vec![(&gateway, vec![&a, &b]), (&desktop, vec![&c])]);
     // Sections cross projects; an empty one still shows.
     assert_eq!(filed.len(), 2);
-    assert_eq!(filed[0].section.id, empty);
-    assert!(filed[0].sessions.is_empty());
-    assert_eq!(filed[1].section.id, week);
-    assert_eq!(ids(&filed[1].sessions), ["a", "c"]);
+    assert_eq!(filed[0].section.id, week);
+    assert_eq!(ids(&filed[0].sessions), ["a", "c"]);
+    assert_eq!(filed[1].section.id, empty);
+    assert!(filed[1].sessions.is_empty());
     // The projects keep the rest, and so count only them; a project left empty stays listed.
     assert_eq!(rest.len(), 2);
     assert_eq!(ids(&rest[0].1), ["b"]);

@@ -664,10 +664,33 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let mut processor: Processor = Processor::new();
+        processor.advance(&mut *self.term.lock().expect("fixture terminal grid"), bytes);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_grid_cell(&self, column: f32, row: f32) -> Point<Pixels> {
+        let (origin, cell) = self.layout.get().expect("painted terminal grid");
+        origin + point(cell * column, px(LINE_HEIGHT * row))
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        if self.retired {
+            return None;
+        }
+        self.term
+            .lock()
+            .ok()?
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
     /// Put the selection on the clipboard. False when nothing is selected.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().ok().and_then(|term| term.selection_to_string());
-        match text.filter(|text| !text.is_empty()) {
+        match self.selected_text() {
             Some(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 true
@@ -745,7 +768,14 @@ impl Terminal {
         cx.notify();
     }
 
-    fn render_menu(&self, at: Point<Pixels>, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu(
+        &self,
+        at: Point<Pixels>,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::workspace::AddSelectionToChat;
         // Cmd+C on macOS; elsewhere Ctrl+C is the shell's interrupt, so Ctrl+Shift+C, as GNOME Terminal.
         let (copy_keys, paste_keys) = if cfg!(target_os = "macos") {
             ("cmd-c", "cmd-v")
@@ -754,6 +784,7 @@ impl Terminal {
         };
         let (copy_keys, paste_keys) = (shortcut_label::label(copy_keys), shortcut_label::label(paste_keys));
         let can_copy = self.has_selection();
+        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus);
         let row = |id: &'static str, label: &'static str, keys: String, enabled: bool| {
             h_flex()
                 .id(id)
@@ -795,6 +826,23 @@ impl Terminal {
                             cx.notify();
                         }))
                     }))
+                    .when(can_add, |menu| {
+                        menu.child(
+                            row(
+                                "terminal-add-to-chat",
+                                "Add to Chat",
+                                shortcut_label::label(shortcut_label::ADD_IDE_SELECTION),
+                                true,
+                            )
+                            .debug_selector(|| "terminal-add-to-chat".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                window.focus(&this.focus, cx);
+                                window.dispatch_action(Box::new(AddSelectionToChat), cx);
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(row("terminal-paste", "Paste", paste_keys, true).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.menu = None;
@@ -1033,7 +1081,9 @@ impl Render for Terminal {
                     .py(px(PADDING))
                     .child(grid),
             )
-            .when_some(self.menu, |view, at| view.child(self.render_menu(at, palette, cx)))
+            .when_some(self.menu, |view, at| {
+                view.child(self.render_menu(at, palette, window, cx))
+            })
             .when_some(note, |view, note| {
                 view.child(
                     div()

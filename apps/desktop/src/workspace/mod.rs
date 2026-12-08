@@ -45,12 +45,14 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
+mod ide;
 mod kept_chats;
 pub(crate) mod key_bindings;
 mod launch_motion;
@@ -127,8 +129,10 @@ mod agent_switch;
 mod base_pick;
 mod code_picker;
 pub(crate) use code_picker::takes_auto;
+mod attached_files;
 mod docs_view;
 mod feedback_dialog;
+mod file_card;
 mod file_chips;
 mod file_open;
 mod file_peek;
@@ -177,9 +181,13 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 #[cfg(test)]
 mod notify_allow_tests;
+mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod artifact_media;
+mod artifact_slots;
+#[cfg(test)]
+mod artifact_slots_tests;
 mod artifact_switcher;
 mod notice_host;
 mod open_chat;
@@ -294,6 +302,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
+mod sidebar_more;
 mod sidebar_resize;
 mod sidebar_sections;
 mod sidebar_select;
@@ -323,6 +332,7 @@ pub(crate) use write_it::write_button;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
+mod usage_warning;
 mod watched_row;
 mod web_sources;
 mod working_times;
@@ -373,6 +383,7 @@ actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
+pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
     NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
@@ -579,6 +590,8 @@ pub struct Workspace {
     code_refresh: Option<Task<()>>,
     code_refresh_again: bool,
     projects: Vec<CodeProject>,
+    /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
+    gateway_tree: crate::code::cloud_children::GatewayTree,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
@@ -1160,6 +1173,7 @@ impl Workspace {
             code_refresh: None,
             code_refresh_again: false,
             projects: Vec::new(),
+            gateway_tree: Default::default(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
             code_error: None,
@@ -1928,11 +1942,13 @@ impl Workspace {
             Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
-                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
-                self.open_page(frame, window, cx);
+                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
+                // scope the person left meanwhile waits there (`artifact_slots.rs`).
+                self.page_framed(frame, window, cx);
                 self.library_opening = None;
             }
             Event::Framed(Err(error)) => {
+                self.artifact_failed();
                 self.page_opening = None;
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
@@ -1948,8 +1964,9 @@ impl Workspace {
                 self.library_loaded(lists);
                 self.share_pending_card(window, cx);
             }
-            Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
+            Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
+                self.artifact_failed();
                 self.library_opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
@@ -2088,6 +2105,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = None;
+        self.gateway_tree = Default::default();
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
@@ -2251,6 +2269,7 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
+        self.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         self.load_diff_comments(cx);
         match &self.runner {
@@ -2466,6 +2485,24 @@ impl Workspace {
         }
     }
 
+    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
+    /// never lands: its rows belong to another organization.
+    fn gateway_tree_answered(
+        &mut self,
+        scope: &Option<String>,
+        sessions: Option<Vec<nexus_client::sessions::Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.code_scope != scope {
+            return;
+        }
+        self.gateway_tree.answered(sessions);
+        let mut projects = std::mem::take(&mut self.projects);
+        self.gateway_tree.nest(&mut projects);
+        self.projects = projects;
+        cx.notify();
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         if self.code_refresh.is_some() {
@@ -2491,6 +2528,21 @@ impl Workspace {
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
+        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
+        // a signed-out window keeps the window for the read it can make. The list never waits for them.
+        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let tree_read = tree_gateway
+            .filter(|_| self.gateway_tree.due(std::time::Instant::now()))
+            .map(|gateway| {
+                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
+                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
+                async move {
+                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
+                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
+                        _ => None,
+                    }
+                }
+            });
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -2532,6 +2584,15 @@ impl Workspace {
             });
             (projects, archived, archived_projects, local_error, reopened)
         });
+        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
+        if let Some(tree_read) = tree_read {
+            let scope = scope.clone();
+            cx.spawn(async move |this, cx| {
+                let sessions = tree_read.await;
+                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
+            })
+            .detach();
+        }
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -2540,6 +2601,9 @@ impl Workspace {
                 }
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
+                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
+                let mut projects = projects;
+                this.gateway_tree.nest(&mut projects);
                 this.projects = projects;
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
                 this.claim_section_starts();
@@ -2689,6 +2753,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -3162,6 +3228,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The sign-in methods on Nexus UI's account page, in the browser. This app signs in through the web's device
+    /// approval, so the web page connects and removes Google, Apple and the email code.
+    fn open_sign_in_methods(&mut self, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account_gateway() else { return };
+        self.overlay.close_person_menu();
+        crate::external_link::open(&nexus_desktop_core::web_url::sign_in_methods(&gateway.site_url()), cx);
+        cx.notify();
+    }
+
     fn reset_chat(&mut self, cx: &mut Context<Self>) {
         self.clear_chat(cx);
         self.set_view(View::Chat, cx);
@@ -3557,7 +3632,7 @@ impl Workspace {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         // Onboarding has no sidebar (`onboarding.rs`): Cmd+B (Ctrl+B) there would change, unseen, the one that returns.
-        if self.onboarding.active() {
+        if self.onboarding.active() || self.ide_active() {
             return;
         }
         self.sidebar.open = !self.sidebar.open;
@@ -3616,8 +3691,12 @@ impl Workspace {
         self.new_errand(text, window, cx);
     }
 
-    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_sidebar(cx);
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ide_active() {
+            self.toggle_ide_explorer(window, cx);
+        } else {
+            self.toggle_sidebar(cx);
+        }
     }
 
     fn on_find_chat(&mut self, _: &FindChat, window: &mut Window, cx: &mut Context<Self>) {
@@ -3685,6 +3764,10 @@ impl Workspace {
             return;
         }
         if self.file_picker_open() {
+            return;
+        }
+        if self.ide_selection_keystroke(keystroke, window, cx) {
+            cx.stop_propagation();
             return;
         }
         let share_shortcut = if cfg!(target_os = "macos") {
@@ -4102,7 +4185,8 @@ impl Workspace {
         // GPUI Kit's bar pads its content for the window controls (80 on macOS, 12 elsewhere); the head reaches back
         // over that padding and sets its own: the traffic-light slot on macOS, the sidebar's icon column elsewhere.
         let kit_inset = if cfg!(target_os = "macos") { 80. } else { 12. };
-        let open = self.sidebar.open;
+        let ide = self.ide_active();
+        let open = self.sidebar.open && !ide;
         // Inside the sidebar card, the head starts and ends `frost::INSET` further in.
         let card = if open && show_navigation {
             crate::frost::INSET
@@ -4130,49 +4214,55 @@ impl Workspace {
             })
             .when(!open, |head| head.pr(px(8.)))
             .when(show_navigation, |head| {
-                head.child(
-                    bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
-                                .action(&ToggleSidebar, None)
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                )
-                .child(
-                    bar_button("search", Lucide::Search, palette)
-                        .when(!self.overlay.palette().is_some(), |button| {
-                            button
-                                .tooltip(|window, cx| Tooltip::new("Search").action(&FindChat, None).build(window, cx))
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
-                )
-                .when(!open, |head| {
-                    head.child(
-                        bar_button("title-new-chat", Lucide::SquarePen, palette)
-                            .tooltip(|window, cx| Tooltip::new("New session").action(&NewChat, None).build(window, cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
+                head.children(self.render_ide_explorer_toggle(palette, cx))
+                    .when(!ide, |head| {
+                        head.child(
+                            bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
+                                        .action(&ToggleSidebar, None)
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        )
+                    })
+                    .child(
+                        bar_button("search", Lucide::Search, palette)
+                            .when(!self.overlay.palette().is_some(), |button| {
+                                button.tooltip(|window, cx| {
+                                    Tooltip::new("Search").action(&FindChat, None).build(window, cx)
+                                })
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                     )
-                    .child(self.render_inbox_button(palette, cx))
-                    // 8 before Back: a 4 spacer between the two 2 gaps.
-                    .child(div().w(px(4.)).flex_none())
-                })
-                .when(open, |head| head.child(div().flex_1()))
-                .child(
-                    nav_button("back", Lucide::ArrowLeft, self.history_at > 0, palette)
-                        .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
-                )
-                .child(
-                    nav_button(
-                        "forward",
-                        Lucide::ArrowRight,
-                        self.history_at + 1 < self.history.len(),
-                        palette,
+                    .when(!open, |head| {
+                        head.child(
+                            bar_button("title-new-chat", Lucide::SquarePen, palette)
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("New session").action(&NewChat, None).build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
+                        )
+                        .child(self.render_inbox_button(palette, cx))
+                        // 8 before Back: a 4 spacer between the two 2 gaps.
+                        .child(div().w(px(4.)).flex_none())
+                    })
+                    .when(open, |head| head.child(div().flex_1()))
+                    .child(
+                        nav_button("back", Lucide::ArrowLeft, self.history_at > 0, palette)
+                            .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
-                    .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
-                )
+                    .child(
+                        nav_button(
+                            "forward",
+                            Lucide::ArrowRight,
+                            self.history_at + 1 < self.history.len(),
+                            palette,
+                        )
+                        .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
+                    )
             });
         // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across
         // the sidebar's tone. The rule under the session and the Workbench is `under_head`'s, beside the sidebar card.
@@ -4213,6 +4303,9 @@ impl Workspace {
                         bar.when(!side_maximized, |bar| {
                             bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
+                        .children(self.render_ide_toggle(palette, cx))
+                        .children(self.render_ide_terminal_toggle(palette, cx))
+                        .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
                                 .then(|| self.render_side_toggle(palette, cx))
@@ -4350,7 +4443,9 @@ impl Render for Workspace {
         }
         // The motion runs on a screen without a Workbench too, so a pane closed there has settled when the person
         // leaves, and does not slide out then.
-        let side_frame = self.sync_side_motion(cx).filter(|_| !self.workbench_hidden());
+        let side_frame = self
+            .sync_side_motion(cx)
+            .filter(|_| !self.workbench_hidden() && !self.ide_places_workbench_tool());
         // The Workbench, and its head for the title bar when it is docked or maximized.
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
@@ -4361,9 +4456,14 @@ impl Render for Workspace {
             (None, None)
         };
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
+        let ide = self.ide_active();
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
+            Auth::SignedIn | Auth::Local if ide => h_flex()
+                .size_full()
+                .child(self.render_ide(palette, window, side_pane, side_maximized, cx))
+                .into_any_element(),
             // The Workbench maximized: in place of the session and its composer. While it grows, shrinks or leaves,
             // the session stays beside it and gives way frame by frame.
             Auth::SignedIn | Auth::Local if side_maximized => h_flex()
@@ -4478,13 +4578,13 @@ impl Render for Workspace {
             // First-run setup keeps its own layout: no card hole, no backdrop, no card.
             .child(crate::frost::ground(look))
             .when(!onboarding, |root| {
-                root.children(self.render_pane_ground(look))
+                root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))
-                    .children(self.render_sidebar_card(look))
+                    .when(!ide, |root| root.children(self.render_sidebar_card(look)))
             })
             .child(self.usage_listener(window))
             .child(crate::selection::release_ends_selection())
-            .child(self.render_title_bar(side_head, side_maximized, show_navigation, palette, cx))
+            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .when(
@@ -4741,27 +4841,45 @@ fn apply_kit_theme(dark: bool, window: &mut Window, cx: &mut App) {
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         Theme::update(cx, |theme| {
             theme.font_family = FONT.into();
+            theme.mono_font_family = crate::tokens::CODE_FONT.into();
             // No hairline under the title bar: the bar and the page share one background.
             theme.title_bar_border = gpui_kit::transparent_black();
         });
     }
     // The kit's own floating things (tooltips, context menus) wear the app's floating tier and hairline, so they follow
     // the Transparency setting with the app's menus (`frost::Tiers`).
-    let palette = Palette::solid_for(dark).frosted(crate::frost::shown());
+    let solid = Palette::solid_for(dark);
+    let palette = solid.frosted(crate::frost::shown());
     let theme = Theme::global(cx);
-    if theme.popover != palette.menu || theme.border != palette.border || theme.popover_foreground != palette.foreground
+    // Both the line numbers and the code sit on the file pane's fill. The active line adds the same ink over both.
+    let gutter = Some(transparent_black());
+    let active_line = Some(palette.hover);
+    let editor_style = &theme.highlight_theme.style;
+    let editor_changed =
+        editor_style.editor_gutter_background != gutter || editor_style.editor_active_line != active_line;
+    if theme.popover != palette.menu
+        || theme.border != palette.border
+        || theme.popover_foreground != palette.foreground
+        || editor_changed
     {
         Theme::update(cx, |theme| {
             theme.popover = palette.menu;
             theme.popover_foreground = palette.foreground;
             theme.border = palette.border;
+            if editor_changed {
+                let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
+                style.editor_gutter_background = gutter;
+                style.editor_active_line = active_line;
+            }
         });
     }
 }
 
 /// Whether the kit's theme already is the one `apply_kit_theme` would set: the mode, and the font it sets after.
 fn kit_theme_is(theme: &Theme, dark: bool) -> bool {
-    theme.mode.is_dark() == dark && theme.font_family.as_ref() == FONT
+    theme.mode.is_dark() == dark
+        && theme.font_family.as_ref() == FONT
+        && theme.mono_font_family.as_ref() == crate::tokens::CODE_FONT
 }
 
 /// Up to two initials of a name, for the avatars: "Ada Lovelace" is "AL", "nexus-xyz" is "NE".
@@ -4906,12 +5024,27 @@ mod tests {
         assert_eq!(initials("").as_ref(), "?");
     }
 
+    #[gpui_kit::test]
+    fn editor_gutter_and_active_line_share_the_file_pane_surface(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            for dark in [true, false] {
+                super::apply_kit_theme(dark, window, cx);
+                let palette = crate::palette::Palette::solid_for(dark).frosted(crate::frost::shown());
+                let style = &Theme::global(cx).highlight_theme.style;
+                assert_eq!(style.editor_gutter_background, Some(gpui_kit::transparent_black()));
+                assert_eq!(style.editor_active_line, Some(palette.hover));
+            }
+        });
+    }
+
     /// Started in Light on a dark system, the kit was switched back to dark after the first frame while the
     /// workspace remembered having applied Light, so Markdown kept the dark theme's white text on the light page.
     #[test]
     fn the_kit_theme_is_applied_again_when_its_mode_moved_underneath() {
         let mut theme = Theme::default();
         theme.font_family = FONT.into();
+        theme.mono_font_family = crate::tokens::CODE_FONT.into();
         theme.mode = ThemeMode::Light;
         assert!(kit_theme_is(&theme, false));
         theme.mode = ThemeMode::Dark;

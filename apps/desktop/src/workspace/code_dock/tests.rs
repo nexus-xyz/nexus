@@ -310,6 +310,17 @@ fn the_mode_tooltip_names_the_mode() {
 }
 
 #[test]
+fn the_mode_chip_names_the_mode_except_bypass() {
+    assert!(super::mode_chip_names(PermissionMode::Auto, false, false));
+    assert!(super::mode_chip_names(PermissionMode::AcceptEdits, false, false));
+    // Bypass permissions shows only its red icon.
+    assert!(!super::mode_chip_names(PermissionMode::BypassPermissions, false, false));
+    // The agent's default mode and a compact composer show only the icon.
+    assert!(!super::mode_chip_names(PermissionMode::Auto, true, false));
+    assert!(!super::mode_chip_names(PermissionMode::Auto, false, true));
+}
+
+#[test]
 fn shift_tab_cycles_in_menu_order_and_skips_bypass() {
     let every = MODES.map(|(mode, ..)| mode);
     // Same order as Mod+Alt+Shift+A (`cycle::CYCLED_MODES`): Default → Auto → Accept edits → Plan.

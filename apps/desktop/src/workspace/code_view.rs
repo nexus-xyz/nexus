@@ -252,6 +252,8 @@ pub(super) struct CodeView {
     pub recall: Option<super::prompt_history::Walk>,
     /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
     pub versions: super::message_versions::Versions,
+    /// A move by the session keys waiting on an older page (`code_nav.rs`).
+    pub nav: super::code_nav::CodeNav,
 }
 
 impl CodeView {
@@ -328,6 +330,7 @@ impl CodeView {
             continued_at: None,
             recall: None,
             versions: Default::default(),
+            nav: Default::default(),
         }
     }
 
@@ -1194,6 +1197,11 @@ impl Workspace {
         if !view.is_draft() || view.id != draft {
             return false;
         }
+        if let Some(pending) = &view.pending
+            && pending.cloud.is_none()
+        {
+            self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
+        }
         view.id = id.to_string();
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
@@ -1418,6 +1426,9 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .when(view.nav.loading_top(), |area| {
+                area.child(super::code_nav::loading_earlier(palette))
+            })
             .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))
@@ -1815,7 +1826,7 @@ impl Workspace {
                 .active(|style| style.opacity(0.7))
         };
         let copy = {
-            let text = text.to_string();
+            let text = shown_text(text);
             live(action(
                 ("user-copy", seq as u64),
                 if copied { Lucide::Check } else { Lucide::Copy },
@@ -1918,7 +1929,14 @@ impl Workspace {
                             message_editor::replies_after(&view.blocks, seq),
                             palette,
                         )),
-                    None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
+                    None => user_prompt(
+                        text.to_string(),
+                        marks,
+                        images,
+                        palette,
+                        Some(self.artifact_opener(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ),
                 };
                 // An earlier version being read shows as it was sent: what answered it dims instead.
                 let faded = rewound && !version.earlier;
@@ -2065,10 +2083,16 @@ impl Workspace {
                 match answer {
                     Ok(()) => {
                         view.rewinding = None;
-                        this.put_back(&prompt.0, window, cx);
+                        // As Edit: the files come back as the composer's cards when they are all still here.
+                        let (text, files) = super::attached_files::restorable(&prompt.0, std::path::Path::is_file);
+                        this.put_back(&text, window, cx);
                         crate::attachments::append_restored(
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
+                        );
+                        this.attach(
+                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
+                            cx,
                         );
                         this.refresh_code(cx);
                     }
@@ -2101,6 +2125,8 @@ impl Workspace {
     /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
     /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The files it carried come back as the edit's own cards when they are all still here, not as their paths.
+        let (text, files) = super::attached_files::restorable(&text, std::path::Path::is_file);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -2142,6 +2168,8 @@ impl Workspace {
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
+        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
 
@@ -2935,6 +2963,7 @@ impl Workspace {
                     }),
                     palette,
                     Some(self.artifact_opener(cx)),
+                    Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
                     message.child(
@@ -3312,7 +3341,7 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
 }
 
 /// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
-fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+pub(super) fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut answering = false;
     for (item, block) in view.blocks.iter().enumerate() {
@@ -4335,16 +4364,29 @@ fn words_of(tool: &str) -> String {
     words.trim_end().to_string()
 }
 
-/// The opening prompt and the stored message share the same image and bubble layout. The artifacts it referenced
-/// (`artifact_refs.rs`) show as chips over the bubble, not as the block the agent read; `on_artifact` opens one.
+/// What a sent message shows as its text: without the files list and the artifacts block the agent read
+/// (`attached_files.rs`, `artifact_refs.rs`), which show as cards and chips. Copy copies this.
+pub(super) fn shown_text(text: &str) -> String {
+    crate::artifact_refs::split(&super::attached_files::split(text).0).0
+}
+
+/// The opening prompt and the stored message share the same image and bubble layout. The files it carried
+/// (`attached_files.rs`) show as cards and the artifacts it referenced (`artifact_refs.rs`) as chips over the bubble,
+/// not as the lists the agent read; `on_artifact` opens an artifact, and `on_file` a file in the Workbench.
 pub(super) fn user_prompt(
     text: String,
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
     on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
-    let (body, refs) = crate::artifact_refs::split(&text);
+    // The files list is the text's end, after the artifacts block: it comes off first.
+    let files_at = super::attached_files::block_start(&text);
+    let (rest, files) = super::attached_files::split(&text);
+    let (body, refs) = crate::artifact_refs::split(&rest);
+    let files = super::attached_files::without_artifact_sources(files, &refs);
+    let cards = (!files.is_empty()).then(|| super::sent_files::sent_files("code-sent", &files, palette, on_file));
     let chips = (!refs.is_empty()).then(|| {
         let mut draft = crate::attachments::Draft::default();
         let _ = draft.add_artifacts(
@@ -4362,17 +4404,20 @@ pub(super) fn user_prompt(
             on_artifact,
         ))
     });
-    // Find's marks hold only before the block: the block shows as chips, and text after it moved up.
-    let end = crate::artifact_refs::block_start(&text).unwrap_or(text.len());
+    // Find's marks hold only before the lists: they show as cards and chips, and text after them moved up.
+    let end = crate::artifact_refs::block_start(&rest)
+        .or(files_at)
+        .unwrap_or(text.len());
     let marks: Vec<_> = marks.into_iter().filter(|(range, _)| range.end <= end).collect();
     let text = body;
-    // A message of images only has no bubble.
+    // A message of images or files only has no bubble.
     let bubble = (!text.is_empty()).then(|| user_bubble(text, marks, palette));
     v_flex()
         .w_full()
         .items_end()
         .gap(px(8.))
         .children(images)
+        .children(cards)
         .children(chips)
         .children(bubble)
 }

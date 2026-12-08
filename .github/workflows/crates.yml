@@ -3,17 +3,19 @@ name: crates
 
 on:
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
+    paths: ["crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml"]
 
 permissions:
   contents: read
 
+# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
+# on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: crates-${{ github.ref }}
-  cancel-in-progress: true
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -52,6 +54,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
         run: cargo fmt --all -- --check
+      # CI builds every crate with rust-toolchain.toml's toolchain only, so that is the one rust-version a crate can claim.
+      - name: rust-version equals rust-toolchain.toml
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r --arg want "$channel" '.packages[] | select(.rust_version != $want) | "\(.name): \(.rust_version // "none")"')"
+          if [[ -n "$wrong" ]]; then
+            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel. Set rust-version.workspace = true:"
+            echo "$wrong"
+            exit 1
+          fi
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings

@@ -125,7 +125,7 @@ fn retiring_a_strong_old_view_keeps_selection_but_releases_body_and_blocks_actio
         assert!(matches!(
             view.state,
             State::Ready {
-                body: Body::Code(_),
+                body: Body::Code { .. },
                 ..
             }
         ));
