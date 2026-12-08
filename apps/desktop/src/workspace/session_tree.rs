@@ -55,7 +55,7 @@ pub(super) fn listed_parent(session: &CodeSession) -> Option<&str> {
     listed_parent_with(session, detached)
 }
 
-fn listed_parent_with<'a>(session: &'a CodeSession, detached: impl Fn(&str) -> bool) -> Option<&'a str> {
+fn listed_parent_with(session: &CodeSession, detached: impl Fn(&str) -> bool) -> Option<&str> {
     session.parent.as_deref().filter(|_| !detached(&session.id))
 }
 
