@@ -505,6 +505,9 @@ pub enum Block {
     /// A notice the session recorded (`WbEvent::Notice`): Claude Code compacted the conversation, the agent restarted,
     /// and the like. It shows as a divider at its place, so the person sees where the conversation changed.
     Notice(String),
+    /// A voice call held in the session ended (`WbEvent::VoiceCall`): the end-of-call card the Assistant's thread
+    /// shows too (`voice::summary_card`).
+    Voice(Box<crate::voice::VoiceSummary>),
     /// A sub-agent: a Task or Agent call (`tool-view.tsx`'s `AgentRow`). What it did follows it as [`Block::Inside`]
     /// blocks, then its [`Block::AgentEnd`]; they show while its row is open.
     Agent(Box<AgentRow>),
@@ -1599,6 +1602,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
             WbEvent::Notice { text } | WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
+            }
+            // A voice call held in the session ended: its card, at its place (`workspace/session_voice.rs`).
+            WbEvent::VoiceCall(call) => {
+                blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
             }
             WbEvent::QueueEdit { seq, text } => {
                 if let Some(Block::User { text: previous, .. }) = users

@@ -3,9 +3,9 @@
 //! agent's turn ends, Nexus says a short version of its answer (`voice/relay.rs`). Approvals and questions stay cards
 //! in the session for the person to click: voice never answers them.
 //!
-//! The call belongs to one session. Opening another view ends it, so the microphone never stays open behind it. A
-//! session's transcript is its agent's events, so the end-of-call card has no place there: an ended call leaves
-//! nothing in the session but the messages it sent.
+//! The call belongs to one session. Opening another view ends it, so the microphone never stays open behind it. When
+//! the call ends, its end-of-call card goes in the session's log as a typed event (`wb_voice_call`), so the transcript
+//! draws it at its place and again when the session opens later (`Block::Voice`).
 
 use std::rc::Rc;
 
@@ -23,10 +23,11 @@ use crate::voice::{VoiceEvent, VoicePane};
 /// What the call says when its message did not reach the session.
 const UNSENT: &str = "The message didn't reach the session. Say it again.";
 
-/// The open session's voice call, if any.
+/// The open session's voice call, if any, and calls that ended until their card has landed.
 #[derive(Default)]
 pub(super) struct SessionVoice {
     call: Option<SessionCall>,
+    ending: Vec<SessionCall>,
 }
 
 struct SessionCall {
@@ -46,7 +47,7 @@ impl SessionVoice {
             .map(|call| call.pane.clone())
     }
 
-    /// End the call unless it belongs to `open`, the session that shows now. Its pane goes with it.
+    /// End the call unless it belongs to `open`, the session that shows now. Its pane closes; its card still lands.
     pub(super) fn end_unless(&mut self, open: Option<&str>, cx: &mut App) {
         if self
             .call
@@ -54,8 +55,28 @@ impl SessionVoice {
             .is_some_and(|call| Some(call.session.as_str()) != open)
             && let Some(call) = self.call.take()
         {
-            call.pane.update(cx, |pane, cx| pane.end(cx));
+            self.settle(call, cx);
         }
+    }
+
+    /// End `call` and keep it until its card lands ([`VoiceEvent::Ended`]). A turn still waiting for the agent is not
+    /// waited for: its session no longer shows, so its end would never be read here.
+    fn settle(&mut self, mut call: SessionCall, cx: &mut App) {
+        call.pane.update(cx, |pane, cx| pane.end(cx));
+        if let Some(relay) = call.relay.take() {
+            answer(&call.pane, relay.turn, VoiceReply::unanswered(), cx);
+        }
+        self.ending.push(call);
+    }
+
+    /// The call of `pane` landed its card: it goes. True when it was the open session's call.
+    fn landed(&mut self, pane: &Entity<VoicePane>) -> bool {
+        self.ending.retain(|call| &call.pane != pane);
+        let open = self.call.as_ref().is_some_and(|call| &call.pane == pane);
+        if open {
+            self.call = None;
+        }
+        open
     }
 
     /// `session`'s transcript moved: say what it gives the spoken turn, the end of the agent's turn above all.
@@ -98,11 +119,11 @@ fn answer(pane: &Entity<VoicePane>, turn: u64, reply: VoiceReply, cx: &mut App) 
     pane.update(cx, |pane, cx| pane.answered(turn, reply, cx));
 }
 
-/// Whether the open session's composer shows the voice button: as the Assistant's, signed in with an agent API, on a
-/// build with voice (macOS), and in a session that runs here or on a server, not one still starting.
+/// Whether the open session's composer shows the voice button: on a build with voice (macOS), signed in (a call spends
+/// the account's AI usage), and in a session that runs here or on a server, not one still starting. It needs no agent
+/// API: the session's own agent answers.
 pub(super) fn available(ws: &Workspace) -> bool {
     crate::voice::speaker::BUILT
-        && ws.agent
         && ws.session_account_gateway().is_some()
         && matches!(&ws.view, View::Code(view) if view.pending.is_none() && ws.runs(&view.id).is_some())
 }
@@ -140,9 +161,14 @@ pub(super) fn start_with(
     if ws.code_state.voice.pane(&session, cx).is_some() {
         return;
     }
+    // A call of another session that still waits for its card is not dropped: its card lands where it belongs.
+    if let Some(earlier) = ws.code_state.voice.call.take() {
+        ws.code_state.voice.settle(earlier, cx);
+    }
     let pane = cx.new(|cx| VoicePane::for_session(senses, speaker, window, cx));
-    let subscription = cx.subscribe_in(&pane, window, |this: &mut Workspace, _, event, window, cx| {
-        on_event(this, event, window, cx)
+    let owner = session.clone();
+    let subscription = cx.subscribe_in(&pane, window, move |this: &mut Workspace, pane, event, window, cx| {
+        on_event(this, &owner, pane, event, window, cx)
     });
     ws.code_state.voice.call = Some(SessionCall {
         session,
@@ -153,13 +179,29 @@ pub(super) fn start_with(
     cx.notify();
 }
 
-fn on_event(ws: &mut Workspace, event: &VoiceEvent, window: &mut Window, cx: &mut Context<Workspace>) {
+fn on_event(
+    ws: &mut Workspace,
+    session: &str,
+    pane: &Entity<VoicePane>,
+    event: &VoiceEvent,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     match event {
         VoiceEvent::Relay { turn, words } => relay(ws, *turn, words, cx),
-        // A session has no place for the end-of-call card: the call only goes.
-        VoiceEvent::Ended { .. } => {
-            ws.code_state.voice.call = None;
-            ws.focus_composer(window, cx);
+        // The card goes in the session's log; the transcript draws it once its read brings the event.
+        VoiceEvent::Ended { summary, .. } => {
+            if let Some(summary) = summary.clone() {
+                match ws.runs(session) {
+                    Some(runs) => runs.voice_call(session.to_string(), summary.into()),
+                    None => {
+                        eprintln!("nexus-desktop-gpui: voice: session {session} no longer runs here; its card is lost")
+                    }
+                }
+            }
+            if ws.code_state.voice.landed(pane) {
+                ws.focus_composer(window, cx);
+            }
         }
         VoiceEvent::SwitchToText => ws.focus_composer(window, cx),
         VoiceEvent::Kept(_) => {}
@@ -220,3 +262,7 @@ pub(super) fn beside(ws: &Workspace, session: AnyElement, window: &Window, palet
         )
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "session_voice_tests.rs"]
+mod tests;

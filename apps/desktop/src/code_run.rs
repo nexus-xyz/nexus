@@ -1686,6 +1686,11 @@ impl CodeRunner {
         self.ask(move |api| async move { api.revert_to_turn(&thread_id, turn).await })
     }
 
+    /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
+        self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
+    }
+
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });

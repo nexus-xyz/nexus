@@ -159,6 +159,57 @@ pub struct VoiceSummary {
     pub started_at: i64,
 }
 
+/// A Code session keeps the card in its log as a typed event (`wb_voice_call`), and draws it again from there.
+impl From<VoiceSummary> for nexus_workbench::event::VoiceCall {
+    fn from(summary: VoiceSummary) -> Self {
+        use nexus_workbench::event::{VoiceLine, VoiceSide};
+        nexus_workbench::event::VoiceCall {
+            started_at: summary.started_at,
+            length: summary.length,
+            line: summary.line,
+            acted: summary.acted,
+            done: summary.done,
+            turns: summary
+                .turns
+                .into_iter()
+                .map(|turn| VoiceLine {
+                    who: match turn.who {
+                        Who::You => VoiceSide::You,
+                        Who::Nexus => VoiceSide::Nexus,
+                    },
+                    text: turn.text,
+                    at: turn.at,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<nexus_workbench::event::VoiceCall> for VoiceSummary {
+    fn from(call: nexus_workbench::event::VoiceCall) -> Self {
+        use nexus_workbench::event::VoiceSide;
+        VoiceSummary {
+            length: call.length,
+            done: call.done,
+            acted: call.acted,
+            line: call.line,
+            turns: call
+                .turns
+                .into_iter()
+                .map(|line| VoiceTurn {
+                    who: match line.who {
+                        VoiceSide::You => Who::You,
+                        VoiceSide::Nexus => Who::Nexus,
+                    },
+                    text: line.text,
+                    at: line.at,
+                })
+                .collect(),
+            started_at: call.started_at,
+        }
+    }
+}
+
 /// How long a call took, as the card says it.
 pub fn call_length(ms: i64) -> String {
     let seconds = ((ms as f64) / 1000.).round().max(0.) as i64;
