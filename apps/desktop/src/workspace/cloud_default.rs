@@ -104,11 +104,12 @@ pub(super) fn cloud_repo(key: &str) -> Option<CloudRepo> {
 /// A project start made its session: its machine's sessions show in the project's group from now on. Whether the
 /// groups changed, to save them.
 pub(super) fn place_project_start(groups: &mut Groups, start: &CloudStart) -> bool {
-    let Some(run) = &start.project else {
+    let run = &start.run;
+    let Some(project) = run.project_id() else {
         return false;
     };
     run.machine()
-        .is_some_and(|machine| groups.set_gateway_machine(&machine, &run.id))
+        .is_some_and(|machine| groups.set_gateway_machine(&machine, project))
 }
 
 impl CloudUi {

@@ -104,7 +104,8 @@ impl Fake {
     }
 }
 
-fn thread(id: &str, status: &str) -> Value {
+/// A session on the fake host, as `wb_overview` lists it.
+pub(crate) fn thread(id: &str, status: &str) -> Value {
     json!({
         "id": id, "projectId": "p1", "title": "Fix the build", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],

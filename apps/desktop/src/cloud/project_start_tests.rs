@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use nexus_cloud::Error;
-use nexus_cloud::desktop::sessions::{CloudSession, State};
+use nexus_cloud::desktop::sessions::{CloudSession, State, Target};
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 
 use super::*;
+use crate::attachments::{Attachment, Draft};
 use crate::cloud::waiting::Waiting;
 use crate::code_run::NewSession;
 
@@ -28,9 +29,25 @@ fn start(via: Via) -> CloudStart {
             attachments: Default::default(),
         },
         waiting: Waiting::default(),
-        cloning: Default::default(),
-        project: Some(ProjectRun::new("prj_abcdefabcdef", "Checkout")),
+        run: ProjectRun::new("prj_abcdefabcdef"),
         memory: None,
+    }
+}
+
+/// The run of a start built by [`start`].
+fn run_of(start: &CloudStart) -> ProjectRun {
+    start.run.clone()
+}
+
+/// A file the person attached.
+fn file(name: &str) -> Attachment {
+    Attachment {
+        id: 1,
+        name: name.into(),
+        bytes: std::sync::Arc::new(vec![b'a'; 4]),
+        media_type: None,
+        thumbnail: None,
+        artifact: None,
     }
 }
 
@@ -56,13 +73,73 @@ fn session(state: State, thread: Option<&str>, error: Option<&str>) -> CloudSess
 #[test]
 fn the_start_names_the_project_and_the_payer_follows_the_model_chip() {
     let plan = start(Via::Subscription);
-    let run = plan.project.clone().unwrap_or_default();
+    let run = run_of(&plan);
     let asked = ask(&plan, &run);
-    assert_eq!(asked.project, "prj_abcdefabcdef");
+    assert_eq!(asked.target, Target::Project("prj_abcdefabcdef".into()));
     assert_eq!(asked.key, "req-1", "the request id is the idempotency key");
     assert_eq!(asked.payer, "plan");
     assert!(asked.body().get("repo").is_none(), "never a repository with a project");
     assert_eq!(ask(&start(Via::Nexus), &run).payer, "nexus");
+}
+
+/// A start outside a Gateway project names the one repository, with no project id.
+#[test]
+fn a_repository_start_names_the_repository_alone() {
+    let start = start(Via::Nexus);
+    let asked = ask(&start, &ProjectRun::repo("acme/api"));
+    assert_eq!(asked.target, Target::Repo("acme/api".into()));
+    let body = asked.body();
+    assert_eq!(body["repo"], "acme/api");
+    assert!(body.get("projectId").is_none(), "never a project with a repository");
+    assert_eq!(body["prompt"], "Fix the login", "Gateway starts it with the text");
+}
+
+/// Files no longer refuse the start: Gateway's start takes the text, and the files follow as the first message.
+#[test]
+fn a_start_with_files_sends_the_files_as_its_first_message() {
+    let mut start = start(Via::Nexus);
+    start.new.attachments = Draft {
+        images: Vec::new(),
+        files: vec![file("notes.txt")],
+        upload: None,
+    };
+    assert_eq!(
+        ask(&start, &run_of(&start)).prompt,
+        "Fix the login",
+        "the first message is the text alone"
+    );
+    let first = super::first_message(&start.new.attachments).expect("the files go as a message");
+    assert_eq!(first.text, "", "Gateway's start carried the text");
+    assert_eq!(first.attachments.files.len(), 1);
+    assert_eq!(first.attachments.files[0].name, "notes.txt");
+    assert!(
+        super::first_message(&Draft::default()).is_none(),
+        "nothing attached, nothing sent"
+    );
+}
+
+/// Gateway's start refuses a blank prompt: a start with files and no text asks for them, and one with nothing starts.
+#[test]
+fn a_start_with_no_text_says_what_it_has() {
+    let mut start = start(Via::Nexus);
+    start.new.text = "  ".into();
+    assert_eq!(ask(&start, &run_of(&start)).prompt, "Start the session.");
+    start.new.attachments = Draft {
+        images: Vec::new(),
+        files: vec![file("notes.txt")],
+        upload: None,
+    };
+    assert_eq!(
+        ask(&start, &run_of(&start)).prompt,
+        "See the attached files.",
+        "the files say it for the person"
+    );
+    start.new.text = "Fix the login".into();
+    assert_eq!(
+        ask(&start, &run_of(&start)).prompt,
+        "Fix the login",
+        "the person's own text goes as it is"
+    );
 }
 
 #[test]
@@ -70,7 +147,7 @@ fn the_project_start_sends_the_composer_mode_and_effort() {
     let mut start = start(Via::Nexus);
     start.new.permission_mode = "plan".into();
     start.new.effort = Some(Effort::High);
-    let run = start.project.clone().unwrap_or_default();
+    let run = run_of(&start);
     let body = ask(&start, &run).body();
     assert_eq!(body["permissionMode"], "plan");
     assert_eq!(body["effort"], "high");
@@ -108,14 +185,15 @@ fn every_refusal_says_why_in_words() {
             "{error:?}: {line:?} is too long for the note row"
         );
     }
-    for line in [NOT_STARTED, FILES_FIRST] {
-        assert!(line.chars().count() <= 85, "{line:?} is too long for the note row");
-    }
+    assert!(
+        NOT_STARTED.chars().count() <= 85,
+        "{NOT_STARTED:?} is too long for the note row"
+    );
 }
 
 #[test]
 fn a_refused_start_is_read_once() {
-    let run = ProjectRun::new("prj_abcdefabcdef", "Checkout");
+    let run = ProjectRun::new("prj_abcdefabcdef");
     assert_eq!(refuse(&run, "No.".into()), "No.");
     assert_eq!(run.take_refused().as_deref(), Some("No."));
     assert_eq!(run.take_refused(), None, "Try again starts clean");
@@ -135,7 +213,7 @@ const QUICK: Patience = Patience {
 #[tokio::test]
 async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);
-    let run = start.project.clone().unwrap_or_default();
+    let run = run_of(&start);
     let answers = script(vec![
         Ok(session(State::Starting, None, None)),
         Err(Error::Network("blip".into())),
@@ -151,7 +229,7 @@ async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
 #[tokio::test]
 async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
     let start = start(Via::Nexus);
-    let run = start.project.clone().unwrap_or_default();
+    let run = run_of(&start);
     let answers = script(vec![Ok(session(State::Failed, None, Some("setup failed")))]);
     let read = || {
         let next = answers.borrow_mut().pop_front();
@@ -169,7 +247,7 @@ async fn an_ended_session_fails_the_start_and_try_again_starts_a_new_one() {
 #[tokio::test]
 async fn a_start_the_person_ended_stops_waiting() {
     let start = start(Via::Nexus);
-    let run = start.project.clone().unwrap_or_default();
+    let run = run_of(&start);
     start.waiting.end();
     let read = || async { Ok(session(State::Starting, None, None)) };
     assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(ENDED.to_string()));
@@ -178,7 +256,7 @@ async fn a_start_the_person_ended_stops_waiting() {
 #[tokio::test]
 async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
     let start = start(Via::Nexus);
-    let run = start.project.clone().unwrap_or_default();
+    let run = run_of(&start);
     let read = || async { Ok(session(State::Starting, None, None)) };
     assert_eq!(thread_of(&start, &run, QUICK, read).await, Err(NOT_STARTED.to_string()));
     assert_eq!(
@@ -189,16 +267,15 @@ async fn a_machine_that_never_starts_the_session_fails_at_the_deadline() {
 }
 
 #[test]
-fn a_project_start_is_known_by_its_gateway_session_until_its_thread_arrives() {
+fn a_start_is_known_by_its_gateway_session_until_its_thread_arrives() {
     let start = start(Via::Nexus);
-    let run = start.project.clone().unwrap_or_default();
-    assert_eq!(start.session_id(), "t_req-1");
-    run.with(|state| state.session = Some("cs_1".into()));
+    assert_eq!((start.thread(), start.machine_session()), (None, None), "nothing yet");
+    start.run.with(|state| state.session = Some("cs_1".into()));
     assert_eq!(
-        start.machine_session(),
-        "cs_1",
+        start.machine_session().as_deref(),
+        Some("cs_1"),
         "its machine carries Gateway's session id"
     );
-    run.with(|state| state.thread = Some("th_1".into()));
-    assert_eq!(start.session_id(), "th_1");
+    start.run.with(|state| state.thread = Some("th_1".into()));
+    assert_eq!(start.thread().as_deref(), Some("th_1"));
 }

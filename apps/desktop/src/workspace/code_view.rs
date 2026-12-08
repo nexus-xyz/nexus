@@ -1203,11 +1203,11 @@ impl Workspace {
                 private: false,
                 pushed_at: None,
             });
-            // A project start goes back to its project, as the person had it.
-            if let Some(run) = &start.project {
+            // A start in a project goes back to it, as the person had it.
+            if let Some(project) = start.run.project_id() {
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                    .and_then(|view| view.in_project(None, Some(project)));
                 self.cloud_ui.run_picked = true;
             }
         } else {
