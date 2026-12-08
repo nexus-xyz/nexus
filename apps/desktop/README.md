@@ -339,7 +339,7 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 Package a build with CEF, from this folder:
 
 ```sh
-packaging/package.sh        # Linux (x86_64) and macOS (arm64)
+packaging/package.sh        # Linux (x86_64) and macOS (arm64; x86_64 with CARGO_BUILD_TARGET=x86_64-apple-darwin)
 pwsh packaging/package.ps1  # Windows (x86_64)
 ```
 
@@ -375,8 +375,8 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 ### Updates
 
 The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
-package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_64-exe`, `linux-x86_64-tarball`),
-and installs it only when the package's minisign signature checks against the public key compiled in.
+package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `darwin-x86_64-dmg`, `windows-x86_64-exe`,
+`linux-x86_64-tarball`), and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this

@@ -1,10 +1,11 @@
-import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CloudStopReason, type ChatSessionSummary, type Session, type SessionLifecycle, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudSleepDetail, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, steerRoute, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
-import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst } from "./drawer-groups";
+import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst, stateWord } from "./drawer-groups";
+import { LIMIT_REACHED } from "./shown-error";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 30, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -17,6 +18,11 @@ const session = (id: string, fields: Partial<Session> = {}): Session => ({
   id, repo: "acme/landing-page", agent: "claude", model: null, title: `Session ${id}`, state: "running", threadId: `t_${id}`, error: null,
   startedBy: { kind: "person", id: "usr_1" }, createdAt: at(60), updatedAt: at(10), stoppedAt: null, machine: machine(`cm_${id}`, { sessionId: null }),
   fencingToken: 1, runner: null, ...fields,
+});
+
+it("routes a message with files to the host even when Gateway started the session", () => {
+  expect(steerRoute("send", { sessionId: "cs_1" }, true)).toBe("host");
+  expect(steerRoute("send", { sessionId: "cs_1" }, false)).toBe("gateway");
 });
 
 describe("a cloud session's history on its screen", () => {
@@ -87,6 +93,12 @@ describe("cloudError", () => {
     expect(cloudError("nope")).toBe("Could not reach Cloud sessions.");
   });
 
+  it("reports a missing project and an unsupported payer in the start form", () => {
+    expect(cloudError(new CoreError(404, "no such project", "not_found"), "project")).toBe("This project is unavailable.");
+    expect(cloudError(new CoreError(400, "This Gateway runs Cloud sessions on Nexus credits only.", "payer_unsupported"), "project"))
+      .toBe("This payer is unavailable in Cloud.");
+  });
+
   it("says a spent budget as a fact, and never passes on other words that send the person to pay (App Review 5.6)", () => {
     expect(cloudError(new CoreError(402, "This team's budget is spent. An owner can raise it in Billing.", "budget_exceeded"))).toBe("This organization has reached its usage limit.");
     const other = cloudError(new CoreError(402, "an owner can add credit in billing", "something_new"));
@@ -114,12 +126,58 @@ describe("the phone's cloud sessions, as one list", () => {
 
   it("reads a sleeping machine as asleep and not live, and a failed one as failed", () => {
     const [asleep] = cloudRows([], [machine("cm_1", { state: "sleeping", sleepingSince: at(1) })]);
-    expect(asleep).toMatchObject({ live: false, asleep: true, failed: false, updatedAt: at(1) });
+    expect(asleep).toMatchObject({ live: false, asleep: true, failed: false, updatedAt: at(1), machineState: "sleeping" });
     const [failed] = cloudRows([session("cs_1", { state: "failed" })], []);
-    expect(failed).toMatchObject({ live: false, failed: true });
+    expect(failed).toMatchObject({ live: false, failed: true, machineState: "ready" });
+    const [starting] = cloudRows([session("cs_2", { state: "starting", machine: null })], []);
+    expect(starting?.machineState).toBeNull();
   });
 
   const status = { asks: 0, working: false, waking: false, stopped: false };
+  it.each([
+    ["budget", LIMIT_REACHED, true, "failed"],
+    ["not_enabled", CLOUD_OFF, true, "failed"],
+    ["idle", "Asleep after a while with nothing to do. A message wakes it.", false, "idle"],
+    ["max_run", "Asleep after its longest run. A message starts a new run.", false, "idle"],
+    ["resize", null, false, "working"],
+    [null, null, false, "idle"],
+  ] satisfies [CloudStopReason | null, string | null, boolean, CloudListRow["state"]][])(
+    "maps a %s stop reason to the sleep line, Send restriction and list mark",
+    (stopReason, line, blocksSend, mark) => {
+      const detail = cloudSleepDetail(stopReason);
+      expect(detail).toEqual(line === null ? null : { text: line, blocksSend });
+
+      const sleeping = machine("cm_1", { state: "sleeping", stopReason });
+      const rows = cloudRows([session("cs_1", { machine: sleeping })], [machine("cm_desk", { state: "sleeping", stopReason })]);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.sleptBecause).toBe(stopReason === "resize" ? null : stopReason);
+        expect(cloudRowState(row, { kind: "approval" })).toBe(mark);
+      }
+    },
+  );
+
+  it("marks a session asleep on a spending limit as failed, even when Gateway's lifecycle says asleep", () => {
+    const [row] = cloudRows([session("cs_1", { lifecycle: "asleep", machine: machine("cm_1", { state: "sleeping", stopReason: "budget" }) })], []);
+    expect(row).toMatchObject({ lifecycle: "asleep", sleptBecause: "budget" });
+    expect(cloudRowState(row!, undefined)).toBe("failed");
+  });
+
+  it.each(["sleeping", "stopping"] as const)("treats a %s machine resizing as starting", (state) => {
+    const resizing = machine("cm_1", { state, stopReason: "resize" });
+    const [row] = cloudRows([], [resizing]);
+    expect(row).toMatchObject({ starting: "starting", asleep: false, live: false });
+    expect(cloudStatusWord(row!, status)).toBe("Starting machine");
+    expect(cloudResting(undefined, resizing)).toBe(false);
+  });
+
+  it("drops an unknown stop reason and a stop reason left on a ready machine", () => {
+    // A newer Gateway can return a reason this app does not know yet.
+    const unknownReason = { ...machine("cm_unknown", { state: "sleeping" }), stopReason: "future_reason" } as unknown as CloudMachine;
+    const rows = cloudRows([], [unknownReason, machine("cm_ready", { stopReason: "budget" })]);
+    expect(rows.map((row) => row.sleptBecause)).toEqual([null, null]);
+  });
+
   it.each([
     ["queued", "queued", false, false, "Waiting for a machine · tries again at 12:05"],
     ["creating", "creating", false, false, "Starting machine"],
@@ -167,7 +225,7 @@ describe("the phone's cloud sessions, as one list", () => {
 });
 
 describe("a cloud session's mark, from its latest event", () => {
-  const live = { live: true, failed: false, starting: null };
+  const live = { live: true, failed: false, starting: null, sleptBecause: null };
   it("needs you while its latest event asks, works otherwise, and rests after its turn", () => {
     expect(cloudRowState(live, { kind: "approval" })).toBe("needsYou");
     expect(cloudRowState(live, { kind: "text" })).toBe("working");
@@ -182,6 +240,30 @@ describe("a cloud session's mark, from its latest event", () => {
     const [row] = cloudRows([], [machine("cm_1", { state: "starting" })]);
     expect(cloudRowState(row!, { kind: "approval" })).toBe("working");
     expect(cloudRowState(row!, { kind: "turnEnd", status: "error" })).toBe("working");
+  });
+
+  it("reads Gateway's lifecycle when it says one: a needs-you session shows Needs you in its row", () => {
+    const [row] = cloudRows([session("cs_1", { state: "running", lifecycle: "needs-you" })], []);
+    expect(row?.lifecycle).toBe("needs-you");
+    expect(cloudRowState(row!, { kind: "text" })).toBe("needsYou");
+    expect(stateWord(cloudRowState(row!, undefined))).toBe("Needs you");
+    // An older Gateway omits it: the row reads its latest event, as it did.
+    const [older] = cloudRows([session("cs_2")], []);
+    expect(older?.lifecycle).toBeNull();
+    expect(cloudRowState(older!, { kind: "text" })).toBe("working");
+    expect(cloudRowState(older!, { kind: "approval" })).toBe("needsYou");
+  });
+
+  it("says each lifecycle in the header's words, as a row and the web do", () => {
+    const words = (lifecycle: SessionLifecycle) => cloudStatusWord({ failed: false, asleep: false, lifecycle }, { asks: 0, working: true, waking: false, stopped: false });
+    expect((["starting", "running", "needs-you", "idle", "asleep", "failed", "stopped"] as SessionLifecycle[]).map(words))
+      .toEqual(["Starting", "Working", "Needs you", "Idle", "Asleep", "Failed", "Stopped"]);
+    // A message that waits for a sleeping machine's host says Waking, and an open approval says Needs you.
+    expect(cloudStatusWord({ failed: false, asleep: true, lifecycle: "asleep" }, { asks: 0, working: false, waking: true, stopped: false })).toBe("Waking");
+    expect(cloudStatusWord({ failed: false, asleep: false, lifecycle: "running" }, { asks: 1, working: true, waking: false, stopped: false })).toBe("Needs you");
+    // An older Gateway's words come from its state, its machine and the transcript, as before.
+    expect(cloudStatusWord({ failed: false, asleep: false }, { asks: 0, working: true, waking: false, stopped: false })).toBe("Working");
+    expect(cloudStatusWord({ failed: true, asleep: false }, { asks: 0, working: false, waking: false, stopped: false })).toBe("Failed");
   });
 
   it("reads the latest event's kind and status, and nothing from a body that does not read", () => {
@@ -212,7 +294,7 @@ describe("the machine's retry time", () => {
 
 const cloud = (key: string, state: CloudListRow["state"], project: string | null, minutesAgo: number): CloudListRow => ({
   key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, agent: null, updatedAt: at(minutesAgo),
-  live: true, starting: null, queuedUntil: null, failed: false, asleep: false, rootId: null, state,
+  live: true, starting: null, queuedUntil: null, lifecycle: null, failed: false, asleep: false, sleptBecause: null, rootId: null, state,
 });
 const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
   source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
