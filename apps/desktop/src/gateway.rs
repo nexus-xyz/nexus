@@ -401,6 +401,13 @@ pub struct Gateway {
 /// The Gateway the app uses now, for the usage signals' loop (`Gateway::start`): the newest one made.
 static SIGNALS_INNER: Mutex<std::sync::Weak<Inner>> = Mutex::new(std::sync::Weak::new());
 
+/// The signed-in or signed-out client of the Gateway in use now, for a reader that runs apart from the windows
+/// (`services/client_notices.rs`). None before the first Gateway starts.
+pub(crate) fn current_client() -> Option<Client> {
+    let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
+    inner.client.lock().ok().map(|client| client.clone())
+}
+
 /// What every window shares: the runtime, the address and the signed-in client.
 struct Inner {
     runtime: tokio::runtime::Handle,
