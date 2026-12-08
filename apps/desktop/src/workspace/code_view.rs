@@ -1959,7 +1959,7 @@ impl Workspace {
                         marks,
                         images,
                         palette,
-                        Some(self.artifact_opener(cx)),
+                        Some(self.artifact_actions(cx)),
                         Some(self.sent_file_opener(cx)),
                     ),
                 };
@@ -2987,7 +2987,7 @@ impl Workspace {
                         )
                     }),
                     palette,
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
@@ -4415,7 +4415,7 @@ pub(super) fn user_prompt(
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
-    on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<super::artifact_chip_menu::ArtifactActions>,
     on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
     // The files list is the text's end, after the artifacts block: it comes off first.
