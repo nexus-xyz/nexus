@@ -252,7 +252,7 @@ pub struct App {
 
 enum Attach {
     /// A link that resumed the session after the phone processed up to `n`.
-    Resumed { link: Link, hello: Hello, n: u64 },
+    Resumed { link: Link, hello: Box<Hello>, n: u64 },
     /// A newer session from the same phone evicts this one.
     Evict,
 }
@@ -310,14 +310,14 @@ impl Sessions {
             {
                 let attach = Attach::Resumed {
                     link,
-                    hello,
+                    hello: Box::new(hello),
                     n: asked.n,
                 };
                 match slot.attach.send(attach) {
                     Ok(()) => return None,
                     // The session ended meanwhile: a new one starts with the link.
                     Err(mpsc::error::SendError(Attach::Resumed { link, hello, .. })) => {
-                        return Some(self.start(device, resume, link, hello));
+                        return Some(self.start(device, resume, link, *hello));
                     }
                     Err(_) => return None,
                 }
@@ -531,7 +531,7 @@ impl Driver {
                         // The phone came back on a newer link: the old one, if it still stands, goes.
                         self.close_link(Bye::Replaced).await;
                         let (hello, replay) = {
-                            let doc = self.hello(hello, true);
+                            let doc = self.hello(*hello, true);
                             let mut core = self.core();
                             let replay = core.replay_after(n).unwrap_or_default();
                             core.acked(n);
