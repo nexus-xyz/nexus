@@ -342,7 +342,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           accessibilityViewIsModal
         >
           <SearchPanel
-            recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error}
+            recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows}
             onClose={() => {
               Keyboard.dismiss();
               setPanel(null);
