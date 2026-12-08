@@ -277,7 +277,8 @@ impl Workspace {
         }
         crate::web::warm();
         self.page_opening_auto = false;
-        account_gateway.frame_page_version(id.to_string(), version, self.page_path(id, cx));
+        let path = self.artifact_requested(self.page_path(id, cx));
+        account_gateway.frame_page_version(id.to_string(), version, path);
         cx.notify();
     }
 

@@ -558,6 +558,7 @@ impl Workspace {
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
         self.page_opening_auto = auto;
+        let path = self.artifact_requested(path);
         account_gateway.frame_page_version(id, page.version, path);
         cx.notify();
     }

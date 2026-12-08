@@ -595,7 +595,7 @@ impl Workspace {
                     .when(selecting, |places| places.opacity(0.4)),
             )
             .children(self.render_select_head(sb, palette, cx))
-            .children(self.render_filter_field(sb, palette))
+            .children(self.render_filter_field(sb, palette, cx))
             .child(
                 v_flex()
                     .id("sidebar-groups")
