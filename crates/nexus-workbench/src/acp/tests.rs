@@ -1846,7 +1846,6 @@ fn full_access_on_a_conversation_left_in_agys_auto_is_set_to_accept_edits() {
     assert_eq!(acp.in_force.1, PermissionMode::BypassPermissions);
 }
 
-mod cursor;
 mod opencode;
 
 /// OpenCode on Nexus's route asks for no sign-in of its own: a sign-in error on a `nexus/` model is Gateway's refusal,

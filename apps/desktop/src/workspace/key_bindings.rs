@@ -17,13 +17,13 @@ use nexus_desktop_core::key_bindings::{self as rules, Bindings, KeyBinding as Ke
 
 use crate::workspace::code_nav::{NextPrompt, PreviousPrompt, SessionLatest, SessionTop};
 use crate::workspace::session_keys::{
-    AddProject, ArchiveSession, CopyBranch, CycleEffort, CycleMode, CycleModel, DeleteSession, FocusComposer,
-    JUMP_BINDS, NextSession, OpenArtifacts, OpenInbox, PickModel, PreviousSession, RenameSession, SnoozeSession,
-    StopTurn, ToggleChanges,
+    AccountMenu, AddProject, ArchiveSession, CopyBranch, CycleEffort, CycleMode, CycleModel, DeleteSession,
+    FocusComposer, JUMP_BINDS, NextAccount, NextSession, OpenArtifacts, OpenInbox, PickModel, PreviousSession,
+    RenameSession, SnoozeSession, StopTurn, ToggleChanges,
 };
 use crate::workspace::{
-    FindInChat, GoBack, GoForward, NewChat, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
-    SideTool7, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    FindInChat, FindNext, FindPrevious, GoBack, GoForward, NewChat, SideTool1, SideTool2, SideTool3, SideTool4,
+    SideTool5, SideTool6, SideTool7, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -54,7 +54,9 @@ impl Rebindable {
 }
 
 /// The session keys that run while typing, over a text box's own key with the same keystroke.
-const OVER_TEXT_BOXES: [&str; 16] = [
+const OVER_TEXT_BOXES: [&str; 18] = [
+    "account-menu",
+    "next-account",
     "add-project",
     "previous-session",
     "next-session",
@@ -85,7 +87,7 @@ fn defaults(id: &str) -> Option<rules::Shortcut> {
 }
 
 /// The shortcuts a person can change here, in the Nexus app's order and groups.
-pub const REBINDABLE: [Rebindable; 35] = [
+pub const REBINDABLE: [Rebindable; 39] = [
     Rebindable {
         id: "new-session",
         label: "New session",
@@ -121,6 +123,18 @@ pub const REBINDABLE: [Rebindable; 35] = [
         label: "Find in the session",
         group: "Session",
         bind: |keys, context| KeyBinding::new(keys, FindInChat, Some(context)),
+    },
+    Rebindable {
+        id: "find-next",
+        label: "Next match",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, FindNext, Some(context)),
+    },
+    Rebindable {
+        id: "find-previous",
+        label: "Previous match",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, FindPrevious, Some(context)),
     },
     Rebindable {
         id: "toggle-changes",
@@ -229,6 +243,18 @@ pub const REBINDABLE: [Rebindable; 35] = [
         label: "Next permission mode (Full access only from its menu)",
         group: "Session",
         bind: |keys, context| KeyBinding::new(keys, CycleMode, Some(context)),
+    },
+    Rebindable {
+        id: "account-menu",
+        label: "Pick the plan account new sessions start on",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, AccountMenu, Some(context)),
+    },
+    Rebindable {
+        id: "next-account",
+        label: "Next plan account",
+        group: "Session",
+        bind: |keys, context| KeyBinding::new(keys, NextAccount, Some(context)),
     },
     Rebindable {
         id: "archive-session",
@@ -356,10 +382,22 @@ fn history_default(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Find next and previous are this build's own too: F3 and Mod+G, with Shift for previous, until the person changes
+/// them. Empty for any other id.
+fn find_default(id: &str, mac: bool) -> &'static [&'static str] {
+    match (id, mac) {
+        ("find-next", true) => &["f3", "cmd-g"],
+        ("find-next", false) => &["f3", "ctrl-g"],
+        ("find-previous", true) => &["shift-f3", "cmd-shift-g"],
+        ("find-previous", false) => &["shift-f3", "ctrl-shift-g"],
+        _ => &[],
+    }
+}
+
 /// `id`'s keystroke for GPUI and its labels, or None when the person cleared it.
 pub fn keystroke(id: &str) -> Option<String> {
     if !current().contains_key(id)
-        && let Some(stroke) = history_default(id)
+        && let Some(stroke) = history_default(id).or_else(|| find_default(id, MAC).first().copied())
     {
         return Some(stroke.into());
     }
@@ -510,6 +548,19 @@ pub fn bindings(from: &Bindings) -> Vec<KeyBinding> {
                     out.push(KeyBinding::new(stroke, GoBack, Some("Workspace > Input")));
                 } else {
                     out.push(KeyBinding::new(stroke, GoForward, Some("Workspace > Input")));
+                }
+            }
+            continue;
+        }
+        if !from.contains_key(shortcut.id) && !find_default(shortcut.id, MAC).is_empty() {
+            for &stroke in find_default(shortcut.id, MAC) {
+                out.push((shortcut.bind)(stroke, "Workspace"));
+                for context in ["Workspace > Terminal", "Workspace > WebView"] {
+                    out.push(KeyBinding::new(
+                        stroke,
+                        Unbind(shortcut.action_name().into()),
+                        Some(context),
+                    ));
                 }
             }
             continue;
@@ -759,6 +810,13 @@ pub fn record(id: &str, stroke: &Keystroke, from: &Bindings, mac: bool) -> Outco
                 _ => {}
             }
         }
+        if !from.contains_key(shortcut.id) {
+            match shortcut.id {
+                "find-next" => more.push((shortcut.label.into(), Key::mod_key("g"))),
+                "find-previous" => more.push((shortcut.label.into(), Key::mod_key("g").shift())),
+                _ => {}
+            }
+        }
     }
     if let Some(why) = rules::taken_by(&binding, Some(id), from, &more) {
         return Outcome::Refused(why);
@@ -767,6 +825,9 @@ pub fn record(id: &str, stroke: &Keystroke, from: &Bindings, mac: bool) -> Outco
     let default = rebindable(id).and_then(Rebindable::default_key);
     if default.is_some_and(|default| rules::same_binding(&binding, &default))
         || history_default(id).is_some_and(|stroke| keystrokes(&binding, mac).iter().any(|key| key == stroke))
+        || keystrokes(&binding, mac)
+            .iter()
+            .any(|key| find_default(id, mac).contains(&key.as_str()))
     {
         next.remove(id);
     } else {
@@ -856,6 +917,8 @@ mod tests {
             (format!("{MOD}-shift-m"), "CycleModel"),
             (format!("{MOD}-shift-e"), "CycleEffort"),
             (format!("{MOD}-alt-shift-a"), "CycleMode"),
+            (format!("{MOD}-alt-p"), "AccountMenu"),
+            (format!("{MOD}-alt-shift-p"), "NextAccount"),
             (format!("{MOD}-shift-s"), "ArchiveSession"),
             (format!("{MOD}-shift-h"), "SnoozeSession"),
             (format!("{MOD}-shift-c"), "CopyBranch"),
@@ -1155,12 +1218,35 @@ mod tests {
     }
 
     #[test]
+    fn find_next_and_previous_have_f3_and_mod_g_until_changed() {
+        let none = Bindings::new();
+        for typing in [false, true] {
+            assert_eq!(runs(&none, "f3", typing), Some("workspace::FindNext"));
+            assert_eq!(runs(&none, "shift-f3", typing), Some("workspace::FindPrevious"));
+            assert_eq!(runs(&none, &format!("{MOD}-g"), typing), Some("workspace::FindNext"));
+            assert_eq!(
+                runs(&none, &format!("{MOD}-shift-g"), typing),
+                Some("workspace::FindPrevious")
+            );
+        }
+        let mut changed = Bindings::new();
+        changed.insert("find-next".into(), Some(Key::at("F8", "F8").bare()));
+        assert_eq!(runs(&changed, "f8", false), Some("workspace::FindNext"));
+        assert_eq!(runs(&changed, "f3", false), None);
+    }
+
+    #[test]
     fn shared_ids_match_the_nexus_app_and_native_history_keeps_its_own_ids() {
         let table = rules::code_shortcuts();
         for shortcut in &REBINDABLE {
             if matches!(shortcut.id, "history-back" | "history-forward") {
                 assert_eq!(shortcut.group, "Navigation");
                 assert!(history_default(shortcut.id).is_some());
+                continue;
+            }
+            // Find next and previous are this build's own.
+            if !find_default(shortcut.id, MAC).is_empty() {
+                assert_eq!(shortcut.group, "Session");
                 continue;
             }
             let theirs = table.iter().find(|s| s.id == shortcut.id).expect(shortcut.id);
@@ -1170,10 +1256,6 @@ mod tests {
                     // GPUI toggles the pane. The shared catalog also describes showing the conversation.
                     assert_eq!(shortcut.label, "Expand or collapse the Workbench");
                     assert_eq!(theirs.label, "Expand the workbench, or show the conversation again");
-                }
-                "tool-agents" => {
-                    assert_eq!(shortcut.label, "Overview");
-                    assert_eq!(theirs.label, "Agents");
                 }
                 _ => assert_eq!(theirs.label, shortcut.label),
             }

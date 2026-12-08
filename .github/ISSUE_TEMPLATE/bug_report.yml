@@ -79,7 +79,7 @@ body:
     attributes:
       label: Agent and model
       description: Optional. If the bug is in a session, name the agent and the model.
-      placeholder: Claude Code, Codex, Cursor, OpenCode or Antigravity, and the model
+      placeholder: Claude Code, Codex, Grok, OpenCode or Antigravity, and the model
   - type: input
     id: gpu
     attributes:

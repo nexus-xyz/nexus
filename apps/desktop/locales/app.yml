@@ -875,3 +875,9 @@ _version: 2
 "Send usage data":
   es: "Enviar datos de uso"
   pt-BR: "Enviar dados de uso"
+"Runs on {machine}":
+  es: "Se ejecuta en {machine}"
+  pt-BR: "Roda em {machine}"
+"New session on {machine}":
+  es: "Nueva sesión en {machine}"
+  pt-BR: "Nova sessão em {machine}"

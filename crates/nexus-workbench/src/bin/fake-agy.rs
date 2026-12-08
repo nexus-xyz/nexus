@@ -34,11 +34,8 @@ fn main() {
     let grok = grok_dir.is_some();
     let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
-    let cursor_dir = std::env::var("FAKE_CURSOR_DIR").ok();
-    let cursor = cursor_dir.is_some();
     let folder = std::path::PathBuf::from(
         grok_dir
-            .or(cursor_dir)
             .or_else(|| std::env::var("FAKE_AGY_DIR").ok())
             .unwrap_or_else(|| ".".into()),
     );
@@ -84,9 +81,6 @@ fn main() {
     if auto {
         modes.insert(2, "auto");
     }
-    if cursor {
-        modes = vec!["agent", "plan", "ask"];
-    }
     if grok {
         modes = vec!["ask", "plan"];
     }
@@ -124,13 +118,7 @@ fn main() {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = &message["params"];
         let answer = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        let end = |id: &Value, text: &str, stop: &str| {
-            if cursor {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop } })
-            } else {
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } })
-            }
-        };
+        let end = |id: &Value, text: &str, stop: &str| json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop, "usage": { "inputTokens": 10, "outputTokens": text.len() } } });
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
                 let mut methods = vec![json!({"id": "grok.com"})];
@@ -288,7 +276,7 @@ fn main() {
             }
             Some("session/set_mode") => {
                 let mode = params["modeId"].as_str().unwrap_or_default();
-                if (cursor || grok) && mode == "plan" && std::env::var_os("FAKE_CURSOR_REFUSE_PLAN").is_some() {
+                if grok && mode == "plan" && std::env::var_os("FAKE_GROK_REFUSE_PLAN").is_some() {
                     say(
                         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "Plan refused by stand-in" } }),
                     );
@@ -332,7 +320,7 @@ fn main() {
             },
             Some("session/set_config_option") => say(answer(json!({}))),
             Some("session/prompt") => {
-                if cursor || grok {
+                if grok {
                     append("prompts", &params["prompt"].to_string());
                 }
                 let text = params["prompt"]

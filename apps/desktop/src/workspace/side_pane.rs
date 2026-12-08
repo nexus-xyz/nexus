@@ -609,6 +609,12 @@ impl SidePane {
         self.has_commands() || self.draft_commands()
     }
 
+    /// Whether this folder's own shells reached the terminal limit, so New terminal is disabled. A session's shared
+    /// Commands have no such set.
+    fn terminal_full(&self, cx: &App) -> bool {
+        !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
+    }
+
     /// Whether the terminal tool shows: a folder's shells here, or a server's note.
     fn has_terminal(&self) -> bool {
         self.shows_commands() || self.terminal().is_some() || (self.server.is_some() && self.tool == Tool::Terminal)
@@ -837,8 +843,9 @@ impl Workspace {
             .map(|scope| {
                 (
                     scope,
-                    self.history
-                        .get(self.history_at)
+                    self.journal
+                        .places
+                        .get(self.journal.at)
                         .cloned()
                         .unwrap_or(super::Place::Chat(None)),
                 )
@@ -1388,7 +1395,7 @@ impl Workspace {
             (Scope::Project(id), View::NewCode) => self.code_form.project.as_ref() == Some(id) && !self.cloud_ui.on,
             _ => true,
         };
-        let same_route = self.history.get(self.history_at) == Some(&route) && same_target;
+        let same_route = self.journal.current() == Some(&route) && same_target;
         if !same_route {
             self.side.restoring_scope = None;
             return false;
@@ -3358,7 +3365,7 @@ impl Workspace {
                 );
             }
             let slug = entry.slug();
-            let refusal = self.entry_refusal(entry);
+            let refusal = self.entry_refusal(entry, cx);
             let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
                 .then(|| self.side_chat_state(cx))
                 .flatten();
@@ -3489,12 +3496,12 @@ mod pending_tests {
                 } else {
                     View::Code(CodeView::new("delayed-thread".into(), window, cx))
                 };
-                workspace.history = vec![if project {
+                workspace.journal.places = vec![if project {
                     super::super::Place::NewCode
                 } else {
                     super::super::Place::Code("delayed-thread".into())
                 }];
-                workspace.history_at = 0;
+                workspace.journal.at = 0;
                 workspace.code_form.project = Some("delayed-project".into());
                 workspace.cloud_ui.on = false;
                 workspace.side = SidePane::new();

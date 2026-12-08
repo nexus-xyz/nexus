@@ -17,6 +17,7 @@ import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
 import { ChatNextStep } from "@/chat-next-step-card";
 import { fromStored, isImage, keepSent, readImage, toInput, type ComposerImage } from "@/chat-images";
+import { cloudDraftAttachments } from "@/cloud-attachments";
 import { Composer } from "@/conversation-composer";
 import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -76,6 +77,9 @@ import { BAR_HEIGHT, EdgeFade, SidebarButton, TopBar } from "@/top-bar";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 import { usePlan } from "@/use-plan";
+
+/** How long Analyze Photo waits for the new chat's transition before it opens the camera. */
+const CAMERA_DELAY_MS = 500;
 
 /**
  * `previews`: a question's images as attached, until Gateway has them (never kept on the device). `details`: a refusal's
@@ -224,9 +228,21 @@ export default function Session() {
   const [draft, setDraft] = useState(() => takeTransferredDraft(core) ?? kept.load() ?? "");
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
+  // Analyze Photo's wait for the transition. Leaving the chat in that time cancels the camera.
+  const cameraTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!screenFocused) clearTimeout(cameraTimer.current);
+  }, [screenFocused]);
+  useEffect(() => () => clearTimeout(cameraTimer.current), []);
   // Shared from another app, into a new chat only: its words go after the unsent draft, which stays, and
-  // its photos into the tray. Nothing is sent until Send.
+  // its photos into the tray. Analyze Photo opens the camera here instead. Nothing is sent until Send.
   useSharedHandoff("chat", !id, (shared) => {
+    if (shared.camera) {
+      // After the screen's transition: iOS drops a camera presented while another screen is still moving.
+      clearTimeout(cameraTimer.current);
+      cameraTimer.current = setTimeout(() => void attached.attach("camera"), CAMERA_DELAY_MS);
+      return;
+    }
     const next = withExisting(currentDraft.current, shared.text);
     currentDraft.current = next;
     setDraft(next);
@@ -1163,7 +1179,9 @@ export default function Session() {
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
+            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+              attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
+              onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
             {referencePending && !reference ? (

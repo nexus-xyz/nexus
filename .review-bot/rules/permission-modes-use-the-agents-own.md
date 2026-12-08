@@ -22,7 +22,6 @@ If Nexus implements Auto by approving permission requests, it grants Full access
 
 Use the coding agent's native mode, run settings or classifier.
 Keep each mapping in its own file under `crates/nexus-workbench/src/harness/`.
-Wait for Cursor to confirm its opening mode before sending the first prompt.
 Show the effective mode if the agent uses a different setting.
 Account policy can override the requested mode.
 Report once when the agent cannot confirm the mode.
@@ -35,7 +34,6 @@ Report once when the agent cannot confirm the mode.
   When the person adds the Nexus tool grants in Settings, read-only tools run without an Antigravity prompt.
   Sandboxed runs receive only `report_to_parent` when they have a parent.
 - The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
-- Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
 - Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) for its MCP tools.
   Ask first uses `ask`. Grok's own Auto-review decides `nexus_app` calls in Auto. Plan only uses `plan`.
 - OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) for the MCP servers it receives.

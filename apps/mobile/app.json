@@ -121,6 +121,7 @@
         }
       ],
       "@bacons/apple-targets",
+      "./plugins/with-app-shortcuts.js",
       ["expo-router", { "sitemap": false }],
       [
         "expo-sharing",
