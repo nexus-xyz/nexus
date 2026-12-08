@@ -9,6 +9,16 @@ use nexus_workbench::api::AgentInfo;
 use nexus_workbench::event::SessionAgent;
 use std::sync::Arc;
 
+/// The rows a search lists for a missing OpenCode: its Install row where it runs local sessions (macOS and Linux),
+/// none where it does not (Windows), as `harness::offers_agent_on` says.
+fn missing_opencode() -> Vec<MissingRow> {
+    if SessionAgent::Opencode.supported_on_current_platform() {
+        vec![MissingRow::Agent(SessionAgent::Opencode)]
+    } else {
+        Vec::new()
+    }
+}
+
 const BOTH: [SessionAgent; 2] = [SessionAgent::Antigravity, SessionAgent::Cursor];
 
 fn model(id: &str, name: &str) -> Model {
@@ -238,10 +248,7 @@ fn a_search_finds_missing_opencode_by_a_gateway_model_and_the_panel_lists_no_oth
         workspace
             .composer
             .edit(cx, |composer, _| composer.picker.query = "deepseek".into());
-        assert_eq!(
-            workspace.missing_panel_rows(cx),
-            vec![MissingRow::Agent(SessionAgent::Opencode)]
-        );
+        assert_eq!(workspace.missing_panel_rows(cx), missing_opencode());
         assert!(
             workspace.launch_rows(cx).is_empty(),
             "no model row, so the panel shows this row where it would say \"No model matches.\""
@@ -250,10 +257,7 @@ fn a_search_finds_missing_opencode_by_a_gateway_model_and_the_panel_lists_no_oth
         workspace
             .composer
             .edit(cx, |composer, _| composer.picker.query = "glm".into());
-        assert_eq!(
-            workspace.missing_panel_rows(cx),
-            vec![MissingRow::Agent(SessionAgent::Opencode)]
-        );
+        assert_eq!(workspace.missing_panel_rows(cx), missing_opencode());
     });
 }
 
@@ -276,8 +280,8 @@ fn a_search_finds_missing_opencode_by_a_model_only_when_signed_in(cx: &mut TestA
             .edit(cx, |composer, _| composer.picker.query = "opencode".into());
         assert_eq!(
             workspace.missing_panel_rows(cx),
-            vec![MissingRow::Agent(SessionAgent::Opencode)],
-            "its name still finds it"
+            missing_opencode(),
+            "its name still finds it where it runs"
         );
     });
 }
