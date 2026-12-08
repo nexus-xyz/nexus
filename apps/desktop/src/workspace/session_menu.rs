@@ -819,6 +819,19 @@ impl Workspace {
                             this.open_session_editor(&id, None, None, cx);
                         })
                     }))
+                    // A subsession opens beside its parent, in the parent's Workbench (`subsession_view.rs`).
+                    .when(super::subsession_view::beside(session).is_some(), |body| {
+                        body.child(
+                            item("open-beside", None, super::subsession_view::OPEN_BESIDE.into()).on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.overlay.close_session_menu();
+                                    this.open_subsession_beside(&id, window, cx);
+                                })
+                            }),
+                        )
+                    })
                     .child(sep())
                     .when(!session.archived, |body| {
                         body.child(
