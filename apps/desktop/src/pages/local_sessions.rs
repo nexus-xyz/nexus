@@ -48,8 +48,13 @@ pub(super) fn controls(ctx: DeviceCtx, cx: &mut App) -> AnyView {
     page(ctx, true, cx).into()
 }
 
-type HistoryReader =
-    Arc<dyn Fn(bool, ReadTicket) -> futures::future::BoxFuture<'static, (bool, Vec<LocalSession>)> + Send + Sync>;
+/// Reads the history off the UI thread: whether to read only the switch, the organization's locked value for it
+/// (`setting_locks::locked_switch`), and the ticket.
+type HistoryReader = Arc<
+    dyn Fn(bool, Option<bool>, ReadTicket) -> futures::future::BoxFuture<'static, (bool, Vec<LocalSession>)>
+        + Send
+        + Sync,
+>;
 
 /// Keep the live watcher until the last page closes. Tests inject their own change signal.
 enum RevocationWatch {
@@ -65,7 +70,7 @@ fn page(ctx: DeviceCtx, controls_only: bool, cx: &mut App) -> Entity<LocalSessio
     page_with_reader(
         ctx,
         controls_only,
-        Arc::new(|controls_only, ticket| Box::pin(read_saved_history(controls_only, ticket))),
+        Arc::new(|controls_only, locked, ticket| Box::pin(read_saved_history(controls_only, locked, ticket))),
         Rc::new(|cx| changes::watch_settings(cx).map(|watcher| RevocationWatch::Live { _watcher: watcher })),
         cx,
     )
@@ -257,15 +262,24 @@ fn discover(
     }
 }
 
-async fn read_saved_history(controls_only: bool, ticket: ReadTicket) -> (bool, Vec<LocalSession>) {
-    let settings = crate::desktop_settings::load();
+/// The saved settings, with the organization's lock on the switch applied (`setting_locks::local_history`).
+fn history_settings(locked: Option<bool>) -> nexus_desktop_core::settings::Settings {
+    crate::setup::setting_locks::local_history(crate::desktop_settings::load(), locked)
+}
+
+async fn read_saved_history(
+    controls_only: bool,
+    locked: Option<bool>,
+    ticket: ReadTicket,
+) -> (bool, Vec<LocalSession>) {
+    let settings = history_settings(locked);
     let sessions = if ticket.current() {
         discover(&settings, controls_only, &|name| std::env::var(name).ok())
     } else {
         Vec::new()
     };
     // The saved preference may have changed while a scan was running.
-    let enabled = session_history::enabled(&crate::desktop_settings::load());
+    let enabled = session_history::enabled(&history_settings(locked));
     (enabled, sessions)
 }
 
@@ -291,7 +305,10 @@ impl LocalSessionsPage {
         if !matches!(self.history.sessions, Load::Ready(_)) {
             self.history.sessions = Load::Loading;
         }
-        let task = cx.background_executor().spawn(reader(controls_only, work_ticket));
+        let locked = crate::setup::setting_locks::locked_switch(LockedSetting::LocalSessions, cx);
+        let task = cx
+            .background_executor()
+            .spawn(reader(controls_only, locked, work_ticket));
         cx.spawn(async move |this, cx| {
             let (enabled, sessions) = task.await;
             this.update(cx, |this, cx| {
@@ -318,7 +335,7 @@ impl LocalSessionsPage {
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
         // The organization locked it: the person cannot change it.
-        if crate::setup::org_lock::lock(LockedSetting::LocalSessions, cx).is_some() {
+        if crate::setup::setting_locks::lock(LockedSetting::LocalSessions, cx).is_some() {
             return;
         }
         if self.saving || matches!(self.history.sessions, Load::Loading) || !crate::desktop_settings::writable() {
@@ -365,6 +382,7 @@ impl LocalSessionsPage {
         let (agent, id) = key.clone();
         let ticket = read_ticket(cx);
         let work_ticket = ticket.clone();
+        let locked = crate::setup::setting_locks::locked_switch(LockedSetting::LocalSessions, cx);
         off_thread(
             cx,
             move || {
@@ -372,7 +390,7 @@ impl LocalSessionsPage {
                     return Err(session_history::DISABLED.into());
                 }
                 session_history::resume(
-                    &crate::desktop_settings::load(),
+                    &history_settings(locked),
                     &scripts_dir(),
                     &|name| std::env::var(name).ok(),
                     &agent,
@@ -485,11 +503,10 @@ fn short_title(title: &str) -> &str {
 impl Render for LocalSessionsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let lock = crate::setup::org_lock::lock(LockedSetting::LocalSessions, cx);
+        let lock = crate::setup::setting_locks::lock(LockedSetting::LocalSessions, cx);
         let switch = ui::switch(
             "local-session-history",
-            lock.as_ref()
-                .map_or(self.history.enabled, |lock| lock.switch(self.history.enabled)),
+            crate::setup::setting_locks::effective(LockedSetting::LocalSessions, self.history.enabled, cx),
             lock.is_some()
                 || self.saving
                 || matches!(self.history.sessions, Load::Loading)
@@ -500,7 +517,10 @@ impl Render for LocalSessionsPage {
         let switch = h_flex()
             .flex_none()
             .gap(px(8.))
-            .children(lock.as_ref().map(|lock| crate::setup::org_lock::reason(lock, palette)))
+            .children(
+                lock.as_ref()
+                    .map(|lock| crate::setup::setting_locks::reason(lock, palette)),
+            )
             .child(switch);
         // Privacy draws the switch as its card's one row; the card's head and footnote are Privacy's own.
         if self.controls_only {
@@ -642,7 +662,7 @@ mod tests {
         let scans = Arc::new(Mutex::new(VecDeque::<oneshot::Sender<(bool, Vec<LocalSession>)>>::new()));
         let reader: HistoryReader = Arc::new({
             let scans = scans.clone();
-            move |controls_only, _| {
+            move |controls_only, _, _| {
                 assert!(!controls_only);
                 let (send, receive) = oneshot::channel();
                 scans.lock().unwrap().push_back(send);
@@ -763,7 +783,7 @@ mod tests {
         let transcript_reads = Arc::new(AtomicUsize::new(0));
         let reader: HistoryReader = Arc::new({
             let (consent_reads, transcript_reads) = (consent_reads.clone(), transcript_reads.clone());
-            move |controls_only, _| {
+            move |controls_only, _, _| {
                 if controls_only {
                     consent_reads.fetch_add(1, Ordering::SeqCst);
                 } else {

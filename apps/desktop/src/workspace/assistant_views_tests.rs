@@ -334,7 +334,7 @@ fn locked_personal_memory_saves_nothing_and_says_who_locked_it(cx: &mut TestAppC
         let settings = json!({ "personalLocks": [
             { "setting": "personalMemory", "value": false, "lockedBy": { "name": "Ana Souza" } }
         ]});
-        crate::setup::org_lock::set(Some(&settings), cx);
+        crate::setup::setting_locks::set(Some(&settings), cx);
     });
     let before = calls(&backend).len();
     page.update_in(cx, |page, window, cx| page.add_note("Window seats.", window, cx));
@@ -352,7 +352,7 @@ fn locked_personal_memory_saves_nothing_and_says_who_locked_it(cx: &mut TestAppC
         Call::forget(Some("n1")).as_ref(),
         "forgetting still goes"
     );
-    cx.update(|_, cx| crate::setup::org_lock::set(None, cx));
+    cx.update(|_, cx| crate::setup::setting_locks::set(None, cx));
 }
 
 fn errand(status: &str, need: Option<&str>, actions: Value) -> Value {

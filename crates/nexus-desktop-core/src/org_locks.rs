@@ -69,10 +69,17 @@ impl OrgLock {
         format!("Locked by {}", self.by)
     }
 
-    /// The value the row shows: the lock's, when it is a switch's, else the person's own.
-    pub fn switch(&self, own: bool) -> bool {
-        self.value.as_ref().and_then(Value::as_bool).unwrap_or(own)
+    /// The switch's locked value, when the lock holds one.
+    pub fn switch(&self) -> Option<bool> {
+        self.value.as_ref().and_then(Value::as_bool)
     }
+}
+
+/// A switch's effective value: the locked value when the organization holds one, else the person's own. Every reader
+/// of a lockable switch decides with this (the row, whether a crash report goes, whether other apps' conversations are
+/// read), so a lock changes what happens, not only what the row shows.
+pub fn effective(locked: Option<bool>, own: bool) -> bool {
+    locked.unwrap_or(own)
 }
 
 /// Every lock of one organization.
@@ -86,6 +93,16 @@ impl OrgLocks {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The switch's locked value, when `setting` is locked to one.
+    pub fn switch(&self, setting: LockedSetting) -> Option<bool> {
+        self.get(setting).and_then(OrgLock::switch)
+    }
+
+    /// `setting`'s effective value for a person whose own choice is `own` ([`effective`]).
+    pub fn effective(&self, setting: LockedSetting, own: bool) -> bool {
+        effective(self.switch(setting), own)
     }
 }
 
@@ -170,12 +187,25 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_shows_the_locked_value() {
+    fn the_effective_value_is_the_locked_one() {
         let locks = org_locks_of(&acme());
-        assert!(!locks.get(LockedSetting::PersonalMemory).unwrap().switch(true));
-        assert!(locks.get(LockedSetting::CrashReports).unwrap().switch(false));
-        // Not a switch's value: the person's own shows.
-        assert!(locks.get(LockedSetting::ApiKeyExpiry).unwrap().switch(true));
+        assert!(!locks.effective(LockedSetting::PersonalMemory, true));
+        assert!(locks.effective(LockedSetting::CrashReports, false));
+        // Not a switch's value: the person's own decides.
+        assert_eq!(locks.switch(LockedSetting::ApiKeyExpiry), None);
+        assert!(locks.effective(LockedSetting::ApiKeyExpiry, true));
+        // Not locked: the person's own decides, either way.
+        assert!(locks.effective(LockedSetting::LocalSessions, true));
+        assert!(!locks.effective(LockedSetting::LocalSessions, false));
+        assert!(!OrgLocks::default().effective(LockedSetting::CrashReports, false));
+    }
+
+    #[test]
+    fn effective_takes_the_lock_over_the_person() {
+        assert!(effective(Some(true), false));
+        assert!(!effective(Some(false), true));
+        assert!(effective(None, true));
+        assert!(!effective(None, false));
     }
 
     #[test]

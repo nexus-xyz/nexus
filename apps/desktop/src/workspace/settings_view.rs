@@ -544,10 +544,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let crash_lock = crate::setup::org_lock::lock(LockedSetting::CrashReports, cx);
-        let on = crash_lock.as_ref().map_or_else(crate::paths::error_reports, |lock| {
-            lock.switch(crate::paths::error_reports())
-        });
+        let crash_lock = crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx);
+        let on = crate::setup::setting_locks::error_reports(cx);
         let usage = crate::paths::usage_data() == Some(true);
         v_flex()
             .child(ui::section_head("Privacy", palette))
@@ -607,16 +605,16 @@ impl Workspace {
                 .children(
                     crash_lock
                         .as_ref()
-                        .map(|lock| crate::setup::org_lock::reason(lock, palette)),
+                        .map(|lock| crate::setup::setting_locks::reason(lock, palette)),
                 )
                 .child(
                     ui::switch("settings-error-reports", on, crash_lock.is_some(), palette).on_click(cx.listener(
                         move |this, _, _, cx| {
                             // The organization locked it: the person cannot change it.
-                            if crate::setup::org_lock::lock(LockedSetting::CrashReports, cx).is_some() {
+                            if crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx).is_some() {
                                 return;
                             }
-                            let status = match crate::paths::save_error_reports(!on) {
+                            let status = match crate::setup::setting_locks::save_error_reports(!on, cx) {
                                 Ok(()) => RowStatus::Saved(std::time::Instant::now()),
                                 Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
                             };

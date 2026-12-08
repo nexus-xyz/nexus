@@ -187,7 +187,7 @@ impl MemoryPage {
 
     /// The organization's lock on personal memory, when an admin locked it off.
     fn memory_lock(&self, cx: &App) -> Option<OrgLock> {
-        crate::setup::org_lock::lock(LockedSetting::PersonalMemory, cx)
+        crate::setup::setting_locks::lock(LockedSetting::PersonalMemory, cx)
     }
 
     /// With personal memory locked, nothing is saved: the page says why and sends nothing. Forgetting still goes.
@@ -665,7 +665,7 @@ impl Render for MemoryPage {
             );
         }
         if let Some(lock) = &lock {
-            head = head.child(crate::setup::org_lock::reason(lock, palette));
+            head = head.child(crate::setup::setting_locks::reason(lock, palette));
         }
         if saving {
             head = head.child(
