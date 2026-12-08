@@ -51,7 +51,7 @@ impl SecretSet {
 }
 
 #[derive(Clone, Default)]
-pub(super) enum Redactor {
+pub(crate) enum Redactor {
     #[default]
     Empty,
     Ready(Arc<AhoCorasick>),
@@ -135,7 +135,7 @@ impl Redactor {
         }
     }
 
-    pub(super) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
+    pub(crate) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
         match self {
             Self::Empty => return Some(Cow::Borrowed(body)),
             Self::Unavailable => return None,

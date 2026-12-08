@@ -13,13 +13,7 @@
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
-mod redact;
-mod secrets;
 mod shrink;
-
-pub(crate) use secrets::HistorySecrets;
-
-pub(crate) const MIN_SECRET_CHARS: usize = 8;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -36,7 +30,7 @@ use crate::Result;
 use crate::agent_files::AgentFiles;
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
-use redact::Redactor;
+use crate::secrets::{HistorySecrets, Redactor};
 
 /// How often a machine with nothing to send looks at its log again.
 pub const TICK: Duration = Duration::from_secs(3);

@@ -26,7 +26,7 @@ use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts};
 use serde_json::json;
 
 use crate::agent_files::AgentFiles;
-use crate::cloud_history::HistorySecrets;
+use crate::secrets::HistorySecrets;
 use crate::server::Hub;
 
 /// OpenCode reads its Gateway model from `OPENCODE_CONFIG_CONTENT` rather than a CLI flag, so a requested model must

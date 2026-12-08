@@ -320,7 +320,7 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
 pub struct GatewayToken {
     sources: Sources,
     grant: String,
-    history_secrets: Option<crate::cloud_history::HistorySecrets>,
+    history_secrets: Option<crate::secrets::HistorySecrets>,
 }
 
 impl TokenSource for GatewayToken {

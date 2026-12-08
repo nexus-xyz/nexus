@@ -329,7 +329,7 @@ pub fn with_gh_token(env: &mut HashMap<String, String>, token: Option<&str>) -> 
 /// Keeps the agents' token while `cloud.json` has a push grant: the primary repository's token, asked again every 30
 /// minutes. Gateway's refusal (the session ended) forgets it. When Gateway does not answer, the last good token stays
 /// and Gateway is asked again after [`RETRY`]. A refusal is printed once, not at each ask.
-pub(crate) async fn keep_token(paths: Paths, secrets: crate::cloud_history::HistorySecrets) {
+pub(crate) async fn keep_token(paths: Paths, secrets: crate::secrets::HistorySecrets) {
     let mut last_error: Option<String> = None;
     loop {
         let (ask, repo) = match (
@@ -756,7 +756,7 @@ mod tests {
         let (url, _) = gateway(200, r#"{"repo":"sample/secondary","password":"fake-secondary-token"}"#).await;
         let paths = machine(&url, "registered");
         paths.create().expect("private run folder");
-        let secrets = crate::cloud_history::HistorySecrets::default();
+        let secrets = crate::secrets::HistorySecrets::default();
         let recorder = CredentialRecorder::start(&paths, secrets.clone()).expect("recorder");
 
         let reply = credential_reply(&paths, "sample/secondary").await.expect("reply");

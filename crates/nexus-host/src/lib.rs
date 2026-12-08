@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod outputs;
 pub mod provision;
 pub mod relay;
+mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;

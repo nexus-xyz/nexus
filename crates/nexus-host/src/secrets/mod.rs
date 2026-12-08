@@ -9,7 +9,12 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::redact::{Redactor, SecretSet};
+mod redact;
+
+pub(crate) use redact::Redactor;
+use redact::SecretSet;
+
+pub(crate) const MIN_SECRET_CHARS: usize = 8;
 
 const MAX_SOCKET_SECRET_BYTES: usize = 256 * 1024;
 const ANTHROPIC_CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
@@ -38,11 +43,11 @@ impl HistorySecrets {
             .remember_socket_token(token, MAX_SOCKET_SECRET_BYTES)
     }
 
-    pub(super) fn snapshot(&self) -> Redactor {
+    pub(crate) fn snapshot(&self) -> Redactor {
         self.0.lock().unwrap_or_else(|error| error.into_inner()).snapshot()
     }
 
-    pub(super) fn remember_process_env(&self) {
+    pub(crate) fn remember_process_env(&self) {
         let env: HashMap<_, _> = credential_variables()
             .filter_map(|name| Some((name, std::env::var(name).ok()?)))
             .collect();
@@ -62,7 +67,7 @@ impl HistorySecrets {
         self.remember(credential_variables().filter_map(&get).chain(custom_headers));
     }
 
-    pub(super) async fn remember_gh_token(&self, command: std::process::Command) {
+    pub(crate) async fn remember_gh_token(&self, command: std::process::Command) {
         let mut command = tokio::process::Command::from(command);
         command
             .env_remove(crate::git_push::TOKEN_KEY)
