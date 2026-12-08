@@ -92,6 +92,17 @@ fn default_name(models: &[nexus_workbench::agent_models::Model]) -> Option<Strin
     ))
 }
 
+/// A remembered or session model as `catalog` lists it: an alias the list leaves out because it runs what "Default"
+/// runs (`opus` beside Opus 5.5) is the "Default" row, so that row shows as picked.
+fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: Option<&str>) -> Option<String> {
+    let id = model?;
+    let hidden = !super::model_menu::listed_models(catalog).iter().any(|row| row.id == id)
+        && catalog
+            .iter()
+            .any(|row| row.id == id && !crate::code::is_default_entry(row));
+    (!hidden).then(|| id.to_string())
+}
+
 /// The form's choices.
 pub(super) struct CodeForm {
     /// The project's id; `None` picks the first one when the form opens.
@@ -2795,14 +2806,7 @@ impl Workspace {
     /// A remembered or session model as the picker lists it: an alias the list leaves out because it runs what
     /// "Default" runs (`opus` beside Opus 5.5) is the "Default" row, so that row shows as picked.
     pub(super) fn listed_pick(&self, agent: SessionAgent, model: Option<&str>) -> Option<String> {
-        let id = model?;
-        let catalog = self.agent_catalog(agent);
-        let listed = super::model_menu::listed_models(&catalog);
-        let hidden = !listed.iter().any(|row| row.id == id)
-            && catalog
-                .iter()
-                .any(|row| row.id == id && !crate::code::is_default_entry(row));
-        (!hidden).then(|| id.to_string())
+        listed_pick_in(&self.agent_catalog(agent), model)
     }
 
     /// Whether an agent can be picked: unknown until the agents are read, then only an installed one.
@@ -2952,17 +2956,19 @@ impl Workspace {
 
     /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
     fn row_name(&self, row: &LaunchRow) -> String {
+        self.row_name_in(row, &self.agent_catalog(row.agent))
+    }
+
+    /// [`Workspace::row_name`] with the row agent's catalog already read, so a list reads each catalog once.
+    fn row_name_in(&self, row: &LaunchRow, catalog: &[nexus_workbench::agent_models::Model]) -> String {
         match &row.model {
             None if self.chat_picker() && row.agent == SessionAgent::Nexus => "Auto".into(),
-            None => super::code_picker::default_label(
-                crate::code::default_model_name(&self.agent_catalog(row.agent)).as_deref(),
-            ),
+            None => super::code_picker::default_label(crate::code::default_model_name(catalog).as_deref()),
             Some(id) if id == super::code_picker::AUTO => "Auto".into(),
-            Some(id) => self
-                .agent_catalog(row.agent)
-                .into_iter()
+            Some(id) => catalog
+                .iter()
                 .find(|model| &model.id == id)
-                .map_or_else(|| id.clone(), |model| model.name),
+                .map_or_else(|| id.clone(), |model| model.name.clone()),
         }
     }
 
@@ -3278,6 +3284,21 @@ impl Workspace {
         // Browsing lists by source (P32): Your plans, then Gateway, each group of an agent's rows under its heading. A
         // row ends with the agent that runs it: a plan's rows, and Gateway's rows of a coding agent (OpenCode's).
         let mut source = None;
+        // Each agent's catalog and the new session's launch model, read once for the whole list: a row's name and its
+        // check read them.
+        let launch_model = self.form_launch_model();
+        let mut catalogs: Vec<(SessionAgent, Vec<nexus_workbench::agent_models::Model>)> = Vec::new();
+        for row in &rows {
+            if !catalogs.iter().any(|(agent, _)| *agent == row.agent) {
+                catalogs.push((row.agent, self.agent_catalog(row.agent)));
+            }
+        }
+        let catalog_of = |agent: SessionAgent| {
+            catalogs
+                .iter()
+                .find(|(listed, _)| *listed == agent)
+                .map_or(&[][..], |(_, catalog)| catalog.as_slice())
+        };
         for (ix, row) in rows.iter().enumerate() {
             let favorite = ix < starred;
             if favorite && ix == 0 {
@@ -3293,7 +3314,8 @@ impl Workspace {
             let runs_by =
                 (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
             let cursor = ix == self.composer.state(cx).picker.cursor;
-            let picked = self.launch_row_picked(row, session.as_ref());
+            let picked =
+                self.launch_row_picked_in(row, session.as_ref(), catalog_of(row.agent), launch_model.as_deref());
             // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
             let shortcut = favorite
                 .then_some(ix)
@@ -3319,7 +3341,13 @@ impl Workspace {
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
                     .child(maker_mark(agent_maker(row.agent), 13., palette))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(self.row_name(row)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(self.row_name_in(row, catalog_of(row.agent))),
+                    )
                     .when_some(runs_by, |item, agent| {
                         item.child(
                             div()
@@ -3484,17 +3512,28 @@ impl Workspace {
 
     /// Whether a row is the model the session runs, or the one the new session will.
     fn launch_row_picked(&self, row: &LaunchRow, session: Option<&(SessionAgent, Option<String>)>) -> bool {
+        let launch_model = self.form_launch_model();
+        self.launch_row_picked_in(row, session, &self.agent_catalog(row.agent), launch_model.as_deref())
+    }
+
+    /// [`Workspace::launch_row_picked`] with the row agent's catalog and the new session's launch model
+    /// ([`Workspace::form_launch_model`]) already read, so a list reads them once.
+    fn launch_row_picked_in(
+        &self,
+        row: &LaunchRow,
+        session: Option<&(SessionAgent, Option<String>)>,
+        catalog: &[nexus_workbench::agent_models::Model],
+        launch_model: Option<&str>,
+    ) -> bool {
         match session {
             Some((agent, _)) if *agent != row.agent => false,
             Some((_, model)) => {
                 let raw = |id: &str| id.rsplit('/').next().unwrap_or(id).to_string();
-                self.listed_pick(row.agent, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
+                listed_pick_in(catalog, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
             }
             None => {
                 let form = &self.code_form;
-                !form.auto_any
-                    && form.agent == row.agent
-                    && self.listed_pick(form.agent, self.form_launch_model().as_deref()) == row.model
+                !form.auto_any && form.agent == row.agent && listed_pick_in(catalog, launch_model) == row.model
             }
         }
     }

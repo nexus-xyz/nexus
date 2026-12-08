@@ -123,6 +123,8 @@ mod drafts;
 pub(crate) mod files_detach;
 #[cfg(test)]
 mod frame_cost_tests;
+#[cfg(test)]
+mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
