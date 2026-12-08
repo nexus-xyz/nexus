@@ -1,9 +1,10 @@
 //! The Code session's Terminal tab: the person's own shell in a pseudo-terminal, in the session's folder.
 //! Alacritty's terminal core reads the output into a grid, which this view paints cell by cell. The shell ends when
 //! its final owner goes. A primary-window close can move that owner to a window-free snapshot. A drag selects
-//! (a double click a word, a triple click a line); Ctrl+Shift+C (Cmd+C on macOS) or the right-click menu copies.
+//! (a double click a word, a triple click a line); Ctrl+Shift+C (Cmd+C on macOS) or the right-click menu copies. The menu's Clear (no key) empties the scrollback.
 //! A server session's shell runs on its server instead ([`server_shell`]), on the same screen.
 
+mod limits;
 mod run_once;
 mod scrollbar;
 mod server_shell;
@@ -23,11 +24,11 @@ use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point as GridPoint, Side};
+use alacritty_terminal::index::{Column, Line as GridLine, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
+use alacritty_terminal::term::{Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -72,6 +73,10 @@ struct Shell {
     input: Sender<Vec<u8>>,
     pty: Pty,
     wake: OutputWake,
+    /// The shell's process here, which leads its own process group; None on a server.
+    pid: Option<u32>,
+    /// Whether it runs one command instead of an interactive shell (`run_once.rs`): busy until it ends.
+    once: bool,
 }
 
 /// Where the shell's pseudo-terminal is.
@@ -226,7 +231,7 @@ impl Terminal {
 
     fn unstarted(dir: PathBuf, server: Option<ServerTarget>, cx: &mut Context<Self>) -> Terminal {
         let (input, _) = channel();
-        let term = Term::new(Config::default(), &TermSize::new(80, 24), Listener::new(input));
+        let term = Term::new(limits::config(), &TermSize::new(80, 24), Listener::new(input));
         Terminal {
             retired: false,
             dir,
@@ -271,7 +276,7 @@ impl Terminal {
             dir: PathBuf::new(),
             server: None,
             term: Arc::new(Mutex::new(Term::new(
-                Config::default(),
+                limits::config(),
                 &TermSize::new(80, 24),
                 listener.clone(),
             ))),
@@ -307,7 +312,7 @@ impl Terminal {
         // Move the screen instead of sharing it with any surviving old entity clone.
         let (unused, _) = channel();
         let empty = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(unused),
         )));
@@ -699,6 +704,30 @@ impl Terminal {
         }
     }
 
+    /// Clear, as VS Code's and Zed's terminals do: drop the scrollback and the screen above the cursor's line, and
+    /// move that line (the prompt) to the top. Only this view's grid changes: the shell keeps running and is not told,
+    /// so a shared terminal clears for this person alone.
+    pub fn clear(&mut self) {
+        if self.retired {
+            return;
+        }
+        if let Ok(mut term) = self.term.lock() {
+            term.selection = None;
+            let grid = term.grid_mut();
+            let lines = grid.screen_lines() as i32;
+            let above = grid.cursor.point.line.0;
+            if above > 0 {
+                grid.scroll_up(&(GridLine(0)..GridLine(lines)), above as usize);
+                grid.cursor.point.line = GridLine(0);
+            }
+            if lines > 1 {
+                grid.reset_region(GridLine(1)..);
+            }
+            grid.clear_history();
+        }
+        self.refresh_scrollbar();
+    }
+
     fn has_selection(&self) -> bool {
         self.term
             .lock()
@@ -849,7 +878,18 @@ impl Terminal {
                             this.paste_clipboard(cx);
                             window.focus(&this.focus, cx);
                         },
-                    ))),
+                    )))
+                    // No key: the Shell's keymap has none to give it yet.
+                    .child(
+                        row("terminal-clear", "Clear", String::new(), true)
+                            .debug_selector(|| "terminal-clear".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                this.clear();
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    ),
             ),
         )
         .with_priority(2)
@@ -1124,6 +1164,7 @@ fn spawn(
         Some((line, _)) => run_once::shell_command(line),
         None => program.map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new),
     };
+    let once = run.is_some();
     let exit = run.map(|(_, exit)| exit);
     command.env_clear();
     for (name, value) in crate::code_run::agent_env() {
@@ -1149,7 +1190,7 @@ fn spawn(
     // The terminal core answers the shell's questions through the same writer.
     if let Ok(mut term) = term.lock() {
         *term = Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(cols.into(), rows.into()),
             Listener::new(input.clone()),
         );
@@ -1176,6 +1217,7 @@ fn spawn(
         wake.notify();
     });
     let killer = child.clone_killer();
+    let pid = child.process_id();
     // Reaped, so no zombie stays behind. A watched command's code goes to its cell, and the view hears of it.
     std::thread::spawn(move || {
         let status = child.wait();
@@ -1194,6 +1236,8 @@ fn spawn(
                 killer,
             },
             wake: shell_wake,
+            pid,
+            once,
         },
         ended,
     ))
@@ -1224,7 +1268,7 @@ fn spawn_server(
     // The terminal core answers the shell's questions through the same input.
     if let Ok(mut term) = term.lock() {
         *term = Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(cols.into(), rows.into()),
             Listener::new(input.clone()),
         );
@@ -1276,6 +1320,8 @@ fn spawn_server(
         input,
         pty: Pty::Server(server),
         wake: shell_wake,
+        pid: None,
+        once: command,
     };
     (shell, ended)
 }
@@ -1752,6 +1798,55 @@ mod tests {
         assert_eq!(offset(cx), 5, "the wheel moved up through the scrollback");
     }
 
+    #[gpui_kit::test]
+    fn clear_in_the_menu_empties_the_scrollback_and_keeps_the_prompt(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let writes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = writes.clone();
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::pages::Theme(Palette::for_choice(
+                crate::palette::ThemeChoice::Dark,
+                WindowAppearance::Dark,
+            )));
+            TerminalHost(
+                cx.new(|cx| Terminal::attached(Rc::new(move |op, _| seen.borrow_mut().push(op.to_string())), cx)),
+            )
+        });
+        let terminal = host.read_with(cx, |host, _| host.0.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        terminal.update(cx, |terminal, cx| {
+            let lines: String = (0..100).map(|n| format!("line {n}\r\n")).collect();
+            terminal.feed(format!("{lines}$ ls").as_bytes(), true, false, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let center = cx.debug_bounds("terminal-grid").expect("the grid drew").center();
+        terminal.update(cx, |terminal, cx| {
+            assert!(terminal.term.lock().unwrap().grid().history_size() > 0);
+            terminal.menu = Some(center);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        writes.borrow_mut().clear();
+        let clear = cx.debug_bounds("terminal-clear").expect("the menu offers Clear");
+        cx.simulate_click(clear.center(), Modifiers::none());
+        terminal.read_with(cx, |terminal, _| {
+            assert!(terminal.menu.is_none(), "the menu closes");
+            let term = terminal.term.lock().unwrap();
+            let grid = term.grid();
+            assert_eq!(grid.history_size(), 0, "the scrollback is gone");
+            assert_eq!(grid.cursor.point, GridPoint::new(GridLine(0), Column(4)));
+            let rows: Vec<String> = (0..grid.screen_lines() as i32)
+                .map(|row| grid[GridLine(row)].into_iter().map(|cell| cell.c).collect::<String>())
+                .collect();
+            assert_eq!(rows[0].trim_end(), "$ ls", "the prompt's line moves to the top");
+            assert!(rows[1..].iter().all(|row| row.trim().is_empty()), "{rows:?}");
+        });
+        assert!(
+            !writes.borrow().iter().any(|op| op == "input"),
+            "the shell is not told: Clear is this view's alone"
+        );
+    }
+
     /// A window that holds only a terminal.
     struct TerminalHost(Entity<Terminal>);
 
@@ -1795,7 +1890,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(input),
         )));
@@ -1885,7 +1980,7 @@ mod tests {
         let dir = dir.canonicalize().expect("the test folder exists");
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(input),
         )));
@@ -1910,7 +2005,7 @@ mod tests {
     fn a_test_shell_keeps_its_home_and_history_under_the_test_root() {
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(200, 24),
             Listener::new(input),
         )));

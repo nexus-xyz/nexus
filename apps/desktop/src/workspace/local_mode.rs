@@ -102,7 +102,7 @@ impl Workspace {
             self.groups = Default::default();
             self.readiness = Default::default();
             self.clear_navigation();
-            self.history = vec![super::Place::NewCode];
+            self.journal.start_at(super::Place::NewCode);
             self.open_code_scope(SessionScope::Local, window, cx);
             self.open_first_connection(window, cx);
             self.open_new_code_form(window, cx);

@@ -123,6 +123,8 @@ pub(super) struct Restoring {
 /// The open Code session.
 pub(super) struct CodeView {
     pub id: String,
+    /// This session's `/compact` state (`compaction.rs`).
+    pub compaction: super::compaction::State,
     pub start_card: super::session_start::StartCard,
     pub blocks: Vec<Block>,
     /// The event each block starts at (`code::Transcript::starts`).
@@ -272,6 +274,7 @@ impl CodeView {
         }));
         CodeView {
             id,
+            compaction: Default::default(),
             start_card: super::session_start::StartCard::new(cx),
             blocks: Vec::new(),
             texts: Vec::new(),
@@ -905,6 +908,10 @@ impl Workspace {
             });
             cx.notify();
             return;
+        }
+        // A new message leaves a failed compaction behind.
+        if let View::Code(view) = &mut self.view {
+            view.compaction.clear();
         }
         if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
@@ -1765,6 +1772,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
+            Some(Block::Voice(summary)) => column
+                .pt(top)
+                .child(crate::voice::summary_card(ix, summary, palette, window, cx)),
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -2695,7 +2706,12 @@ impl Workspace {
                 .w_full()
                 .pt(px(4.))
                 .gap(px(4.))
-                .child(output_box(palette).child(error.to_string()))
+                .child(
+                    output_box(palette).child(StyledText::new(error.to_string()).with_highlights(match &self.view {
+                        View::Code(view) => view.find_marks_in(ix, super::code_find::Part::ToolOutput, error),
+                        _ => Vec::new(),
+                    })),
+                )
                 .child(
                     h_flex()
                         .gap(px(6.))
@@ -3037,6 +3053,10 @@ impl Workspace {
                 });
             }
         }
+        // A failed `/compact`: what failed, with Try again (`compaction.rs`).
+        let failed = self.compaction_failed_line(view, cx);
+        let fixer = self.fixer(cx);
+        tail.extend(crate::setup::slot("compaction-failed", failed, &fixer, palette, cx));
         if let Some(error) = view.error.clone().filter(|_| !view.is_draft()) {
             tail.push(
                 div()
@@ -3930,6 +3950,8 @@ pub(super) fn render_block(
             .into_any_element(),
         // A notice reads as a divider: a hairline on each side of its text.
         Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
+        // The window draws a voice call's card (`Workspace::render_code_item`): it keeps its open transcript.
+        Block::Voice(_) => div().into_any_element(),
     }
 }
 

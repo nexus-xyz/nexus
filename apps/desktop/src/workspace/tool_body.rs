@@ -4,6 +4,8 @@
 //! waits for has "Move to background" (`tool-view.tsx`'s `MoveToBackground`, `wb_task_background`). The rules
 //! (`preview_output`, `diff_rows`, `clip`) are `nexus_workbench::tool_rows`'s.
 
+use std::ops::Range;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -11,7 +13,9 @@ use gpui_kit::*;
 use nexus_workbench::tool_rows::{self, Sign};
 use serde_json::{Value, json};
 
+use super::code_find::Part;
 use super::code_view::tool_row;
+use super::find_reveal::drawn_output;
 use super::{View, Workspace, glyph};
 use crate::code::ToolCall;
 use crate::palette::Palette;
@@ -311,16 +315,12 @@ impl Workspace {
             Some(output) if output.text.trim().is_empty() => div().into_any_element(),
             Some(output) => {
                 let preview = tool_rows::preview_output(&output.text);
-                let shown = if all || preview.more == 0 {
-                    output.text.trim_end_matches('\n').to_string()
-                } else {
-                    format!(
-                        "{}\n{}\n{}",
-                        preview.head,
-                        tool_rows::more_lines_label(preview.more),
-                        preview.tail
-                    )
+                // Find's marks, where the lines it shows draw them.
+                let marks = match &self.view {
+                    View::Code(view) => view.find_marks_in(ix, Part::ToolOutput, &output.text),
+                    _ => Vec::new(),
                 };
+                let (shown, marks) = drawn_output(&output.text, all, marks);
                 v_flex()
                     .gap(px(4.))
                     .child(
@@ -329,7 +329,10 @@ impl Workspace {
                             .text_color(palette.faint)
                             .child(if output.error { "Error" } else { "Output" }),
                     )
-                    .child(pre(shown, palette).when(output.error, |box_| box_.text_color(palette.destructive)))
+                    .child(
+                        pre_marked(shown, marks, palette)
+                            .when(output.error, |box_| box_.text_color(palette.destructive)),
+                    )
                     .when(!all && preview.more > 0, |column| {
                         let call_id = call.id.clone();
                         column.child(
@@ -431,6 +434,18 @@ pub(super) fn tool_input(name: &str, call: &ToolCall, palette: Palette) -> AnyEl
 
 /// Preformatted text in the transcript's code box, as a failed call's error shows.
 pub(super) fn pre(text: String, palette: Palette) -> Div {
+    pre_box(palette).child(text)
+}
+
+/// `pre`, with find's marks (`CodeView::find_marks_in`) painted on `text`.
+pub(super) fn pre_marked(text: String, marks: Vec<(Range<usize>, HighlightStyle)>, palette: Palette) -> Div {
+    if marks.is_empty() {
+        return pre(text, palette);
+    }
+    pre_box(palette).child(StyledText::new(text).with_highlights(marks))
+}
+
+fn pre_box(palette: Palette) -> Div {
     div()
         .w_full()
         .px(px(12.))
@@ -441,7 +456,6 @@ pub(super) fn pre(text: String, palette: Palette) -> Div {
         .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
-        .child(text)
 }
 
 fn quiet(text: &'static str, palette: Palette) -> AnyElement {

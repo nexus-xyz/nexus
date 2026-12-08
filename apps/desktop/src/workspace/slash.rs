@@ -574,7 +574,7 @@ impl Workspace {
                 true
             }
             Submission::Compact(instructions) => {
-                // The agent's own refusal: Codex's names Codex. Nexus, agy and Cursor never reach here, because their
+                // The agent's own refusal: Codex's names Codex. Nexus and agy never reach here, because their
                 // /compact is refused above until they report compaction.
                 let refusal = self.code_session().and_then(|session| {
                     nexus_workbench::harness::harness(session.agent)
@@ -687,7 +687,7 @@ impl Workspace {
     }
 
     /// Slash and palette commands use the same validated local/service/server API.
-    fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
             self.composer
                 .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
@@ -708,7 +708,16 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let read = if action == Action::Compact {
+        let compact = action == Action::Compact;
+        // One compaction at a time per session: Try again must not send a second command.
+        if compact
+            && !self
+                .compaction_of(&id)
+                .is_some_and(|state| state.begin(instructions.clone()))
+        {
+            return;
+        }
+        let read = if compact {
             runs.call(
                 "wb_compact",
                 serde_json::json!({"threadId": id, "instructions": instructions}),
@@ -721,14 +730,67 @@ impl Workspace {
                 .await
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
+                // A failed compaction is the transcript's notice (`compaction.rs`), not the composer's note.
+                let error = if compact {
+                    if let Some(state) = this.compaction_of(&id) {
+                        state.finish(result.map(|_| ()));
+                    }
+                    cx.notify();
+                    None
+                } else {
+                    result.err()
+                };
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    this.composer
-                        .edit(cx, |composer, _| composer.note = result.err().map(Into::into));
+                    let note = error.map(Into::into);
+                    this.composer.edit(cx, |composer, _| composer.note = note);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// The `/compact` state of the open code session `id`.
+    fn compaction_of(&mut self, id: &str) -> Option<&mut super::compaction::State> {
+        match &mut self.view {
+            View::Code(view) if view.id == id => Some(&mut view.compaction),
+            _ => None,
+        }
+    }
+
+    /// The failed-compaction notice for the end of the open session's transcript.
+    pub(super) fn compaction_failed_line(
+        &self,
+        view: &super::code_view::CodeView,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::setup::SetupLine> {
+        let detail = view.compaction.failure()?;
+        let (again, away) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (id, gone) = (view.id.clone(), view.id.clone());
+        let retry = crate::setup::Fix::act(move |_, cx| {
+            let sent = again.update(cx, |this, cx| {
+                // Try again: the same instructions, once. Nothing goes out while a compaction runs.
+                let retry = this.compaction_of(&id).and_then(|state| state.retry_with());
+                if let Some(instructions) = retry {
+                    this.session_command(Action::Compact, instructions, cx);
+                }
+            });
+            if let Err(error) = sent {
+                eprintln!("nexus-desktop-gpui: compact again: {error}");
+            }
+        });
+        let dismiss = crate::setup::Fix::act(move |_, cx| {
+            let done = away.update(cx, |this, cx| {
+                if let Some(state) = this.compaction_of(&gone) {
+                    state.clear();
+                }
+                cx.notify();
+            });
+            if let Err(error) = done {
+                eprintln!("nexus-desktop-gpui: dismiss the compaction notice: {error}");
+            }
+        });
+        Some(super::compaction::failed_line(detail, retry, Some(dismiss)))
     }
 
     fn open_launch_menu(&mut self, menu: LaunchMenu, window: &mut Window, cx: &mut Context<Self>) {

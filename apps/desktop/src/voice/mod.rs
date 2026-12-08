@@ -1,4 +1,4 @@
-//! Voice mode in the Assistant, as the web builds it
+//! Voice mode in the Assistant and in Code sessions, as the web builds it
 //! (the web kit's `voice-call.ts`, `voice-ears.ts`, `voice-motion.ts`, and the web app's voice components).
 //!
 //! A hands-free call with Nexus. A voice button before the composer's send circle opens the pane (`pages/agent.rs`).
@@ -13,6 +13,7 @@
 //! - `ears.rs`: the microphone and the speech service, dictation's path. `ask.rs`: a turn's ask.
 //! - `speaker.rs`: the system voice, macOS only.
 //! - `pane.rs`: the pane, which runs the call. `summary.rs`: the card in the thread.
+//! - `relay.rs`: a Code session's call: each spoken turn goes to the session's agent, and the end of its turn is said.
 
 mod ask;
 pub mod call;
@@ -20,6 +21,7 @@ pub mod ears;
 mod mark;
 pub mod motion;
 pub mod pane;
+pub mod relay;
 pub mod speaker;
 pub mod spoken;
 mod summary;

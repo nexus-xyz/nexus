@@ -168,10 +168,6 @@ mod tests {
             gap("Antigravity is not signed in. Run `agy` to sign in."),
             Some(Gap::SignedOut)
         );
-        assert_eq!(
-            gap("Cursor is not signed in (auth required). Run `cursor-agent login` in a terminal, then send again."),
-            Some(Gap::SignedOut)
-        );
         // A server's Nexus sign-in is P4's, and anything else stays an error.
         assert_eq!(
             gap("This machine is not signed in to Nexus, so Codex can't start here."),
@@ -195,10 +191,6 @@ mod tests {
         };
         assert_eq!(step.command, "agy");
         assert_eq!(step.name.as_deref(), Some("Sign in to Antigravity"));
-        let Some(Fix::RunInTerminal(step)) = sign_in_fix(SessionAgent::Cursor) else {
-            panic!("cursor-agent signs in in the terminal");
-        };
-        assert_eq!(step.command, "cursor-agent login");
         // Nexus's own agent signs in with Nexus.
         assert!(sign_in_fix(SessionAgent::Nexus).is_none());
     }
@@ -220,10 +212,10 @@ mod tests {
         let anchors: std::collections::HashSet<_> = SessionAgent::ALL.into_iter().map(anchor).collect();
         assert_eq!(anchors.len(), SessionAgent::ALL.len());
         assert!(matches!(
-            open_agent(SessionAgent::Cursor),
+            open_agent(SessionAgent::Codex),
             Fix::Open {
                 page: PageId::Agents,
-                focus: Some("agent-cursor"),
+                focus: Some("agent-codex"),
                 ..
             }
         ));

@@ -19,7 +19,7 @@ fn missing_opencode() -> Vec<MissingRow> {
     }
 }
 
-const BOTH: [SessionAgent; 2] = [SessionAgent::Antigravity, SessionAgent::Cursor];
+const BOTH: [SessionAgent; 2] = [SessionAgent::Antigravity, SessionAgent::Codex];
 
 fn model(id: &str, name: &str) -> Model {
     Model {
@@ -58,7 +58,7 @@ fn the_agents_fold_into_one_row_that_opens_to_one_row_each() {
         vec![
             MissingRow::Fold(2),
             MissingRow::Agent(SessionAgent::Antigravity),
-            MissingRow::Agent(SessionAgent::Cursor),
+            MissingRow::Agent(SessionAgent::Codex),
         ]
     );
 }
@@ -66,8 +66,8 @@ fn the_agents_fold_into_one_row_that_opens_to_one_row_each() {
 #[test]
 fn a_search_finds_a_folded_agent_by_its_name() {
     assert_eq!(
-        missing_rows(&BOTH, false, "CURS", &Runs::default()),
-        vec![MissingRow::Agent(SessionAgent::Cursor)],
+        missing_rows(&BOTH, false, "CODEX", &Runs::default()),
+        vec![MissingRow::Agent(SessionAgent::Codex)],
         "a match lists the agent with no fold, even while the fold is closed"
     );
     assert_eq!(missing_rows(&BOTH, true, "opus", &Runs::default()), Vec::new());
@@ -75,7 +75,7 @@ fn a_search_finds_a_folded_agent_by_its_name() {
 
 #[test]
 fn a_search_finds_a_missing_agent_by_a_model_it_would_run() {
-    let missing = [SessionAgent::Opencode, SessionAgent::Cursor];
+    let missing = [SessionAgent::Opencode, SessionAgent::Codex];
     assert_eq!(
         missing_rows(&missing, false, "deepseek", &gateway()),
         vec![MissingRow::Agent(SessionAgent::Opencode)],
@@ -92,8 +92,8 @@ fn a_search_finds_a_missing_agent_by_a_model_it_would_run() {
         "no catalog, no model to match"
     );
     assert_eq!(
-        missing_rows(&missing, false, "cursor", &gateway()),
-        vec![MissingRow::Agent(SessionAgent::Cursor)],
+        missing_rows(&missing, false, "codex", &gateway()),
+        vec![MissingRow::Agent(SessionAgent::Codex)],
         "a name still matches, and a model of another agent's does not"
     );
 }
@@ -110,7 +110,7 @@ fn a_model_match_names_the_model_on_the_row_and_a_name_match_does_not() {
         "an empty search matches no model"
     );
     assert_eq!(
-        matched_model(SessionAgent::Cursor, "deepseek", &runs),
+        matched_model(SessionAgent::Codex, "deepseek", &runs),
         None,
         "only an agent with models can be found by one"
     );
@@ -125,7 +125,7 @@ fn a_model_match_names_the_model_on_the_row_and_a_name_match_does_not() {
 fn row_keys_are_stable_while_the_count_changes() {
     assert_eq!(MissingRow::Fold(2).key(), MissingRow::Fold(3).key());
     assert_ne!(
-        MissingRow::Agent(SessionAgent::Cursor).key(),
+        MissingRow::Agent(SessionAgent::Codex).key(),
         MissingRow::Agent(SessionAgent::Antigravity).key()
     );
 }

@@ -1,6 +1,7 @@
 //! Artifacts, the Library (`ui/src/components/nexus-ui/library/library.tsx`): chats and pages shared with you, by you,
-//! and your drafts, in four ownership tabs with a Kind menu, counts, and search over titles and people, all on one
-//! toolbar row. A row opens in the main view, in place of the list, as the canon's library opens an artifact full
+//! and your drafts, in four ownership tabs with a Kind menu, counts, and search over titles and people, on one
+//! toolbar row when the column is wide enough; narrower, the tabs take a row of their own, and narrowest they
+//! shorten and drop their counts (`page_toolbar`). A row opens in the main view, in place of the list, as the canon's library opens an artifact full
 //! window: a page in its frame, a shared chat as Markdown, under the Artifacts header with ‹ Artifacts and Open in
 //! session (`page_header.rs`). ‹ Artifacts and ⌘[ come back to the list as it was. Before, the row opened beside the
 //! list in the Workbench. Another organization's share opens in the browser, as in the Nexus app. A switch right of
@@ -13,6 +14,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -274,7 +276,7 @@ impl Workspace {
 
     /// Remember the session on screen as where page `id` came from: a page a session's card or switcher opened.
     pub(super) fn note_page_origin(&mut self, id: &str) {
-        let here = self.history.get(self.history_at);
+        let here = self.journal.current();
         if let Some(place @ (Place::Code(_) | Place::Chat(Some(_)))) = here {
             self.library.origins.insert(id.to_string(), place.clone());
         }
@@ -388,7 +390,8 @@ impl Workspace {
     }
 
     /// The Library page: in the main view, under its title; or, `workbench`, fit to the Artifacts tab with no title,
-    /// its toolbar on two rows and the session's This session filter (`artifact_list.rs`).
+    /// its toolbar on two rows (the search and the kind, then the tabs) and the session's This session line under them
+    /// (`artifact_list.rs`).
     pub(super) fn render_library(
         &self,
         width: f32,
@@ -407,6 +410,13 @@ impl Workspace {
             0
         };
         let session = workbench && self.session_filter_on();
+        // The page's toolbar for its width: one row when everything fits, else stacked, the tabs on a row of their own.
+        let shape = if workbench {
+            PageToolbar::Stacked
+        } else {
+            page_toolbar(width)
+        };
+        let short = shape == PageToolbar::StackedShort;
         let made = self.side.made();
         let lists = match &state.lists {
             Some(Ok(lists)) => Some(lists),
@@ -424,8 +434,16 @@ impl Workspace {
                     Some(lists) => lists.count(each, state.kind),
                     None => String::new(),
                 };
+                // The narrowest page drops the counts, so the short labels fit.
+                let count = if short {
+                    String::new()
+                } else {
+                    tab_count(count, workbench)
+                };
                 h_flex()
                     .id(SharedString::from(format!("library-tab-{}", each.label())))
+                    // On a row of their own the tabs share the toolbar's width, each centred in its part.
+                    .when(shape != PageToolbar::OneRow, |chip| chip.flex_grow(1.).justify_center())
                     .gap(px(6.))
                     .px(px(10.))
                     .py(px(4.))
@@ -437,7 +455,10 @@ impl Workspace {
                         chip.text_color(palette.muted)
                             .hover(|style| style.text_color(palette.strong))
                     })
-                    .child(each.label())
+                    .child(if short { each.short_label() } else { each.label() })
+                    .when(short, |chip| {
+                        chip.tooltip(move |window, cx| Tooltip::new(each.label()).build(window, cx))
+                    })
                     .when(!count.is_empty(), |chip| {
                         chip.child(div().text_size(px(11.)).text_color(palette.faint).child(count))
                     })
@@ -453,7 +474,7 @@ impl Workspace {
         let search = h_flex()
             .flex_1()
             .min_w(px(36.))
-            .when(!workbench, |search| search.max_w(px(220.)))
+            .when(shape == PageToolbar::OneRow, |search| search.max_w(px(220.)))
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
@@ -468,7 +489,7 @@ impl Workspace {
                     .child(Input::new(&self.library_search).appearance(false)),
             );
         // The column inside its side padding, which the gallery's cards share.
-        let content = (width.min(MAX_WIDTH) - 2. * SIDE).max(0.);
+        let content = page_content(width);
         let cards = !workbench && state.layout == Layout::Gallery;
         let now = library::chrono_lite::now();
         let body: AnyElement = if session {
@@ -594,21 +615,17 @@ impl Workspace {
             }
         };
         let toolbar = if workbench {
-            // Two rows in the Workbench: the tabs, then This session, the kind and the search.
+            // Two rows in the Workbench: the search and the kind, then the tabs across the same width. This session is
+            // a line under them, so no chip and × crowd the kind.
             v_flex()
                 .gap(px(8.))
                 .mb(px(12.))
-                .child(h_flex().child(tabs.flex_none()))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .when(self.side.lists_artifacts(), |bar| {
-                            bar.child(self.session_button(session, palette, cx))
-                        })
-                        .child(kinds)
-                        .child(search),
-                )
-        } else {
+                .child(h_flex().gap(px(8.)).child(search).child(kinds))
+                .child(tabs.w_full())
+                .when(self.side.lists_artifacts(), |bar| {
+                    bar.child(self.session_line(session, palette, cx))
+                })
+        } else if shape == PageToolbar::OneRow {
             // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
             let find = h_flex()
                 .flex_1()
@@ -620,6 +637,15 @@ impl Workspace {
             v_flex()
                 .mb(px(16.))
                 .child(h_flex().gap(px(8.)).child(tabs.flex_none()).child(kinds).child(find))
+        } else {
+            // Too narrow for one row: the tabs across the column, then the kind, the search and the switch.
+            v_flex().gap(px(8.)).mb(px(16.)).child(tabs.w_full()).child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(kinds)
+                    .child(search)
+                    .child(self.layout_switch(palette, cx)),
+            )
         };
         let column = if workbench {
             v_flex().w_full().px(px(12.)).pt(px(16.)).pb(px(24.))
@@ -629,7 +655,7 @@ impl Workspace {
                 .max_w(px(MAX_WIDTH))
                 // Centred in the main area, as every page there.
                 .mx_auto()
-                .px(px(SIDE))
+                .px(px(page_side(width)))
                 .pt(px(32.))
                 .pb(px(48.))
                 .child(
@@ -847,39 +873,34 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// This session: on, strong, with × to clear it, as the kind filter; off, a click turns it on again.
-    fn session_button(&self, on: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// This session, as a line under the toolbar: on, "From this session · Show all"; off, "Only this session" turns it
+    /// on again.
+    fn session_line(&self, on: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (lead, action) = session_line_text(on);
         h_flex()
-            .flex_none()
-            .gap(px(2.))
+            .id("library-session")
+            .debug_selector(|| "library-session".into())
+            .gap(px(4.))
+            .px(px(2.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .when_some(lead, |line, lead| line.child(lead))
             .child(
-                Button::new("library-session")
-                    .ghost()
-                    .compact()
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded(px(crate::tokens::radius::CONTROL))
-                    .bg(palette.hover)
-                    .text_size(px(13.))
-                    .text_color(if on { palette.strong } else { palette.muted })
-                    .label("This session")
-                    .accessibility_label("Show only this session's artifacts")
-                    .debug_selector(|| "library-session".into())
+                div()
+                    .id("library-session-toggle")
+                    .debug_selector(move || {
+                        if on {
+                            "library-session-clear".into()
+                        } else {
+                            "library-session-on".into()
+                        }
+                    })
+                    .cursor_pointer()
+                    .text_color(palette.foreground)
+                    .hover(|style| style.text_color(palette.strong))
+                    .child(action)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_session_filter(!on, cx))),
             )
-            .when(on, |group| {
-                group.child(
-                    Button::new("library-session-clear")
-                        .ghost()
-                        .icon(Lucide::X)
-                        .w(px(26.))
-                        .h(px(26.))
-                        .accessibility_label("Show all artifacts")
-                        .tooltip("Show all artifacts")
-                        .debug_selector(|| "library-session-clear".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.set_session_filter(false, cx))),
-                )
-            })
             .into_any_element()
     }
 }
@@ -981,6 +1002,68 @@ fn kind_button_label(kind: Kind, compact: bool) -> String {
         (Kind::All, true) => "Kind".into(),
         (kind, true) => kind.label().into(),
         (kind, false) => format!("Kind: {}", kind.label()),
+    }
+}
+
+/// The column's padding on each side of a narrow page.
+const SIDE_NARROW: f32 = 24.;
+/// Below this main-area width the page's column takes the narrow padding.
+const NARROW_PAGE: f32 = 640.;
+/// The column width the page's toolbar needs on one row: the tabs with their counts, the kind, a usable search and
+/// the layout switch.
+const ONE_ROW_MIN: f32 = 880.;
+/// The column width the tabs need with their full labels and counts on a row of their own.
+const FULL_TABS_MIN: f32 = 520.;
+
+/// How the page's toolbar lays out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageToolbar {
+    /// The tabs, the kind, the search and the switch on one row.
+    OneRow,
+    /// The tabs across the column, then the kind, the search and the switch.
+    Stacked,
+    /// Stacked, with short tab labels and no counts.
+    StackedShort,
+}
+
+/// The column's padding on each side for a main area `width` wide.
+fn page_side(width: f32) -> f32 {
+    if width < NARROW_PAGE { SIDE_NARROW } else { SIDE }
+}
+
+/// The column inside its side padding, which the toolbar and the gallery's cards share.
+fn page_content(width: f32) -> f32 {
+    (width.min(MAX_WIDTH) - 2. * page_side(width)).max(0.)
+}
+
+/// The page's toolbar for a main area `width` wide: it stacks before anything overlaps.
+fn page_toolbar(width: f32) -> PageToolbar {
+    let content = page_content(width);
+    if content >= ONE_ROW_MIN {
+        PageToolbar::OneRow
+    } else if content >= FULL_TABS_MIN {
+        PageToolbar::Stacked
+    } else {
+        PageToolbar::StackedShort
+    }
+}
+
+/// A tab's count as shown: the Workbench's narrow tabs drop an empty tab's "0" to keep their labels whole.
+fn tab_count(count: String, workbench: bool) -> String {
+    if workbench && count == "0" {
+        String::new()
+    } else {
+        count
+    }
+}
+
+/// The This session line: what leads it, and what its link says. On, "From this session · Show all"; off, the link
+/// alone, "Only this session".
+fn session_line_text(on: bool) -> (Option<&'static str>, &'static str) {
+    if on {
+        (Some("From this session ·"), "Show all")
+    } else {
+        (None, "Only this session")
     }
 }
 
@@ -1117,7 +1200,10 @@ mod reader_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, kind, kind_button_label, kind_line, kind_menu_label, kind_name};
+    use super::{
+        Kind, PageToolbar, kind, kind_button_label, kind_line, kind_menu_label, kind_name, page_content, page_side,
+        page_toolbar, session_line_text, tab_count,
+    };
 
     #[test]
     fn the_kind_button_names_the_filter_and_drops_its_prefix_when_narrow() {
@@ -1127,6 +1213,40 @@ mod tests {
         assert_eq!(kind_button_label(Kind::Sheet, true), "Sheets");
         assert_eq!(kind_menu_label(Kind::All), "All kinds");
         assert_eq!(kind_menu_label(Kind::Board), "Designs");
+    }
+
+    #[test]
+    fn the_workbench_tabs_drop_an_empty_count_and_the_page_keeps_it() {
+        assert_eq!(tab_count("0".into(), true), "");
+        assert_eq!(tab_count("1+".into(), true), "1+");
+        assert_eq!(tab_count("0".into(), false), "0");
+    }
+
+    #[test]
+    fn the_page_toolbar_stacks_before_it_overlaps() {
+        // The widest column fits one row.
+        assert_eq!(page_toolbar(1400.), PageToolbar::OneRow);
+        assert_eq!(page_toolbar(976.), PageToolbar::OneRow);
+        // Narrower, the tabs take a row of their own.
+        assert_eq!(page_toolbar(975.), PageToolbar::Stacked);
+        assert_eq!(page_toolbar(640.), PageToolbar::Stacked);
+        // Narrowest, the tabs shorten and drop their counts.
+        assert_eq!(page_toolbar(560.), PageToolbar::StackedShort);
+        assert_eq!(page_toolbar(0.), PageToolbar::StackedShort);
+    }
+
+    #[test]
+    fn a_narrow_page_takes_less_side_padding() {
+        assert_eq!(page_side(1200.), 48.);
+        assert_eq!(page_side(600.), 24.);
+        assert_eq!(page_content(600.), 552.);
+        assert_eq!(page_content(2000.), 984.);
+    }
+
+    #[test]
+    fn the_session_line_offers_the_way_back() {
+        assert_eq!(session_line_text(true), (Some("From this session ·"), "Show all"));
+        assert_eq!(session_line_text(false), (None, "Only this session"));
     }
     use crate::library::{Open, Row};
 

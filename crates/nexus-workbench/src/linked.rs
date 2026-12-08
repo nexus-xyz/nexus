@@ -1628,21 +1628,6 @@ mod tests {
     fn a_subsession_never_runs_in_a_mode_its_agent_does_not_offer() {
         use PermissionMode::*;
         let every = [Plan, Default, AcceptEdits, Auto, BypassPermissions];
-        #[cfg(feature = "cursor")]
-        {
-            assert_eq!(modes_within(SessionAgent::Cursor, Auto), [Plan, AcceptEdits]);
-            assert_eq!(modes_within(SessionAgent::Cursor, Default), [Plan]);
-            assert_eq!(
-                mode_refusal(SessionAgent::Cursor, Auto, Auto).as_deref(),
-                Some(
-                    "Cursor has no Auto mode: use Agent or Plan. The modes it offers here: permission_mode plan or acceptEdits."
-                )
-            );
-            assert_eq!(
-                mode_refusal(SessionAgent::Cursor, Default, Auto).as_deref(),
-                Some("Cursor can't run in Ask first. The modes it offers here: permission_mode plan or acceptEdits.")
-            );
-        }
         #[cfg(feature = "opencode")]
         {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);

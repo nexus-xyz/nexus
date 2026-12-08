@@ -544,6 +544,14 @@ impl SidePane {
         }
     }
 
+    /// The files the open-files limit closed in the folder on screen, newest first: the file picker offers them.
+    pub(super) fn recently_closed_files(&self, cx: &App) -> Vec<String> {
+        self.files
+            .as_ref()
+            .map(|files| files.read(cx).recently_closed().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The tab on screen, or last on screen while the pane hides.
     /// The terminals of the folder on screen.
     fn terminal(&self) -> Option<&Entity<TerminalSet>> {
@@ -607,6 +615,12 @@ impl SidePane {
     /// Whether the terminal tool is the Commands tab, now or as a draft's.
     fn shows_commands(&self) -> bool {
         self.has_commands() || self.draft_commands()
+    }
+
+    /// Whether this folder's own shells reached the terminal limit, so New terminal is disabled. A session's shared
+    /// Commands have no such set.
+    fn terminal_full(&self, cx: &App) -> bool {
+        !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
     }
 
     /// Whether the terminal tool shows: a folder's shells here, or a server's note.
@@ -837,8 +851,9 @@ impl Workspace {
             .map(|scope| {
                 (
                     scope,
-                    self.history
-                        .get(self.history_at)
+                    self.journal
+                        .places
+                        .get(self.journal.at)
                         .cloned()
                         .unwrap_or(super::Place::Chat(None)),
                 )
@@ -1388,7 +1403,7 @@ impl Workspace {
             (Scope::Project(id), View::NewCode) => self.code_form.project.as_ref() == Some(id) && !self.cloud_ui.on,
             _ => true,
         };
-        let same_route = self.history.get(self.history_at) == Some(&route) && same_target;
+        let same_route = self.journal.current() == Some(&route) && same_target;
         if !same_route {
             self.side.restoring_scope = None;
             return false;
@@ -3358,7 +3373,7 @@ impl Workspace {
                 );
             }
             let slug = entry.slug();
-            let refusal = self.entry_refusal(entry);
+            let refusal = self.entry_refusal(entry, cx);
             let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
                 .then(|| self.side_chat_state(cx))
                 .flatten();
@@ -3393,6 +3408,9 @@ impl Workspace {
                     .when_some(Self::entry_keys(entry), |row, keys| row.child(key_hint(&keys, palette)))
                     .into_any_element(),
             );
+            if entry == entries::Entry::NewTerminal && refusal.is_some() {
+                rows.push(self.render_terminal_offer(palette, cx));
+            }
         }
         let menu = menu.children(rows);
         div()
@@ -3489,12 +3507,12 @@ mod pending_tests {
                 } else {
                     View::Code(CodeView::new("delayed-thread".into(), window, cx))
                 };
-                workspace.history = vec![if project {
+                workspace.journal.places = vec![if project {
                     super::super::Place::NewCode
                 } else {
                     super::super::Place::Code("delayed-thread".into())
                 }];
-                workspace.history_at = 0;
+                workspace.journal.at = 0;
                 workspace.code_form.project = Some("delayed-project".into());
                 workspace.cloud_ui.on = false;
                 workspace.side = SidePane::new();

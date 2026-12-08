@@ -1,9 +1,9 @@
 import { CHAT_FILE_LIMITS, type AgentClient, type AgentProject, type ChatAttachmentRef, type CoreClient } from "@nexus/kit";
-import { getDocumentAsync } from "expo-document-picker";
-import { File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useArtifacts, useAuth, useCore } from "@/auth";
+import { discardCachedAttachment, pickDocuments } from "@/attachment-picker";
 import { connectorLabel } from "@/activity";
 import { pastedFile } from "@/composer-text";
 import { Glass } from "@/glass";
@@ -31,20 +31,12 @@ function markdown(title: string, content: string): ContextFile {
 }
 
 export async function pickContextFile(): Promise<ContextFile | undefined> {
-  const result = await getDocumentAsync({ type: Object.values(CHAT_FILE_LIMITS.types), copyToCacheDirectory: true });
-  if (result.canceled) return;
-  const [asset] = result.assets;
+  const [asset] = await pickDocuments({ type: Object.values(CHAT_FILE_LIMITS.types) });
   if (!asset) return;
   try {
     return await readContextFile(asset.uri, asset.name, asset.size);
   } finally {
-    // DocumentPicker copied the file into the app cache.
-    try {
-      const file = new File(asset.uri);
-      if (asset.uri.startsWith(Paths.cache.uri) && file.exists) file.delete();
-    } catch {
-      // The cache can be cleared while the picker is open.
-    }
+    discardCachedAttachment(asset.uri);
   }
 }
 

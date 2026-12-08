@@ -16,6 +16,7 @@ use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
 };
+use nexus_desktop_core::org_locks::LockedSetting;
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -543,7 +544,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let on = crate::paths::error_reports();
+        let crash_lock = crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx);
+        let on = crate::setup::setting_locks::error_reports(cx);
         let usage = crate::paths::usage_data() == Some(true);
         v_flex()
             .child(ui::section_head("Privacy", palette))
@@ -600,10 +602,19 @@ impl Workspace {
                     palette,
                 )
                 .children(self.row_status_tag("error-reports", palette))
+                .children(
+                    crash_lock
+                        .as_ref()
+                        .map(|lock| crate::setup::setting_locks::reason(lock, palette)),
+                )
                 .child(
-                    ui::switch("settings-error-reports", on, false, palette).on_click(cx.listener(
+                    ui::switch("settings-error-reports", on, crash_lock.is_some(), palette).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            let status = match crate::paths::save_error_reports(!on) {
+                            // The organization locked it: the person cannot change it.
+                            if crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx).is_some() {
+                                return;
+                            }
+                            let status = match crate::setup::setting_locks::save_error_reports(!on, cx) {
                                 Ok(()) => RowStatus::Saved(std::time::Instant::now()),
                                 Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
                             };

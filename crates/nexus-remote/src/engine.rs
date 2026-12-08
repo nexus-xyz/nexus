@@ -586,6 +586,18 @@ impl Engine {
         }
     }
 
+    /// Records a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub async fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_voice_call", json!({ "threadId": thread_id, "call": call }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.voice_call(thread_id, call).await.map(drop),
+        }
+    }
+
     pub async fn queue_cancel(&self, thread_id: String, seq: i64) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
