@@ -31,16 +31,14 @@ it. `0.13.0-beta.2` sorts below `0.13.0-internal.28`, so such a build waits for 
 
 ## The retired internal feed
 
-No release writes `desktop/internal/` any more. The feed stays at `0.13.0-internal.28`, the first internal build with
-the Update channel choice. Builds older than that choice still read the feed. Never empty it or move it back: they
-would get no update again.
+No release writes `desktop/internal/` any more. Builds older than the Update channel choice still read the feed. Never
+empty it or point it at an older version: they would get no update again.
 
-1. When stable `0.13.0` ships, a bucket admin points the feed at it. They copy that version's own `latest.json`, from
-   the public bucket's `desktop/stable/0.13.0/`, over `desktop/internal/latest.json` in the staff bucket. Use the
-   header `Cache-Control: private, no-store, max-age=0`. The files stay in `desktop/stable/0.13.0/`.
-2. Old builds then update to stable `0.13.0`, which has the choice. They never read the feed again.
-3. Four weeks after stable `0.13.0`, and after a week with no read of the feed, the folder and its sign-in gate are
-   deleted.
+1. On 2026-12-08 the feed was pointed at stable `0.13.0`. `desktop/internal/latest.json` in the staff bucket is a copy
+   of that version's own `latest.json`, from the public bucket's `desktop/stable/0.13.0/`. It has the header
+   `Cache-Control: private, no-store, max-age=0`. The files stay in `desktop/stable/0.13.0/`.
+2. Old builds update to stable `0.13.0`, which has the choice. They never read the feed again.
+3. On or after 2027-01-05, and after a week with no read of the feed, the folder and its sign-in gate are deleted.
 
 ## Help one user
 
