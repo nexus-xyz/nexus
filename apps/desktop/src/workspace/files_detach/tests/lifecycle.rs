@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub(super) fn isolate_navigation(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, _| {
-        workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])))
+        workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])))
     });
 }
 /// Set real user control state through the guarded constructor; file lists and previews still read actual bytes.

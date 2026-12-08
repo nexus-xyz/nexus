@@ -260,7 +260,7 @@ fn a_session_that_made_nothing_still_offers_its_artifacts_on_the_library_page(cx
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("library-session").is_some(),
-        "This session leads the second row"
+        "This session's line shows under the toolbar"
     );
 
     // Another session that made nothing: the tab was not opened there, so it gives way.

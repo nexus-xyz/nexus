@@ -170,13 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_offers_no_effort_even_with_model_levels() {
-        let models = [model("reasoner", &[Effort::High])];
-        assert!(options(SessionAgent::Cursor, &models, None).is_empty());
-        assert!(options(SessionAgent::Cursor, &[], None).is_empty());
-    }
-
-    #[test]
     fn fast_is_claudes_listed_models_and_codexs_priority_tier_on_its_plan() {
         let mut sol = model("gpt-6-sol", &[]);
         sol.fast = true;
@@ -215,7 +208,6 @@ mod tests {
             ));
             assert!(!has_fast(SessionAgent::Claude, via, &claude, Some("haiku")));
         }
-        assert!(!has_fast(SessionAgent::Cursor, plan, &codex, Some("gpt-6-sol")));
     }
 
     #[test]

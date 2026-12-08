@@ -211,11 +211,11 @@ impl Workspace {
             self.open_dest(dest, window, cx);
             return;
         }
-        if !self.navigation_restoring && !self.settings.shell.restoring {
+        if !self.journal.restoring && !self.settings.shell.restoring {
             self.browser_return = None;
             self.files_return = None;
             self.commands_return = None;
-            self.navigation_explicit = true;
+            self.journal.explicit = true;
             self.cancel_navigation_restore();
         }
 
@@ -429,8 +429,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.navigation_restoring && !self.settings.shell.restoring {
-            self.navigation_explicit = true;
+        if !self.journal.restoring && !self.settings.shell.restoring {
+            self.journal.explicit = true;
             self.cancel_navigation_restore();
         }
 
@@ -474,7 +474,7 @@ impl Workspace {
         if matches!(self.view, View::Settings(_)) {
             let offset = self.navigation_settings_offset();
             self.settings.shell.positions.insert(
-                (self.settings.shell.account_scope.clone(), self.history_at),
+                (self.settings.shell.account_scope.clone(), self.journal.at),
                 (
                     offset,
                     self.settings.shell.query_text.clone(),
@@ -721,11 +721,11 @@ impl Workspace {
     pub(super) fn back_to_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
         self.leave_language_setting();
-        let before = self.history[..self.history_at]
+        let before = self.journal.places[..self.journal.at]
             .iter()
             .rposition(|place| !matches!(place, Place::Settings(_) | Place::SettingsField(_, _)));
         match before {
-            Some(at) => self.go(at as isize - self.history_at as isize, window, cx),
+            Some(at) => self.go(at as isize - self.journal.at as isize, window, cx),
             None => self.start_new_session(window, cx),
         }
         cx.notify();
@@ -843,7 +843,7 @@ impl Workspace {
                         SettingsSection::ApiKeys => self.render_api_keys(None, palette, cx).into_any_element(),
                         SettingsSection::Account => self.render_account(None, palette, cx).into_any_element(),
                         _ => match view {
-                            Some(view) => match self.history.get(self.history_at) {
+                            Some(view) => match self.journal.current() {
                                 Some(Place::SettingsField(open, anchor)) if open == each => {
                                     match super::settings_access::render_locked_field(
                                         *each,

@@ -91,7 +91,7 @@ impl Workspace {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
             in_title,
-            place: self.history.get(self.history_at).cloned(),
+            place: self.journal.current().cloned(),
             handle: cx.focus_handle(),
         });
     }
@@ -105,7 +105,7 @@ impl Workspace {
 
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
-        let same_place = anchor.place.as_ref() == self.history.get(self.history_at);
+        let same_place = anchor.place.as_ref() == self.journal.current();
         let connected = self.session_by_id(&anchor.id).is_some()
             && if anchor.in_title {
                 matches!(&self.view, View::Code(view) if view.id == anchor.id)
@@ -916,10 +916,14 @@ impl Workspace {
                     })
                     // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
                     .when(!session.archived && !session.settled, |body| {
-                        body.child(item("settle", None, "Settle".into()).on_click(update(UpdateArgs {
-                            settled: Some(true),
-                            ..thread(&id)
-                        })))
+                        body.child(item("settle", None, "Settle".into()).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_session_menu();
+                                this.settle_sessions(vec![id.clone()], cx);
+                            })
+                        }))
                     })
                     .when(session.settled, |body| {
                         body.child(item("keep", None, "Keep in list".into()).on_click(update(UpdateArgs {
@@ -1463,7 +1467,9 @@ impl Workspace {
             .map(|session| session.title.clone())
             .unwrap_or_default();
         self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar.row_exits.start(&id, std::time::Instant::now());
+            sidebar
+                .row_exits
+                .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
         let answer = runs.call(

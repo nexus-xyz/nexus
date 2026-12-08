@@ -574,7 +574,7 @@ impl Workspace {
                 true
             }
             Submission::Compact(instructions) => {
-                // The agent's own refusal: Codex's names Codex. Nexus, agy and Cursor never reach here, because their
+                // The agent's own refusal: Codex's names Codex. Nexus and agy never reach here, because their
                 // /compact is refused above until they report compaction.
                 let refusal = self.code_session().and_then(|session| {
                     nexus_workbench::harness::harness(session.agent)

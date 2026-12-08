@@ -1,7 +1,7 @@
 /**
- * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket, Gateway's relay leg, the
- * phone's device key, the remembered direct address in the app's store, the app's foreground, and network changes
- * (`expo-network`). One manager per signed-in client.
+ * The app's device links (`computer-links.ts`) on the platform: React Native's WebSocket (and on Android the app's
+ * pinned TLS socket for direct addresses), Gateway's relay leg, the phone's device key, the remembered direct address
+ * in the app's store, the app's foreground, and network changes (`expo-network`). One manager per signed-in client.
  */
 import type { CoreClient } from "@nexus/kit";
 import { b64u, fromB64u, sign, signBytes, verifyBytes } from "@nexus/kit/e2e";
@@ -11,9 +11,9 @@ import { addNetworkStateListener } from "expo-network";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
 import { useAuth } from "./auth";
-import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus } from "./computer-links";
+import { ComputerLinks, type LinkPeerInfo, type LinkState, type LinkStatus, readRemembered } from "./computer-links";
 import { computerAccount, verifiedPresence } from "./computers";
-import { openLinkSocket } from "./link-socket";
+import { openLinkSocket, openPinnedLinkSocket } from "./link-socket";
 import { DEVICES_TTL_MS, gatewayNow, onTrustChange } from "./remote-cache";
 import { load, save } from "./store";
 
@@ -76,15 +76,22 @@ export function computerLinks(core: CoreClient, gateway: string): ComputerLinks 
       };
     },
     relay: (computerId, proof) => core.computerLinkConnect(computerId, proof, openLinkSocket),
-    dial: (url) => openLinkSocket(url),
+    dial: ({ url, cert }) => {
+      if (cert === undefined) return openLinkSocket(url);
+      // A pinned address goes over the pinned socket or not at all: never as a plain one.
+      if (!openPinnedLinkSocket) throw new Error("This app can't open a pinned connection.");
+      return openPinnedLinkSocket(url, cert);
+    },
     remembered: {
-      get: (computerId) => load<string>(directKey(computerId)),
-      set: (computerId, url) => save(directKey(computerId), url),
+      get: (computerId) => readRemembered(load<unknown>(directKey(computerId))),
+      set: (computerId, target) => save(directKey(computerId), target),
     },
     gatewayNow: () => gatewayNow(core),
     verify: verifyBytes,
-    // Android's release builds refuse cleartext `ws://`, and the app does not open that up: there, the relay only.
-    direct: Platform.OS !== "android",
+    // Android's release builds refuse cleartext `ws://`, and the app does not open that up: there, only the direct
+    // path over TLS with the computer's certificate pinned (section 10.9), through the app's own module. Without the
+    // module (Expo Go), the relay only.
+    direct: Platform.OS !== "android" ? "ws" : openPinnedLinkSocket ? "tls" : "off",
   });
   links.setForeground(AppState.currentState === "active");
   // Links live only in the foreground: the app closes every one on its way to the background, and resumes them back.
@@ -128,7 +135,10 @@ export function useComputerLinksOwner() {
   }, [core]);
 }
 
-/** Not a secret: the computer's private network address that last answered, kept so the next open tries it first. */
+/**
+ * Not a secret: the computer's private network address that last answered, kept so the next open tries it first, as
+ * `{url, cert?}` (`cert`: the pin on Android's TLS path). Kept before as a plain URL string, which still reads.
+ */
 function directKey(computerId: string) {
   return `link-direct:${b64u(new TextEncoder().encode(computerId))}`;
 }

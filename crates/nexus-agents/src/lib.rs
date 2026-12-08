@@ -12,7 +12,7 @@
 mod agents;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Cursor, Grok, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Grok, Opencode};
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,6 @@ agents! { $
     Claude,
     Codex,
     Antigravity,
-    Cursor,
     Opencode,
     // Desktop and the CLI enable the `grok` feature by default.
     #[cfg(feature = "grok")]
@@ -155,9 +154,8 @@ mod tests {
             Agent::Claude => 0,
             Agent::Codex => 1,
             Agent::Antigravity => 2,
-            Agent::Cursor => 3,
-            Agent::Opencode => 4,
-            Agent::Grok => 5,
+            Agent::Opencode => 3,
+            Agent::Grok => 4,
         }
     }
 
@@ -201,7 +199,6 @@ mod tests {
                 "claude",
                 "codex",
                 "antigravity",
-                "cursor",
                 "opencode",
                 #[cfg(feature = "grok")]
                 "grok"
@@ -218,15 +215,17 @@ mod tests {
             assert_eq!(Agent::parse_named(agent.as_str()), Some(agent));
         }
         assert_eq!(Agent::from_command("antigravity"), None);
+        assert_eq!(Agent::parse_named("cursor"), None);
+        assert_eq!(Agent::parse_named("cursor-agent"), None);
         #[cfg(feature = "grok")]
         {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|grok");
         }
         #[cfg(not(feature = "grok"))]
         {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy");
             assert_eq!(Agent::parse("grok"), None);
             assert_eq!(Agent::from_command("grok"), None);
         }
