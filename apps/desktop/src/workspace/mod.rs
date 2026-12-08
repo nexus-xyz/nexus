@@ -868,7 +868,7 @@ impl Workspace {
                         composer.picker.cursor = 0;
                         composer.picker.cursor_on_open = false;
                         composer.picker.visible_rows.clear();
-                        composer.picker.scroll.set_offset(point(px(0.), px(0.)));
+                        composer.picker.to_top();
                     }
                     changed
                 });

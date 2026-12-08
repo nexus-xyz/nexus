@@ -25,43 +25,37 @@ pub(super) fn blocked_models<'a>(models: &'a [ModelChoice], query: &str) -> Vec<
     rows
 }
 
-/// The blocked models' rows, after the panel's models: the maker, the name and the lock on a second line. `org` names
-/// the organization in the request; `fixer` runs Request access, or the admin's link to the rule.
-pub(super) fn render_blocked_models(
-    models: &[ModelChoice],
-    query: &str,
+/// A blocked model's row: the maker, the name and the lock on a second line. `org` names the organization in the
+/// request; `fixer` runs Request access, or the admin's link to the rule.
+pub(super) fn render_blocked_model(
+    model: &ModelChoice,
     org: &str,
     fixer: &Fixer,
     palette: Palette,
     cx: &App,
-) -> Vec<AnyElement> {
-    blocked_models(models, query)
-        .into_iter()
-        .map(|model| {
-            let lock = org_lock(Item::Model, &model.id, &model.name, org);
-            v_flex()
-                .id(SharedString::from(format!("blocked-model-{}", model.id)))
-                .flex_none()
-                .px(px(8.))
-                .py(px(4.))
-                .gap(px(2.))
-                .text_size(px(13.))
+) -> AnyElement {
+    let lock = org_lock(Item::Model, &model.id, &model.name, org);
+    v_flex()
+        .id(SharedString::from(format!("blocked-model-{}", model.id)))
+        .flex_none()
+        .px(px(8.))
+        .py(px(4.))
+        .gap(px(2.))
+        .text_size(px(13.))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .text_color(palette.muted)
                 .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .text_color(palette.muted)
-                        .child(
-                            div()
-                                .flex_none()
-                                .opacity(0.6)
-                                .child(maker_mark(&model.maker, 13., palette)),
-                        )
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
+                    div()
+                        .flex_none()
+                        .opacity(0.6)
+                        .child(maker_mark(&model.maker, 13., palette)),
                 )
-                .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))
-                .into_any_element()
-        })
-        .collect()
+                .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
+        )
+        .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))
+        .into_any_element()
 }
 
 #[cfg(test)]
