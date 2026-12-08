@@ -4127,8 +4127,8 @@ pub(super) fn model_row_maker(row: &LaunchRow, catalog: &[crate::model::ModelCho
             .iter()
             .find(|choice| choice.id == model && !choice.maker.is_empty())
             .map(|choice| choice.maker.clone())
-            .or_else(|| crate::model::provider_of(model))
             .or_else(|| super::answer_footer::maker_of(model).map(str::to_owned))
+            .or_else(|| crate::model::provider_of(model))
             .unwrap_or_else(|| agent_maker(row.agent).into()),
     }
 }
@@ -4494,7 +4494,11 @@ mod tests {
     fn picker_rows_show_marks_for_qualified_model_ids() {
         use super::*;
 
-        for (model, maker) in [("zai/glm-5.3", "zai"), ("deepseek/deepseek-v4.1-flash", "deepseek")] {
+        for (model, maker) in [
+            ("zai/glm-5.3", "zai"),
+            ("deepseek/deepseek-v4.1-flash", "deepseek"),
+            ("github-copilot/gpt-5", "openai"),
+        ] {
             let row = LaunchRow {
                 agent: SessionAgent::Opencode,
                 model: Some(model.into()),
