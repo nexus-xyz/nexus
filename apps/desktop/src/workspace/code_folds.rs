@@ -62,7 +62,7 @@ pub struct Place {
 }
 
 /// Blocks a run is made of: tool calls and thinking.
-fn in_run(block: &Block) -> bool {
+pub(super) fn in_run(block: &Block) -> bool {
     matches!(block, Block::Tool { .. } | Block::Thinking(..))
 }
 
@@ -369,6 +369,16 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Find's marks, as a message's are.
+        let marks = match &self.view {
+            View::Code(view) if open => view.find_marks_in(ix, super::code_find::Part::Thinking, text),
+            _ => Vec::new(),
+        };
+        let body = if marks.is_empty() {
+            thought_body(text, palette)
+        } else {
+            thought_box(palette).child(StyledText::new(text.to_string()).with_highlights(marks))
+        };
         gpui_kit::component::v_flex()
             .w_full()
             .child(
@@ -379,7 +389,7 @@ impl Workspace {
             .child(crate::motion::reveal(
                 ("thought-body", key as u64),
                 open,
-                Some(thought_body(text, palette).into_any_element()),
+                Some(body.into_any_element()),
             ))
             .into_any_element()
     }
@@ -459,6 +469,10 @@ pub(super) fn thought_head(
 
 /// An open thought's text, on the rail under its row.
 pub(super) fn thought_body(text: &str, palette: Palette) -> Div {
+    thought_box(palette).child(text.to_string())
+}
+
+fn thought_box(palette: Palette) -> Div {
     div()
         .ml(px(7.))
         .pl(px(14.))
@@ -468,7 +482,6 @@ pub(super) fn thought_body(text: &str, palette: Palette) -> Div {
         .text_size(px(13.))
         .line_height(px(20.))
         .text_color(palette.faint)
-        .child(text.to_string())
 }
 
 /// How far a row in an open card, or a fold in it, sits in.

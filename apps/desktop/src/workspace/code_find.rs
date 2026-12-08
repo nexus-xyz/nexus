@@ -30,12 +30,14 @@ use smallvec::{SmallVec, smallvec};
 use super::code_view::CodeView;
 use super::find_bar::{Bar, find_bar, mark_colors, reveal_bounds, step};
 use super::find_query::{FindOptions, Query};
+use super::find_reveal::Opening;
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 use crate::palette::Palette;
 
-/// How many frames a step waits for its answer's text view to be made and laid out before it gives up marking it.
-const REVEAL_TRIES: u8 = 8;
+/// How many frames a step waits for its block to be laid out (after find opened what hid it) and its answer's text view
+/// to be made, before it gives up scrolling to it.
+const REVEAL_TRIES: u8 = 12;
 
 /// A pass that reads more text not counted before than this counts on the background executor.
 const BACKGROUND_BYTES: usize = 4 << 20;
@@ -280,6 +282,8 @@ pub(super) struct CodeFind {
     counting: Option<(u64, Task<()>)>,
     /// The answers' text views with marks painted, and what they were painted for.
     painted: HashMap<EntityId, (WeakEntity<TextViewState>, u64)>,
+    /// What find opened to show the match shown (`find_reveal.rs`), outermost first.
+    pub opened: Vec<Opening>,
 }
 
 /// A part's place in `CodeFind::cache`: its block's anchor, its kind, and which text of that kind in the block.
@@ -324,9 +328,20 @@ impl CodeFind {
     fn active(&self) -> bool {
         self.open && !self.query.is_empty()
     }
+
+    /// The query, compiled with the bar's options.
+    pub(super) fn query(&self) -> &Query {
+        &self.compiled
+    }
 }
 
 impl CodeView {
+    /// Show `found`: open what hides it, close what find opened for the match before, and scroll to it.
+    fn show_match(&mut self, found: FindMatch) {
+        self.reveal_match(found);
+        self.find.show(found, self.shifted);
+    }
+
     /// The marks in your message at block `ix`, as its text draws them.
     pub(super) fn find_marks(&self, ix: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
         self.find_marks_in(ix, Part::Prompt, text)
@@ -401,6 +416,11 @@ impl Workspace {
                 text.update(cx, |state, cx| state.clear_range_highlights(cx));
             }
         }
+        // What find opened closes again, where it is still as find left it.
+        if view.undo_find_openings() {
+            view.relayout();
+            view.list.remeasure_items(0..view.blocks.len());
+        }
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -453,7 +473,7 @@ impl Workspace {
         }
         let at = step(find.at(shifted).unwrap_or(0), find.matches.len(), delta);
         let found = find.matches[at];
-        find.show(found, shifted);
+        view.show_match(found);
         cx.notify();
     }
 
@@ -497,7 +517,7 @@ impl Workspace {
                     if view.find.at(view.shifted).is_none()
                         && let Some(newest) = view.find.matches.last().copied()
                     {
-                        view.find.show(newest, view.shifted);
+                        view.show_match(newest);
                     }
                 }
                 Counted::Later(texts) => self.count_in_background(texts, cx),
@@ -788,7 +808,8 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
             });
             true
         }
-        _ => true,
+        // A block find just opened is laid out at the next frame: scroll again until it is.
+        _ => view.list.bounds_for_item(ix).is_some(),
     }
 }
 
