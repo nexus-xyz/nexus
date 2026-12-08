@@ -1171,10 +1171,6 @@ mod tests {
                     assert_eq!(shortcut.label, "Expand or collapse the Workbench");
                     assert_eq!(theirs.label, "Expand the workbench, or show the conversation again");
                 }
-                "tool-agents" => {
-                    assert_eq!(shortcut.label, "Overview");
-                    assert_eq!(theirs.label, "Agents");
-                }
                 _ => assert_eq!(theirs.label, shortcut.label),
             }
             assert_eq!(theirs.group, shortcut.group);

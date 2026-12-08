@@ -140,7 +140,8 @@ fn install_source(workspace: &mut Workspace, source: &Source, rpc: &Rpc) {
     workspace.files_fixture_runs = Some(rpc.runs(source.clone()));
     workspace.browser_detach_runs = Some(rpc.runs(source.clone()));
     workspace
-        .navigation_place_sink
+        .journal
+        .place_sink
         .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(Vec::new())));
     workspace.fixture_files_navigation(THREAD);
     workspace.fixture_files_navigation(OTHER);

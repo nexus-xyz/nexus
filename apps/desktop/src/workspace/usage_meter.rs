@@ -388,12 +388,12 @@ fn bar(used: f32, low: bool, palette: Palette) -> Div {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "grok"))]
 mod tests {
     use nexus_workbench::allowance::Source;
-    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection, Via};
+    use nexus_workbench::event::{RuntimeAccount, SessionConnection, Via};
 
-    use super::{PlanRead, composer_plan_source};
+    use super::composer_plan_source;
 
     #[test]
     fn checks_the_plan_reader_only_when_a_provider_plan_pays() {
@@ -404,24 +404,15 @@ mod tests {
             }),
             ..SessionConnection::default()
         };
-        for agent in [
-            SessionAgent::Cursor,
-            #[cfg(feature = "grok")]
-            crate::agents::grok_for_test(),
-        ] {
-            assert!(matches!(
-                composer_plan_source(agent, Via::Subscription, None),
-                Some((Source::Plan(payer), read)) if payer == agent
-                    && match agent {
-                        SessionAgent::Cursor => matches!(read, Some(PlanRead::NotReported(SessionAgent::Cursor))),
-                        _ => read.is_none(),
-                    }
-            ));
-            assert!(matches!(
-                composer_plan_source(agent, Via::Nexus, None),
-                Some((Source::Nexus, None))
-            ));
-            assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
-        }
+        let agent = crate::agents::grok_for_test();
+        assert!(matches!(
+            composer_plan_source(agent, Via::Subscription, None),
+            Some((Source::Plan(payer), None)) if payer == agent
+        ));
+        assert!(matches!(
+            composer_plan_source(agent, Via::Nexus, None),
+            Some((Source::Nexus, None))
+        ));
+        assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
     }
 }

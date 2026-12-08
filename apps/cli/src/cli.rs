@@ -317,10 +317,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return crate::recordings::recordings_command(words, ctx, args, json, style);
     }
 
-    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway.
+    // Code sessions in Nexus for desktop, through its outside access: no sign-in, nothing sent to Gateway. With
+    // `start --cloud`, a headless cloud session through Gateway instead, under the sign-in.
     if command == "sessions" || command == "session" {
         let help = ["help".to_string()];
         let words = if args.has("help") { &help[..] } else { &rest[..] };
+        if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
+            return crate::sessions::start_cloud(words, ctx, config, args, json, style);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
@@ -3049,9 +3053,9 @@ mod tests {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
         #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        let expected = ["claude", "codex", "agy", "grok"];
         #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        let expected = ["claude", "codex", "agy"];
         assert_eq!(commands, expected);
         assert_eq!(
             rows[0],

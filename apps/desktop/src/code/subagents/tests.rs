@@ -324,7 +324,7 @@ fn the_group_head_counts_each_state() {
 fn four_rows_show_then_the_rest_waits_behind_more() {
     assert_eq!(super::group_split(3), (3, 0));
     assert_eq!(super::group_split(24), (4, 20));
-    assert_eq!(super::more_line(20), "+20 more · Open Background tasks");
+    assert_eq!(super::more_line(20), "+20 more · Open Overview");
 }
 
 #[test]

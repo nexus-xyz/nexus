@@ -31,7 +31,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.auth = Auth::SignedIn;
     workspace.code_scope = Some(format!("{}|org-a", backend.url));
     workspace.side.open = false;
-    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
     workspace.org_scope.put_account(Some(account), cx);
@@ -69,8 +69,8 @@ fn primary_journal_restores_middle_cursor_then_real_back_forward_and_branching(c
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.restore_navigation(saved, None, window, cx);
-        assert_eq!(workspace.history.len(), 4);
-        assert_eq!(workspace.history_at, 2);
+        assert_eq!(workspace.journal.places.len(), 4);
+        assert_eq!(workspace.journal.at, 2);
         assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
         workspace.go(-1, window, cx);
         assert_eq!(workspace.open_chat.id(), Some("a"));
@@ -79,8 +79,8 @@ fn primary_journal_restores_middle_cursor_then_real_back_forward_and_branching(c
         assert_eq!(workspace.open_chat.id(), Some("b"));
         workspace.go(-1, window, cx);
         workspace.open(&chat("c"), window, cx);
-        assert_eq!(workspace.history.len(), 4);
-        assert!(matches!(&workspace.history[3],Place::Chat(Some(chat)) if chat.id=="c"));
+        assert_eq!(workspace.journal.places.len(), 4);
+        assert!(matches!(&workspace.journal.places[3],Place::Chat(Some(chat)) if chat.id=="c"));
         workspace.go(1, window, cx);
         assert_eq!(workspace.open_chat.id(), Some("c"));
     });
@@ -106,7 +106,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.restore_navigation(saved, None, window, cx);
         assert!(matches!(workspace.view, View::Chat));
         assert!(workspace.open_chat.id().is_none());
-        assert!(matches!(workspace.history.last(), Some(Place::Chat(None))));
+        assert!(matches!(workspace.journal.places.last(), Some(Place::Chat(None))));
     });
     let saved = workspace.update_in(cx, |workspace, window, _| {
         let saved = workspace.retain_navigation();
@@ -120,7 +120,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
         workspace.restore_navigation(saved, None, window, cx);
         assert_eq!(workspace.open_chat.id(), Some("tray-request"));
-        assert!(matches!(workspace.history.last(),Some(Place::Chat(Some(chat))) if chat.id=="tray-request"));
+        assert!(matches!(workspace.journal.places.last(),Some(Place::Chat(Some(chat))) if chat.id=="tray-request"));
     });
 }
 #[gpui_kit::test]
@@ -186,26 +186,26 @@ fn matching_account_preserves_journal_but_person_org_credential_and_gateway_chan
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open(&chat("private"), window, cx);
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
-        assert_eq!(workspace.history.len(), 2);
+        assert_eq!(workspace.journal.places.len(), 2);
         let mut changed = account("org-a", "person-a");
         changed.person_id = Some("person-b".into());
         workspace.accept_navigation_identity(&changed, cx);
-        assert_eq!(workspace.history, [Place::Chat(None)]);
+        assert_eq!(workspace.journal.places, [Place::Chat(None)]);
         workspace.open(&chat("b"), window, cx);
         workspace.accept_navigation_identity(&account("org-b", "person-b"), cx);
-        assert_eq!(workspace.history, [Place::Chat(None)]);
+        assert_eq!(workspace.journal.places, [Place::Chat(None)]);
         workspace.open(&chat("c"), window, cx);
         *backend.marker.lock().expect("fixture marker") = Some("fixture-identity-b".into());
         assert!(!workspace.navigation_allowed());
         workspace.accept_navigation_identity(&account("org-b", "person-b"), cx);
-        assert_eq!(workspace.history, [Place::Chat(None)]);
+        assert_eq!(workspace.journal.places, [Place::Chat(None)]);
         workspace.open(&chat("d"), window, cx);
         let mut other = backend.clone();
         other.url = "https://other.example.test".into();
         workspace.gateway = crate::workspace::gateway_access::GatewayAccess::new(Arc::new(other));
         assert!(!workspace.navigation_allowed());
         workspace.accept_navigation_identity(&account("org-b", "person-b"), cx);
-        assert_eq!(workspace.history, [Place::Chat(None)]);
+        assert_eq!(workspace.journal.places, [Place::Chat(None)]);
     });
 }
 #[gpui_kit::test]
@@ -226,13 +226,13 @@ fn stale_account_envelope_and_retired_workspace_cannot_change_the_new_journal(cx
             window,
             cx,
         );
-        assert_eq!(workspace.history.len(), 2);
+        assert_eq!(workspace.journal.places.len(), 2);
         let saved = workspace.retain_navigation();
         let reads = backend.opens.lock().expect("recorded chat reads").len();
         workspace.open(&chat("retired"), window, cx);
         assert_eq!(backend.opens.lock().expect("retired chat reads").len(), reads);
-        assert!(workspace.history.is_empty());
-        assert!(workspace.navigation_retired);
+        assert!(workspace.journal.places.is_empty());
+        assert!(workspace.journal.retired);
         drop(saved);
     });
 }
@@ -243,8 +243,8 @@ fn changed_local_store_binding_and_unknown_code_sources_never_fall_back_on_histo
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.visit(Place::Code("private-code".into()), cx);
-        let at = workspace.history_at;
-        workspace.navigation_sources.insert(
+        let at = workspace.journal.at;
+        workspace.journal.sources.insert(
             at,
             Source::Local {
                 data: "/another/store".into(),
@@ -255,11 +255,12 @@ fn changed_local_store_binding_and_unknown_code_sources_never_fall_back_on_histo
         assert!(matches!(workspace.view, View::Chat));
         assert!(workspace.composer.state(cx).note.is_some());
         workspace
-            .navigation_sources
+            .journal
+            .sources
             .insert(at, Source::Machine("old-machine".into()));
         workspace.open_navigation_place(window, cx);
         assert!(matches!(workspace.view, View::Chat));
-        workspace.navigation_sources.remove(&at);
+        workspace.journal.sources.remove(&at);
         workspace.open_navigation_place(window, cx);
         assert!(matches!(workspace.view, View::Chat));
     });
@@ -284,7 +285,7 @@ fn actual_primary_envelope_rebinds_fresh_views_and_rejects_a_different_identity(
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         assert!(workspace.apply_primary_retained(saved, window, cx));
-        assert_eq!(workspace.history.len(), 3);
+        assert_eq!(workspace.journal.places.len(), 3);
         workspace.go(-1, window, cx);
         assert_eq!(workspace.open_chat.id(), Some("a"));
     });
@@ -297,7 +298,7 @@ fn actual_primary_envelope_rebinds_fresh_views_and_rejects_a_different_identity(
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.accept_navigation_identity(&account("org-a", "different-person"), cx);
         assert!(!workspace.apply_primary_retained(saved, window, cx));
-        assert_eq!(workspace.history, [Place::Chat(None)]);
+        assert_eq!(workspace.journal.places, [Place::Chat(None)]);
     });
 }
 
@@ -327,7 +328,7 @@ fn repeated_settings_sections_keep_distinct_per_entry_search_selection_and_scrol
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         assert!(workspace.apply_primary_retained(saved, window, cx));
-        assert_eq!(workspace.history_at, 3);
+        assert_eq!(workspace.journal.at, 3);
         assert_eq!(workspace.settings.shell.query_text, "second");
         assert_eq!(workspace.settings.shell.selected, 1);
         assert_eq!(workspace.navigation_settings_offset().y, px(-480.));

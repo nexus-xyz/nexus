@@ -17,6 +17,7 @@ import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
 import { ChatNextStep } from "@/chat-next-step-card";
 import { fromStored, isImage, keepSent, readImage, toInput, type ComposerImage } from "@/chat-images";
+import { cloudDraftAttachments } from "@/cloud-attachments";
 import { Composer } from "@/conversation-composer";
 import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -1163,7 +1164,9 @@ export default function Session() {
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
+            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+              attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
+              onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
             {referencePending && !reference ? (

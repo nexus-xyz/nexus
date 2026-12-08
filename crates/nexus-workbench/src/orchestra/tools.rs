@@ -792,6 +792,22 @@ mod tests {
 
     /// An agent the person turned off for subsessions is not offered: Antigravity by default.
     #[test]
+    fn subsession_tools_omit_unsupported_agents() {
+        let tools = list(SubsessionAgents::all());
+        let start = tools.iter().find(|tool| tool["name"] == START).expect("start_session");
+        let offered = start["inputSchema"]["properties"]["agent"]["enum"]
+            .as_array()
+            .expect("an agent enum");
+        assert!(!offered.contains(&json!("cursor")));
+        assert!(
+            !start["description"]
+                .as_str()
+                .expect("start description")
+                .contains("Cursor")
+        );
+    }
+
+    #[test]
     fn subsession_tools_leave_out_an_agent_turned_off() {
         let tools = list(SubsessionAgents::default());
         for name in [START, HANDOFF, SCHEDULE] {
@@ -807,7 +823,7 @@ mod tests {
         }
         let start = tools[0]["description"].as_str().expect("start description");
         assert!(!start.contains("Antigravity"), "{start}");
-        // Cursor, OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
+        // OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
         // such agents off, the route sentence ends cleanly.
         let gateway_only = SessionAgent::ALL
             .into_iter()
