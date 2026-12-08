@@ -26,7 +26,7 @@ use crate::antigravity_usage;
 use crate::cli::{cli_client, cli_client_with_timeout};
 use crate::client::enc;
 use crate::config::{Config, create_private_dir, ui_url, write_private};
-use crate::error::{CliError, Error, Result};
+use crate::error::{CliError, Error, Result, Transport};
 use crate::json::{js_string, n, obj, pretty, s, t};
 use crate::session_log;
 use crate::skills_delivery;
@@ -963,18 +963,45 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         return Err(CliError::usage("Nexus Gateway did not return a session ID.", None).into());
     }
     let session_id = js_string(session.get("id"));
-    // The agent's own key for this session, so it never holds the sign-in's. An older Gateway mints none: the agent
-    // then runs on the sign-in's key, as before.
-    // Only Claude Code and Codex: they call only the routes the key reaches, their provider's API and the usage report.
-    let agent_key = (matches!(agent, Agent::Claude | Agent::Codex) && !session_id.is_empty())
-        .then(|| {
-            core.post(&agent_routes::agent_session_token(&session_id), json!({}))
-                .ok()
-        })
-        .flatten();
-    let agent_key = agent_routes::agent_session_key(agent_key.as_ref());
+    // A launch that stops once the session exists closes it, as an agent that could not start does.
+    let close_session = || {
+        let closed = core.post(
+            &format!("/v1/agents/sessions/{}/end", enc(&session_id)),
+            obj(vec![("exitCode", Some(json!(1))), ("durationMs", Some(json!(0)))]),
+        );
+        if let Err(closing) = closed {
+            ctx.io.err(&format!(
+                "{} Could not close session {session_id} in Nexus Gateway: {}",
+                style.warn,
+                describe(&closing)
+            ));
+        }
+    };
+    // The agent's own key for this session, so it never holds the sign-in's in place of its own. A Gateway that does
+    // not offer the route mints none: the agent then runs on the sign-in's key, as before. Any other failure stops
+    // the launch ([`agent_routes::session_key_of`]).
+    let agent_key = match agent_routes::key_without_session(agent, route) {
+        Some(key) => key,
+        None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
+        None => {
+            let answer = core
+                .post(&agent_routes::agent_session_token(&session_id), json!({}))
+                .map_err(|error| match error {
+                    Error::Core(error) => nexus_client::Error::Core(error),
+                    Error::Transport(error) => nexus_client::Error::Transport(error),
+                    Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
+                });
+            match agent_routes::session_key_of(answer) {
+                Ok(key) => key,
+                Err(message) => {
+                    close_session();
+                    return Err(CliError::hint(message, "Try again in a moment.").into());
+                }
+            }
+        }
+    };
     // The person's skills: written once the session exists (their records name it) and before the agent starts. A failure
-    // stops the launch and closes the session, as an agent that could not start does; `--no-skills` starts without them.
+    // stops the launch and closes the session; `--no-skills` starts without them.
     let skills = if args.no_skills {
         None
     } else {
@@ -987,17 +1014,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         match delivered {
             Ok(delivery) => delivery,
             Err(error) => {
-                let closed = core.post(
-                    &format!("/v1/agents/sessions/{}/end", enc(&session_id)),
-                    obj(vec![("exitCode", Some(json!(1))), ("durationMs", Some(json!(0)))]),
-                );
-                if let Err(closing) = closed {
-                    ctx.io.err(&format!(
-                        "{} Could not close session {session_id} in Nexus Gateway: {}",
-                        style.warn,
-                        describe(&closing)
-                    ));
-                }
+                close_session();
                 return Err(error);
             }
         }
@@ -1040,7 +1057,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         LaunchOptions {
             route,
             core_url: &config.url,
-            api_key: agent_key.as_deref().unwrap_or(api_key),
+            api_key: agent_key.key(api_key),
             session_id: &session_id,
             team: session_team.as_deref(),
             model: if named.is_some() { None } else { model.as_deref() },

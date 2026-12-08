@@ -25,14 +25,65 @@ pub fn agent_session_token(session: &str) -> String {
 /// The prefix of the key [`agent_session_token`] answers with.
 pub const AGENT_SESSION_TOKEN_PREFIX: &str = "nxa_";
 
-/// The key in an [`agent_session_token`] answer. `None` for any other answer, such as an older Gateway's 404: the
-/// launch then keeps the sign-in's own key.
+/// The key in an [`agent_session_token`] answer. `None` for any other answer.
 pub fn agent_session_key(answer: Option<&serde_json::Value>) -> Option<String> {
     answer
         .and_then(|answer| answer.get("token"))
         .and_then(serde_json::Value::as_str)
         .filter(|token| token.starts_with(AGENT_SESSION_TOKEN_PREFIX) && token.len() > AGENT_SESSION_TOKEN_PREFIX.len())
         .map(String::from)
+}
+
+/// The Nexus key an agent's launch puts in its environment ([`AgentKey::key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentKey {
+    /// The agent's own key for its session ([`agent_session_token`]).
+    Session(String),
+    /// The sign-in's key: this Gateway mints no session key ([`session_key_of`]), or the agent calls routes a session
+    /// key does not reach ([`key_without_session`]).
+    SignIn,
+    /// No key: the agent runs only on its own login and sends Nexus no usage.
+    None,
+}
+
+impl AgentKey {
+    /// The key for the launch: the session's, `sign_in`, or empty.
+    pub fn key<'a>(&'a self, sign_in: &'a str) -> &'a str {
+        match self {
+            AgentKey::Session(key) => key,
+            AgentKey::SignIn => sign_in,
+            AgentKey::None => "",
+        }
+    }
+}
+
+/// The key `agent` on `route` runs on without a session key; `None` when it runs on one, which the launch asks
+/// Gateway for ([`session_key_of`]).
+pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::agents::Route) -> Option<AgentKey> {
+    use crate::agent_entries::Agent;
+    use crate::agents::Route;
+    match (agent, route) {
+        // The key reaches their provider's API and the session's usage route, all they call with it.
+        (Agent::Claude | Agent::Codex, _) => None,
+        // OpenCode's provider calls Gateway's OpenAI-compatible chat route, which a session key does not reach.
+        (Agent::Opencode, Route::Gateway) => Some(AgentKey::SignIn),
+        // On their own login they take no Nexus key.
+        (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
+    }
+}
+
+/// The launch's key from Gateway's answer to [`agent_session_token`]. A route Gateway does not offer (404 or 405,
+/// [`crate::Error::is_not_offered`]) means session keys are off there: the sign-in's key, as before. Any other
+/// failure, or an answer without a session key, is an `Err` that stops the launch: the agent never starts on the
+/// sign-in's key in place of its own.
+pub fn session_key_of(answer: Result<serde_json::Value, crate::Error>) -> Result<AgentKey, String> {
+    match answer {
+        Ok(answer) => agent_session_key(Some(&answer))
+            .map(AgentKey::Session)
+            .ok_or_else(|| "Nexus Gateway answered without the agent's session key.".to_string()),
+        Err(error) if error.is_not_offered() => Ok(AgentKey::SignIn),
+        Err(error) => Err(format!("Nexus Gateway did not issue the agent's session key: {error}")),
+    }
 }
 
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.

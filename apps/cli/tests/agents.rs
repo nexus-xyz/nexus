@@ -47,6 +47,8 @@ struct Setup {
     auto_route: Option<Value>,
     /// `GET /v1/models` catalog entries when set.
     catalog_models: Option<Vec<Value>>,
+    /// `POST /v1/agents/sessions/{id}/token`'s status and answer; `None`: a Gateway without the route (404).
+    mint: Option<(u16, Value)>,
 }
 
 /// The person's skills on the stand-in Gateway (`GET /v1/skills`, `GET /v1/tenants/me`, the exports).
@@ -378,6 +380,15 @@ fn route(method: &str, path: &str, body: &Value, setup: &Setup) -> Response {
             ),
             None => answer(201, json!({ "loads": [] })),
         },
+        ("POST", token) if token.starts_with("/v1/agents/sessions/") && token.ends_with("/token") => {
+            match &setup.mint {
+                Some((status, body)) => answer(*status, body.clone()),
+                None => answer(
+                    404,
+                    json!({ "error": { "message": "no such endpoint", "type": "not_found" } }),
+                ),
+            }
+        }
         ("POST", beat) if beat.starts_with("/v1/agents/sessions/") && beat.ends_with("/heartbeat") => {
             answer(200, json!({ "status": "running" }))
         }
@@ -838,6 +849,92 @@ fn line<'a>(agent: &'a str, name: &str) -> &'a str {
         .lines()
         .find_map(|line| line.strip_prefix(&format!("{name}: ")))
         .unwrap_or_else(|| panic!("{name} in {agent}"))
+}
+
+/// The session key the stand-in Gateway mints.
+const SESSION_KEY: &str = "nxa_session.mac";
+
+fn minting(status: u16, body: Value) -> Setup {
+    Setup {
+        mint: Some((status, body)),
+        ..Setup::default()
+    }
+}
+
+/// Gateway mints each agent its own session key: Claude Code and Codex run on it on both routes, and the sign-in's
+/// key is nowhere in what they see.
+#[test]
+fn agents_run_on_their_own_session_key_when_gateway_mints_one() {
+    let minted = || {
+        minting(
+            200,
+            json!({ "token": SESSION_KEY, "expiresAt": "2026-12-11T00:00:00.000Z" }),
+        )
+    };
+    let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], minted());
+    assert!(
+        claude
+            .asked("POST", "/v1/agents/sessions/ags_claude_nexus/token")
+            .is_some()
+    );
+    let agent = claude.agent.as_deref().expect("claude ran");
+    assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), SESSION_KEY);
+    assert!(!agent.contains(KEY), "{agent}");
+
+    let on_plan = run(&["claude", "--subscription", "-p", "hi"], &[], minted());
+    let agent = on_plan.agent.as_deref().expect("claude ran");
+    assert_eq!(
+        line(agent, "OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
+        format!("Authorization=Bearer {SESSION_KEY}")
+    );
+    assert!(!agent.contains(KEY), "{agent}");
+
+    let codex = run(&["codex", "--via", "gateway", "hi"], &[], minted());
+    let agent = codex.agent.as_deref().expect("codex ran");
+    assert_eq!(line(agent, "NEXUS_API_KEY"), SESSION_KEY);
+    assert!(!agent.contains(KEY), "{agent}");
+}
+
+/// A Gateway without session keys answers the route 404: the agent runs on the sign-in's key, as before.
+#[test]
+fn a_gateway_without_session_keys_keeps_the_sign_in_key() {
+    let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], Setup::default());
+    assert!(
+        claude
+            .asked("POST", "/v1/agents/sessions/ags_claude_nexus/token")
+            .is_some()
+    );
+    assert_eq!(
+        line(claude.agent.as_deref().expect("claude ran"), "ANTHROPIC_AUTH_TOKEN"),
+        KEY
+    );
+}
+
+/// Any other failure to mint stops the launch and closes the session: the agent never starts on the sign-in's key.
+#[test]
+fn a_failed_mint_stops_the_launch_and_closes_the_session() {
+    for (status, body) in [
+        (
+            500,
+            json!({ "error": { "message": "internal error", "type": "api_error" } }),
+        ),
+        (
+            403,
+            json!({ "error": { "message": "refused", "type": "permission_error", "code": "agent_session_token" } }),
+        ),
+        (200, json!({ "token": KEY })),
+    ] {
+        let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], minting(status, body));
+        assert!(claude.agent.is_none(), "claude ran after a {status}");
+        assert_ne!(claude.code, 0);
+        assert!(claude.err.contains("session key"), "{}", claude.err);
+        assert!(
+            claude
+                .asked("POST", "/v1/agents/sessions/ags_claude_nexus/end")
+                .is_some(),
+            "the session stayed open after a {status}"
+        );
+    }
 }
 
 #[test]
