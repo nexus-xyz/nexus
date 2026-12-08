@@ -45,8 +45,10 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
+mod code_scrollback;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;
@@ -137,6 +139,7 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
+mod find_query;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -182,7 +185,11 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_list;
 mod artifact_media;
+mod artifact_slots;
+#[cfg(test)]
+mod artifact_slots_tests;
 mod artifact_switcher;
 mod notice_host;
 mod open_chat;
@@ -1934,11 +1941,13 @@ impl Workspace {
             Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
-                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
-                self.open_page(frame, window, cx);
+                // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
+                // scope the person left meanwhile waits there (`artifact_slots.rs`).
+                self.page_framed(frame, window, cx);
                 self.library_opening = None;
             }
             Event::Framed(Err(error)) => {
+                self.artifact_failed();
                 self.page_opening = None;
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
@@ -1954,8 +1963,9 @@ impl Workspace {
                 self.library_loaded(lists);
                 self.share_pending_card(window, cx);
             }
-            Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
+            Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
+                self.artifact_failed();
                 self.library_opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
@@ -2742,6 +2752,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -4681,7 +4693,7 @@ impl Workspace {
                     // A row opened from the list fills the main view, in place of the list.
                     self.render_library_reader(width, palette, cx)
                 } else {
-                    self.render_library(width, palette, cx).into_any_element()
+                    self.render_library(width, palette, false, cx).into_any_element()
                 }
             }
             View::Settings(section) => {

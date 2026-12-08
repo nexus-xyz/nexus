@@ -160,6 +160,18 @@ pub(super) enum Scope {
     Home,
 }
 
+impl Scope {
+    /// The scope's name for its Artifacts tab (`artifact_slots.rs`).
+    fn artifact_key(&self) -> String {
+        match self {
+            Scope::Session(id) => id.clone(),
+            Scope::Project(id) => format!("project:{id}"),
+            Scope::Chat(id) => format!("chat:{id}"),
+            Scope::Home => "home".into(),
+        }
+    }
+}
+
 /// The Workbench's commands in the palette (`search.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
@@ -357,6 +369,10 @@ pub(super) struct SidePane {
     was_running: bool,
     /// Whether a page was open at the last look: a new one opens the Artifacts tab.
     had_page: bool,
+    /// The other scopes' artifacts, while `Workspace::page` holds the shown scope's (`artifact_slots.rs`).
+    pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
+    /// The session's artifacts, which This session filters the Artifacts tab's Library page to (`artifact_list.rs`).
+    pub(super) artifact_list: Option<super::artifact_list::SessionRead>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -487,6 +503,8 @@ impl SidePane {
             connection: None,
             was_running: false,
             had_page: false,
+            artifacts: Default::default(),
+            artifact_list: None,
             _changes: None,
             _save: None,
         }
@@ -604,6 +622,11 @@ impl SidePane {
     /// Another page replaced the open one: the Workbench opens on it again, even if it was closed.
     pub(super) fn page_replaced(&mut self) {
         self.had_page = false;
+    }
+
+    /// What shows now is what the scope showed before, not a new page: the Workbench stays as the person left it.
+    pub(super) fn page_returned(&mut self, has_page: bool) {
+        self.had_page = has_page;
     }
 
     /// The Workbench is open on `tool`.
@@ -905,6 +928,11 @@ impl Workspace {
                 .side
                 .terminal()
                 .is_some_and(|set| set.read(cx).contains_focus(window, cx))
+    }
+
+    /// The scope on show, by its Artifacts tab's name (`Scope::artifact_key`).
+    pub(super) fn artifact_scope_key(&self) -> String {
+        self.side_scope().artifact_key()
     }
 
     fn side_scope(&self) -> Scope {
@@ -1488,6 +1516,9 @@ impl Workspace {
                 browser.update(cx, |browser, cx| browser.set_found(found, cx));
             }
         }
+        // The session's artifacts, for the Artifacts tab's list: read again only when the scope or its transcript
+        // changed, as the browser's servers are above. The transcript has no event to follow.
+        self.sync_artifact_list(&scope, window, cx);
         // A tool that has nothing here gives way.
         let missing = match self.side.tool {
             Tool::Changes => !self.side.has_folder(),
@@ -1505,7 +1536,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page,
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts(),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -1637,6 +1668,8 @@ impl Workspace {
             if self.side.ide_beta {
                 self.side.project_editor.select(scope, &place, self.code.as_ref());
             }
+            // Each scope keeps its own artifact, as it keeps its own commands and browser.
+            self.switch_artifacts(&scope.artifact_key(), window, cx);
             self.side.scope = Some(scope.clone());
         }
     }
@@ -2623,7 +2656,12 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some() && !self.library_reading(),
+                // With no artifact open, the Library page, when the session made any (`artifact_list.rs`).
+                Tool::Artifacts => {
+                    self.account_gateway().is_some()
+                        && (self.page.is_some() || self.side.lists_artifacts())
+                        && !self.library_reading()
+                }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
             .collect();
@@ -2693,8 +2731,7 @@ impl Workspace {
         let named: f32 = tabs
             .iter()
             .map(|tool| {
-                let closable = matches!(tool, Tool::Terminal | Tool::Browser | Tool::Artifacts)
-                    && !(*tool == Tool::Terminal && self.side.shows_commands());
+                let closable = self.side_tab_closable(*tool);
                 36. + 7. * tool.label().len() as f32 + if closable { 24. } else { 0. } + 4.
             })
             .sum();
@@ -2815,7 +2852,11 @@ impl Workspace {
                 }
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
-                Tool::Artifacts => self.render_page(palette, 44., pane_width, cx),
+                Tool::Artifacts => self.render_page(palette, 44., pane_width, cx).or_else(|| {
+                    self.side
+                        .lists_artifacts()
+                        .then(|| self.render_library(pane_width, palette, true, cx).into_any_element())
+                }),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
@@ -3097,12 +3138,47 @@ impl Workspace {
     /// only while the tab is chosen or under the pointer, as Zed's and Linear's tabs, so at rest every tab looks alike;
     /// its slot is kept so the tab doesn't change width.
     /// `compact`: the pane is too narrow for every name, so this tab shows its icon only unless it is chosen.
+    /// Read the session's artifacts, for the Artifacts tab's This session (`artifact_list.rs`), when the scope or its
+    /// transcript changed; and the Library's lists, the first time the tab shows its Library page.
+    fn sync_artifact_list(&mut self, scope: &Scope, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.showing(Tool::Artifacts) && self.page.is_none() {
+            self.read_library_once(cx);
+        }
+        let key = super::artifact_list::read_key(scope.artifact_key(), &self.view, self.open_chat.entries().len());
+        if !self
+            .side
+            .artifact_list
+            .as_ref()
+            .map_or(key.is_some(), |read| read.stale(&key))
+        {
+            return;
+        }
+        let rows = if key.is_some() {
+            self.session_artifacts()
+        } else {
+            Vec::new()
+        };
+        self.side
+            .artifact_list
+            .get_or_insert_with(Default::default)
+            .set(key, rows);
+    }
+
+    /// Whether `tool`'s tab has ×. The Artifacts tab only while an artifact is open: × closes it, back to the
+    /// Library page (`artifact_list.rs`), which has nothing to close.
+    fn side_tab_closable(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Terminal => !self.side.shows_commands(),
+            Tool::Browser => true,
+            Tool::Artifacts => self.page.is_some(),
+            Tool::Changes | Tool::Files | Tool::Agents => false,
+        }
+    }
+
     fn render_side_tab(&self, tool: Tool, compact: bool, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.side.tool == tool && !self.side.side_chat_visible;
         let icon_only = compact && !chosen;
-        let closable = matches!(tool, Tool::Terminal | Tool::Browser | Tool::Artifacts)
-            && !icon_only
-            && !(tool == Tool::Terminal && self.side.shows_commands());
+        let closable = self.side_tab_closable(tool) && !icon_only;
         let group: SharedString = format!("side-tab-{}", tool as usize).into();
         h_flex()
             .id(("side-tab", tool as usize))
