@@ -83,7 +83,7 @@ pub(in crate::workspace) struct Parts {
     pub(in crate::workspace) cost: f32,
     /// The running turn's cost line ("· $0.42 this turn"), when a turn runs.
     pub(in crate::workspace) turn: Option<f32>,
-    /// Where it runs, when that isn't this computer.
+    /// Where it runs, when that isn't this computer: its name. This computer's chip is its icon alone.
     pub(in crate::workspace) machine: Option<f32>,
     /// The branch, or "Git".
     pub(in crate::workspace) branch: f32,
@@ -101,23 +101,21 @@ impl Parts {
         } else {
             0.
         };
-        // 8 padding each side; the icon and the gap after it for where it runs, with its name when shown; the branch's
-        // icon; its name after a gap.
-        let machine = self.machine.map_or(0., |name| {
-            14. + 6.
-                + if step.machine_name() {
-                    6. + name.min(MACHINE_MAX)
-                } else {
-                    0.
-                }
-        });
+        // Where it runs, its own chip: 8 padding each side and its icon, with a server's or the cloud's name after a gap
+        // when shown.
+        let name = self
+            .machine
+            .filter(|_| step.machine_name())
+            .map_or(0., |name| 6. + name.min(MACHINE_MAX));
+        let machine = 16. + 14. + name + FACTS_GAP;
+        // The branch button: 8 padding each side, its icon, and its name after a gap.
         let branch = if step.branch_name() {
             6. + self.branch.min(step.branch_max())
         } else {
             0.
         };
-        let git = 16. + machine + 14. + branch + FACTS_GAP;
-        crew + meter + git
+        let git = 16. + 14. + branch + FACTS_GAP;
+        crew + meter + machine + git
     }
 }
 
