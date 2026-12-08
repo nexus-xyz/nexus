@@ -19,9 +19,9 @@ link or a private path there fails.
 Last, `leak_gate.py text pr` scans the pull request's title and description the same way. The job runs again when
 either is edited.
 
-In commit metadata and in the title and description, the `personal-email` rule only warns: an outside contributor's
-own address is theirs to publish. Use your GitHub noreply address if you want to keep it private (see
-CONTRIBUTING.md). The `staff-email` rule fails there as anywhere else: staff commit with their GitHub noreply address.
+In commit metadata and in the title and description, the `staff-email` and `personal-email` rules only warn. A
+contributor's own address is theirs to publish. Use your GitHub noreply address if you want to keep it private (see
+CONTRIBUTING.md).
 
 The same job runs `cargo deny --locked check advisories` (`deny.toml`), which fails on a crate RustSec flags or
 a yanked crate. It also runs `npm audit --omit=dev` in `apps/mobile` and `.github/tools/eas-cli`, as a warning

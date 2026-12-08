@@ -1,7 +1,7 @@
 # The leak gate: scans every tracked file for secrets (gitleaks, the semgrep rules, trufflehog's verified findings)
 # and internal references (the blocklist), and a pull request's commits (lines, messages, authors) and its title and
-# description with gitleaks and the blocklist. Any finding fails, except a personal email address in commit metadata
-# or text, which warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and
+# description with gitleaks and the blocklist. Any finding fails, except an email address in commit metadata or text,
+# which warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and
 # reports npm audit findings. Read .github/oss-leak-gate/README.md. No secrets.
 # Each tool is pinned, and each download is checked against its release's checksums file.
 name: leak-gate

@@ -9,8 +9,7 @@
   leak_gate.py staged                              gitleaks on the staged changes only (the pre-commit hook)
 
 Exit 0 when clean, 1 on a finding that fails, 2 when a tool is missing or fails. Values are never printed.
-In commit metadata and in text, a personal email address only warns (an outside contributor's own address is theirs
-to publish); a staff address fails, since staff commit with their GitHub noreply address.
+In commit metadata and in text, an email address only warns: a contributor's own address is theirs to publish.
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
              ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts", "permissive.yml",
               "permissive.rs", "permissive.ts")}
 # Blocklist rules that only warn when they match commit metadata or text (see the module docstring).
-WARN_RULES = {"personal-email"}
+WARN_RULES = {"staff-email", "personal-email"}
 
 
 def need(*tools: str) -> None:
@@ -134,7 +133,7 @@ def report(leaks: list[dict], refs: list[dict], summary: str | None, permissive:
     if permissive is not None:
         text += "\n" + table("Permissive defaults (fail)", permissive)
     if warns:
-        text += "\n" + table("Personal email addresses (warning)", warns)
+        text += "\n" + table("Email addresses (warning)", warns)
     print(text)
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
@@ -144,7 +143,7 @@ def report(leaks: list[dict], refs: list[dict], summary: str | None, permissive:
     if permissive:
         print(f"::error::{len(permissive)} permissive defaults (see the summary and permissive.yml)")
     if warns:
-        print(f"::warning::{len(warns)} personal email addresses in commit metadata or text (see the summary)")
+        print(f"::warning::{len(warns)} email addresses in commit metadata or text (see the summary)")
     return 1 if leaks or refs or permissive else 0
 
 
