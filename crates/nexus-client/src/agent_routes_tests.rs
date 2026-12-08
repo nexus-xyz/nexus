@@ -120,6 +120,15 @@ fn only_a_5xx_a_transport_failure_or_a_malformed_answer_stops_the_launch() {
 }
 
 #[test]
+fn an_agent_key_s_debug_names_only_its_kind() {
+    assert_eq!(
+        format!("{:?}", AgentKey::Session("nxa_abc.def".into())),
+        "AgentKey::Session(..)"
+    );
+    assert_eq!(format!("{:?}", AgentKey::SignIn), "AgentKey::SignIn");
+}
+
+#[test]
 fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
     use crate::agent_entries::Agent;
     use crate::agents::Route;

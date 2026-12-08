@@ -527,11 +527,11 @@ mod launch {
                 for env in launch_envs(agent, key.key("nx_test")) {
                     assert!(
                         env.values().any(|value| value.contains("nxa_session.mac")),
-                        "{agent:?}: {env:?}"
+                        "{agent:?}: the launch environment"
                     );
                     assert!(
                         !env.values().any(|value| value.contains("nx_test")),
-                        "{agent:?}: {env:?}"
+                        "{agent:?}: the launch environment"
                     );
                 }
             }
@@ -572,7 +572,11 @@ mod launch {
             let Credential::Gateway { token, .. } = credential else {
                 panic!("a Gateway credential");
             };
-            assert_eq!(token.expose(), "nx_test", "{answer:?}");
+            assert!(
+                token.expose() == "nx_test",
+                "HTTP {} did not keep the launch's key",
+                answer.0
+            );
         }
     }
 
@@ -595,7 +599,10 @@ mod launch {
             server.abort();
             assert_eq!(key, AgentKey::SignIn);
             for env in launch_envs(nexus_agents::Agent::Claude, key.key("nx_test")) {
-                assert!(env.values().any(|value| value.contains("nx_test")), "{env:?}");
+                assert!(
+                    env.values().any(|value| value.contains("nx_test")),
+                    "the sign-in's key is not in the launch"
+                );
             }
         }
     }
@@ -621,10 +628,13 @@ mod launch {
             let prepared = cloud.prepare(SessionAgent::Claude, &cx).await;
             server.abort();
             let Err(ProviderError::Refused(message)) = prepared else {
-                panic!("{answer:?} must stop the launch");
+                panic!("HTTP {} must stop the launch", answer.0);
             };
-            assert!(message.contains("session key"), "{message}");
-            assert!(!message.contains("nx_test"), "{message}");
+            assert!(
+                message.contains("session key"),
+                "the error does not name the session key"
+            );
+            assert!(!message.contains("nx_test"), "the error names the sign-in's key");
         }
     }
 

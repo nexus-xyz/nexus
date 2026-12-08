@@ -879,7 +879,7 @@ fn agents_run_on_their_own_session_key_when_gateway_mints_one() {
     );
     let agent = claude.agent.as_deref().expect("claude ran");
     assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), SESSION_KEY);
-    assert!(!agent.contains(KEY), "{agent}");
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
 
     let on_plan = run(&["claude", "--subscription", "-p", "hi"], &[], minted());
     let agent = on_plan.agent.as_deref().expect("claude ran");
@@ -887,12 +887,12 @@ fn agents_run_on_their_own_session_key_when_gateway_mints_one() {
         line(agent, "OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
         format!("Authorization=Bearer {SESSION_KEY}")
     );
-    assert!(!agent.contains(KEY), "{agent}");
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
 
     let codex = run(&["codex", "--via", "gateway", "hi"], &[], minted());
     let agent = codex.agent.as_deref().expect("codex ran");
     assert_eq!(line(agent, "NEXUS_API_KEY"), SESSION_KEY);
-    assert!(!agent.contains(KEY), "{agent}");
+    assert!(!agent.contains(KEY), "the sign-in's key reached the agent");
 }
 
 /// A Gateway without session keys answers the route 404: the agent runs on the sign-in's key, as before.
@@ -924,8 +924,8 @@ fn a_machine_key_gateway_refuses_to_mint_for_keeps_its_launch() {
     );
     let agent = claude.agent.as_deref().expect("claude ran");
     assert_eq!(line(agent, "ANTHROPIC_AUTH_TOKEN"), KEY);
-    assert!(claude.err.contains("machine_token_scope"), "{}", claude.err);
-    assert!(!claude.err.contains(KEY), "{}", claude.err);
+    assert!(claude.err.contains("machine_token_scope"), "no machine scope warning");
+    assert!(!claude.err.contains(KEY), "the warning named the key");
 }
 
 /// A 5xx or a malformed answer stops the launch and closes the session: the agent never starts on the sign-in's key.
@@ -941,7 +941,10 @@ fn a_failed_mint_stops_the_launch_and_closes_the_session() {
         let claude = run(&["claude", "--via", "gateway", "-p", "hi"], &[], minting(status, body));
         assert!(claude.agent.is_none(), "claude ran after a {status}");
         assert_ne!(claude.code, 0);
-        assert!(claude.err.contains("session key"), "{}", claude.err);
+        assert!(
+            claude.err.contains("session key"),
+            "no session key error after a {status}"
+        );
         assert!(
             claude
                 .asked("POST", "/v1/agents/sessions/ags_claude_nexus/end")

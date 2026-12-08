@@ -34,8 +34,8 @@ pub fn agent_session_key(answer: Option<&serde_json::Value>) -> Option<String> {
         .map(String::from)
 }
 
-/// The Nexus key an agent's launch puts in its environment ([`AgentKey::key`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The Nexus key an agent's launch puts in its environment ([`AgentKey::key`]). Its `Debug` names the kind only.
+#[derive(Clone, PartialEq, Eq)]
 pub enum AgentKey {
     /// The agent's own key for its session ([`agent_session_token`]).
     Session(String),
@@ -44,6 +44,16 @@ pub enum AgentKey {
     SignIn,
     /// No key: the agent runs only on its own login and sends Nexus no usage.
     None,
+}
+
+impl std::fmt::Debug for AgentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AgentKey::Session(_) => "AgentKey::Session(..)",
+            AgentKey::SignIn => "AgentKey::SignIn",
+            AgentKey::None => "AgentKey::None",
+        })
+    }
 }
 
 impl AgentKey {
