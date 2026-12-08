@@ -9,6 +9,7 @@ import { useAuth, useCore, useStored } from "@/auth";
 import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
+import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
 import { TimelineItemView } from "@/code-timeline-view";
@@ -35,6 +36,7 @@ import { font, text, useTheme } from "@/theme";
 import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
+import { useCloudTasks } from "@/use-cloud-tasks";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
 import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
@@ -91,6 +93,10 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   useEffect(() => { if (inProgress) setPicked(null); }, [inProgress]);
   const tab = sessionTab(made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0), picked);
   const onSummary = tab === "summary";
+  const tasks = useCloudTasks({
+    steer, target: row, visible: !onSummary, pollCount: view.pollCount, history: converted.opened,
+    online: (view.session?.machine ?? view.machine)?.hostOnline === true, refresh: view.refresh,
+  });
 
   const [draft, setDraft] = useState("");
   const [lines, setLines] = useState(1);
@@ -214,13 +220,16 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
             haptic("tap");
             setShowTranscriptViews(true);
           }} />
+          {tasks.tasks.length ? <Row label="Tasks" value={String(tasks.tasks.length)} chevron
+            onPress={() => tasks.show({ kind: "list" })} /> : null}
+          {!tasks.tasks.length && tasks.listError ? <Footnote tone="danger">{tasks.listError}</Footnote> : null}
           {view.more ? <Row label={view.loadingEarlier ? "Loading earlier events…" : "Show earlier events"}
             disabled={view.loadingEarlier} onPress={() => void view.loadEarlier()} /> : null}
           {converted.omitted || converted.unreadable ? <Footnote>{converted.omitted + converted.unreadable} events are unavailable.</Footnote> : null}
         </>}
       </View>}
       ListEmptyComponent={onSummary ? undefined : <Footnote>{view.page?.enabled === false ? "Cloud history storage is off for this organization." : "Transcript events will appear here."}</Footnote>}
-      renderItem={({ item }) => <TimelineItemView item={item} images={images} model={(model) => nameOf(models, model)} view={transcriptView.id} />}
+      renderItem={({ item }) => <TimelineItemView item={item} images={images} model={(model) => nameOf(models, model)} view={transcriptView.id} taskOutput={tasks.taskOutput} />}
     />
     <View style={styles.dock}>
       {approvals.length ? <ScrollView style={styles.approvals} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">
@@ -246,6 +255,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         </View>
       </Composer>
     </View>
+    <CloudTaskSheet {...tasks} />
     <Sheet visible={endSheet} onClose={() => showEndSheet(false)}>
       <SheetTitle>Couldn't reach the session's machine to stop this turn.</SheetTitle>
       <Footnote>End the whole session instead? Everything it did is kept, but it can't continue.</Footnote>
