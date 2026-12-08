@@ -145,7 +145,34 @@ impl TerminalSet {
             )
             .into_any_element();
         let new_shell = self.can_add().then_some(new_shell);
-        inset(pane_frame(vec![toolbar(self.groups.len(), new_shell, palette)], body))
+        let mut header = vec![toolbar(self.groups.len(), new_shell.clone(), palette)];
+        if new_shell.is_none() {
+            header.push(self.render_full_line(palette, cx));
+        }
+        inset(pane_frame(header, body))
+    }
+
+    /// At the limit, under the toolbar, as the terminal strip says it: why New shell is off, and the offer to close the
+    /// oldest idle terminal, or that every one runs something.
+    fn render_full_line(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let offer = self.idle_offer(cx).map(|(id, name)| {
+            ui::ghost_button("commands-close-idle", super::close_offer(&name), palette)
+                .debug_selector(|| "commands-close-idle".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_idle(id, window, cx);
+                }))
+        });
+        let none_idle = offer.is_none();
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .child(super::FULL)
+            .when(none_idle, |line| line.child(super::NONE_IDLE))
+            .children(offer)
+            .into_any_element()
     }
 
     /// A terminal as a command's row: chevron, running mark, name, folder, Split, Maximize and Stop;

@@ -544,6 +544,14 @@ impl SidePane {
         }
     }
 
+    /// The files the open-files limit closed in the folder on screen, newest first: the file picker offers them.
+    pub(super) fn recently_closed_files(&self, cx: &App) -> Vec<String> {
+        self.files
+            .as_ref()
+            .map(|files| files.read(cx).recently_closed().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The tab on screen, or last on screen while the pane hides.
     /// The terminals of the folder on screen.
     fn terminal(&self) -> Option<&Entity<TerminalSet>> {

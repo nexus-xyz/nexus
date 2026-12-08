@@ -4,7 +4,7 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Files, Palette};
+use super::{Files, Palette, recent};
 use crate::side::file_view::{FileView, FileViewEvent, FileViewState, SavedFile, file_name};
 
 /// Open file tabs per session: the Workbench's open-files limit. Past it the oldest tab closes; its file stays in the
@@ -28,6 +28,7 @@ fn archived(unsaved: &[bool], selected: Option<usize>) -> Option<usize> {
 pub(super) struct SavedTabs {
     documents: Vec<SavedFile>,
     selection: SavedSelection,
+    recent: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -72,6 +73,8 @@ pub(super) struct Tabs {
     documents: Vec<OpenFile>,
     selection: Selection,
     scroll: ScrollHandle,
+    /// Files [`Files::archive_oldest`] closed, newest first ([`recent`]).
+    recent: Vec<String>,
 }
 
 impl Tabs {
@@ -110,7 +113,11 @@ impl Tabs {
                 pin_on_load: preview.pin_on_load,
             },
         };
-        SavedTabs { documents, selection }
+        SavedTabs {
+            documents,
+            selection,
+            recent: self.recent.clone(),
+        }
     }
 
     pub(super) fn retire(&mut self, cx: &mut App) {
@@ -135,6 +142,7 @@ impl Files {
         if !self.is_current() {
             return;
         }
+        self.tabs.recent = saved.recent;
         for saved_file in saved.documents {
             let file = self.resume_file(saved_file, window, cx);
             file.view.update(cx, |view, cx| {
@@ -321,6 +329,7 @@ impl Files {
         preview.file.view.update(cx, |view, cx| {
             view.mark_tabbed(self.servers.clone(), self.completions.clone(), cx)
         });
+        recent::reopened(&mut self.tabs.recent, preview.file.view.read(cx).workspace_path());
         self.tabs.selection = Selection::Document(preview.file.view.entity_id());
         self.tabs.documents.push(preview.file);
         self.archive_oldest(cx);
@@ -348,8 +357,14 @@ impl Files {
                 return;
             };
             let file = self.tabs.documents.remove(index);
+            recent::closed(&mut self.tabs.recent, file.view.read(cx).workspace_path().to_string());
             file.view.update(cx, |view, cx| view.retire(cx));
         }
+    }
+
+    /// Files the open-files limit closed, newest first: the file picker offers them under "Recently closed".
+    pub(crate) fn recently_closed(&self) -> &[String] {
+        &self.tabs.recent
     }
 
     pub(super) fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
