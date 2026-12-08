@@ -4087,12 +4087,13 @@ fn codex_setting(key: &str, value: &str) -> [String; 2] {
     ["-c".to_string(), format!("{key}={}", serde_json::Value::from(value))]
 }
 
-/// The connector, pages and commit-trailer instructions one of Nexus's own people gets.
+/// The connector, media, pages and commit-trailer instructions one of Nexus's own people gets.
 #[cfg(target_os = "linux")]
 fn golden_instructions() -> String {
     format!(
-        "If this session exposes Nexus MCP tools: {} If those tools are absent, use the authenticated CLI: `nexus connectors --json` lists services and operation names. For calls, start `nexus mcp` and send newline-delimited JSON-RPC over stdin: initialize, notifications/initialized, then tools/call with the tool name and arguments. First call describeConnector for the service to inspect its operation schemas. Await each request response; notifications have no response. This uses the saved Nexus sign-in and the same Gateway permissions. Do not read credentials or change global configuration. Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.\n\n{}\n\n{}",
+        "If this session exposes Nexus MCP tools: {} If those tools are absent, use the authenticated CLI: `nexus connectors --json` lists services and operation names. For calls, start `nexus mcp` and send newline-delimited JSON-RPC over stdin: initialize, notifications/initialized, then tools/call with the tool name and arguments. First call describeConnector for the service to inspect its operation schemas. Await each request response; notifications have no response. This uses the saved Nexus sign-in and the same Gateway permissions. Do not read credentials or change global configuration. Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.\n\n{}\n\n{}\n\n{}",
         nexus_client::mcp::CONNECTOR_INSTRUCTIONS,
+        nexus_workbench::driver::MEDIA_GUIDANCE,
         nexus_cli::agents::PAGE_INSTRUCTIONS,
         nexus_client::commit_trailer::INSTRUCTIONS
     )

@@ -32,6 +32,7 @@ use crate::session_log;
 use crate::skills_delivery;
 use crate::style::{Style, js_number, pad_end, quote, to_fixed};
 use crate::usage_signals;
+use nexus_workbench::driver::MEDIA_GUIDANCE;
 use nexus_workbench::event::{TurnStatus, Via};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -101,7 +102,7 @@ fn session_instructions(marks_commits: bool) -> String {
          Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.",
         nexus_client::mcp::CONNECTOR_INSTRUCTIONS
     );
-    let mut text = format!("{connectors}\n\n{PAGE_INSTRUCTIONS}");
+    let mut text = format!("{connectors}\n\n{MEDIA_GUIDANCE}\n\n{PAGE_INSTRUCTIONS}");
     if marks_commits {
         text.push_str(&format!("\n\n{}", commit_trailer::INSTRUCTIONS));
     }
@@ -3098,6 +3099,7 @@ mod recording_tests {
         assert!(customer.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
         assert!(customer.contains("nexus connectors --json"));
         assert!(customer.contains(PAGE_INSTRUCTIONS));
+        assert!(customer.contains(MEDIA_GUIDANCE));
         assert!(customer.contains(commit_trailer::INSTRUCTIONS));
         // The trailer turned off: no word of it.
         let off = session_instructions(false);
