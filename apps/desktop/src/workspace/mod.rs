@@ -50,6 +50,7 @@ mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
+pub(crate) mod compaction;
 mod controlled_from;
 mod gateway_chat;
 mod gateway_groups;

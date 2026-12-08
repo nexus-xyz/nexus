@@ -51,6 +51,10 @@ pub enum Call {
     Archive {
         path: String,
     },
+    /// `POST /agent/conversations/{id}/compact` with `{}`, from [`Call::compact`]: compact it now.
+    Compact {
+        path: String,
+    },
     /// `GET /agent/intro`: the first open.
     Intro,
     /// `POST /agent/intro/seen`: the first open showed, so no app shows it again.
@@ -206,6 +210,11 @@ impl Call {
     /// Archive conversation `id`.
     pub fn archive(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_conversations::archive_path(id).map(|path| Call::Archive { path })
+    }
+
+    /// Compact conversation `id` now.
+    pub fn compact(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::compact_path(id).map(|path| Call::Compact { path })
     }
 
     pub fn errand(id: &str) -> Option<Call> {
@@ -440,6 +449,7 @@ impl Call {
             Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
             Call::MarkRead { path, body } => (Method::POST, path.clone(), body.clone()),
             Call::Archive { path } => (Method::POST, path.clone(), None),
+            Call::Compact { path } => (Method::POST, path.clone(), Some("{}".into())),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),
@@ -542,6 +552,17 @@ struct Reading {
     finished: bool,
 }
 
+/// The open conversation's compaction. `Idle -> Compacting` is Try again; `Compacting -> Idle` when the server answers
+/// 200, `Compacting -> Failed` on anything else. `Failed` comes from a read-back (`"compaction": "failed"`) and goes
+/// to `Idle` when the person asks anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compaction {
+    #[default]
+    Idle,
+    Compacting,
+    Failed,
+}
+
 /// The pane's state.
 #[derive(Debug)]
 pub struct Pane {
@@ -565,6 +586,9 @@ pub struct Pane {
     pub intro: Option<Intro>,
     /// The surface the asks come from, when it is not the thread's (`desktop` for the Mac chat bar, `chat_bar.rs`).
     pub surface: Option<&'static str>,
+    /// Whether the conversation's last compaction failed, and Try again's progress.
+    pub compaction: Compaction,
+    compacting: Option<Reading>,
     ask: Option<(Reading, Instant)>,
     read: Option<Reading>,
     intro_reading: Option<Reading>,
@@ -588,6 +612,8 @@ impl Pane {
             offline: false,
             intro: None,
             surface: None,
+            compaction: Compaction::Idle,
+            compacting: None,
             ask: None,
             read: read.as_ref().map(|_| Reading::default()),
             intro_reading: None,
@@ -676,6 +702,10 @@ impl Pane {
             ..wire
         };
         self.problem = None;
+        // A new message clears a failed compaction; the server clears its own flag.
+        if self.compaction == Compaction::Failed {
+            self.compaction = Compaction::Idle;
+        }
         // Never a wizard: the first open goes once the person asks anything.
         self.intro = None;
         self.push(Entry::User(shown.clone()));
@@ -889,6 +919,43 @@ impl Pane {
         effects
     }
 
+    /// Try again: compact the open conversation now. None unless the compaction failed (`Failed -> Compacting`), so a
+    /// second press while one runs sends nothing.
+    pub fn compact(&mut self) -> Option<Call> {
+        if self.compaction != Compaction::Failed {
+            return None;
+        }
+        let call = Call::compact(self.conversation.as_deref()?)?;
+        self.compaction = Compaction::Compacting;
+        self.compacting = Some(Reading::default());
+        Some(call)
+    }
+
+    /// The next piece of the compact route's answer. True when it answered 200: the caller reads the conversation again.
+    /// Any other answer, a 404 from an older server and a break among them, leaves the compaction `Failed`.
+    pub fn compact_chunk(&mut self, chunk: Chunk) -> bool {
+        let Some(reading) = self.compacting.as_mut() else {
+            return false;
+        };
+        let status = match chunk {
+            Chunk::Head { status, .. } => {
+                reading.status = Some(status);
+                return false;
+            }
+            Chunk::Data(_) => return false,
+            Chunk::Broken => None,
+            Chunk::End => reading.status,
+        };
+        self.compacting = None;
+        let compacted = status == Some(200);
+        self.compaction = if compacted {
+            Compaction::Idle
+        } else {
+            Compaction::Failed
+        };
+        compacted
+    }
+
     /// The next piece of the read-back's answer.
     pub fn read_chunk(&mut self, chunk: Chunk) {
         let Some(reading) = self.read.as_mut() else {
@@ -913,6 +980,12 @@ impl Pane {
                 } else if !(200..300).contains(&status) {
                     self.problem = Some(rules::problem_of(status, body.as_ref()));
                 } else {
+                    if self.compaction != Compaction::Compacting {
+                        let failed = body
+                            .as_ref()
+                            .is_some_and(nexus_desktop_core::agent_conversations::compaction_failed);
+                        self.compaction = if failed { Compaction::Failed } else { Compaction::Idle };
+                    }
                     let turns = body.as_ref().map(rules::turns).unwrap_or_default();
                     let read: Vec<Entry> = turns
                         .iter()
@@ -1456,6 +1529,66 @@ mod tests {
         pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"a"}]}"#.to_vec()));
         pane.read_chunk(Chunk::End);
         assert_eq!(pane.entries.len(), 1, "an older API sends no markers");
+    }
+
+    fn read_back(body: &str) -> Pane {
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(body.as_bytes().to_vec()));
+        pane.read_chunk(Chunk::End);
+        pane
+    }
+
+    #[test]
+    fn a_read_back_reads_the_failed_compaction_field_as_optional() {
+        let failed = read_back(r#"{"turns":[{"role":"user","text":"a"}],"compaction":"failed"}"#);
+        assert_eq!(failed.compaction, Compaction::Failed);
+        let absent = read_back(r#"{"turns":[{"role":"user","text":"a"}]}"#);
+        assert_eq!(absent.compaction, Compaction::Idle, "an older server omits it");
+        let unknown = read_back(r#"{"turns":[],"compaction":"later"}"#);
+        assert_eq!(unknown.compaction, Compaction::Idle, "an unknown value is no failure");
+    }
+
+    #[test]
+    fn try_again_posts_the_compact_route_once_and_a_200_clears_the_notice() {
+        let mut pane = read_back(r#"{"turns":[],"compaction":"failed"}"#);
+        let call = pane.compact().expect("a call");
+        let (method, path, body) = call.request();
+        assert!(matches!(method, nexus_client::Method::POST));
+        assert_eq!(
+            (path.as_str(), body.as_deref()),
+            ("/agent/conversations/c1/compact", Some("{}"))
+        );
+        assert_eq!(pane.compaction, Compaction::Compacting);
+        assert!(pane.compact().is_none(), "no second send while one runs");
+        assert!(!pane.compact_chunk(head(200, "application/json")));
+        assert!(!pane.compact_chunk(Chunk::Data(br#"{"compacted":true}"#.to_vec())));
+        assert!(pane.compact_chunk(Chunk::End), "a 200 asks for the read-back");
+        assert_eq!(pane.compaction, Compaction::Idle);
+        assert!(pane.compact().is_none(), "nothing to try again once it cleared");
+    }
+
+    #[test]
+    fn any_answer_but_200_keeps_the_compaction_failed() {
+        for status in [502, 409, 404, 500] {
+            let mut pane = read_back(r#"{"turns":[],"compaction":"failed"}"#);
+            pane.compact();
+            pane.compact_chunk(head(status, "application/json"));
+            assert!(!pane.compact_chunk(Chunk::End), "{status}");
+            assert_eq!(pane.compaction, Compaction::Failed, "{status}");
+            assert!(pane.compact().is_some(), "{status}: Try again stays");
+        }
+        let mut pane = read_back(r#"{"turns":[],"compaction":"failed"}"#);
+        pane.compact();
+        assert!(!pane.compact_chunk(Chunk::Broken));
+        assert_eq!(pane.compaction, Compaction::Failed);
+    }
+
+    #[test]
+    fn a_new_message_clears_a_failed_compaction() {
+        let mut pane = read_back(r#"{"turns":[],"compaction":"failed"}"#);
+        pane.ask("hello", Instant::now()).expect("an ask");
+        assert_eq!(pane.compaction, Compaction::Idle);
     }
 
     #[test]
