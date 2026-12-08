@@ -11,8 +11,8 @@
 //! places: each opens its destination at its own section.
 
 use super::SettingsSection;
-use crate::pages::PageId;
 use crate::pages::assistant_views::Part as AssistantPart;
+use crate::pages::PageId;
 
 /// Where a setting is kept, as the Nexus app labels it (`SettingsScope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,6 +713,13 @@ impl Dest {
                         "Reduce animated effects in the app.",
                         "reduce-motion",
                         &["animations", "movement", "accessibility"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
                         S::Appearance,
                     ),
                     field(
@@ -1606,6 +1613,7 @@ mod tests {
         "subsessions",
         "commit-co-author",
         "watch-notice-limit",
+        "agent-logos",
     ];
 
     #[test]
@@ -1695,24 +1703,20 @@ mod tests {
         assert_eq!(part_of(Dest::ConnectorRules), Some(Part::Org));
         assert_eq!(Dest::Integrations.title(), "Connections");
         assert_eq!(Dest::ConnectorRules.title(), "Integrations");
-        assert!(
-            Dest::Preferences
-                .fields(&personal)
-                .iter()
-                .all(|field| field.anchor != "show-online")
-        );
+        assert!(Dest::Preferences
+            .fields(&personal)
+            .iter()
+            .all(|field| field.anchor != "show-online"));
 
         // A locked Gateway offers no "Add a Gateway".
         let managed = Visibility {
             managed_gateway: true,
             ..Visibility::all()
         };
-        assert!(
-            Dest::Computer
-                .fields(&managed)
-                .iter()
-                .all(|field| field.anchor != "add-gateway")
-        );
+        assert!(Dest::Computer
+            .fields(&managed)
+            .iter()
+            .all(|field| field.anchor != "add-gateway"));
     }
 
     #[test]
@@ -1910,12 +1914,10 @@ mod tests {
         assert!(PageId::Skills.is_native());
         assert_eq!(S::Page(PageId::Skills).dest(), Dest::Skills);
         assert_eq!(resolve("/usage"), None);
-        assert!(
-            Dest::Data
-                .fields(&Visibility::all())
-                .iter()
-                .all(|field| field.section == Some(S::Page(PageId::General)))
-        );
+        assert!(Dest::Data
+            .fields(&Visibility::all())
+            .iter()
+            .all(|field| field.section == Some(S::Page(PageId::General))));
         // Account › Assistant's web address is the Assistant's Memory view, not a Settings page: its fields resolve under
         // `/settings/assistant` (`the_assistant_page_and_its_views_open_inside_settings`).
         for dest in Dest::ALL.into_iter().filter(|dest| *dest != Dest::Assistant) {
@@ -2045,11 +2047,9 @@ mod tests {
         let with = without.with_assistant(true);
         assert!(Dest::Assistant.visible(&with));
         assert_eq!(layout(&with)[0].1[..2], [Dest::Account, Dest::Assistant]);
-        assert!(
-            nav(&with)
-                .iter()
-                .any(|(group, rows)| *group == Group::Account && rows.contains(&Dest::Assistant))
-        );
+        assert!(nav(&with)
+            .iter()
+            .any(|(group, rows)| *group == Group::Account && rows.contains(&Dest::Assistant)));
     }
 
     /// A22·d: the Assistant's contact card opens Accounts natively, and its Settings where Account › Assistant goes

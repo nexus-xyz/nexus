@@ -630,6 +630,24 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
+/// keeps `false`.
+pub fn agent_logos() -> bool {
+    stored_setting("agentLogos")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_agent_logos(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("agentLogos");
+        } else {
+            stored.insert("agentLogos".into(), Value::Bool(false));
+        }
+    })
+}
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";
