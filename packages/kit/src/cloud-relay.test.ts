@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openCloudRelay, relayApprove, relaySend, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket } from "./cloud-relay";
+import { cloudFileProblem, openCloudRelay, relayApprove, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket } from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
 /** A socket the test drives: what the client sent, and the host's side as calls. */
@@ -129,6 +129,87 @@ describe("a cloud machine's stream", () => {
     // A late close from the socket is not heard twice.
     socket.drop();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sending files on a cloud machine's stream", () => {
+  it.each(["bytes", "base64"])("uploads %s in order, within a relay frame, then sends the upload references", async (encoding) => {
+    const { relay, socket } = await greeted();
+    const mib = 1024 * 1024;
+    const raw = Buffer.alloc(4 * mib + 7, 251);
+    raw[4 * mib - 1] = 42;
+    const bytes = encoding === "bytes" ? raw : raw.toString("base64");
+    const sending = relaySendFiles(relay, "t_1", "Use the file", [{ name: "report.pdf", mimeType: "application/pdf", bytes }], true);
+    const first = socket.sent[1] as { args: { uploadId: string; data: string } };
+    const firstBytes = Buffer.from(first.args.data, "base64");
+    expect(firstBytes.length).toBeLessThanOrEqual(4 * mib);
+    expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(16 * mib);
+    expect(first).toMatchObject({ id: 1, call: "wb_attachment_chunk", args: { uploadId: expect.any(String), threadId: "t_1", size: raw.length, offset: 0 } });
+    expect(socket.sent).toHaveLength(2);
+    socket.receive({ id: 1, ok: { received: firstBytes.length, done: false } });
+    await Promise.resolve();
+    const last = socket.sent[2] as { args: { data: string } };
+    expect(last).toMatchObject({ id: 2, call: "wb_attachment_chunk", args: { uploadId: first.args.uploadId, threadId: "t_1", size: raw.length, offset: firstBytes.length } });
+    expect(Buffer.concat([firstBytes, Buffer.from(last.args.data, "base64")]).equals(raw)).toBe(true);
+    expect(socket.sent).toHaveLength(3);
+    socket.receive({ id: 2, ok: { received: raw.length, done: true } });
+    await Promise.resolve();
+    expect(socket.sent[3]).toEqual({ id: 3, call: "wb_send_files", args: {
+      threadId: "t_1", text: "Use the file", images: [], files: [{ name: "report.pdf", upload: first.args.uploadId }], queued: true,
+    } });
+    socket.receive({ id: 3, ok: null });
+    await expect(sending).resolves.toBeUndefined();
+  });
+
+  it.each(["upload", "send"])("cancels each started file when the host refuses the %s", async (failure) => {
+    const { relay, socket } = await greeted();
+    const files = ["first.txt", "second.txt", "third.txt"].slice(0, failure === "upload" ? 3 : 2)
+      .map((name) => ({ name, mimeType: "text/plain", bytes: new Uint8Array([1]) }));
+    const refused = expect(relaySendFiles(relay, "t_1", "Read these", files)).rejects.toThrow("The host refused the file.");
+    const first = socket.sent[1] as { args: { uploadId: string } };
+    socket.receive({ id: 1, ok: { received: 1, done: true } });
+    await Promise.resolve();
+    const second = socket.sent[2] as { args: { uploadId: string } };
+    expect(second.args.uploadId).not.toBe(first.args.uploadId);
+    let failed = 2;
+    if (failure === "send") {
+      socket.receive({ id: 2, ok: { received: 1, done: true } });
+      await Promise.resolve();
+      expect(socket.sent[3]).toMatchObject({ id: 3, call: "wb_send_files" });
+      failed = 3;
+    }
+    socket.receive({ id: failed, error: "The host refused the file." });
+    await Promise.resolve();
+    expect(socket.sent.slice(failed + 1)).toEqual([
+      { id: failed + 1, call: "wb_attachment_cancel", args: { threadId: "t_1", uploadId: first.args.uploadId } },
+      { id: failed + 2, call: "wb_attachment_cancel", args: { threadId: "t_1", uploadId: second.args.uploadId } },
+    ]);
+    socket.receive({ id: failed + 1, error: "Could not cancel." });
+    socket.receive({ id: failed + 2, ok: null });
+    await refused;
+  });
+
+  it("reports the host's per-file and batch limits", () => {
+    const max = 100 * 1024 * 1024;
+    const full = { name: "report.pdf", bytes: max };
+    expect(cloudFileProblem([full, full])).toBeUndefined();
+    expect(cloudFileProblem([{ ...full, bytes: max + 1 }])).toContain("100 MB");
+    expect(cloudFileProblem([full, full, { name: "note.txt", bytes: 1 }])).toContain("200 MB");
+    expect(cloudFileProblem(Array.from({ length: 11 }, () => ({ name: "note.txt", bytes: 1 })))).toContain("10 files");
+  });
+
+  it("reports a dropped connection after the send as unconfirmed", async () => {
+    const { relay, socket } = await greeted();
+    const files = [{ name: "empty.txt", mimeType: "text/plain", bytes: new Uint8Array() }];
+    const unconfirmed = expect(relaySendFiles(relay, "t_1", "", files)).rejects.toMatchObject({
+      kind: "unconfirmed", message: "The files may have been sent. Check the transcript before retrying.",
+    });
+    expect(socket.sent[1]).toMatchObject({ call: "wb_attachment_chunk", args: { size: 0, offset: 0, data: "" } });
+    socket.receive({ id: 1, ok: { received: 0, done: true } });
+    await Promise.resolve();
+    expect(socket.sent[2]).toMatchObject({ call: "wb_send_files" });
+    socket.drop();
+    await unconfirmed;
   });
 });
 

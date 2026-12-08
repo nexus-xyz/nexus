@@ -1,7 +1,7 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SessionLifecycle, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, cloudStatusWord, formatCloudRetryTime, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, steerRoute, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst, stateWord } from "./drawer-groups";
@@ -17,6 +17,11 @@ const session = (id: string, fields: Partial<Session> = {}): Session => ({
   id, repo: "acme/landing-page", agent: "claude", model: null, title: `Session ${id}`, state: "running", threadId: `t_${id}`, error: null,
   startedBy: { kind: "person", id: "usr_1" }, createdAt: at(60), updatedAt: at(10), stoppedAt: null, machine: machine(`cm_${id}`, { sessionId: null }),
   fencingToken: 1, runner: null, ...fields,
+});
+
+it("routes a message with files to the host even when Gateway started the session", () => {
+  expect(steerRoute("send", { sessionId: "cs_1" }, true)).toBe("host");
+  expect(steerRoute("send", { sessionId: "cs_1" }, false)).toBe("gateway");
 });
 
 describe("a cloud session's history on its screen", () => {
