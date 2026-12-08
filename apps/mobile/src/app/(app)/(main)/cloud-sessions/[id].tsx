@@ -10,7 +10,7 @@ import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/c
 import { cloudRelayFiles } from "@/cloud-attachments";
 import { CloudDesktopRow } from "@/cloud-desktop-row";
 import { cloudEnd } from "@/cloud-end";
-import { cloudError, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
+import { cloudError, cloudSleepDetail, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
 import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
@@ -88,6 +88,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const snapshot = start?.snapshot ?? noDelivery;
   const delivery = useSyncExternalStore(start?.subscribe ?? noSubscription, snapshot, snapshot);
   const startPending = delivery?.kind === "waiting" || delivery?.kind === "sending";
+  const sleepDetail = row?.asleep ? cloudSleepDetail(row.sleptBecause) : null;
+  const sendBlockedReason = sleepDetail?.blocksSend ? sleepDetail.text : undefined;
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
   const converted = useMemo(() => cloudEventsToOpened(view.page?.events ?? [], {
     threadId: view.page?.threadId, title, repo: view.session?.repo,
@@ -138,7 +140,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   };
   // Gateway holds the input until the host is online.
   const [queued, setQueued] = useState(false);
-  const waking = queued && stillWaking(hostMachine);
+  const waking = queued && !sendBlockedReason && stillWaking(hostMachine);
   useEffect(() => { if (queued && !stillWaking(hostMachine)) setQueued(false); }, [queued, hostMachine]);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -163,7 +165,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   };
   const send = () => {
     const message = draft.trim();
-    if ((!message && !hasFiles) || !row || startPending || attachments.preparing || busy) return;
+    if ((!message && !hasFiles) || !row || sendBlockedReason || startPending || attachments.preparing || busy) return;
     const files = cloudRelayFiles(attachments.items);
     Keyboard.dismiss();
     haptic("send");
@@ -292,6 +294,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       contentContainerStyle={styles.transcript} onRefresh={() => { view.refresh(); cloudFiles.refresh(); }} refreshing={false}
       ListHeaderComponent={<View style={styles.head}>
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
+          {sleepDetail ? <Footnote>{sleepDetail.text}</Footnote> : null}
           {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
           {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }}
             desktop={hostMachine ? <CloudDesktopRow key={hostMachine.id} core={core} machine={hostMachine} onWatch={() => setPicked("summary")} /> : undefined}
@@ -337,7 +340,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
             <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
           </View>
           <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : send} stopping={stopping}
-            disabled={!!busy || (!stopping && (!hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}
+            disabled={!!busy || (!stopping && (!!sendBlockedReason || !hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}
+            hint={sendBlockedReason}
             label={stopping ? "Stop this turn" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
         </View>
       </Composer>
