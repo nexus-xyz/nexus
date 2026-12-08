@@ -1978,7 +1978,11 @@ impl Workspace {
             let mut events = events;
             while let Some(event) = events.next().await {
                 if this
-                    .update_in(cx, |this, window, cx| this.handle(event, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.handle(event, window, cx);
+                        // Signing in or out, or the account arriving, changes the team presence's scope.
+                        this.sync_team_presence(window, cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -2162,6 +2166,8 @@ impl Workspace {
             self.settings.shell.views.clear();
             self.open_settings(section, window, cx);
         }
+        // Another Gateway: the team presence's scope names it.
+        self.team_presence_changed(cx);
         cx.notify();
     }
 
@@ -4298,9 +4304,6 @@ impl Render for Workspace {
             }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        if due {
-            self.sync_team_presence(window, cx);
-        }
         if due {
             self.read_chat_skills(cx);
             self.cite_window_changed(window);

@@ -138,6 +138,8 @@ impl Workspace {
         self.probe_controlled_from(cx);
         // Another session or the New session form: its host's plans (`plan_probe.rs`).
         self.probe_plans_in_view(cx);
+        // Chatting or idle, and the Team sessions view's own poll (`team_presence.rs`).
+        self.team_presence_changed(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
