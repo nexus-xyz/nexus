@@ -29,7 +29,7 @@ import { activityText, turnStartedAt } from "@/session-activity";
 import { hasOutput, sessionTab, type SessionTab } from "@/session-output";
 import { sessionElsewhere } from "@/session-elsewhere";
 import { SessionOutputSummary } from "@/session-output-summary";
-import { Sheet, SheetTitle } from "@/sheet";
+import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSteer } from "@/use-cloud-steer";
@@ -42,7 +42,7 @@ const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summ
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
- * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`); Stop asks nothing. `id` is a
+ * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`). `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
  * waiting requests as a sheet.
  */
@@ -93,8 +93,16 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState<"send" | "stop" | "approve">();
+  const acting = useRef(false);
   const [note, setNote] = useState<{ text: string; tone: "muted" | "danger" }>();
   const [askSheet, setAskSheet] = useState(ask);
+  const [endSheet, setEndSheet] = useState(false);
+  // Sheet keeps its rows mounted while it closes. Clear their permission to end the session immediately.
+  const endSheetOpen = useRef(false);
+  const showEndSheet = (open: boolean) => {
+    endSheetOpen.current = open;
+    setEndSheet(open);
+  };
   // Gateway took a message or an answer for a sleeping session: it waits there until the host is online.
   const [queued, setQueued] = useState(false);
   const hostMachine = view.session?.machine ?? view.machine;
@@ -103,19 +111,21 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  const act = async (kind: "send" | "stop" | "approve", work: () => Promise<string | null>) => {
-    if (busy || !row) return;
+  const act = async (kind: "send" | "stop" | "approve", work: () => Promise<string | null | undefined>) => {
+    if (acting.current || !mounted.current || !row) return;
+    acting.current = true;
     setBusy(kind);
     setNote(undefined);
     try {
       const done = await work();
-      if (!mounted.current) return;
+      if (!mounted.current || done === undefined) return;
       haptic("success");
       if (done) setNote({ text: done, tone: "muted" });
       view.refresh();
     } catch (error) {
       if (mounted.current) { haptic("error"); setNote({ text: cloudError(error, "session"), tone: "danger" }); }
     } finally {
+      acting.current = false;
       if (mounted.current) setBusy(undefined);
     }
   };
@@ -132,13 +142,32 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       return working ? "Sent. It runs after the current step." : null;
     });
   };
-  // Stop asks nothing: the turn ends, and one line says what was kept.
-  const stop = () => {
-    if (!row) return;
+  const stop = (retry: boolean) => {
+    if (!row || (retry && !endSheetOpen.current)) return;
+    Keyboard.dismiss();
     haptic("tap");
-    void act("stop", async () => (await steer.stop(row)) === "ended"
-      ? "Stopped. This session ended; everything it did is kept."
-      : "Stopped. Everything so far is kept; your next message continues the session.");
+    void act("stop", async () => {
+      const result = await steer.stop(row).catch((error: unknown) => {
+        if (mounted.current) showEndSheet(false);
+        throw error;
+      });
+      if (!mounted.current) return;
+      if (result === "unreachable") {
+        if (!retry) showEndSheet(true);
+        return;
+      }
+      showEndSheet(false);
+      return "Stopped. Everything so far is kept; your next message continues the session.";
+    });
+  };
+  const end = () => {
+    const sessionId = row?.sessionId;
+    if (!endSheetOpen.current || !sessionId) return;
+    void act("stop", async () => {
+      showEndSheet(false);
+      await steer.end(sessionId);
+      return "Stopped. This session ended; everything it did is kept.";
+    });
   };
   const answer = (action: CodeAction) => {
     if (action.kind !== "approve" || !row) return;
@@ -206,12 +235,21 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
           <View style={composerControls.choices} />
-          <ComposerSend theme={theme} onPress={stopping ? stop : send} stopping={stopping}
+          <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : send} stopping={stopping}
             disabled={!!busy || (!stopping && !draft.trim())} loading={busy === "send" || busy === "stop"}
-            label={stopping ? "Stop this session" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
+            label={stopping ? "Stop this turn" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
         </View>
       </Composer>
     </View>
+    <Sheet visible={endSheet} onClose={() => showEndSheet(false)}>
+      <SheetTitle>Couldn't reach the session's machine to stop this turn.</SheetTitle>
+      <Footnote>End the whole session instead? Everything it did is kept, but it can't continue.</Footnote>
+      {busy === "stop" ? <Busy /> : <>
+        <SheetRow label="Try again" tone="primary" onPress={() => stop(true)} />
+        <SheetRow label="End session" tone="danger" onPress={end} />
+      </>}
+      <SheetRow label="Cancel" onPress={() => showEndSheet(false)} />
+    </Sheet>
     <Sheet visible={askSheet && approvals.length > 0} onClose={() => setAskSheet(false)}>
       <SheetTitle>{approvals.length > 1 ? `${approvals.length} asks` : "Needs you"}</SheetTitle>
       <ScrollView style={styles.sheet} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">{cards(approvals)}</ScrollView>
