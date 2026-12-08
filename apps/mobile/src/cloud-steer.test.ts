@@ -119,17 +119,34 @@ describe("steering a cloud session from the phone", () => {
   it("passes on a refusal from an awake host, and says when the machine is gone", async () => {
     const host = new Host();
     host.refuse = true;
-    await expect(new CloudSteer(core(host), host.socket, async () => undefined).stop(desk)).rejects.toThrow();
+    const client = core(host);
+    await expect(new CloudSteer(client, host.socket, async () => undefined).stop(desk)).rejects.toThrow();
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
     const gone = core(host, [machine({ state: "gone", hostOnline: false })]);
     await expect(new CloudSteer(gone, host.socket, async () => undefined).send(desk, "hi", false)).rejects.toThrow("gone");
   });
 
-  it("stops a Gateway session through Gateway when no host can be reached", async () => {
+  it("reports an unreachable host without ending the Gateway session", async () => {
     const host = new Host();
     host.refuse = true;
     const client = core(host);
-    expect(await new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).toBe("ended");
-    expect(client.stopCloudSession).toHaveBeenCalledWith("cs_1", expect.any(String));
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await expect(steer.stop(gateway)).resolves.toBe("unreachable");
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+
+    host.refuse = false;
+    await expect(steer.stop(gateway)).resolves.toBe("interrupted");
+    expect(host.calls).toEqual([{ call: "wb_interrupt", args: { threadId: "t_1" } }]);
+    expect(client.stopCloudSession).not.toHaveBeenCalled();
+  });
+
+  it("ends a Gateway session on an explicit call with an idempotency key", async () => {
+    const host = new Host();
+    const client = core(host);
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await expect(steer.end(gateway.sessionId)).resolves.toBe("ended");
+    expect(client.stopCloudSession).toHaveBeenCalledExactlyOnceWith(gateway.sessionId, expect.stringMatching(/\S/));
+    expect(host.opened).toBe(0);
   });
 
   it("ends nothing when the host answers Stop with an error: the error is passed on", async () => {

@@ -46,22 +46,23 @@ export class CloudSteer {
     await relayApprove(await this.host(target), thread(target), approval);
   }
 
-  /**
-   * The desktop's Stop: the turn ends and the session goes on with the next message. When no host can be reached, a
-   * session Gateway started is stopped through Gateway instead, which ends it. A host that was reached but answered
-   * with an error, or did not answer in time, ends nothing: the error is passed on.
-   */
-  async stop(target: SteerTarget): Promise<"interrupted" | "ended"> {
+  /** Stop interrupts the current turn through the host. The next message continues the session. */
+  async stop(target: SteerTarget): Promise<"interrupted" | "unreachable"> {
     let relay: CloudRelay;
     try {
       relay = await this.host(target);
     } catch (error) {
       if (!target.sessionId) throw error;
-      await this.core.stopCloudSession(target.sessionId, newIdempotencyKey());
-      return "ended";
+      return "unreachable";
     }
     await relayStop(relay, thread(target));
     return "interrupted";
+  }
+
+  /** End a session Gateway started after the person confirms. */
+  async end(sessionId: string): Promise<"ended"> {
+    await this.core.stopCloudSession(sessionId, newIdempotencyKey());
+    return "ended";
   }
 
   /** Closes the stream; the next action opens it again. */
