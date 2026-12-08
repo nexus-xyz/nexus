@@ -81,6 +81,7 @@ pub mod providers;
 pub mod qr;
 pub mod runner;
 pub mod session_share;
+pub mod sessions;
 pub mod skills;
 pub mod spend;
 pub mod sse;

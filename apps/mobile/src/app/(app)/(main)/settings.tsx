@@ -1,10 +1,12 @@
 import type { CurrentTenantResponse, SpendResponse } from "@nexus/kit";
 import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { keptConsent } from "@/consent-sheet";
+import { signInMethodsLink } from "@/links";
 import { Footnote, PAGE_GAP, Page, Row, Section } from "@/list";
 import { OrgRow } from "@/org-row";
 import { OrgSheet } from "@/org-sheet";
@@ -61,6 +63,15 @@ export default function Settings() {
   // The theme's name and the AI permission on their rows, read again when Settings shows: their pages change them.
   const [look, setLook] = useState(keptAppearance);
   const [aiAllowed, setAiAllowed] = useState(false);
+  const [methodsProblem, setMethodsProblem] = useState<string>();
+  const openSignInMethods = async (site: string) => {
+    setMethodsProblem(undefined);
+    try {
+      await WebBrowser.openBrowserAsync(signInMethodsLink(site));
+    } catch {
+      setMethodsProblem("Your account page could not be opened. Try again.");
+    }
+  };
   useFocusEffect(useCallback(() => {
     setLook(keptAppearance());
     setAiAllowed(!!keptConsent.load()?.length);
@@ -130,8 +141,21 @@ export default function Settings() {
         ));
         if (part.key !== "org") {
           return (
-            <Section key={part.key} title={TITLES[part.key]} caps>
+            <Section key={part.key} title={TITLES[part.key]} caps footer={part.key === "you" ? methodsProblem : undefined} footerTone="danger">
               {rows}
+              {/* Google, Apple and the email code connect on Nexus UI's account page: the phone signs in through the web. */}
+              {part.key === "you" && ui ? (
+                <Row
+                  key="sign-in-methods"
+                  icon="keys"
+                  bareIcon
+                  label="Sign-in methods"
+                  chevron
+                  onPress={() => void openSignInMethods(ui)}
+                  accessibilityRole="link"
+                  accessibilityHint="Opens your account page in Nexus on the web"
+                />
+              ) : null}
             </Section>
           );
         }

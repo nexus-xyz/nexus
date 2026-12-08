@@ -65,7 +65,8 @@ fn now_ms() -> i64 {
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
-/// (`~/.local/bin`, npm's global folder). The login shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
+/// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
+/// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
 fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -78,6 +79,7 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
     env.insert("PATH".into(), path);
+    crate::git_push::add_agent_token(&mut env);
     env
 }
 
@@ -380,6 +382,10 @@ impl HeadlessHost {
 }
 
 impl Host for HeadlessHost {
+    fn tool_path(&self) -> String {
+        agent_env(&self.shell).remove("PATH").unwrap_or_default()
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -477,13 +483,14 @@ impl Host for HeadlessHost {
             readings
         })
     }
+    /// Every signed-in person, unless they turned it off in their global git config.
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
-        let client = self.client();
+        let signed_in = self.client().is_some();
         Box::pin(async move {
-            match client {
-                Some(client) => commit_trailer::desktop_eligible(&client).await,
-                None => false,
-            }
+            signed_in
+                && tokio::task::spawn_blocking(commit_trailer::enabled)
+                    .await
+                    .unwrap_or(false)
         })
     }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
@@ -628,9 +635,6 @@ impl Host for HeadlessHost {
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
-            // Every Nexus organization member qualifies, including people without a staff marker or Nexus email.
-            // The hook still limits attribution to nexus-xyz repositories.
-            let eligible = commit_trailer::desktop_eligible(&client).await;
             if request.agent == SessionAgent::Nexus {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = agent_env(&shell);
@@ -649,8 +653,14 @@ impl Host for HeadlessHost {
                         request.memory_sharing.as_str().into(),
                     );
                 }
-                if eligible {
-                    commit_trailer::mark(&mut env, Surface::Desktop);
+                // Every signed-in person's commits name Nexus as a co-author, unless they turned it off. The switch
+                // is a `git config` run: read on a blocking thread, as `marks_commits` does.
+                let probe = env.clone();
+                if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+                    .await
+                    .unwrap_or(false)
+                {
+                    commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
                 // The `nexus` its own shell commands run, signed in as the agent is.
@@ -821,7 +831,6 @@ impl Host for HeadlessHost {
                 client_agent,
                 &program,
                 &data,
-                eligible,
                 LaunchOptions {
                     core_url: &gateway,
                     // The agent's own session key; the sign-in's only from an older Gateway.
@@ -1272,6 +1281,8 @@ mod tests {
     async fn the_signed_in_host_starts_cloud_sessions_on_its_gateway() {
         use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // Gateway's ids are `cs_` and 40 hex digits; the client refuses any other.
+        const SESSION: &str = "cs_1111111111111111111111111111111111111111";
         nexus_client::install_tls();
         let signed_out = HeadlessHost::new(
             None,
@@ -1296,7 +1307,7 @@ mod tests {
                 }
                 request.extend_from_slice(&chunk[..n]);
             }
-            let body = json!({ "id": "cs_1", "state": "starting" }).to_string();
+            let body = json!({ "id": SESSION, "state": "starting" }).to_string();
             let answer = format!(
                 "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -1333,7 +1344,7 @@ mod tests {
             })
             .await
             .expect("started");
-        assert_eq!(session.id, "cs_1");
+        assert_eq!(session.id, SESSION);
         let request = server.await.expect("server").to_lowercase();
         assert!(request.starts_with("post /v1/sessions "), "{request}");
         assert!(request.contains("authorization: bearer nx_test"), "{request}");

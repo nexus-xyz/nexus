@@ -18,10 +18,10 @@ nexus agy -p "hello"    # arguments go to agy unchanged
 - It does not start while `~/.gemini/antigravity-cli/settings.json` sets `modelProvider`, which selects an API key. Removing that key fixes it.
 - It gets no page instructions and no skills from Nexus.
 
-Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession and Terminal tools.
+Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession tools.
 Antigravity applies its own permission mode to these calls. Nexus passes its approval requests to you.
-Antigravity keeps its own shell and prefers the Terminal tab when the tools are available.
-Nexus withholds subsession and Terminal tools in the sandbox. A subsession can still use `report_to_parent`.
+Antigravity runs shell commands with `run_command`. Terminal tools are unavailable.
+A sandboxed subsession can only use `report_to_parent`.
 
 ## Cursor
 
@@ -70,7 +70,7 @@ On a cloud machine, OpenCode runs on Nexus credits (Team API).
 Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or on the website.
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
-On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
+On macOS and Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
 In Desktop, turn on **Let agents start subsessions** in Settings under Subsessions.
@@ -81,7 +81,7 @@ Ask first and Accept edits ask in the Terminal tab before running commands or op
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They ask before Nexus, browser, and subsession tools, including reads, by default.
 Plan only blocks those tools by default. Full access allows them.
-On Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
+On macOS and Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
 The option also allows subsession waits, subscriptions, and reports.
 Browser tools follow the mode.
 Send a message between turns to apply the change to a running OpenCode session.

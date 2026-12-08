@@ -604,7 +604,9 @@ impl SideChat {
                     .when(rewound && !version.earlier, |row| row.opacity(0.5))
                     .child(match editing {
                         Some(editing) => self.render_editor(editing, p, cx),
-                        None => code_view::user_prompt(text.to_string(), vec![], None, p, None).into_any_element(),
+                        None => {
+                            code_view::user_prompt(text.to_string(), vec![], None, p, None, None).into_any_element()
+                        }
                     }),
             )
             // While the message is edited, its time and actions step aside: the editor's own row is the only one.

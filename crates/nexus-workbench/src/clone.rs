@@ -134,10 +134,14 @@ fn clone_args(url: &str, cloud: bool) -> Vec<&str> {
 pub struct GithubAuth(String);
 
 impl GithubAuth {
-    /// None for a token that is not letters, digits and `_` (every GitHub token is).
+    /// None for a token that is not letters, digits, `_`, `-` and `.`. GitHub's newer installation tokens carry `-`
+    /// and `.` (about 390 characters).
     pub fn new(token: &str) -> Option<GithubAuth> {
-        let plain =
-            !token.is_empty() && token.len() <= 512 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let plain = !token.is_empty()
+            && token.len() <= 512
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
         plain.then(|| GithubAuth(token.to_string()))
     }
 
@@ -2143,7 +2147,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap_or_default();
         track_all_branches(&dest, &path).unwrap_or_else(|e| panic!("{e}"));
         let wt = root.join("wt");
-        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path).unwrap_or_else(|e| panic!("{e}"));
+        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path, None).unwrap_or_else(|e| panic!("{e}"));
         let shallow = git::git(&dest, &["rev-parse", "--is-shallow-repository"]).unwrap_or_default();
         assert_eq!(shallow, "false", "the history was completed before the worktree");
         assert!(git::merge_base(&wt, "origin/main", "HEAD").is_ok());

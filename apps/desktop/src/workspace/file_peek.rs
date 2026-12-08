@@ -248,7 +248,7 @@ impl Render for FilePeek {
                     .into_any_element()
             }
         };
-        let action = if app { "Open in app" } else { "Open in Files" };
+        let action = if app { "Open in default app" } else { "Open in Files" };
         let foot = h_flex()
             .h(px(30.))
             .px(px(12.))

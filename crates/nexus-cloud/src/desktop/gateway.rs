@@ -99,7 +99,7 @@ fn text(value: &Value, key: &str) -> Option<String> {
 
 impl GatewayMachine {
     pub fn from_json(value: &Value) -> Option<GatewayMachine> {
-        let id = text(value, "id").filter(|id| valid_id(id))?;
+        let id = text(value, "id").filter(|id| valid_machine_id(id))?;
         Some(GatewayMachine {
             name: text(value, "name").unwrap_or_else(|| "Cloud".into()),
             provider: text(value, "provider").unwrap_or_else(|| "boat".into()),
@@ -150,13 +150,14 @@ impl GatewayMachine {
 
 const SIGN_IN: &str = "Sign in to Nexus again to use your cloud machine.";
 
-/// Gateway's machine ids go in a path: letters, digits, `_` and `-` only.
-pub fn valid_id(id: &str) -> bool {
+/// Gateway's machine ids go in a path: letters, digits, `_` and `-` only. A session's own id is
+/// [`nexus_client::sessions::valid_id`].
+pub fn valid_machine_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub(super) fn checked(id: &str) -> Result<&str> {
-    if valid_id(id) {
+    if valid_machine_id(id) {
         Ok(id)
     } else {
         Err(Error::Other(format!("{id:?} is not a cloud machine id.")))
@@ -279,9 +280,7 @@ impl GatewayCloud {
     pub async fn history(&self, id: &str, thread: &str, page: Page, limit: usize) -> Result<HistoryPage> {
         let (id, thread) = (checked(id)?, checked(thread)?);
         let query = page.query(limit);
-        match self
-            .client
-            .get(&format!("/v1/cloud/machines/{id}/history/{thread}/events?{query}"))
+        match nexus_client::sessions::history_page(&self.client, id, thread, &query)
             .await
             .map_err(error)
         {

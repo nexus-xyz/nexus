@@ -7,6 +7,13 @@ export const uiOrigin = (gateway: string, verificationUri?: string) => /^(https?
 /** A Nexus UI page of the organization: `/app/<org><path>`. */
 export const uiPage = (ui: string, org: string, path: string) => `${ui}/app/${encodeURIComponent(org)}${path}`;
 
+/**
+ * The sign-in methods on Nexus UI's account page: `/app/settings/account#account-methods`. The account page belongs to
+ * the person, not to an organization, so the link has no `<org>`. The phone signs in through the web, so the web page
+ * connects and removes Google, Apple and the email code.
+ */
+export const signInMethodsLink = (ui: string) => `${ui.replace(/\/+$/, "")}/app/settings/account#account-methods`;
+
 /** Production Nexus Gateway. */
 export const DEFAULT_GATEWAY = "https://api.nexus.inc";
 

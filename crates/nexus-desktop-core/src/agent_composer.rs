@@ -31,7 +31,7 @@ pub enum Read<T> {
     Failed,
 }
 
-fn read_of<T>(status: u16, body: Option<&Value>, read: fn(&Value) -> Option<T>) -> Read<T> {
+pub(crate) fn read_of<T>(status: u16, body: Option<&Value>, read: fn(&Value) -> Option<T>) -> Read<T> {
     if status == 404 {
         return Read::Off;
     }

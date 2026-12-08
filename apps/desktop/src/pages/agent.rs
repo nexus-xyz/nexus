@@ -89,6 +89,7 @@ mod contact_card;
 mod decisions;
 mod reactions;
 mod remembered;
+mod runs_on;
 mod short_links;
 mod sign_in;
 mod thread_cards;
@@ -143,6 +144,8 @@ pub struct AgentPage {
     composer_empty: bool,
     /// The Auto chip, the `@` and `/` menus and the chips they leave in the box (A24·c, `composer.rs`).
     boxed: composer::ComposerBox,
+    /// The Runs on chip beside the Auto chip (`runs_on.rs`).
+    runs_on: runs_on::RunsOnChip,
     /// The Markdown of each answer, by entry and message, and of the answer being written.
     answers: HashMap<(usize, usize), Entity<TextViewState>>,
     draft: Option<Entity<TextViewState>>,
@@ -347,6 +350,7 @@ impl AgentPage {
             composer,
             composer_empty: true,
             boxed: composer::ComposerBox::default(),
+            runs_on: runs_on::RunsOnChip::default(),
             answers: HashMap::new(),
             draft: None,
             asking: None,
@@ -390,6 +394,7 @@ impl AgentPage {
         };
         page.read_brief(window, cx);
         page.load_model(window, cx);
+        page.load_runs_on(window, cx);
         if let Some(call) = read {
             page._reading = Some(page.run(call, Kind::Read, window, cx));
         }
@@ -1428,6 +1433,7 @@ impl Render for AgentPage {
                     .gap(px(12.))
                     // New conversation is in the title bar's ⋯ (A24·c; `workspace/assistant_title.rs`).
                     .children(self.model_chip(palette, cx))
+                    .children(self.runs_on_chip(palette, cx))
                     .child(div().flex_1())
                     // Voice mode (A18): before the send circle, quiet as the attach button. macOS only for now.
                     .when(crate::voice::speaker::BUILT && !busy, |bar| {

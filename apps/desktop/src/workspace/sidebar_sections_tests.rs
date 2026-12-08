@@ -262,7 +262,7 @@ fn draw_settled(cx: &mut VisualTestContext) {
     }
 }
 
-/// Adds `count` sections over the default one, and answers their ids in the sidebar's order. The window grows so the
+/// Adds `count` sections below the default one, and answers their ids in the sidebar's order. The window grows so the
 /// sidebar holds them all.
 fn many_sections(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, count: usize) -> Vec<String> {
     cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2400.)));
@@ -352,6 +352,46 @@ fn the_section_chip_lists_the_project_first_and_scrolls_a_long_list(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn more_makes_a_new_section_under_the_others(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    workspace.update(cx, |workspace, _| {
+        workspace.groups.groups.add_section("Bugs", 1);
+    });
+    let more = cx.debug_bounds("sidebar-more").expect("More is drawn").center();
+    cx.simulate_mouse_down(more, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    cx.simulate_mouse_up(more, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "sidebar-more-new-section");
+    let (names, renaming, open) = workspace.read_with(cx, |workspace, cx| {
+        let names: Vec<String> = workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
+            .map(|section| section.name.clone())
+            .collect();
+        let last = workspace
+            .groups
+            .groups
+            .sections()
+            .last()
+            .map(|section| section.id.clone());
+        let renaming = workspace
+            .org_scope
+            .project_ui
+            .section_renaming
+            .as_ref()
+            .map(|r| r.id.clone());
+        (names, renaming == last, workspace.sidebar.state(cx).more.is_open())
+    });
+    assert_eq!(names, ["Bugs", "New section"], "the new section goes under the others");
+    assert!(renaming, "its name is typed in its head");
+    assert!(!open, "the menu closed");
+}
+
+#[gpui_kit::test]
 fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
@@ -362,7 +402,7 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
                 .groups
                 .sections()
                 .iter()
-                // The person's own: the default section is always under them.
+                // Only the sections the person added.
                 .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
                 .map(|section| section.name.clone())
                 .collect::<Vec<_>>()
@@ -400,8 +440,10 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
         workspace.finish_section_rename(true, cx);
     });
     cx.run_until_parked();
-    assert_eq!(sections(&workspace, cx), ["New section", "Bugs"]);
-    let first = workspace.read_with(cx, |workspace, _| workspace.groups.groups.sections()[0].id.clone());
+    assert_eq!(sections(&workspace, cx), ["Bugs", "New section"]);
+    let first = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.groups.sections().last().unwrap().id.clone()
+    });
     assert_eq!(
         workspace.read_with(cx, |workspace, _| workspace
             .groups
@@ -422,7 +464,7 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
             vec![session("one", "gateway"), session("two", "gateway")],
         )],
     );
-    // "week" is added last, so it is on top: [week, bugs].
+    // "week" is added last, below Bugs and the default section.
     let (bugs, week) = workspace.update_in(cx, |workspace, _, cx| {
         let groups = &mut workspace.groups.groups;
         let bugs = groups.add_section("Bugs", 1);
@@ -437,7 +479,7 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
         (bugs, week)
     });
     cx.run_until_parked();
-    // ⋯ and its menu, drawn as the board's: Rename, Move up (off on the top section), Move down, Delete section.
+    // The menu offers Rename, Move up, Move down (off on the last section), and Delete section.
     assert!(cx.debug_bounds(format!("section-more-{week}").leak()).is_some());
     for item in ["rename", "move-up", "move-down", "delete"] {
         let selector = format!("section-{item}-{week}").leak();
@@ -455,7 +497,9 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
                 .collect::<Vec<_>>()
         })
     };
-    // Move up on the top section does nothing; Move down takes it under Bugs.
+    // Move down on the last section does nothing; Move up takes it above Bugs.
+    workspace.update_in(cx, |workspace, _, cx| workspace.move_section(&week, false, cx));
+    assert_eq!(order(&workspace, cx), [bugs.clone(), week.clone()]);
     workspace.update_in(cx, |workspace, _, cx| workspace.move_section(&week, true, cx));
     assert_eq!(order(&workspace, cx), [week.clone(), bugs.clone()]);
     workspace.update_in(cx, |workspace, _, cx| workspace.move_section(&week, false, cx));
@@ -496,7 +540,7 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
     assert_eq!(order(&workspace, cx), [bugs, week.clone()]);
     workspace.read_with(cx, |workspace, _| {
         let groups = &workspace.groups.groups;
-        assert_eq!(groups.sections()[1].name, "Ship week");
+        assert_eq!(groups.sections().last().unwrap().name, "Ship week");
         assert_eq!(groups.section_sessions(&week).len(), 2);
         assert_eq!(
             groups.session_order(&crate::project_groups::section_key(&week)),
