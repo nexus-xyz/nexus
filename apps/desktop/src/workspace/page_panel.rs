@@ -423,6 +423,8 @@ impl Workspace {
         }
         self.keep_shown_page(cx);
         self.page = None;
+        // The tab stays, on the page, though the session made nothing.
+        self.mark_artifacts_page();
         self.side.page_returned(false);
         cx.notify();
     }

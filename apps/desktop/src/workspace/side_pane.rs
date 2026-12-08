@@ -373,6 +373,9 @@ pub(super) struct SidePane {
     pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
     /// The session's artifacts, which This session filters the Artifacts tab's Library page to (`artifact_list.rs`).
     pub(super) artifact_list: Option<super::artifact_list::SessionRead>,
+    /// The scope (`Scope::artifact_key`) whose Artifacts tab the person opened with no artifact of its own: the tab
+    /// stays, on the Library page, until they leave it (`artifact_list.rs`).
+    pub(super) artifacts_page: Option<String>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -505,6 +508,7 @@ impl SidePane {
             had_page: false,
             artifacts: Default::default(),
             artifact_list: None,
+            artifacts_page: None,
             _changes: None,
             _save: None,
         }
@@ -1536,7 +1540,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page && !self.side.lists_artifacts(),
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_artifacts_page(),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -2053,6 +2057,9 @@ impl Workspace {
     pub(super) fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if tool == Tool::Artifacts && self.is_local() {
             return;
+        }
+        if tool == Tool::Artifacts {
+            self.mark_artifacts_page();
         }
         self.show_tool(tool, true, window, cx);
     }
@@ -2656,11 +2663,13 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                // With no artifact open, the Library page, when the session made any (`artifact_list.rs`).
+                // With no artifact open, the Library page: when the session made any, or while the person has the tab
+                // chosen (`artifact_list.rs`).
                 Tool::Artifacts => {
-                    self.account_gateway().is_some()
+                    (self.account_gateway().is_some()
                         && (self.page.is_some() || self.side.lists_artifacts())
-                        && !self.library_reading()
+                        && !self.library_reading())
+                        || (self.side.tool == Tool::Artifacts && self.shows_artifacts_page())
                 }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
@@ -2853,8 +2862,7 @@ impl Workspace {
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
                 Tool::Artifacts => self.render_page(palette, 44., pane_width, cx).or_else(|| {
-                    self.side
-                        .lists_artifacts()
+                    (self.side.lists_artifacts() || self.shows_artifacts_page())
                         .then(|| self.render_library(pane_width, palette, true, cx).into_any_element())
                 }),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
