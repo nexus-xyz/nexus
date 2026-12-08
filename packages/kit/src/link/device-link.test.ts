@@ -2,7 +2,8 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { endReason, openLinkTransport, LinkError, LinkReplyError, type LinkSocket, openDeviceLink } from "./device-link";
 import { NoiseResponder, type NoiseTransport } from "./noise";
-import { base64, directUrl, frameObject, FrameReader, fromBase64, gatewayOrigin, linkAuthMessage, linkGatewayProofMessage, linkPrologue, MAX_LINK_CHUNK, rfc3339 } from "./protocol";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { base64, certPin, directTlsUrl, directUrl, frameObject, FrameReader, fromBase64, gatewayOrigin, linkAuthMessage, linkGatewayProofMessage, linkPrologue, MAX_LINK_CHUNK, readHello, rfc3339 } from "./protocol";
 import { linkConnectHeaders } from "./gateway-leg";
 import { readLinkEvent } from "../synced-sessions";
 
@@ -337,6 +338,36 @@ describe("protocol", () => {
     expect(directUrl("wss://10.0.0.2:5000/v1/link")).toBeUndefined();
     expect(directUrl("ws://10.0.0.2:5000/other")).toBeUndefined();
     expect(directUrl("ws://evil.example:5000/v1/link")).toBeUndefined();
+  });
+
+  it("keeps only private wss:// addresses for the direct path over TLS", () => {
+    expect(directTlsUrl("wss://10.0.0.2:5000/v1/link")).toBeDefined();
+    expect(directTlsUrl("WSS://192.168.1.20:49200/v1/link")).toBeDefined();
+    expect(directTlsUrl("wss://[fd7a:115c:a1e0::1]:5000/v1/link")).toBeDefined();
+    expect(directTlsUrl("wss://[fe80::1%25en0]:5000/v1/link")).toBeDefined();
+    expect(directTlsUrl("ws://10.0.0.2:5000/v1/link")).toBeUndefined();
+    expect(directTlsUrl("wss://8.8.8.8:5000/v1/link")).toBeUndefined();
+    expect(directTlsUrl("wss://10.0.0.2:0/v1/link")).toBeUndefined();
+    expect(directTlsUrl("wss://computer.local:5000/v1/link")).toBeUndefined();
+  });
+
+  it("reads hello.directTls, and drops a malformed one without failing the hello", () => {
+    // A pin as the computer writes it, derived here so no certificate-like constant sits in the tree.
+    const pin = base64(sha256(new TextEncoder().encode("test certificate"))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+    expect(pin).toHaveLength(43);
+    expect(certPin(pin)).toBe(pin);
+    expect(certPin(`${pin}A`)).toBeUndefined();
+    expect(certPin(pin.slice(0, 42))).toBeUndefined();
+    expect(certPin(`${pin.slice(0, 42)}+`)).toBeUndefined();
+    expect(certPin(`${pin.slice(0, 42)}B`)).toBeUndefined();
+    const hello = (directTls: unknown) => readHello({ type: "hello", name: "Studio", direct: ["ws://10.0.0.2:5000/v1/link"], directTls });
+    expect(hello({ cert: pin, urls: ["wss://10.0.0.2:5000/v1/link", "wss://8.8.8.8:5000/v1/link", "ws://10.0.0.3:5000/v1/link", 7] }).directTls)
+      .toEqual({ cert: pin, urls: ["wss://10.0.0.2:5000/v1/link"] });
+    for (const bad of [undefined, null, "x", [], { urls: ["wss://10.0.0.2:5000/v1/link"] }, { cert: "short", urls: ["wss://10.0.0.2:5000/v1/link"] }, { cert: pin }, { cert: pin, urls: "wss://10.0.0.2:5000/v1/link" }, { cert: pin, urls: ["wss://8.8.8.8:5000/v1/link"] }]) {
+      const read = hello(bad);
+      expect(read).not.toHaveProperty("directTls");
+      expect(read.direct).toEqual(["ws://10.0.0.2:5000/v1/link"]);
+    }
   });
 
   it("reads a link event as an opened history event", () => {

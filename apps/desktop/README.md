@@ -53,7 +53,7 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   fresh agent conversation. Each fork gets a new worktree. The window's notice shows its progress and any failure.
 - Shows a Code session's GitHub pull request on a page of its own: checks, reviews and review threads. It replies,
   resolves, reopens and merges through `gh`. The topbar's link and a pull request notification open it.
-- Has a browser in each Code session's Workbench, as the Nexus app: up to eight tabs, each with its own history, and
+- Has a browser in each Code session's Workbench, as the Nexus app: up to 20 tabs, each with its own history, and
   Reopen closed tab. A sign-in popup opens in a window of its own and keeps its opener. Pages go only to web addresses,
   and download nothing. Import sign-ins copies the chosen sites' cookies from your browser into this browser only.
   It checks the dev servers the agent printed and opens the first that answers. The camera button puts a screenshot of
@@ -85,7 +85,8 @@ A hidden pane stays hidden and shows background activity. Resizing preserves the
 Following changes navigation only. Permission requests stay in the conversation, and Manual does not stop execution.
 
 Workbench Terminal opens the computer's shell in the current folder.
-Use New for another terminal, or Split for another shell beside the current one.
+Use New for another terminal, up to 10 per session.
+Use Split right or Split down for another shell beside or under the current one, up to 4 per terminal.
 Normal shell keys, including Ctrl+C, reach the focused shell.
 The terminal strip supports selection, double-click rename, and Close.
 Hiding the Workbench keeps the shells running. Closing the primary window also keeps its private shells,
@@ -336,7 +337,7 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 Package a build with CEF, from this folder:
 
 ```sh
-packaging/package.sh        # Linux (x86_64) and macOS (arm64)
+packaging/package.sh        # Linux (x86_64) and macOS (arm64; x86_64 with CARGO_BUILD_TARGET=x86_64-apple-darwin)
 pwsh packaging/package.ps1  # Windows (x86_64)
 ```
 
@@ -372,8 +373,8 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 ### Updates
 
 The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
-package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_64-exe`, `linux-x86_64-tarball`),
-and installs it only when the package's minisign signature checks against the public key compiled in.
+package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `darwin-x86_64-dmg`, `windows-x86_64-exe`,
+`linux-x86_64-tarball`), and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this

@@ -27,6 +27,23 @@ feed's files are checked with that feed's keys. A build carries its own channel'
 stable keys in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an
 older version.
 
+## What a release builds
+
+Each release holds one package per platform, and each package has its own key in `latest.json`:
+
+| Package | File | Feed key (`platforms`) | Download kind (`downloads`) |
+| --- | --- | --- | --- |
+| macOS, Apple silicon | `nexus-desktop-<version>-macos-arm64.dmg` | `darwin-aarch64-dmg` | `macos-arm64-dmg` |
+| macOS, Intel | `nexus-desktop-<version>-macos-x86_64.dmg` | `darwin-x86_64-dmg` | `macos-x86_64-dmg` |
+| Windows | `nexus-desktop-<version>-windows-x86_64.exe` | `windows-x86_64-exe` | `windows-x86_64-nsis` |
+| Linux | `nexus-desktop-<version>-linux-x86_64.tar.xz` | `linux-x86_64-tarball` | `linux-x86_64-tarball` |
+
+Both Mac builds run on the same Apple silicon runner. The Intel build cross-compiles to `x86_64-apple-darwin` with
+CEF's Intel distribution, and starts once under Rosetta as a smoke test. The `release` job signs, notarizes and packages
+each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Mac downloads only its own arch: a
+universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
+each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
+
 ## Cut a beta
 
 1. Make sure the commit is on `main` and its checks are green.
@@ -80,9 +97,6 @@ access to this repository. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the 
 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
 `dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
-
-The internal build also runs each day at 08:00 in São Paulo. It builds only when `main` has a green commit newer than
-the last internal build.
 
 One internal build runs at a time, and a second one waits. GitHub keeps one waiting run per group: if a third internal
 build starts while one waits, the waiting one is cancelled. Ask for it again; nothing of it was published.

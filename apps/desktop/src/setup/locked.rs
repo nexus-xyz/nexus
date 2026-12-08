@@ -25,11 +25,12 @@ pub struct Locked {
     reason: SharedString,
     fix: Option<(SharedString, Fix)>,
     ask: Option<String>,
+    ask_label: Option<SharedString>,
 }
 
 /// What a locked control offers this person.
 #[derive(Clone, Debug)]
-enum Way {
+pub(super) enum Way {
     /// They may change it: the fix, as a quiet link.
     Fix(SharedString, Fix),
     /// They may not: Ask, naming who can.
@@ -46,6 +47,7 @@ impl Locked {
             reason: reason.into(),
             fix: None,
             ask: None,
+            ask_label: None,
         }
     }
 
@@ -62,7 +64,13 @@ impl Locked {
         self
     }
 
-    fn way(&self, access: &OrgAccess) -> Way {
+    /// The Ask button's words in place of "Ask Ana" ("Request access"). What it sends, and to whom, stay the same.
+    pub fn ask_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.ask_label = Some(label.into());
+        self
+    }
+
+    pub(super) fn way(&self, access: &OrgAccess) -> Way {
         let Some((label, fix)) = &self.fix else {
             return Way::None;
         };
@@ -72,7 +80,10 @@ impl Locked {
             Decision::Ask { who } => {
                 let message = self.ask.clone().unwrap_or_else(|| self.reason.to_string());
                 let mut ask = Ask::new(needs, message);
-                let label = access::ask_label(&who, needs).into();
+                let label = self
+                    .ask_label
+                    .clone()
+                    .unwrap_or_else(|| access::ask_label(&who, needs).into());
                 ask.who = who;
                 Way::Ask(label, ask)
             }

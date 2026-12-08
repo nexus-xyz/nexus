@@ -20,6 +20,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::find_query::FindOptions;
 use super::{Workspace, glyph};
 use crate::palette::Palette;
 
@@ -52,6 +53,8 @@ pub(super) struct Find {
     version: u64,
     /// Marks in a question's text (a plain element, unlike an answer's text view).
     marks: HashMap<usize, Vec<Range<usize>>>,
+    /// A Code session's find options, scope and last query, kept for the window: each session's find starts with them.
+    pub code: super::code_find::Kept,
 }
 
 impl Find {
@@ -286,8 +289,8 @@ impl Workspace {
                 answer.update(cx, |state, cx| {
                     if highlights.is_empty() {
                         state.clear_range_highlights(cx);
-                    } else {
-                        let _ = state.set_range_highlights(highlights, cx);
+                    } else if let Err(error) = state.set_range_highlights(highlights, cx) {
+                        log::warn!("Chat find could not mark an answer: {error:?}");
                     }
                 });
             }
@@ -311,15 +314,14 @@ impl Workspace {
         };
         // The message may not be laid out (the list lays out only what is near the screen): bring it in first.
         self.chat_list.list.scroll_to_reveal_item(ix);
-        match &entry.answer {
-            // The text view finds the line and tells the transcript (`on_reveal`, in `transcript.rs`).
-            Some(answer) => {
-                answer.update(cx, |state, cx| {
-                    let _ = state.reveal_range(hit.range, cx);
-                });
-            }
-            // A question is one bubble: showing its message shows the match.
-            None => {}
+        // The text view finds the line and tells the transcript (`on_reveal`, in `transcript.rs`). A question is one
+        // bubble: showing its message shows the match.
+        if let Some(answer) = &entry.answer {
+            answer.update(cx, |state, cx| {
+                if let Err(error) = state.reveal_range(hit.range, cx) {
+                    log::warn!("Chat find could not scroll to a match: {error:?}");
+                }
+            });
         }
         cx.notify();
     }
@@ -335,6 +337,7 @@ impl Workspace {
                 step: |this: &mut Workspace, delta, cx| this.find_step(delta, cx),
                 close: |this: &mut Workspace, window, cx| this.close_find(window, cx),
                 footer: None,
+                options: None,
             },
             palette,
             cx,
@@ -356,9 +359,59 @@ pub(crate) struct Bar<V: 'static = Workspace> {
     pub close: fn(&mut V, &mut Window, &mut Context<V>),
     /// A row under the field.
     pub footer: Option<AnyElement>,
+    /// The match case, whole word and regex toggles, and the error line under the field. None: the bar has neither.
+    pub options: Option<BarOptions<V>>,
 }
 
-/// A find bar over the top right of a transcript: the field, the count, Previous, Next and Close.
+/// A find bar's toggles (Aa, ab, .*) and what its pattern's error says.
+pub(crate) struct BarOptions<V: 'static> {
+    pub options: FindOptions,
+    pub toggle: fn(&mut V, Toggle, &mut Context<V>),
+    /// Why the pattern does not parse ("unclosed group"); the last good matches stay meanwhile.
+    pub error: Option<String>,
+}
+
+/// One of the find bar's toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Toggle {
+    Case,
+    Word,
+    Regex,
+}
+
+impl Toggle {
+    /// The toggle's tooltip, with its key: Alt+C, or ⌥C on macOS (as `⌘F` for find).
+    pub(crate) fn tip(self, mac: bool) -> &'static str {
+        match (self, mac) {
+            (Toggle::Case, false) => "Match case (Alt+C)",
+            (Toggle::Case, true) => "Match case (⌥C)",
+            (Toggle::Word, false) => "Whole word (Alt+W)",
+            (Toggle::Word, true) => "Whole word (⌥W)",
+            (Toggle::Regex, false) => "Regular expression (Alt+R)",
+            (Toggle::Regex, true) => "Regular expression (⌥R)",
+        }
+    }
+}
+
+impl FindOptions {
+    /// These options with `toggle` flipped.
+    pub(crate) fn toggled(mut self, toggle: Toggle) -> Self {
+        match toggle {
+            Toggle::Case => self.case = !self.case,
+            Toggle::Word => self.word = !self.word,
+            Toggle::Regex => self.regex = !self.regex,
+        }
+        self
+    }
+}
+
+/// How wide a find bar is: wider with its toggles.
+pub(crate) fn bar_width(options: bool) -> f32 {
+    if options { 440. } else { 380. }
+}
+
+/// A find bar over the top right of a transcript: the field, the toggles when it has them, the count, Previous, Next
+/// and Close.
 pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Context<V>) -> impl IntoElement {
     let Bar {
         input,
@@ -368,7 +421,43 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
         step,
         close,
         footer,
+        options,
     } = bar;
+    let width = bar_width(options.is_some());
+    let (toggles, error) = match options {
+        Some(BarOptions { options, toggle, error }) => {
+            let chip = |id: &'static str, text: &'static str, on: bool, which: Toggle| {
+                let tip = which.tip(cfg!(target_os = "macos"));
+                div()
+                    .id(id)
+                    .h(px(24.))
+                    .min_w(px(26.))
+                    .px(px(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .font_family("Geist Mono")
+                    .text_size(px(12.))
+                    .text_color(if on { palette.foreground } else { palette.faint })
+                    .when(on, |chip| chip.bg(palette.selected))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, which, cx)))
+                    .child(text)
+            };
+            let row = h_flex()
+                .flex_none()
+                .gap(px(2.))
+                .child(chip("find-case", "Aa", options.case, Toggle::Case))
+                .child(chip("find-word", "ab", options.word, Toggle::Word))
+                .child(chip("find-regex", ".*", options.regex, Toggle::Regex));
+            (Some(row), error)
+        }
+        None => (None, None),
+    };
     let button = |id: &'static str, icon: Lucide, tip: &'static str, enabled: bool| {
         div()
             .id(id)
@@ -401,6 +490,7 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
                 .text_size(px(14.))
                 .children(input.map(|input| Input::new(&input).appearance(false))),
         )
+        .children(toggles)
         .child(
             div()
                 .flex_none()
@@ -427,7 +517,7 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
             .absolute()
             .top(px(12.))
             .right(px(24.))
-            .w(px(380.))
+            .w(px(width))
             .rounded(px(12.))
             .floating_ground(12.0, palette.pop, false, &palette)
             .shadow_md()
@@ -438,6 +528,16 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
                 }
             }))
             .child(row)
+            .when_some(error, |bar, error| {
+                bar.child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .text_size(px(12.))
+                        .text_color(palette.destructive)
+                        .child(format!("Invalid pattern: {error}")),
+                )
+            })
             .children(footer),
     )
 }
@@ -449,6 +549,20 @@ fn motion_bar(bar: Stateful<Div>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::step;
+
+    #[test]
+    fn a_toggle_flips_its_option_alone_and_the_bar_widens_with_them() {
+        use super::{FindOptions, Toggle, bar_width};
+        let none = FindOptions::default();
+        assert!(none.toggled(Toggle::Case).case);
+        assert_eq!(none.toggled(Toggle::Word).toggled(Toggle::Word), none);
+        let regex = none.toggled(Toggle::Regex);
+        assert!(regex.regex && !regex.case && !regex.word);
+        assert_eq!(bar_width(true), 440.);
+        assert_eq!(bar_width(false), 380.);
+        assert_eq!(Toggle::Case.tip(false), "Match case (Alt+C)");
+        assert_eq!(Toggle::Regex.tip(true), "Regular expression (⌥R)");
+    }
 
     #[test]
     fn steps_round_at_the_ends() {

@@ -487,7 +487,7 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
         ),
         (
             "tool-agents",
-            "Agents",
+            "Overview",
             "Workbench",
             KeyBinding::at("6", "Digit6").ctrl(),
         ),
@@ -527,6 +527,18 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             "Next permission mode (Full access only from its menu)",
             "Session",
             KeyBinding::at("a", "KeyA").shift().alt(),
+        ),
+        (
+            "account-menu",
+            "Pick the plan account new sessions start on",
+            "Session",
+            KeyBinding::at("p", "KeyP").alt(),
+        ),
+        (
+            "next-account",
+            "Next plan account",
+            "Session",
+            KeyBinding::at("p", "KeyP").shift().alt(),
         ),
         (
             "archive-session",

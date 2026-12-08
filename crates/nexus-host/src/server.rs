@@ -1225,11 +1225,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: false,
+                    skip: Vec::new(),
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: Vec::new(),
                 },
             ])
         );

@@ -64,6 +64,10 @@ pub struct Settings {
     /// limit. A running Codex session keeps its account. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotate_codex_accounts: Option<bool>,
+    /// The logins no session switches to near a limit, as `agent:account` ([`OWN_LOGIN`] for the agent's own login):
+    /// an account the person keeps for other work. Empty: every signed-in login takes part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_skips: Vec<String>,
     /// The agents (`claude`, `codex`) whose plan account the person chose themselves, in Settings or in "Choose your
     /// Claude account". With more than one login of an agent and no choice here, New session asks first: Nexus never
     /// picks one of several by itself.
@@ -282,6 +286,24 @@ pub const OWN_LOGIN: &str = "own";
 pub type AgentAccountSetter = fn(&mut Settings, Option<String>);
 
 impl Settings {
+    /// The accounts of `agent` the person left out of switching ([`Settings::rotation_skips`]), None for its own login.
+    pub fn rotation_skips_of(&self, agent: &str) -> Vec<Option<String>> {
+        self.rotation_skips
+            .iter()
+            .filter_map(|key| key.strip_prefix(agent)?.strip_prefix(':'))
+            .map(|account| (account != OWN_LOGIN).then(|| account.to_string()))
+            .collect()
+    }
+
+    /// Leaves `account` of `agent` (None: its own login) out of switching, or puts it back.
+    pub fn set_rotation_skip(&mut self, agent: &str, account: Option<&str>, skip: bool) {
+        let key = format!("{agent}:{}", account.unwrap_or(OWN_LOGIN));
+        self.rotation_skips.retain(|each| *each != key);
+        if skip {
+            self.rotation_skips.push(key);
+        }
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;

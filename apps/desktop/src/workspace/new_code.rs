@@ -154,7 +154,6 @@ pub(super) struct CodeForm {
     pick_revisions: PickRevisions,
     /// Draft values that would overwrite a pick accepted while the form was open.
     preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
-    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
 }
@@ -162,13 +161,13 @@ pub(super) struct CodeForm {
 #[derive(Default)]
 struct PickRevisions {
     models: HashMap<SessionAgent, u64>,
-    modes: HashMap<Option<SessionAgent>, u64>,
 }
 
+/// An open session's model pick, which New session remembers. Its permission mode is not here: a mode change applies
+/// to that session alone, and the default for new sessions is New session's own pick.
 pub(super) struct SessionPick {
     agent: SessionAgent,
     model: Option<VersionedPick<ModelPair>>,
-    mode: Option<VersionedPick<PermissionMode>>,
 }
 
 type ModelPair = (Option<String>, Option<Effort>);
@@ -229,7 +228,6 @@ impl Default for CodeForm {
             remembered: Value::Null,
             pick_revisions: PickRevisions::default(),
             preserved_model_pick: None,
-            preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
         }
     }
@@ -375,7 +373,6 @@ impl CodeForm {
         self.org = Some(org.to_string());
         self.remembered = remembered;
         self.preserved_model_pick = None;
-        self.preserved_mode_pick = None;
         self.apply_defaults(ProjectDefaults::default());
         self.auto_any = self.remembered["autoAny"] == true;
         if self.auto_any {
@@ -542,11 +539,8 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
-            self.preserved_mode_pick = None;
-            if self.defaults.mode != Some(self.mode) {
-                self.store_mode(self.agent, self.mode);
-            }
+        if self.defaults.mode != Some(self.mode) {
+            self.store_mode(self.agent, self.mode);
         }
         let defaults = &self.defaults;
         // A saved provider's agent is scoped to this form, even after a project change.
@@ -587,9 +581,6 @@ impl CodeForm {
 
     /// An explicit permission pick also counts when it matches the project's default.
     pub(super) fn remember_mode(&mut self) {
-        self.pick_revisions
-            .modes
-            .insert(mode_preference_agent(self.agent), next_pick_revision());
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -618,54 +609,27 @@ impl CodeForm {
         self.remembered["models"][agent.as_str()] = json!({ "model": model, "effort": effort.map(Effort::as_str) });
     }
 
-    /// Save only the open session's explicit picks. Its other settings are not new-session defaults.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) {
-        if let Some((model, effort)) = &pair
-            && agent == self.agent
-        {
-            self.model = model.clone();
-            self.effort = *effort;
+    /// Save only the open session's explicit model pick. Its other settings, its permission mode among them, are not
+    /// new-session defaults.
+    pub(super) fn remember_session_pick(&mut self, agent: SessionAgent, pair: ModelPair) {
+        if agent == self.agent {
+            (self.model, self.effort) = pair.clone();
         }
-        if let Some(mode) = mode
-            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
-        {
-            self.mode = mode_for_agent(self.agent, Some(mode));
-        }
-        self.store_session_pick(agent, pair, mode);
+        self.store_session_pick(agent, pair);
     }
 
-    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
-        if let Some((model, effort)) = pair {
-            self.remember_pair(agent, model, effort);
-        }
-        if let Some(mode) = mode {
-            self.store_mode(agent, mode);
-        }
+    fn store_session_pick(&mut self, agent: SessionAgent, (model, effort): ModelPair) {
+        self.remember_pair(agent, model, effort);
         self.save_picks();
     }
 
-    pub(super) fn start_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) -> SessionPick {
+    pub(super) fn start_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>) -> SessionPick {
         let model = pair.map(|pair| {
             let revision = next_pick_revision();
             self.pick_revisions.models.insert(agent, revision);
             VersionedPick { revision, value: pair }
         });
-        let mode = mode.map(|mode| {
-            let revision = next_pick_revision();
-            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
-            VersionedPick { revision, value: mode }
-        });
-        SessionPick { agent, model, mode }
+        SessionPick { agent, model }
     }
 
     fn save_picks(&self) {
@@ -869,39 +833,32 @@ impl Workspace {
             .or_else(|| crate::desktop_settings::load().org)
     }
 
-    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
+    /// Keep an open session's model pick in this organization's defaults, even when New session has not opened yet.
     pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
-        let SessionPick { agent, model, mode } = pick;
-        let group = mode_preference_agent(agent);
+        let SessionPick { agent, model } = pick;
         let revisions = &self.code_form.pick_revisions;
-        let pair = model
+        let Some(pair) = model
             .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        let mode = mode
-            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        if pair.is_none() && mode.is_none() {
+            .map(|pick| pick.value)
+        else {
             return;
-        }
+        };
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
                 let form = &mut self.code_form;
                 if form.org.as_deref() == Some(org.as_str()) {
-                    if pair.is_some() && form.agent == agent {
+                    if form.agent == agent {
                         form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
                     }
-                    if mode.is_some() && group == mode_preference_agent(form.agent) {
-                        form.preserved_mode_pick = Some((group, form.mode));
-                    }
-                    form.store_session_pick(agent, pair, mode);
+                    form.store_session_pick(agent, pair);
                 } else {
                     let mut defaults = CodeForm::default();
                     defaults.restore(&org);
-                    defaults.remember_session_pick(agent, pair, mode);
+                    defaults.remember_session_pick(agent, pair);
                 }
             } else {
                 self.code_form.restore(&org);
-                self.code_form.remember_session_pick(agent, pair, mode);
+                self.code_form.remember_session_pick(agent, pair);
             }
         }
     }
@@ -3222,9 +3179,29 @@ impl Workspace {
         };
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
+        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        let lists_gateway = plain
+            || self
+                .launch_picker_catalog()
+                .iter()
+                .any(|catalog| self.opencode_on_gateway(catalog.agent));
+        let blocked = if !calm && lists_gateway {
+            let query = self.composer.state(cx).picker.query.clone();
+            let org = self
+                .org_scope
+                .account(cx)
+                .map(|account| account.org_name.clone())
+                .filter(|org| !org.is_empty())
+                .unwrap_or_else(|| "our organization".into());
+            let fixer = self.fixer(cx);
+            super::blocked_models::render_blocked_models(&self.models, &query, &org, &fixer, palette, cx)
+        } else {
+            Vec::new()
+        };
         let mut list = v_flex().p(px(6.)).gap(px(1.));
-        // A search that finds only agents that can't run here lists them with no "No model matches." over them.
-        if rows.is_empty() && !(searching && !missing.is_empty()) {
+        // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
+        // matches." over them.
+        if rows.is_empty() && !(searching && !(missing.is_empty() && blocked.is_empty())) {
             list = list.child(
                 div()
                     .py(px(28.))
@@ -3397,6 +3374,9 @@ impl Workspace {
             list = list
                 .child(div().h(px(6.)).flex_none())
                 .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
+        }
+        if !blocked.is_empty() {
+            list = list.children(blocked);
         }
         let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
         let enter = match at_missing {
@@ -4678,30 +4658,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_starts_in_accept_edits_and_keeps_an_explicit_plan_pick() {
-        use super::*;
-        let mut form = CodeForm::default();
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::AcceptEdits);
-        assert_eq!(form.effective_via(), Via::Subscription);
-        form.mode = PermissionMode::Plan;
-        form.remember_mode();
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        form.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
-        assert_eq!(form.mode, PermissionMode::Plan);
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Default);
-        assert_eq!(form.remembered["mode"], PermissionMode::Default.as_str());
-        assert_eq!(
-            form.remembered["agentModes"][SessionAgent::Cursor.as_str()],
-            PermissionMode::Plan.as_str()
-        );
-    }
-
-    #[test]
     fn auto_row_says_checking_until_access_loads() {
         use super::{Payer, SessionAgent, auto_row_hint};
         assert_eq!(
@@ -4814,18 +4770,12 @@ mod tests {
     }
 
     #[test]
-    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
-        use nexus_workbench::allowance::{self, Source};
+    fn nexus_and_plans_with_readers_do_not_use_the_unreported_plan_state() {
+        use nexus_workbench::allowance::Source;
         assert!(PlanRead::not_reported(Source::Nexus).is_none());
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
-        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-        assert_eq!(
-            usage_hint(source, read, 0),
-            "Nexus can't read Cursor's plan usage. Check it in Cursor."
-        );
     }
 
     #[cfg(feature = "grok")]
@@ -5199,11 +5149,7 @@ mod tests {
         let mut choices = form(saved.clone());
         choices.apply_defaults(ProjectDefaults::default());
         choices.project = Some("saved-project".into());
-        choices.remember_session_pick(
-            SessionAgent::Codex,
-            Some((Some("gpt-6.1".into()), Some(Effort::Ultra))),
-            Some(PermissionMode::BypassPermissions),
-        );
+        choices.remember_session_pick(SessionAgent::Codex, (Some("gpt-6.1".into()), Some(Effort::Ultra)));
         // A later favorite or payer change must not overwrite the saved pair with stale form values.
         choices.remember();
         let mut reopened = form(choices.remembered);
@@ -5211,7 +5157,7 @@ mod tests {
         assert_eq!(reopened.agent, SessionAgent::Codex);
         assert_eq!(reopened.model.as_deref(), Some("gpt-6.1"));
         assert_eq!(reopened.effort, Some(Effort::Ultra));
-        assert_eq!(reopened.mode, PermissionMode::BypassPermissions);
+        assert_eq!(reopened.mode, PermissionMode::Plan);
         for field in ["workspace", "project", "favorites", "via"] {
             assert_eq!(reopened.remembered[field], saved[field]);
         }
@@ -5221,19 +5167,29 @@ mod tests {
     }
 
     #[test]
-    fn permission_only_picks_preserve_models_and_explicit_defaults_clear_the_pair() {
+    fn an_open_sessions_default_model_pick_clears_the_pair_and_keeps_the_mode() {
         let saved = json!({
             "agent": "codex", "mode": "plan",
             "models": { "codex": { "model": "gpt-5", "effort": "ultra" } }
         });
         let mut choices = form(saved.clone());
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::BypassPermissions));
-        assert_eq!(choices.remembered["models"], saved["models"]);
+        choices.remember_session_pick(SessionAgent::Codex, (None, None));
         assert_eq!(choices.remembered["agent"], saved["agent"]);
-        choices.remember_session_pick(SessionAgent::Codex, Some((None, None)), None);
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!((choices.model, choices.effort), (None, None));
-        assert_eq!(choices.mode, PermissionMode::BypassPermissions);
+        assert_eq!(choices.mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn an_open_sessions_mode_change_is_not_a_new_session_default() {
+        let mut form = CodeForm::default();
+        form.remembered = json!({ "agent": "claude", "mode": "plan" });
+        form.apply_defaults(ProjectDefaults::default());
+        // The open session's update carries a mode and no model: nothing reaches New session's choices.
+        let pick = form.start_session_pick(SessionAgent::Claude, None);
+        assert!(pick.model.is_none());
+        assert_eq!(form.remembered["mode"], "plan");
+        assert_eq!(form.mode, PermissionMode::Plan);
     }
 
     #[test]
@@ -5267,11 +5223,8 @@ mod tests {
         choices.remember_mode();
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
         choices.apply_defaults(defaults);
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.apply_defaults(ProjectDefaults::default());
-        assert_eq!(choices.mode, PermissionMode::Default);
     }
 }
 

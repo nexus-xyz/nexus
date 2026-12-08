@@ -2116,6 +2116,7 @@ fn account_choices(settings: &nexus_desktop_core::settings::Settings) -> Vec<nex
         agent,
         account: account.clone(),
         rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+        skip: settings.rotation_skips_of(agent.as_str()),
     })
     .collect()
 }
@@ -3636,6 +3637,7 @@ mod tests {
         let settings = nexus_desktop_core::settings::Settings {
             claude_account: Some("a_1".into()),
             rotate_codex_accounts: Some(true),
+            rotation_skips: vec!["claude:a_2".into(), "codex:own".into()],
             ..Default::default()
         };
         assert_eq!(
@@ -3645,11 +3647,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: nexus_workbench::rotate::auto_rotate_by_default(SessionAgent::Claude),
+                    skip: vec![Some("a_2".into())],
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: vec![None],
                 },
             ]
         );
@@ -3829,6 +3833,11 @@ mod tests {
         }
         done()
     }
+
+    /// How long a new session's worktree may take. A deadline, not a delay: `wait_for` returns as soon as it holds. On
+    /// Windows CI, siblings that do the same git work took 33 to 56 s while the suite ran in parallel, and this test
+    /// missed its old 10 s once (the worktree is made with a fetch, a history completion and `git worktree add`).
+    const WORKTREE_WITHIN: Duration = Duration::from_secs(60);
 
     // Nothing listens on port 9: no Gateway call leaves this computer.
     const GATEWAY: &str = "http://127.0.0.1:9";
@@ -4478,13 +4487,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
-    // Quarantine owner: GitHub goerll. Expires 2026-12-11.
-    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/47354305223/job/145114626617 (Windows)
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Flaky: on Windows CI the first worktree was not made within 10 s; passes on Linux and macOS"
-    )]
     fn new_sessions_start_from_main_unless_a_base_is_picked() {
         let scope = format!("{GATEWAY}|org-main-base");
         let (data, project) = store_with_a_repository("main-base");
@@ -4508,7 +4511,7 @@ mod tests {
         let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
         assert!(
-            wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
+            wait_for(WORKTREE_WITHIN, || branches(&runner).len() == 1),
             "no worktree yet: {:?}, {}",
             sessions_held(&runner),
             runner_said(&mut events, asked)
@@ -4526,7 +4529,7 @@ mod tests {
         let asked = std::time::Instant::now();
         runner.create("draft-0".into(), picked);
         assert!(
-            wait_for(Duration::from_secs(10), || branches(&runner).len() == 2),
+            wait_for(WORKTREE_WITHIN, || branches(&runner).len() == 2),
             "no second worktree yet: {:?}, {}",
             sessions_held(&runner),
             runner_said(&mut events, asked)

@@ -2045,7 +2045,6 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
             "claude",
             "codex",
             "antigravity",
-            "cursor",
             #[cfg(feature = "grok")]
             "grok"
         ]
@@ -2081,46 +2080,6 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
         "{}",
         human.out
     );
-}
-
-#[test]
-fn cursor_opens_a_personal_plan_session_and_strips_billing_overrides() {
-    let home = Home::new();
-    let bin = home.path("cursor-agent");
-    let script = r#"#!/bin/sh
-if [ "$1" = status ]; then
-    printf '%s' '{"status":"authenticated"}'
-    exit 0
-fi
-printf '%s\n' "$*" "${CURSOR_API_KEY-unset}" "${CURSOR_AUTH_TOKEN-unset}" "${CURSOR_AUTH_TOKEN_FILE-unset}" "${CURSOR_API_ENDPOINT-unset}" > "$AGENT_REPORT"
-"#;
-    std::fs::write(&bin, script).expect("Cursor stand-in");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).expect("executable");
-    let env = [
-        ("NEXUS_CURSOR_BIN", bin.to_str().expect("path")),
-        ("CURSOR_API_KEY", "own"),
-        ("CURSOR_AUTH_TOKEN", "own"),
-        ("CURSOR_AUTH_TOKEN_FILE", "own"),
-        ("CURSOR_API_ENDPOINT", "own"),
-    ];
-    let refused = run_in(&home, &["cursor-agent", "--api"], &env, Setup::default());
-    assert_eq!(refused.code, 2, "{}", refused.err);
-    assert!(refused.agent.is_none() && refused.opened().is_none());
-
-    let id = "7c1e2f4a-93b5-4d06-8a1f-2b3c4d5e6f70";
-    let started = run_in(&home, &["cursor-agent", "--resume", id], &env, Setup::default());
-    assert_eq!(started.code, 0, "{}", started.err);
-    assert!(started.err.contains("usage unavailable"), "{}", started.err);
-    let opened = started.opened().expect("Gateway session before launch");
-    assert_eq!(
-        (opened["agent"].as_str(), opened["via"].as_str()),
-        (Some("cursor"), Some("subscription"))
-    );
-    assert_eq!(
-        started.agent.as_deref(),
-        Some(format!("--resume {id}\nunset\nunset\nunset\nunset\n").as_str())
-    );
-    assert_eq!(closed_with(&started)["agentSessionId"], id);
 }
 
 #[test]

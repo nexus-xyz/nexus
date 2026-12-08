@@ -1,4 +1,4 @@
-//! The Code session's Browser tab: up to eight tabs, each its own page with its own history, over an address bar with
+//! The Code session's Browser tab: up to twenty tabs, each its own page with its own history, over an address bar with
 //! back, forward and reload. Each page is a [`WebView`] the engine opens as a session browser's tab: it goes only to
 //! web addresses (`nexus_browser`'s rule), and a sign-in popup opens in a window of its own ([`popup::Popup`]).
 //! Hidden tabs keep their pages, so switching back finds them where they were. The page draws at the pane's width, or at
