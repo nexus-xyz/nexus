@@ -225,6 +225,7 @@ import type {
   CloudMachineList,
   CreateSession,
   Session,
+  SessionHistoryAdvanced,
   SessionList,
   CloudSessionFileLink,
   CloudSessionFiles,
@@ -626,6 +627,34 @@ export function createCoreClient(options: CoreClientOptions) {
   }
 
   /**
+   * Follows a cloud session's live stream (`GET /v1/sessions/{id}/events`) from `after`, the last event number you hold.
+   * `on.session` gets the session when it or its machine changed: it replaces the one you hold. `on.history` says the
+   * session's thread holds events up to `event.lastSeq`: read them after your last with `cloudHistoryEvents`. Resolves
+   * `"closed"` when the stream ends; reconnect then with your new last. A refusal (404 from an older Gateway, 429, 503)
+   * rejects with a `CoreError`.
+   */
+  async function streamSessionEvents(
+    id: string,
+    after: number,
+    on: { session?: (session: Session) => void; history?: (event: SessionHistoryAdvanced) => void },
+    signal?: AbortSignal,
+    onOpen?: () => void,
+  ): Promise<"closed"> {
+    const response = await send("GET", `/v1/sessions/${encodeURIComponent(id)}/events${search({ after })}`, undefined, undefined, undefined, signal ?? new AbortController().signal, {
+      accept: "text/event-stream",
+    });
+    if (!response.ok) await read<never>(response);
+    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new CoreError(502, "the session's stream answered without an event stream");
+    onOpen?.();
+    await eachEvent(response.body, (type, data) => {
+      if (type === "session" && data) on.session?.(JSON.parse(data) as Session);
+      if (type === "history" && data) on.history?.(JSON.parse(data) as SessionHistoryAdvanced);
+      return false;
+    });
+    return "closed";
+  }
+
+  /**
    * Rust gateway only: your computer requests' and Code commands' new states, live. `request` and `command`
    * carry ids and state only: read the receipt then. Resolves when the stream ends; reconnect then, and read your
    * pending receipts again, since an event sent while the stream was down is lost. A refusal (403, 404 from an older
@@ -801,6 +830,7 @@ export function createCoreClient(options: CoreClientOptions) {
     syncedEvents: (threadId: string, query: { after?: number; before?: number; limit?: number } = {}) =>
       call<SyncedEventPage>("GET", `/v1/threads/${encodeURIComponent(threadId)}/events${search({ ...query })}`),
     streamSyncedThread,
+    streamSessionEvents,
     sessionPins: (signal?: AbortSignal) =>
       call<SessionPinList>("GET", "/v1/session-pins", undefined, undefined, signal),
     setSessionPin: (source: SessionPinSource, id: string, request: SetSessionPin, signal?: AbortSignal) =>

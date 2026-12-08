@@ -1128,6 +1128,13 @@ export interface CloudAccess {
 /** A cloud agent session's lifecycle state (`GET /v1/sessions`). */
 export type SessionState = "starting" | "running" | "stopped" | "failed";
 
+/**
+ * What a cloud agent session is doing, as Gateway derives it from its row, its thread and its machine
+ * (`Session.lifecycle`). `needs-you`: it waits on an approval or a question. `idle`: its last turn ended. `asleep`: its
+ * machine sleeps, and a message wakes it.
+ */
+export type SessionLifecycle = "starting" | "running" | "needs-you" | "idle" | "asleep" | "failed" | "stopped";
+
 /** Who started a cloud agent session (`POST /v1/sessions`). */
 export interface SessionStartedBy {
   kind: "person" | "assistant_conversation" | "room" | "session";
@@ -1163,6 +1170,8 @@ export interface Session {
   model: string | null;
   title: string | null;
   state: SessionState;
+  /** The session's lifecycle. An older Gateway omits it, and null means a row state it does not know. */
+  lifecycle?: SessionLifecycle | null;
   threadId: string | null;
   error: string | null;
   startedBy: SessionStartedBy;
@@ -1223,6 +1232,17 @@ export interface SessionAnswer {
   decision: "allow" | "deny";
   /** Why the person denied. At most 8000 characters. */
   message?: string | null;
+}
+
+/**
+ * `GET /v1/sessions/{id}/events`, its `history` event: the session's thread now holds every event up to `lastSeq`. Read
+ * them with `cloudHistoryEvents` after the last one you hold.
+ */
+export interface SessionHistoryAdvanced {
+  sessionId: string;
+  machineId: string;
+  threadId: string;
+  lastSeq: number;
 }
 
 /** One workbench event stored in Gateway's cloud machine history (`GET /v1/cloud/machines/{id}/history/{threadId}/events`). */
