@@ -1638,7 +1638,23 @@ impl Workspace {
                 depth => make_column().pl(px(24. + indent * depth as f32)),
             }
         };
+        // A fan-out's `start_session` rows: the first is its compare card, the others fold into it (`compare_card.rs`).
+        let mut compare = match view.blocks.get(ix).map(Block::inner) {
+            Some(Block::Tool {
+                name,
+                call,
+                error: None,
+                ..
+            }) => super::compare_card::compare_slot(self, name, call),
+            _ => None,
+        };
         let item = match view.blocks.get(ix).map(Block::inner) {
+            Some(Block::Tool { .. }) if compare.is_some() => match compare.take() {
+                Some(super::compare_card::CompareSlot::Card(fan_out)) => column
+                    .pt(top)
+                    .child(super::compare_card::render_compare_card(&fan_out, palette, cx)),
+                _ => return div().into_any_element(),
+            },
             Some(Block::Setup(row)) => column
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_setup_row(ix, row, palette, cx)),
