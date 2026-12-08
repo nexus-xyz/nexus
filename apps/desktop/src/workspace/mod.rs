@@ -1881,6 +1881,7 @@ impl Workspace {
             }
             Event::SearchingWeb { turn } if self.chat_turns.asking == Some(turn) => {}
             Event::OrgSettings(settings) => {
+                crate::setup::setting_locks::set(settings.as_ref(), cx);
                 if settings.is_some() {
                     self.choices.org_settings = settings;
                     self.capture_gateway_choices(cx);
