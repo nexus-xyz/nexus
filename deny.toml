@@ -13,9 +13,7 @@ yanked = "deny"
 ignore = [
     # chrono is unmaintained. Remove it when these paths move to jiff or time.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; GPUI, nexus-host and nexus-workbench use it" },
-    # The UI kit: gpui-component 0.9 reaches these through syntect (bincode 1), its own code (instant, paste),
-    # gpui-kit-assets' vendored reqwest (rustls-pemfile) and resvg/usvg (rustybuzz, ttf-parser).
-    { id = "RUSTSEC-2025-0141", reason = "bincode 1 is unmaintained, with no known vulnerability; syntect 5 (gpui-component's highlighter) uses it" },
+    # The UI kit and its assets reach these dependencies.
     { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained, with no known vulnerability; gpui-base and gpui-component 0.9 use it" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, with no known vulnerability; a compile-time macro crate, through gpui-component 0.9 and image's exr (pulp)" },
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is unmaintained, with no known vulnerability; gpui-pre-reqwest 0.12 (gpui-kit-assets) uses it" },
@@ -24,7 +22,7 @@ ignore = [
     # The Linux tray: tray-icon, muda and gtk pin gtk-rs 0.18, whose glib-macros is a compile-time macro crate.
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, with no known vulnerability; gtk-rs 0.18 (tray-icon, muda, gtk) uses it" },
     # zvariant, zvariant_derive and zbus_names are merged into zbus 6. zbus 5 still uses them, on Linux only, through
-    # accesskit_unix (vendor/gpui-pre-linux), ashpd, notify-rust and the keyring's secret-service.
+    # accesskit_unix (vendor/gpui-pre-linux), ashpd and the keyring's secret-service.
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },

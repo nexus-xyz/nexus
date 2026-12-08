@@ -672,8 +672,12 @@ fn current_account_event_releases_pages_from_an_older_accepted_epoch(cx: &mut Te
     let (primary, cx) = fixture(cx, &probe);
     register(&primary, cx, &probe, &source);
     let old_browser = primary_browser_page(&primary, cx, page);
-    let account = primary.read_with(cx, |workspace, _| {
-        workspace.account.clone().expect("accepted fixture account")
+    let account = primary.read_with(cx, |workspace, cx| {
+        workspace
+            .org_scope
+            .account(cx)
+            .cloned()
+            .expect("accepted fixture account")
     });
     let marker = primary.read_with(cx, |workspace, _| workspace.gateway.marker());
     let (other, cx) = fixture(cx, &probe);

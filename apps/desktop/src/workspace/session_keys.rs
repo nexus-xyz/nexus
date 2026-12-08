@@ -3,7 +3,8 @@
 //! model picker, Mod+Shift+M, E and Mod+Alt+Shift+A step the model, effort and permission mode, Mod+Shift+S archives,
 //! Mod+Shift+H snoozes, Mod+Shift+C copies the branch name, F2 renames, Mod+Backspace deletes (it asks first),
 //! Mod+Shift+I and A open the Inbox and Artifacts, Mod+O adds a project, Mod+L focuses the message box and Mod+Shift+D
-//! shows or hides Changes. The keys are `key_bindings.rs`'s, which a person may change.
+//! shows or hides Changes. Mod+Alt+Up and Down, Mod+Home and Mod+End move through the session (`code_nav.rs`). The
+//! keys are `key_bindings.rs`'s, which a person may change.
 //!
 //! As in the Nexus app, they are Code's: they act while a Code screen (a session, or New session) is on screen, and
 //! elsewhere the key goes on to whatever else has it. The ones that need a session do nothing on New session.
@@ -12,12 +13,15 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::cycle;
-use nexus_workbench::event::Effort;
+use nexus_workbench::event::{Effort, SessionAgent};
 
 use super::code_dock::Menu;
-use super::new_code::LaunchMenu;
+use super::code_nav::{NextPrompt, Outcome, PreviousPrompt, SessionLatest, SessionTop};
+use super::code_view::CodeView;
+use super::new_code::{LaunchMenu, LaunchRow};
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
+use super::sidebar::Sidebar;
 use super::{View, Workspace};
 use crate::cloud::words::End;
 use crate::code::{CodeProject, CodeSession};
@@ -114,7 +118,7 @@ impl Workspace {
 
     /// Before a key acts: Code's keys belong to a Code screen (elsewhere the key goes on), and the palette closes
     /// first, so it never sits over what the key opened. False when the key is not this screen's.
-    fn take_code_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn take_code_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.on_code_screen() {
             cx.propagate();
             return false;
@@ -127,14 +131,18 @@ impl Workspace {
 
     /// The sessions in the sidebar's order, as it lists them now: the filter's matches while it filters, else each
     /// project's sessions but the snoozed and settled ones (the one on screen stays).
-    pub(super) fn jump_order(&self) -> Vec<String> {
+    pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        let listed: Vec<(&CodeProject, Vec<&CodeSession>)> = if self.filtering() {
-            self.filter_kept().projects
+        // The default section is drawn above the projects: the sessions with no project come first.
+        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
+            let kept = self.filter_kept(sb);
+            (kept.loose, kept.projects)
         } else {
-            self.projects
+            let listed = self
+                .projects
                 .iter()
+                .filter(|project| !project.empty_workspace)
                 .map(|project| {
                     let sessions = project
                         .sessions
@@ -146,7 +154,8 @@ impl Workspace {
                         .collect();
                     (project, sessions)
                 })
-                .collect()
+                .collect();
+            (self.loose_sessions(), listed)
         };
         let machines: Vec<&str> = self
             .servers
@@ -154,14 +163,21 @@ impl Workspace {
             .map(|server| server.id.as_str())
             .chain(self.cloud_machines.iter().map(|machine| machine.id.as_str()))
             .collect();
-        sidebar_order(&listed, &machines)
+        let mut loose = loose;
+        loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        loose
+            .into_iter()
+            .map(|session| session.id.clone())
+            .chain(sidebar_order(&listed, &machines))
+            .collect()
     }
 
     fn jump(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }
-        if let Some(id) = self.jump_order().get(place) {
+        let order = self.jump_order(self.sidebar.state(cx));
+        if let Some(id) = order.get(place) {
             let id = id.clone();
             self.open_code(&id, window, cx);
         }
@@ -171,7 +187,7 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        let order = self.jump_order();
+        let order = self.jump_order(self.sidebar.state(cx));
         let current = self.open_session();
         if let Some(id) = nexus_desktop_core::key_bindings::neighbour(&order, current.as_deref(), forward)
             && Some(id) != current.as_ref()
@@ -251,7 +267,7 @@ impl Workspace {
     }
 
     /// Mod+Shift+M: the next of the default and the newest model of each family, for the session or the new one.
-    fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }
@@ -260,18 +276,20 @@ impl Workspace {
             let next = cycle::next_model(&cycle::latest_models(&ids), session.model.as_deref());
             self.update_session(Some(next), None, None, cx);
         } else {
-            let ids: Vec<String> = self
-                .agent_models(self.code_form.agent)
-                .into_iter()
-                .map(|model| model.id)
-                .collect();
+            // OpenCode steps through the models its route runs, so a step never lands on one the launch drops.
+            let models = if self.code_form.agent == SessionAgent::Opencode {
+                super::model_menu::listed_models(&self.opencode_route_models(SessionAgent::Opencode))
+            } else {
+                self.agent_models(self.code_form.agent)
+            };
+            let ids: Vec<String> = models.into_iter().map(|model| model.id).collect();
             let next = cycle::next_model(&cycle::latest_models(&ids), self.code_form.model.as_deref());
-            // An effort stays only with the model it was picked for, as a pick in the menu.
-            if self.code_form.model != next {
-                self.code_form.effort = None;
-            }
+            self.code_form.effort = self.launch_row_effort(&LaunchRow {
+                agent: self.code_form.agent,
+                model: next.clone(),
+            });
             self.code_form.model = next;
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -286,7 +304,7 @@ impl Workspace {
             self.update_session(None, Some(next), None, cx);
         } else {
             self.code_form.effort = cycle::next_effort(&with_default(self.form_efforts()), self.code_form.effort);
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -297,15 +315,12 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            let modes = nexus_workbench::harness::harness(session.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(session.mode, modes) {
-                self.update_session(None, None, Some(next), cx);
-            }
+            self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
                 self.code_form.mode = next;
-                self.code_form.remember();
+                self.code_form.remember_mode();
                 cx.notify();
             }
         }
@@ -401,6 +416,36 @@ impl Workspace {
         }
     }
 
+    /// Move the open session's transcript with `go` (`code_nav.rs`), and do what the move asks of the window: light the
+    /// prompt reached, or read the page before.
+    pub(super) fn move_code(&mut self, go: impl FnOnce(&mut CodeView) -> Outcome, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        match go(view) {
+            Outcome::Stay => return,
+            Outcome::Moved => {}
+            Outcome::Reached(ix) => self.light_code_block(ix, cx),
+            Outcome::ReadOlder => self.read_older_code(cx),
+        }
+        self.notify_code_view(cx);
+        cx.notify();
+    }
+
+    /// Mod+Alt+Up and Down, Mod+Home and Mod+End: through the open session.
+    fn nav_key(&mut self, go: impl FnOnce(&mut CodeView) -> Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_code_key(window, cx) {
+            // A click in the transcript focuses the text under it, which the move may take out of the list; a focus
+            // that is no longer drawn takes the window's keys with it. The window keeps them instead.
+            if window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("TextView"))
+            {
+                window.focus(&self.focus, cx);
+            }
+            self.move_code(go, cx);
+        }
+    }
+
     /// The workspace's handlers for these keys.
     pub(super) fn session_key_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root.on_action(cx.listener(|this, _: &JumpSession1, window, cx| this.jump(0, window, cx)))
@@ -429,6 +474,16 @@ impl Workspace {
             .on_action(cx.listener(Self::on_copy_branch))
             .on_action(cx.listener(Self::on_rename_session))
             .on_action(cx.listener(Self::on_delete_session))
+            .on_action(
+                cx.listener(|this, _: &PreviousPrompt, window, cx| {
+                    this.nav_key(|view| view.step_prompt(-1), window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextPrompt, window, cx| this.nav_key(|view| view.step_prompt(1), window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SessionTop, window, cx| this.nav_key(CodeView::go_top, window, cx)))
+            .on_action(cx.listener(|this, _: &SessionLatest, window, cx| this.nav_key(CodeView::go_latest, window, cx)))
     }
 }
 
@@ -450,14 +505,17 @@ pub(super) mod tests {
             connection: None,
             interrupted: false,
             live: false,
+            started_mode: None,
             parent: None,
             background: false,
             background_busy: false,
             background_work: vec![],
             background_total: 0,
+            wake: None,
             waits_on: vec![],
             has_worktree: false,
             side_chat: false,
+            side_chats: Vec::new(),
             compact: false,
             orchestration: false,
             at_depth_limit: false,
@@ -507,6 +565,7 @@ pub(super) mod tests {
             sessions: sessions.iter().map(|id| session(id)).collect(),
             machine: machine.map(Into::into),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

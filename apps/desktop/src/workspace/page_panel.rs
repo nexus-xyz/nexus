@@ -1,5 +1,5 @@
 //! The open page, as the Nexus app's (`ui/src/components/nexus-ui/pages/page-panel.tsx`): an artifact or a Nexus
-//! Page under a header (`page_header.rs`) with its title menu, Share, full view, and close. It shows in the Workbench's Artifacts
+//! Page under a header (`page_header.rs`) with its artifact switcher, versions, Share, actions and full view. It shows in the Workbench's Artifacts
 //! tab (`side_pane.rs`) on every screen, Chat included. A page is a [`WebView`], so it draws inside this
 //! window like any other element; a shared chat is its Markdown, drawn natively.
 //!
@@ -23,7 +23,13 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::artifact_media::{self, ArtifactMedia};
+use super::artifact_slots::{Landing, Switch};
+use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
+use super::page_comment_anchors::Anchor;
+use super::page_comment_card::{self as comment_card, CardAt, CardEvent, CardOn, PageCommentCard};
+use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
 use super::side_pane::Tool;
 use super::{Place, Workspace, transcript};
@@ -35,6 +41,8 @@ use crate::palette::Palette;
 use crate::web::{WebEvent, WebView};
 
 actions!(workspace, [TogglePageFullView]);
+// Alt+C: the open page's comment mode (`page_header.rs`).
+actions!(workspace, [TogglePageCommentMode]);
 
 pub(super) struct PagePanel {
     title: SharedString,
@@ -47,6 +55,9 @@ pub(super) struct PagePanel {
     version_key: Option<String>,
     /// The page's id, when Gateway named it: what a board ask goes to.
     page_id: Option<String>,
+    /// Where the reader is on its canvas (`page_canvas::Message::View`): the next version of the page opens there, as
+    /// Nexus UI's frame does.
+    view: Option<String>,
     /// The Library row the person opened it from, if they did.
     opened_row: Option<String>,
     /// Its item in the Library, for the header's title menu and Share: found again whenever the lists arrive.
@@ -67,7 +78,40 @@ pub(super) struct PagePanel {
     source: Option<PageSource>,
     /// The page failed once and loaded again on its own: the next failure says so instead.
     retried: bool,
+    /// The page's comments (`page_comments.rs`), for a page Gateway named; and whether the rail shows.
+    comments: Option<(Entity<PageCommentsRail>, Subscription)>,
+    comments_shown: bool,
+    /// A doc's selected passage and the point under its end, for the Comment button over the page.
+    selection: Option<(Anchor, (f32, f32))>,
+    /// The comment card open over the page (`page_comment_card.rs`).
+    card: Option<(Entity<PageCommentCard>, Subscription)>,
+    /// Comment mode: the page takes no clicks, and a click or a drag comments (`page_doc_comments.js`). Per page, as
+    /// the person last left it there.
+    comment_mode: bool,
+    /// When the person last saw the comments (`paths::comments_seen`), for the header's unread dot.
+    comments_seen: Option<String>,
+    /// The thread whose pin the pointer is over, and the pin's top right: its preview shows there.
+    pin_preview: Option<(String, (f32, f32))>,
     _title: Option<Subscription>,
+}
+
+/// The open page's comments as the header's button shows them (`page_header.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CommentsState {
+    /// The open threads, once read.
+    pub(super) open: Option<usize>,
+    /// Whether the list shows.
+    pub(super) shown: bool,
+    /// Whether comment mode is on.
+    pub(super) mode: bool,
+    /// Whether someone else wrote since the person last saw the comments.
+    pub(super) unread: bool,
+}
+
+/// The comments list's width in a pane `pane_width` wide: the card's, or the pane less its insets when narrower.
+pub(super) fn list_width(pane_width: f32) -> f32 {
+    let inset = super::page_comments::POPOVER_INSET;
+    super::page_comments::POPOVER_WIDTH.min(pane_width - 2. * inset).max(0.)
 }
 
 /// What a try of a page loads, and what its failure report names.
@@ -134,6 +178,11 @@ fn page_host(url: &str) -> Option<String> {
     })
 }
 
+/// The version Gateway's `page@version` key names, for a new comment's version.
+fn shown_version(key: Option<&str>) -> Option<u32> {
+    key?.rsplit_once('@')?.1.parse().ok()
+}
+
 /// Whether the document's own `<title>` becomes the header's: only when Gateway named none, and never the blank
 /// document the page opens on while its startup script goes in place.
 fn takes_document_title(named: bool, title: &str) -> bool {
@@ -147,9 +196,57 @@ enum Content {
     Pending,
     /// A page that did not load, twice: the failure card.
     Failed,
+    /// A screenshot or a video the session saved (`artifact_media.rs`).
+    Media(super::artifact_media::ArtifactMedia),
 }
 
 impl PagePanel {
+    /// The Artifacts tab showing `media`, an image or a video: no page, so no versions, Share, comments or Reload.
+    pub(super) fn showing_media(media: super::artifact_media::ArtifactMedia) -> Self {
+        PagePanel {
+            title: crate::code_media::file_name(media.path()).into(),
+            link: None,
+            content: Content::Media(media),
+            block: None,
+            version_key: None,
+            page_id: None,
+            view: None,
+            opened_row: None,
+            item: None,
+            shared: false,
+            board_pending: None,
+            board_busy: None,
+            board_error: None,
+            named: true,
+            loading: None,
+            page_shown: true,
+            source: None,
+            retried: false,
+            comments: None,
+            comments_shown: false,
+            selection: None,
+            card: None,
+            comment_mode: false,
+            comments_seen: None,
+            pin_preview: None,
+            _title: None,
+        }
+    }
+
+    pub(super) fn media(&self) -> Option<&super::artifact_media::ArtifactMedia> {
+        match &self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
+    pub(super) fn media_mut(&mut self) -> Option<&mut super::artifact_media::ArtifactMedia> {
+        match &mut self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
     /// Whether this panel shows `view`.
     fn shows(&self, view: &Entity<WebView>) -> bool {
         self.shows_id(view.entity_id())
@@ -184,6 +281,35 @@ pub(super) struct KeptPage {
     at: Instant,
 }
 
+/// A scope's artifact while another scope shows (`artifact_slots.rs`).
+pub(super) struct Parked {
+    artifact: ParkedArtifact,
+    /// The Code page seen (`CodeState::code_page_seen`) as the scope left it: its cards read "Opened" against it.
+    seen: Option<(String, i64)>,
+}
+
+/// How a parked artifact shows again. Only what is cheap to hold stays loaded: a page is a page in the web engine, so
+/// it goes to the kept pages ([`KEPT_PAGES`]) and opens again from there, or from Gateway once they let it go.
+enum ParkedArtifact {
+    /// A shared chat's text.
+    Live(Box<PagePanel>),
+    /// A version of a page, and the card that opened it.
+    Version {
+        id: String,
+        version: u32,
+        block: Option<(String, u32)>,
+    },
+    /// An image or a video a session's answer saved, by its path.
+    Media(String),
+    /// A page whose address arrived after the person left its scope.
+    Frame {
+        frame: PageFrame,
+        block: Option<(String, u32)>,
+    },
+    /// A shared chat whose text arrived after the person left its scope.
+    Text(ChatText),
+}
+
 /// The loading outline, under the page while it opens and over it once it shows (to fade out over it).
 fn loading_layers<T: Clone>(loading: Option<&T>, shown: bool) -> (Option<T>, Option<T>) {
     match loading {
@@ -205,8 +331,306 @@ fn track_page_event(event: &WebEvent, address: Option<&str>, shown: bool, loaded
 }
 
 impl Workspace {
+    /// Show `path`, an image or a video the open Code session's answer saved, in the Artifacts tab
+    /// (`artifact_media.rs`). The transcript's card may have read it already; else it is read off the UI thread.
+    pub(super) fn open_answer_media(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let super::View::Code(view) = &self.view else {
+            return;
+        };
+        // A server's images are read from it, as the transcript's cards read them; its videos are not on this
+        // computer and say so. None for a server that does not show media.
+        let Some(source) = self.media_source(&view.id) else {
+            return;
+        };
+        let read = view
+            .media
+            .get(path)
+            .filter(|media| !matches!(media, crate::code_media::Media::Loading))
+            .cloned();
+        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        self.keep_shown_page(cx);
+        self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
+        self.side.page_replaced();
+        let path = path.to_string();
+        match read {
+            Some(media) => self.artifact_media_read(&path, media, window, cx),
+            None => {
+                let load = cx.background_executor().spawn(crate::code_media::load(
+                    source,
+                    path.clone(),
+                    artifact_media::kind_of(&path),
+                ));
+                cx.spawn_in(window, async move |this, cx| {
+                    let media = load.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.artifact_media_read(&path, media, window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// `path` was read: show it, if the Artifacts tab still shows it. A video gets its player.
+    fn artifact_media_read(
+        &mut self,
+        path: &str,
+        media: crate::code_media::Media,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.artifact_media().is_none_or(|shown| shown.path() != path) {
+            return;
+        }
+        let player = match &media {
+            crate::code_media::Media::Video { file: Some(file), .. } => match url::Url::from_file_path(file) {
+                Ok(url) => Some(cx.new(|cx| WebView::document(url.as_str(), window, cx))),
+                Err(()) => {
+                    log::warn!("artifact video {}: not a file address", file.display());
+                    None
+                }
+            },
+            _ => None,
+        };
+        let file = self.answer_file(path, &media);
+        if let Some(shown) = self.page.as_mut().and_then(PagePanel::media_mut) {
+            shown.read(media, player, file);
+        }
+        cx.notify();
+    }
+
+    /// Where `path`, read as `media`, is on this computer: a video's own file, else the session folder's, when it is
+    /// there. Looked up once as it is read, not as the tab draws.
+    fn answer_file(&self, path: &str, media: &crate::code_media::Media) -> Option<std::path::PathBuf> {
+        if let crate::code_media::Media::Video { file: Some(file), .. } = media {
+            return Some(file.clone());
+        }
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let folder = self.code.as_ref()?.folder(&view.id).ok()?;
+        let full = folder.path.join(path);
+        full.is_file().then_some(full)
+    }
+
+    /// ‹ in an open artifact's header: back to the Library page in the Artifacts tab (`artifact_list.rs`), its row
+    /// marked. A page stays loaded for a while, so opening it again is quick (`keep_shown_page`).
+    pub(super) fn show_artifact_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.page.as_ref().and_then(|panel| panel.opened_row.clone()) {
+            self.library.last_read = Some(row);
+        }
+        self.keep_shown_page(cx);
+        self.page = None;
+        // The tab stays, on the page, though the session made nothing.
+        self.mark_artifacts_page();
+        self.side.page_returned(false);
+        cx.notify();
+    }
+
+    /// Where `path`, one of the session's images or videos, is on this computer, for its line's ⋯ on the Artifacts
+    /// tab's Library page (`artifact_list.rs`). Looked up as the menu opens, not as the page draws.
+    pub(super) fn media_file(&self, path: &str) -> Option<std::path::PathBuf> {
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let media = view
+            .media
+            .get(path)
+            .cloned()
+            .unwrap_or(crate::code_media::Media::Loading);
+        self.answer_file(path, &media)
+    }
+
+    /// The image or video the Artifacts tab shows, if it shows one.
+    pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
+        self.page.as_ref()?.media()
+    }
+
+    /// ‹ or ›, and ← →: the session's media item before or after the shown one. The list is read again, so media an
+    /// answer saved since shows too.
+    pub(super) fn step_artifact_media(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
+            return;
+        };
+        let paths = artifact_media::media_paths(&self.session_artifacts());
+        if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
+            self.open_answer_media(&path, window, cx);
+        }
+    }
+
+    /// ← and → step through media while it shows and the Workbench has the keys (in Full view, or after a click in
+    /// the tab): not while typing in the composer. False when they are not the tab's.
+    pub(super) fn artifact_media_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.artifact_media().is_none() || !self.side.showing(Tool::Artifacts) || !self.focus.is_focused(window) {
+            return false;
+        }
+        match key {
+            "left" => self.step_artifact_media(false, window, cx),
+            "right" => self.step_artifact_media(true, window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Full view on media: an image opens in the lightbox, a video maximizes the tab as a page does.
+    pub(super) fn artifact_media_full_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media() else {
+            return;
+        };
+        match shown.kind() {
+            nexus_workbench::inline_media::MediaKind::Image => {
+                if let Some(image) = shown.attachment() {
+                    self.open_image(&[image], 0, cx);
+                }
+            }
+            nexus_workbench::inline_media::MediaKind::Video => self.toggle_page_full_view(window, cx),
+        }
+    }
+
+    /// Whether Full view applies to the shown media: it read.
+    pub(super) fn artifact_media_ready(&self) -> bool {
+        self.artifact_media().is_some_and(ArtifactMedia::ready)
+    }
+
+    /// The screen shows `scope` now (`artifact_slots.rs`'s key): the shown artifact parks under the scope it was
+    /// for, and `scope`'s own comes back, so every session keeps its own Artifacts tab.
+    pub(super) fn switch_artifacts(&mut self, scope: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, back) = match self.side.artifacts.switch(scope) {
+            Switch::Same | Switch::Keep => return,
+            Switch::Swap { from, back } => (from, back),
+        };
+        let seen = self.code_state.code_page_seen.take();
+        if let Some(from) = from
+            && let Some(artifact) = self.park_shown(cx)
+        {
+            self.side.artifacts.park(from, Parked { artifact, seen });
+        }
+        // `park_shown` took the page: a scope that had none shows none.
+        self.page = None;
+        if let Some(parked) = back {
+            self.restore_parked(parked, window, cx);
+        }
+        // What comes back is not new: the Workbench does not open on it.
+        self.side.page_returned(self.page.is_some());
+        cx.notify();
+    }
+
+    /// Take the shown artifact off screen as it parks.
+    fn park_shown(&mut self, cx: &mut Context<Self>) -> Option<ParkedArtifact> {
+        let panel = self.page.take()?;
+        if let Content::Media(media) = &panel.content {
+            return Some(ParkedArtifact::Media(media.path().to_string()));
+        }
+        if matches!(panel.content, Content::Text(..)) {
+            return Some(ParkedArtifact::Live(Box::new(panel)));
+        }
+        let (id, version) = panel.version_key.as_deref()?.rsplit_once('@')?;
+        let (id, version) = (id.to_string(), version.parse().ok()?);
+        let block = panel.block.clone();
+        // Loaded, it stays so a while: going back shows it at once.
+        self.page = Some(panel);
+        self.keep_shown_page(cx);
+        Some(ParkedArtifact::Version { id, version, block })
+    }
+
+    /// Show again what a scope showed when the person left it.
+    fn restore_parked(&mut self, parked: Parked, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_state.code_page_seen = parked.seen;
+        match parked.artifact {
+            ParkedArtifact::Live(panel) => {
+                self.page = Some(*panel);
+                self.find_page_item(cx);
+            }
+            ParkedArtifact::Version { id, version, block } => {
+                self.page_opening = block;
+                self.page_opening_auto = false;
+                if self.show_kept_page(&format!("{id}@{version}"), cx) {
+                    return;
+                }
+                let Some(account_gateway) = self.account_gateway() else {
+                    self.page_opening = None;
+                    return;
+                };
+                let path = self.page_path(&id, cx);
+                self.side
+                    .artifacts
+                    .request(path.clone(), true, self.page_opening.clone());
+                account_gateway.frame_page_version(id, version, path);
+            }
+            ParkedArtifact::Media(path) => self.open_answer_media(&path, window, cx),
+            ParkedArtifact::Frame { frame, block } => {
+                self.page_opening = block;
+                self.page_opening_auto = false;
+                self.open_page(frame, window, cx);
+            }
+            ParkedArtifact::Text(chat) => self.open_chat_text(chat, cx),
+        }
+    }
+
+    /// A page's address arrived: it shows, or parks for the scope that asked for it when the person left it.
+    pub(super) fn page_framed(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&frame.path) {
+            Landing::Unasked => self.open_page(frame, window, cx),
+            Landing::Here { restore, block } => {
+                self.page_opening = block;
+                self.open_page(frame, window, cx);
+                if restore {
+                    self.side.page_returned(self.page.is_some());
+                }
+            }
+            Landing::Elsewhere { scope, block } => {
+                // The answer is for a scope the person left: what is opening here is not it.
+                self.page_opening_auto = false;
+                self.library_opening = None;
+                self.park_arrival(scope, ParkedArtifact::Frame { frame, block });
+            }
+        }
+    }
+
+    /// A shared chat's text arrived: as [`Workspace::page_framed`].
+    pub(super) fn chat_text_arrived(&mut self, chat: ChatText, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&chat.path) {
+            Landing::Unasked | Landing::Here { .. } => self.open_chat_text(chat, cx),
+            Landing::Elsewhere { scope, .. } => {
+                self.library_opening = None;
+                self.park_arrival(scope, ParkedArtifact::Text(chat));
+            }
+        }
+    }
+
+    fn park_arrival(&mut self, scope: String, artifact: ParkedArtifact) {
+        self.side.artifacts.park(scope, Parked { artifact, seen: None });
+    }
+
+    /// The shown scope asks Gateway for the artifact at Nexus UI's `path`, for the card [`Workspace::page_opening`]
+    /// names: its answer is that scope's, wherever the person is then. The path is passed through, for the request.
+    pub(super) fn artifact_requested(&mut self, path: String) -> String {
+        self.side
+            .artifacts
+            .request(path.clone(), false, self.page_opening.clone());
+        path
+    }
+
+    /// Gateway did not open the artifact asked for last.
+    pub(super) fn artifact_failed(&mut self) {
+        self.side.artifacts.cancel();
+    }
+
+    /// The shown artifact's title, for tests.
+    #[cfg(test)]
+    pub(super) fn shown_artifact_title(&self) -> Option<&str> {
+        self.page.as_ref().map(|panel| panel.title.as_ref())
+    }
+
+    /// Library's Open in session: the page on screen goes with the person to the session.
+    pub(super) fn carry_artifact(&mut self) {
+        self.side.artifacts.carry();
+    }
+
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
-    fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
             return;
         };
@@ -218,6 +642,8 @@ impl Workspace {
             return;
         }
         panel.loading = None;
+        // A card is for the page on screen.
+        panel.card = None;
         self.kept_pages.retain(|kept| kept.key != key);
         self.kept_pages.push(KeptPage {
             key,
@@ -241,6 +667,17 @@ impl Workspace {
     /// Close every kept page: they are another sign-in's.
     pub(super) fn drop_kept_pages(&mut self) {
         self.kept_pages.clear();
+        self.side.artifacts.clear();
+        self.page_versions.clear();
+    }
+
+    /// Note the version `key` (`page@version`) names as one the stepper can reach.
+    fn saw_page_version(&mut self, key: Option<&str>) {
+        if let Some((page, version)) = key.and_then(|key| key.rsplit_once('@'))
+            && let Ok(version) = version.parse()
+        {
+            self.page_versions.saw(page, version);
+        }
     }
 
     /// Show the kept page `key` (`page@version`) again, in place of the shown one. False when none is kept.
@@ -250,14 +687,20 @@ impl Workspace {
             return false;
         };
         let KeptPage { mut panel, .. } = self.kept_pages.remove(at);
+        self.saw_page_version(Some(key));
         self.keep_shown_page(cx);
         if let Some(block) = self.page_opening.take() {
             panel.block = Some(block);
         }
         self.page_opening_auto = false;
         self.library_opening = None;
+        // The version is as it was; its comments may not be.
+        if let Some((rail, _)) = &panel.comments {
+            rail.update(cx, |rail, cx| rail.reload(cx));
+        }
         self.page = Some(panel);
-        self.find_page_item();
+        self.note_session_page();
+        self.find_page_item(cx);
         self.side.page_replaced();
         crate::measure::page_mark("view");
         crate::measure::page_mark("usable");
@@ -284,9 +727,18 @@ impl Workspace {
             .as_deref()
             .and_then(|key| key.rsplit_once('@'))
             .map(|(page, _)| page.to_string());
+        // Another version of the page on screen opens where the reader is, so a version the agent writes keeps the
+        // zoom, the pan or the slide.
+        let kept_view = self
+            .page
+            .as_ref()
+            .filter(|shown| page_id.is_some() && shown.page_id == page_id)
+            .and_then(|shown| shown.view.clone());
         let source = PageSource {
             host: page_host(&frame.url),
-            url: frame.url.clone(),
+            url: kept_view
+                .as_deref()
+                .map_or_else(|| frame.url.clone(), |hash| page_canvas::with_view(&frame.url, hash)),
             mint: frame.mint.clone(),
             report_id: page_id.clone(),
             version_key: frame.version_key.clone(),
@@ -299,10 +751,16 @@ impl Workspace {
             },
             auto: std::mem::take(&mut self.page_opening_auto),
         };
+        self.saw_page_version(frame.version_key.as_deref());
         let (view, loading, title) = self.page_view(&source, window, cx);
         let link = (!frame.path.is_empty()).then(|| format!("{}{}", self.gateway.site_url(), frame.path));
+        let comments = page_id
+            .clone()
+            .and_then(|page| self.page_comments_rail(page, shown_version(frame.version_key.as_deref()), window, cx));
         self.keep_shown_page(cx);
         let named = frame.title.as_deref().is_some_and(|title| !title.trim().is_empty());
+        let comment_mode = comments.is_some() && page_id.as_deref().is_some_and(crate::paths::comment_mode);
+        let comments_seen = page_id.as_deref().and_then(crate::paths::comments_seen);
         self.page = Some(PagePanel {
             title: frame.title.filter(|_| named).unwrap_or_else(|| "Page".into()).into(),
             link,
@@ -310,6 +768,7 @@ impl Workspace {
             block: self.page_opening.take(),
             version_key: frame.version_key,
             page_id,
+            view: kept_view,
             opened_row: self.library_opening.take(),
             item: None,
             shared: false,
@@ -321,9 +780,17 @@ impl Workspace {
             page_shown: false,
             source: Some(source),
             retried: false,
+            comments,
+            comments_shown: false,
+            selection: None,
+            card: None,
+            comment_mode,
+            comments_seen,
+            pin_preview: None,
             _title: Some(title),
         });
-        self.find_page_item();
+        self.note_session_page();
+        self.find_page_item(cx);
         self.side.page_replaced();
         crate::measure::page_mark("view");
         cx.notify();
@@ -381,6 +848,8 @@ impl Workspace {
                 }
                 // The page drew: the outline fades out over it, then goes.
                 WebEvent::Shown => {
+                    // A doc marks its passages once it drew.
+                    this.draw_comments_in_page(cx);
                     if let Some(panel) = &mut this.page {
                         panel.page_shown = true;
                         if let Some(loading) = panel.loading.clone() {
@@ -408,10 +877,12 @@ impl Workspace {
                         this.side.toggle_page_full();
                         cx.notify();
                     }
-                    Some(Message::Escape) if this.side.leave_page_full() => cx.notify(),
+                    Some(Message::Escape) => this.page_escape(cx),
                     Some(Message::Ready(kind)) => {
                         // A design zooms with a touchpad pinch; a deck does not take one.
                         source.update(cx, |view, _| view.set_pinch_zoom(kind == Kind::Design));
+                        // A new canvas starts with no pins.
+                        this.draw_comments_in_page(cx);
                         // As Nexus UI: the page's once is used up on its first ready, even if it is in full view already.
                         if page_canvas::first_full_view(&key, auto) && !this.side.page_full() {
                             this.side.toggle_page_full();
@@ -427,7 +898,22 @@ impl Workspace {
                             cx.notify();
                         }
                     }
-                    Some(Message::Escape) | None => {}
+                    // Kept for the next version: nothing on screen changes.
+                    Some(Message::View(hash)) => {
+                        if let Some(panel) = &mut this.page {
+                            panel.view = Some(hash);
+                        }
+                    }
+                    Some(
+                        message @ (Message::Pin { .. }
+                        | Message::PinCancel
+                        | Message::OpenThread(..)
+                        | Message::Selection(_)
+                        | Message::QuotePick(..)
+                        | Message::PinHover(..)
+                        | Message::PinLeave(_)),
+                    ) => this.page_comment_message(message, window, cx),
+                    None => {}
                 },
                 WebEvent::LoadFailed(status) if !reported_on_event.swap(true, Ordering::Relaxed) => {
                     this.report_frame_failure(
@@ -586,7 +1072,7 @@ impl Workspace {
             "surface": "subdomain", "kind": kind, "app": "desktop-gpui", "appVersion": crate::channel::VERSION,
             "browser": "chrome", "host": host, "artifactId": artifact_id, "status": status
         }]});
-        let request = gateway.request(Verb::Post, "/v1/diagnostics/frame-failures".into(), Some(body));
+        let request = gateway.request(Verb::Post, nexus_client::diagnostics::FRAME_FAILURES.into(), Some(body));
         cx.spawn(async move |_, _| {
             let _ = request.await;
         })
@@ -603,6 +1089,7 @@ impl Workspace {
             block: None,
             version_key: None,
             page_id: None,
+            view: None,
             opened_row: self.library_opening.take(),
             item: None,
             shared: false,
@@ -614,10 +1101,321 @@ impl Workspace {
             page_shown: true,
             source: None,
             retried: false,
+            comments: None,
+            comments_shown: false,
+            selection: None,
+            card: None,
+            comment_mode: false,
+            comments_seen: None,
+            pin_preview: None,
             _title: None,
         });
-        self.find_page_item();
+        self.find_page_item(cx);
         self.side.page_replaced();
+        cx.notify();
+    }
+
+    /// The comments rail for the page `page_id`, shown at `version`, and what the Workspace hears from it. None when
+    /// signed out.
+    fn page_comments_rail(
+        &mut self,
+        page_id: String,
+        version: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<PageCommentsRail>, Subscription)> {
+        let gateway = self.account_gateway()?;
+        let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
+        let heard = cx.subscribe_in(&rail, window, |this, rail, event: &RailEvent, window, cx| {
+            if let RailEvent::Asked { session, instruction } = event {
+                return this.open_board_chat(session.clone(), instruction.clone(), cx);
+            }
+            if let RailEvent::Open(id) = event {
+                return this.open_comment_card(CardOn::Thread(id.clone()), CardAt::List, window, cx);
+            }
+            let rail = rail.clone();
+            let Some(panel) = this
+                .page
+                .as_mut()
+                .filter(|panel| panel.comments.as_ref().is_some_and(|(shown, _)| *shown == rail))
+            else {
+                return;
+            };
+            match event {
+                RailEvent::Close => panel.comments_shown = false,
+                RailEvent::Focus(id) => {
+                    let focus = serde_json::json!({ "nexusDesign": 1, "type": "focus", "id": id });
+                    let scripts = vec![page_canvas::to_page(&focus), page_canvas::focus_quote(id)];
+                    return this.run_in_page(scripts, cx);
+                }
+                _ => {
+                    if !rail.read(cx).available() {
+                        panel.comments_shown = false;
+                    }
+                    this.see_page_comments(cx);
+                    this.draw_comments_in_page(cx);
+                }
+            }
+            cx.notify();
+        });
+        Some((rail, heard))
+    }
+
+    /// The open page's comments: whether the header shows the Comments button, how many threads are open, and
+    /// whether the rail shows. None for a page without comments for you.
+    pub(super) fn page_comments_state(&self, cx: &App) -> Option<CommentsState> {
+        let panel = self.page.as_ref()?;
+        let (rail, _) = panel.comments.as_ref()?;
+        let rail = rail.read(cx);
+        let unread = rail
+            .newest_from_others()
+            .is_some_and(|newest| panel.comments_seen.as_deref() < Some(newest.as_str()));
+        rail.available().then(|| CommentsState {
+            open: rail.open_count(),
+            shown: panel.comments_shown,
+            mode: panel.comment_mode,
+            unread,
+        })
+    }
+
+    /// Run `scripts` in the open page, in order, for what they do: its answers are not read.
+    fn run_in_page(&mut self, scripts: Vec<String>, cx: &mut Context<Self>) {
+        let Some(PagePanel {
+            content: Content::Web(view),
+            ..
+        }) = &self.page
+        else {
+            return;
+        };
+        view.update(cx, |view, _| {
+            for script in scripts {
+                drop(view.call("Runtime.evaluate", json!({ "expression": script })));
+            }
+        });
+    }
+
+    /// The open page's rail draws its threads in the page, in comment mode or not: a page that loaded or loaded again
+    /// has none yet, and its mode is off.
+    fn draw_comments_in_page(&mut self, cx: &mut Context<Self>) {
+        let scripts = self.page_comment_scripts(cx);
+        self.run_in_page(scripts, cx);
+    }
+
+    /// What [`Self::draw_comments_in_page`] runs: the mode first, then the threads' pins and marks.
+    fn page_comment_scripts(&self, cx: &App) -> Vec<String> {
+        let Some(panel) = self.page.as_ref() else {
+            return Vec::new();
+        };
+        let Some((rail, _)) = panel.comments.as_ref() else {
+            return Vec::new();
+        };
+        let rail = rail.read(cx);
+        let mut scripts = vec![page_canvas::comment_mode(panel.comment_mode && rail.available())];
+        scripts.extend(rail.page_scripts());
+        scripts
+    }
+
+    /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
+    /// clicked, or a doc's selection.
+    fn page_comment_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some(rail) = panel.comments.as_ref().map(|(rail, _)| rail.clone()) else {
+            return;
+        };
+        // A click's point opens the card there, as Claude comments in place; a page that sends none (an older canvas,
+        // a key) opens the rail.
+        match message {
+            Message::Pin { pin, name, point } => {
+                let anchor = Anchor::Pin { pin, name };
+                match point {
+                    Some(at) => {
+                        rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
+                        self.open_comment_card(CardOn::Draft, CardAt::Point(at.0, at.1), window, cx);
+                    }
+                    None => {
+                        panel.comments_shown = true;
+                        rail.update(cx, |rail, cx| rail.anchor_on(anchor, window, cx));
+                    }
+                }
+            }
+            Message::PinCancel => {
+                rail.update(cx, |rail, cx| rail.drop_pin(cx));
+                if panel
+                    .card
+                    .as_ref()
+                    .is_some_and(|(card, _)| *card.read(cx).on() == CardOn::Draft)
+                {
+                    panel.card = None;
+                }
+            }
+            Message::OpenThread(id, point) => {
+                rail.update(cx, |rail, cx| rail.open_thread(id.clone(), cx));
+                match point {
+                    Some((x, y)) => self.open_comment_card(CardOn::Thread(id), CardAt::Point(x, y), window, cx),
+                    None => panel.comments_shown = true,
+                }
+            }
+            Message::Selection(selection) => panel.selection = selection,
+            Message::QuotePick(anchor, (x, y)) => {
+                panel.selection = None;
+                rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
+                self.open_comment_card(CardOn::Draft, CardAt::Under(x, y), window, cx);
+            }
+            // A pin's preview, unless its thread's card is open already.
+            Message::PinHover(id, at) => {
+                let open = panel
+                    .card
+                    .as_ref()
+                    .is_some_and(|(card, _)| *card.read(cx).on() == CardOn::Thread(id.clone()));
+                panel.pin_preview = (!open && rail.read(cx).thread(&id).is_some()).then_some((id, at));
+            }
+            Message::PinLeave(id) => {
+                if panel.pin_preview.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                    panel.pin_preview = None;
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Esc from the page: it closes the card or the preview, then leaves comment mode, then full view.
+    fn page_escape(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if panel.card.take().is_some() || panel.pin_preview.take().is_some() {
+            return cx.notify();
+        }
+        if panel.comment_mode {
+            return self.toggle_page_comment_mode(cx);
+        }
+        if self.side.leave_page_full() {
+            cx.notify();
+        }
+    }
+
+    /// Turn comment mode on or off for the open page, and remember it for that page. Opening the list does not turn
+    /// it on: only the header's bubble and Alt+C.
+    pub(super) fn toggle_page_comment_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some((rail, _)) = panel.comments.as_ref().filter(|(rail, _)| rail.read(cx).available()) else {
+            return;
+        };
+        let rail = rail.clone();
+        panel.comment_mode = !panel.comment_mode;
+        panel.pin_preview = None;
+        panel.selection = None;
+        if !panel.comment_mode {
+            // A card on a point or a passage picked in the mode goes with it.
+            if panel
+                .card
+                .as_ref()
+                .is_some_and(|(card, _)| card.read(cx).at() != CardAt::List)
+            {
+                panel.card = None;
+            }
+            rail.update(cx, |rail, cx| rail.clear_anchor(cx));
+        }
+        if let Some(page) = &panel.page_id {
+            crate::paths::save_comment_mode(page, panel.comment_mode);
+        }
+        self.see_page_comments(cx);
+        self.draw_comments_in_page(cx);
+        cx.notify();
+    }
+
+    /// The person sees the open page's comments (the list or comment mode is on): the unread dot goes until someone
+    /// else writes again.
+    fn see_page_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if !(panel.comments_shown || panel.comment_mode) {
+            return;
+        }
+        let (Some((rail, _)), Some(page)) = (&panel.comments, &panel.page_id) else {
+            return;
+        };
+        let Some(newest) = rail.read(cx).newest_from_others() else {
+            return;
+        };
+        if panel.comments_seen.as_deref() < Some(newest.as_str()) {
+            crate::paths::save_comments_seen(page, &newest);
+            panel.comments_seen = Some(newest);
+        }
+    }
+
+    /// A pin's preview: its thread's row, as the list draws it, beside the pin.
+    fn render_pin_preview(&self, panel: &PagePanel, palette: Palette, cx: &App) -> Option<AnyElement> {
+        let (id, (x, y)) = panel.pin_preview.as_ref()?;
+        let (rail, _) = panel.comments.as_ref()?;
+        let thread = rail.read(cx).thread(id)?;
+        let row = v_flex()
+            .debug_selector(|| "page-pin-preview".into())
+            .w(px(comment_card::CARD_WIDTH))
+            .p(px(12.))
+            .gap(px(6.))
+            .rounded(px(crate::tokens::radius::CARD))
+            .floating_ground(crate::tokens::radius::CARD, palette.menu, true, &palette)
+            .border_1()
+            .border_color(palette.menu_ring())
+            .shadow(palette.pop_drop())
+            .children(comments_rail::row_parts(thread, div(), palette));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(
+                    deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(*x), px(*y)))
+                            .child(div().px(px(8.)).child(row)),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Open the comment card on `on`, at `at`, in place of one already open.
+    fn open_comment_card(&mut self, on: CardOn, at: CardAt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some((rail, _)) = &panel.comments else { return };
+        let (rail, title) = (rail.clone(), panel.title.clone());
+        let card = cx.new(|cx| PageCommentCard::new(rail, on, at, title, window, cx));
+        let closed = cx.subscribe(&card, |this, card, event: &CardEvent, cx| match event {
+            CardEvent::Close => {
+                if let Some(panel) = &mut this.page
+                    && panel.card.as_ref().is_some_and(|(shown, _)| *shown == card)
+                {
+                    panel.card = None;
+                    cx.notify();
+                }
+            }
+        });
+        panel.card = Some((card, closed));
+        cx.notify();
+    }
+
+    /// The person clicked Comment over a doc's selection: the card opens under it on the passage.
+    fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let rail = panel.comments.as_ref().map(|(rail, _)| rail.clone());
+        let (Some((anchor, (x, y))), Some(rail)) = (panel.selection.take(), rail) else {
+            return;
+        };
+        rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
+        self.open_comment_card(CardOn::Draft, CardAt::Point(x, y), window, cx);
+    }
+
+    /// Show the open page's comments, or hide them.
+    pub(super) fn toggle_page_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some((rail, _)) = &panel.comments else { return };
+        panel.comments_shown = !panel.comments_shown;
+        if panel.comments_shown {
+            rail.update(cx, |rail, cx| rail.reload(cx));
+        }
+        self.see_page_comments(cx);
         cx.notify();
     }
 
@@ -631,14 +1429,47 @@ impl Workspace {
         self.page.as_ref()?.link.as_deref()
     }
 
+    /// The open page's id, when Gateway named it.
+    pub(super) fn page_id(&self) -> Option<&str> {
+        self.page.as_ref()?.page_id.as_deref()
+    }
+
+    /// The version of the open page on screen, when Gateway named it.
+    pub(super) fn page_shown_version(&self) -> Option<u32> {
+        shown_version(self.page.as_ref()?.version_key.as_deref())
+    }
+
+    /// Load the open page again, as it is now: the ⋯ menu's Reload.
+    pub(super) fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_page_again(window, cx);
+    }
+
+    /// Whether the open page can load again: a shared chat, drawn here, cannot.
+    pub(super) fn page_reloads(&self) -> bool {
+        self.page.as_ref().is_some_and(|panel| panel.source.is_some())
+    }
+
     /// Whether someone else can open the open page: Share then reads Shared.
     pub(super) fn page_shared(&self) -> bool {
         self.page.as_ref().is_some_and(|panel| panel.shared)
     }
 
+    /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
+    fn note_session_page(&mut self) {
+        let Some(id) = self
+            .page
+            .as_ref()
+            .filter(|panel| panel.block.is_some())
+            .and_then(|panel| panel.page_id.clone())
+        else {
+            return;
+        };
+        self.note_page_origin(&id);
+    }
+
     /// Find the open page's item in the Library's lists. A page the lists do not have yet (one a chat just made, or
     /// none read since sign-in) reads them again, and the item shows when they arrive (`library_loaded`).
-    fn find_page_item(&mut self) {
+    fn find_page_item(&mut self, cx: &App) {
         if self.refresh_page_item() {
             return;
         }
@@ -647,7 +1478,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|panel| panel.opened_row.is_some() || panel.page_id.is_some())
         {
-            self.reload_library();
+            self.reload_library(cx);
         }
     }
 
@@ -704,6 +1535,18 @@ impl Workspace {
         self.toggle_page_full_view(window, cx);
     }
 
+    /// Alt+C: the open page's comment mode, while the page is on screen (on Artifacts, or read from the Library).
+    pub(super) fn on_toggle_page_comment_mode(
+        &mut self,
+        _: &TogglePageCommentMode,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side_tool() == Tool::Artifacts || self.library_reading() {
+            self.toggle_page_comment_mode(cx);
+        }
+    }
+
     /// The person confirmed the board ask in the bar: Gateway opens a chat of theirs on the page (Nexus UI's
     /// `askNexusOnBoard`), and the app goes there. Gateway refuses a page that is not theirs.
     fn ask_board(&mut self, cx: &mut Context<Self>) {
@@ -723,7 +1566,7 @@ impl Workspace {
             return cx.notify();
         };
         panel.board_busy = Some(ask.busy(&board));
-        let path = format!("/v1/pages/{}/boards/ask", nexus_client::url::enc(&page_id));
+        let path = nexus_client::library::page_boards_ask(&page_id);
         let body = json!({ "ask": ask.wire(), "board": board });
         let request = account_gateway.request(Verb::Post, path, Some(body));
         fetch(cx, request, move |this, answer, cx| {
@@ -750,18 +1593,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Go to the chat Gateway opened and send its instruction as the first message, as Nexus UI's hand-off does. The
-    /// chat is new, so there is nothing to read first. The page stays beside it, out of full view, so both show.
+    /// Go to the chat Gateway opened, for a board ask or a comment's Ask Nexus, and send its instruction as the first
+    /// message, as Nexus UI's hand-off does. The chat is new, so there is nothing to read first. The page stays beside
+    /// it, out of full view, so both show.
     fn open_board_chat(&mut self, session: SessionSummary, instruction: String, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
         self.side.leave_page_full();
-        self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.visit(Place::Chat(Some(session.clone())), cx);
+        self.reset_chat(cx);
         self.moving = None;
-        self.current = Some(session.id);
-        self.title = session.title.into();
+        self.open_chat.show(Some(session.id), session.title.into());
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }
@@ -819,16 +1662,89 @@ impl Workspace {
         )
     }
 
-    /// The open page under its header (`page_header.rs`), `header` tall; `narrow` when the Workbench is too narrow for
-    /// Share's label. On Artifacts the header's Full view replaces the Workbench's maximize.
+    /// The page and, while shown, its comments list: one popover over the page at its top right, the same in every
+    /// Workbench width, as Claude's. Full view only gives the page more room. A thread opened from a row has its card
+    /// beside the list.
+    fn with_comments(
+        &self,
+        panel: &PagePanel,
+        pane_width: f32,
+        page: AnyElement,
+        palette: Palette,
+        cx: &App,
+    ) -> AnyElement {
+        let list = panel
+            .comments
+            .as_ref()
+            .filter(|(rail, _)| panel.comments_shown && rail.read(cx).available())
+            .map(|(rail, _)| rail.clone());
+        let card = panel
+            .card
+            .as_ref()
+            .filter(|(card, _)| card.read(cx).at() == CardAt::List)
+            .map(|(card, _)| card.clone());
+        if list.is_none() && card.is_none() {
+            return page;
+        }
+        let inset = comments_rail::POPOVER_INSET;
+        let width = list_width(pane_width);
+        // The wrapper only places the popover: it has no hitbox, so the page below the popover keeps its clicks. The
+        // popover takes the mouse, so a click in its field does not also reach the page, and it has the card's ground,
+        // so the page does not read through it.
+        let list = list.map(|rail| {
+            div()
+                .absolute()
+                .top(px(inset))
+                .bottom(px(inset))
+                .right(px(inset))
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .debug_selector(|| "page-comments-list".into())
+                        .flex()
+                        .flex_col()
+                        .max_h_full()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .rounded(px(crate::tokens::radius::MODAL))
+                        .occlude()
+                        .floating_ground(crate::tokens::radius::MODAL, palette.menu, true, &palette)
+                        .border_1()
+                        .border_color(palette.menu_ring())
+                        .shadow(palette.pop_drop())
+                        .child(rail),
+                )
+        });
+        // Left of the list where the pane has room for both; over the page's left in a narrow one.
+        let card = card.map(|card| {
+            let left = (pane_width - inset - width - inset - comment_card::CARD_WIDTH).max(inset);
+            div().absolute().top(px(inset)).left(px(left)).child(card)
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(page)
+            .children(list)
+            .children(card)
+            .into_any_element()
+    }
+
+    /// The open page under its header (`page_header.rs`), `header` tall, in a Workbench `pane_width` wide. On
+    /// Artifacts the header's Full view replaces the Workbench's maximize.
     pub(super) fn render_page(
         &self,
         palette: Palette,
         header: f32,
-        narrow: bool,
+        pane_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let panel = self.page.as_ref()?;
+        let narrow = pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH;
         let header = self.render_page_header(panel.title.clone(), header, narrow, palette, cx);
         let board_bar = self.render_board_bar(panel, palette, cx);
         Some(
@@ -836,59 +1752,116 @@ impl Workspace {
                 .size_full()
                 .child(header)
                 .children(board_bar)
-                .child(match &panel.content {
-                    // The outline lies under the see-through page while it opens, and over it while it fades out.
-                    Content::Web(view) => {
-                        let (under, over) = loading_layers(panel.loading.as_ref(), panel.page_shown);
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .bg(palette.background)
-                            .children(under)
-                            .child(view.clone())
-                            .children(over)
-                            .into_any_element()
-                    }
-                    Content::Pending => div()
-                        .relative()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .bg(palette.background)
-                        .children(panel.loading.clone())
-                        .into_any_element(),
-                    Content::Failed => {
-                        let host = panel.source.as_ref().and_then(|source| source.host.as_deref());
-                        let retry = ui::primary_button("page-retry", "Try again", palette)
-                            .debug_selector(|| "page-retry".into())
-                            .on_click(cx.listener(|this, _, window, cx| this.retry_page(window, cx)));
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(page_loading::failed(host, palette, retry))
-                            .into_any_element()
-                    }
-                    Content::Text(text, scroll) => div()
-                        .id("page-text")
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                        .child(
-                            div()
-                                .px(px(20.))
-                                .py(px(16.))
-                                .text_size(px(14.))
-                                .line_height(px(22.))
-                                .child(transcript::prose(
-                                    crate::external_link::text_view(text).selectable(true),
-                                    palette,
-                                )),
-                        )
-                        .into_any_element(),
-                })
+                .child(self.with_comments(
+                    panel,
+                    pane_width,
+                    self.render_page_content(panel, palette, cx),
+                    palette,
+                    cx,
+                ))
                 .into_any_element(),
         )
+    }
+
+    /// The page itself, by what it shows.
+    fn render_page_content(&self, panel: &PagePanel, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match &panel.content {
+            // The outline lies under the see-through page while it opens, and over it while it fades out.
+            Content::Web(view) => {
+                let (under, over) = loading_layers(panel.loading.as_ref(), panel.page_shown);
+                let commentable = panel
+                    .comments
+                    .as_ref()
+                    .is_some_and(|(rail, _)| rail.read(cx).available());
+                // Under the selection's end, as the design's selection menu: the page's pixels are the view's.
+                let comment = panel.selection.as_ref().filter(|_| commentable).map(|(_, (x, y))| {
+                    div()
+                        .absolute()
+                        .left(px((x - 40.).max(8.)))
+                        .top(px(y + 6.))
+                        .occlude()
+                        .child(
+                            ui::primary_button("page-selection-comment", "Comment", palette)
+                                .shadow_md()
+                                .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
+                        )
+                });
+                let card = panel.card.as_ref().filter(|_| commentable).and_then(|(card, _)| {
+                    let placed = match card.read(cx).at() {
+                        // Beside the click or pin: 14 px right of it, or as far left of it where the window has no
+                        // room on the right (the anchor switches sides, and the padding keeps the gap either way).
+                        CardAt::Point(x, y) => anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(x), px(y - 10.)))
+                            .child(div().px(px(14.)).child(card.clone())),
+                        // 8 px under the selection's end, kept inside the window.
+                        CardAt::Under(x, y) => anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px((x - 40.).max(8.)), px(y + 8.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(card.clone()),
+                        CardAt::List => return None,
+                    };
+                    Some(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .child(deferred(placed).with_priority(1)),
+                    )
+                });
+                let preview = self.render_pin_preview(panel, palette, cx);
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .bg(palette.background)
+                    .children(under)
+                    .child(view.clone())
+                    .children(over)
+                    .children(comment)
+                    .children(preview)
+                    .children(card)
+                    .into_any_element()
+            }
+            Content::Pending => div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .bg(palette.background)
+                .children(panel.loading.clone())
+                .into_any_element(),
+            Content::Failed => {
+                let host = panel.source.as_ref().and_then(|source| source.host.as_deref());
+                let retry = ui::primary_button("page-retry", "Try again", palette)
+                    .debug_selector(|| "page-retry".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.retry_page(window, cx)));
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(page_loading::failed(host, palette, retry))
+                    .into_any_element()
+            }
+            Content::Media(media) => media.render(self.focus.clone(), palette),
+            Content::Text(text, scroll) => div()
+                .id("page-text")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(
+                    div()
+                        .px(px(20.))
+                        .py(px(16.))
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .child(transcript::prose(
+                            crate::external_link::text_view(text).selectable(true),
+                            palette,
+                        )),
+                )
+                .into_any_element(),
+        }
     }
 }
 
@@ -976,3 +1949,19 @@ mod load_tests {
 #[cfg(test)]
 #[path = "page_retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "page_comments_e2e_tests.rs"]
+mod comments_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_card_e2e_tests.rs"]
+mod card_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_composer_e2e_tests.rs"]
+mod composer_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_mode_e2e_tests.rs"]
+mod mode_e2e_tests;

@@ -26,7 +26,7 @@ pub(super) struct PendingSwitch {
 impl Workspace {
     pub(super) fn request_agent_switch(&mut self, row: LaunchRow, effort: Option<Effort>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else { return };
-        if session.agent == row.agent || !self.launch_rows().contains(&row) {
+        if session.agent == row.agent || !self.launch_rows(cx).contains(&row) {
             return;
         }
         let Some(runs) = self.runs(&session.id) else { return };
@@ -38,6 +38,8 @@ impl Workspace {
                 effort,
                 via: session.via,
                 account: None,
+                // Kept only for a model that has fast mode, for the payer confirmed (`confirm_agent_switch`).
+                fast: session.fast_shown(),
             },
             source: runs.source(),
             runs,
@@ -80,6 +82,13 @@ impl Workspace {
         let target = switch.target.clone();
         let command = switch.runs.clone();
         let skip = switch.skip_notice;
+        let fast = target.fast
+            && super::code_dock::effort::has_fast(
+                target.agent,
+                target.via,
+                &self.agent_catalog(target.agent),
+                target.model.as_deref(),
+            );
         if self.runs(&id).is_none_or(|runs| runs.source() != source) {
             return;
         }
@@ -103,6 +112,7 @@ impl Workspace {
                 "effort": target.effort,
                 "via": target.via,
                 "account": target.account,
+                "fast": fast,
             }),
         );
         cx.spawn(async move |this, cx| {
@@ -161,7 +171,7 @@ impl Workspace {
         let mut card = v_flex().id("agent-switch-confirmation").debug_selector(|| "agent-switch-confirmation".into()).w_full().p(px(16.)).gap(px(10.))
             .rounded(px(16.)).bg(palette.raised).border_1().border_color(palette.border).text_sm()
             .child(div().font_weight(FontWeight::MEDIUM).child(heading))
-            .child("Share this session's original request and recent text messages with the new provider. Your files and conversation history stay here.")
+            .child("Share this session's original request, recent messages, commands and changed files with the new provider. An agent this session used before continues its own conversation and gets only what it missed. Your files and conversation history stay here.")
             .child(div().text_color(palette.muted).child(context))
             .child("The current agent and its sub-agents stop. Your next message continues with the new agent.");
         if !switch.busy {

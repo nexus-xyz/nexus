@@ -93,6 +93,8 @@ pub struct Policy {
     pub forced: Vec<String>,
     /// Where the preferences were read (domain, registry key), and the JSON file's path.
     pub sources: Vec<String>,
+    /// Forced values the app could not read, one line each. Each such switch takes its restrictive value (off).
+    pub errors: Vec<String>,
 }
 
 impl Default for Policy {
@@ -108,6 +110,7 @@ impl Default for Policy {
             hooks_enabled: true,
             forced: Vec::new(),
             sources: Vec::new(),
+            errors: Vec::new(),
         }
     }
 }
@@ -124,11 +127,24 @@ fn switch(source: &dyn Source, key: &str) -> Option<bool> {
         Value::Bool(value) => Some(value),
         Value::Number(value) => Some(value != 0),
         Value::Text(text) => match text.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" => Some(true),
-            "0" | "false" | "no" => Some(false),
+            "1" | "true" | "yes" | "on" | "enabled" => Some(true),
+            "0" | "false" | "no" | "off" | "disabled" => Some(false),
             _ => None,
         },
     }
+}
+
+/// A switch as the policy applies it: its value, else `None` when nobody set it. A forced value the app cannot read is
+/// off and is recorded in `errors`: the administrator set something, and off is the restrictive reading.
+fn forced_switch(source: &dyn Source, key: &str, errors: &mut Vec<String>) -> Option<bool> {
+    let value = switch(source, key);
+    if value.is_none() && source.is_forced(key) && source.value(key).is_some() {
+        errors.push(format!(
+            "{key}: the value your organization set is not on or off, so it is applied as off"
+        ));
+        return Some(false);
+    }
+    value
 }
 
 fn url(text: String) -> Option<String> {
@@ -163,21 +179,32 @@ impl Policy {
         if file.is_some() {
             sources.push(file_path.to_string());
         }
+        let mut errors = Vec::new();
+        // Each of these switches is on by default: unset, or set by the person to text the app cannot read.
+        let mut on_unless_off = |key: &str| forced_switch(source, key, &mut errors) != Some(false);
+        let allow_organization_switching = on_unless_off(key::ALLOW_ORGANIZATION_SWITCHING);
+        let allow_local_cache = on_unless_off(key::ALLOW_LOCAL_CACHE);
+        let global_shortcut_enabled = on_unless_off(key::GLOBAL_SHORTCUT_ENABLED);
+        let screen_capture_enabled = on_unless_off(key::SCREEN_CAPTURE_ENABLED);
+        let hooks_enabled = on_unless_off(key::HOOKS_ENABLED);
+        let launch_at_login =
+            forced_switch(source, key::LAUNCH_AT_LOGIN, &mut errors).filter(|_| forced(key::LAUNCH_AT_LOGIN));
         Policy {
             organization: managed.org.clone(),
             managed: any.then_some(managed),
-            allow_organization_switching: switch(source, key::ALLOW_ORGANIZATION_SWITCHING).unwrap_or(true),
-            allow_local_cache: switch(source, key::ALLOW_LOCAL_CACHE).unwrap_or(true),
-            global_shortcut_enabled: switch(source, key::GLOBAL_SHORTCUT_ENABLED).unwrap_or(true),
-            launch_at_login: switch(source, key::LAUNCH_AT_LOGIN).filter(|_| forced(key::LAUNCH_AT_LOGIN)),
-            screen_capture_enabled: switch(source, key::SCREEN_CAPTURE_ENABLED).unwrap_or(true),
-            hooks_enabled: switch(source, key::HOOKS_ENABLED).unwrap_or(true),
+            allow_organization_switching,
+            allow_local_cache,
+            global_shortcut_enabled,
+            launch_at_login,
+            screen_capture_enabled,
+            hooks_enabled,
             forced: key::ALL
                 .iter()
                 .filter(|key| forced(key) && source.value(key).is_some())
                 .map(|key| key.to_string())
                 .collect(),
             sources,
+            errors,
         }
     }
 
@@ -427,6 +454,51 @@ pub mod tests {
         assert_eq!(policy.launch_at_login, None);
         let forced = Map::default().with(key::LAUNCH_AT_LOGIN, Value::Number(1), true);
         assert_eq!(Policy::merge(&forced, None, "").launch_at_login, Some(true));
+    }
+
+    #[test]
+    fn switches_read_on_off_enabled_disabled() {
+        let source = Map::default()
+            .with(key::ALLOW_LOCAL_CACHE, Value::Text("Off".into()), true)
+            .with(key::HOOKS_ENABLED, Value::Text("disabled".into()), true)
+            .with(key::LAUNCH_AT_LOGIN, Value::Text(" Enabled ".into()), true)
+            .with(key::SCREEN_CAPTURE_ENABLED, Value::Text("on".into()), true);
+        let policy = Policy::merge(&source, None, "");
+        assert!(!policy.allow_local_cache && !policy.hooks_enabled);
+        assert!(policy.screen_capture_enabled);
+        assert_eq!(policy.launch_at_login, Some(true));
+        assert!(policy.errors.is_empty());
+    }
+
+    #[test]
+    fn a_forced_switch_the_app_cannot_read_is_off_and_reported() {
+        let switches = [
+            key::ALLOW_ORGANIZATION_SWITCHING,
+            key::ALLOW_LOCAL_CACHE,
+            key::GLOBAL_SHORTCUT_ENABLED,
+            key::LAUNCH_AT_LOGIN,
+            key::SCREEN_CAPTURE_ENABLED,
+            key::HOOKS_ENABLED,
+        ];
+        let source = switches.iter().fold(Map::default(), |map, key| {
+            map.with(key, Value::Text("nope".into()), true)
+        });
+        let policy = Policy::merge(&source, None, "");
+        assert!(!policy.allow_organization_switching && !policy.allow_local_cache);
+        assert!(!policy.global_shortcut_enabled && !policy.screen_capture_enabled && !policy.hooks_enabled);
+        assert_eq!(policy.launch_at_login, Some(false));
+        assert_eq!(policy.errors.len(), switches.len());
+        for key in switches {
+            assert!(policy.is_forced(key), "{key} is shown as managed");
+            assert!(
+                policy.errors.iter().any(|error| error.starts_with(key)),
+                "{key} is reported"
+            );
+        }
+        // The person's own unreadable value keeps the default.
+        let own = Map::default().with(key::HOOKS_ENABLED, Value::Text("nope".into()), false);
+        let policy = Policy::merge(&own, None, "");
+        assert!(policy.hooks_enabled && policy.errors.is_empty());
     }
 
     #[test]

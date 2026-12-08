@@ -2,14 +2,15 @@
 //! that fills its column, a figure row, a person's initials, a status dot, and a chart day's tooltip.
 
 use super::*;
+use crate::workspace::glass::FloatingGround;
 
 /// The green of a call that went through (brand v5 `--nx-live`).
 pub(super) fn live() -> Hsla {
     rgb(0x30D158).into()
 }
 
-/// The page's frame: it scrolls, and holds the centred column. The head goes in the column, so the range and Export
-/// sit beside the title.
+/// The page's frame: it scrolls inside Settings' gutters and holds a left-aligned column.
+/// The head goes in the column, so the range and Export sit beside the title.
 pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
     let outer = div()
         .id("usage-page")
@@ -17,10 +18,9 @@ pub(super) fn frame(palette: Palette) -> (Stateful<Div>, Div) {
         .overflow_y_scroll()
         .bg(palette.background);
     let column = v_flex()
+        .debug_selector(|| "usage-column".into())
         .w_full()
-        .max_w(px(ui::PLACE_WIDTH))
-        .mx_auto()
-        .px(px(ui::PAGE_GUTTER))
+        .max_w(px(ui::PLACE_WIDTH - 2. * ui::PAGE_GUTTER))
         .pt(px(28.))
         .pb(px(40.));
     (outer, column)
@@ -259,7 +259,7 @@ impl Render for DayTip {
             .rounded(px(10.))
             .border_1()
             .border_color(palette.border)
-            .bg(palette.menu)
+            .floating_ground(10.0, palette.menu, true, &palette)
             .shadow_lg()
             .text_size(px(12.))
             .child(

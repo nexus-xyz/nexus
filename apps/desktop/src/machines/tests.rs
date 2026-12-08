@@ -144,8 +144,22 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 .cloned()
                 .collect();
             let page = below[below.len().saturating_sub(limit)..].to_vec();
-            let more = page.first().is_some_and(|first| first["seq"].as_i64().unwrap_or(0) > 1);
-            Ok(json!({ "events": page, "carried": [], "more": more }))
+            let start = page.first().and_then(|first| first["seq"].as_i64()).unwrap_or(1);
+            let more = start > 1;
+            // The latest page carries the last commands report from before it.
+            let carried: Vec<Value> = host
+                .events
+                .iter()
+                .rev()
+                .find(|event| {
+                    args["beforeSeq"].is_null()
+                        && event["seq"].as_i64().unwrap_or(0) < start
+                        && event["event"]["kind"] == "commands"
+                })
+                .cloned()
+                .into_iter()
+                .collect();
+            Ok(json!({ "events": page, "carried": carried, "more": more }))
         }
         "wb_thread_events" => {
             let after = args["afterSeq"].as_i64().unwrap_or(0);
@@ -394,6 +408,32 @@ fn status(machines: &Machines) -> Status {
         .unwrap_or(Status::Closed)
 }
 
+#[test]
+fn a_server_sessions_notice_names_it_its_project_and_the_server() {
+    let session: ThreadSummary = serde_json::from_value(serde_json::json!({
+        "id": "t1", "projectId": "p1", "title": "Fix the flaky auth tests", "name": "fix-auth-flaky",
+        "agent": "codex", "model": null, "permissionMode": "default", "via": "nexus", "status": "idle",
+        "costUsd": 0.0, "nexusSessions": [], "contextTokens": null, "contextWindow": null, "createdAt": 1,
+        "updatedAt": 1, "archived": false
+    }))
+    .expect("a summary");
+    let label = crate::notify::context(&session);
+    let threads = HashMap::from([("t1".to_string(), session)]);
+    let projects: Vec<Project> = serde_json::from_value(serde_json::json!([
+        { "id": "p1", "name": "nexus", "path": "/srv/nexus", "branch": null, "addedAt": 1 }
+    ]))
+    .expect("a project");
+    let (title, body) = notice_on(&threads, &projects, "build-box", "t1", "Finished after 38 s");
+    assert_eq!(title, "fix-auth-flaky \u{b7} nexus on build-box");
+    assert_eq!(body, format!("Finished after 38 s\n{label}"));
+    // A session the server has not pushed yet: still named by its server, with no agent line.
+    let (title, body) = notice_on(&threads, &projects, "build-box", "t9", "Finished");
+    assert_eq!(
+        (title.as_str(), body.as_str()),
+        ("Untitled session \u{b7} on build-box", "Finished")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_settings_connect_ssh_without_loading_cloud_machines() {
     let fake = Fake::new(PROTOCOL);
@@ -599,6 +639,50 @@ async fn a_long_session_there_opens_at_its_end_and_reads_older_pages_on_request(
     assert_eq!(all.blocks.len(), total);
     assert!(!all.more);
     assert!(matches!(&all.blocks[0], Block::User { text, .. } if text == "Message 1"));
+    machines.shutdown();
+}
+
+/// The skills Claude Code reported when a long session started are before its latest page: the page carries them, so
+/// the slash menu offers them. A later report wins, and an older page read does not bring the first one back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_session_there_keeps_the_commands_its_agent_reported_before_the_page() {
+    let fake = Fake::new(PROTOCOL);
+    fake.push_event("t1", json!({ "kind": "commands", "commands": ["review", "nexus-pr"] }));
+    for n in 1..=code::EVENTS + 5 {
+        fake.push_event("t1", json!({ "kind": "user", "text": format!("Message {n}") }));
+    }
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m1", "me@box")]));
+    until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    assert_eq!(
+        machines.commands("m1", "t1"),
+        None,
+        "nothing is read before the session opens"
+    );
+    let _ = machines.transcript("m1", "t1", false);
+    until("the first page", || machines.transcript("m1", "t1", false).is_some()).await;
+    let Some(Ok(latest)) = machines.transcript("m1", "t1", false) else {
+        unreachable!()
+    };
+    assert!(latest.more, "the report is before the page");
+    assert_eq!(
+        machines.commands("m1", "t1"),
+        Some(vec!["review".to_string(), "nexus-pr".to_string()])
+    );
+
+    fake.push_event("t1", json!({ "kind": "commands", "commands": ["compact"] }));
+    until("the new report", || {
+        machines.commands("m1", "t1") == Some(vec!["compact".to_string()])
+    })
+    .await;
+    let _ = machines.transcript("m1", "t1", true);
+    until("the older page", || {
+        machines
+            .transcript("m1", "t1", false)
+            .is_some_and(|read| read.is_ok_and(|read| read.start == Some(1)))
+    })
+    .await;
+    assert_eq!(machines.commands("m1", "t1"), Some(vec!["compact".to_string()]));
     machines.shutdown();
 }
 

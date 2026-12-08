@@ -1,0 +1,14 @@
+[package]
+name = "nexus-credentials"
+description = "Credential names and delivery rules for Nexus cloud machines and Desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = ["crates-io"]
+license = "MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true

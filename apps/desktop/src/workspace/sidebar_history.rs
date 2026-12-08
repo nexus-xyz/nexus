@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::folder_motion::Transition;
+use super::sidebar::Sidebar;
 use super::sidebar::hint;
 use super::{Workspace, disclosure, glyph};
 use crate::motion;
@@ -22,13 +23,19 @@ const SLIDE: f32 = 3.;
 
 impl Workspace {
     /// The aside groups and Archived, set a little apart from the projects they follow.
-    pub(super) fn render_history(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_history(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let now = crate::code::now_ms();
         v_flex()
             .id("sidebar-history")
             .mt(px(4.))
-            .child(self.render_aside_groups(now, palette, window, cx))
-            .child(self.render_archived(palette, window, cx))
+            .child(self.render_aside_groups(sb, now, palette, window, cx))
+            .child(self.render_archived(sb, palette, window, cx))
             .into_any_element()
     }
 
@@ -36,17 +43,17 @@ impl Workspace {
     /// The name keys its motion. The caller adds the click that folds it.
     pub(super) fn history_head(
         &self,
+        sb: &Sidebar,
         key: &'static str,
         icon: Lucide,
         count: Option<usize>,
         open: bool,
         palette: Palette,
-        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let reveal = if open {
             Transition::settled(1.)
         } else {
-            self.history_hover_motion.get(key).copied().unwrap_or_default()
+            sb.history_hover_motion.get(key).copied().unwrap_or_default()
         };
         let mark = reveal.draw(
             div().relative().size(px(16.)).flex_none(),
@@ -83,8 +90,8 @@ impl Workspace {
         );
         h_flex()
             .id(SharedString::from(format!("history-{key}")))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.history_hover_motion
+            .on_hover(sb.on(move |sb, hovered: &bool, _, cx| {
+                sb.history_hover_motion
                     .entry(key)
                     .or_default()
                     .retarget(if *hovered { 1. } else { 0. }, motion::HOVER);

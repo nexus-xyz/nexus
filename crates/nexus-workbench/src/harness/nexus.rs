@@ -121,12 +121,44 @@ impl Harness for Nexus {
         ModeSettings(vec![("approvals", approval_level(mode).into())])
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &EVERY_MODE
     }
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Auto
+    }
+
+    fn reads_plan_usage(&self) -> bool {
+        false
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        false
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {

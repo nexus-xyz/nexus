@@ -215,7 +215,7 @@ where
     })
 }
 
-/// The file "Open in app" opens: a document or image format only ([`can_open`]), never an executable.
+/// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
     let file = resolve(root, path)?;
     if !can_open(&file) {
@@ -361,7 +361,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn html_previews_as_the_nexus_apps_read_only_document() {
+    fn html_previews_as_the_nexus_desktop_read_only_document() {
         assert_eq!(
             preview_html("<p>Hi</p>"),
             "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'\"></head><body><p>Hi</p></body></html>"

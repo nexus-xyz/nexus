@@ -235,7 +235,7 @@ pub(super) fn shown(reads: &[Read], now: i64) -> (Vec<Cap>, Vec<String>) {
 
 /// Every team's cap read (`teamCaps`): the teams, then their caps, four at a time. Fails when every read fails.
 pub(super) async fn read_all(gateway: crate::workspace::gateway_access::AccountGateway) -> Result<Vec<Read>, String> {
-    let teams = gateway.query("/v1/teams".into()).await?;
+    let teams = gateway.query(nexus_client::org_teams::TEAMS.into()).await?;
     let teams: Vec<(String, String)> = teams
         .get("teams")
         .and_then(Value::as_array)
@@ -253,7 +253,7 @@ pub(super) async fn read_all(gateway: crate::workspace::gateway_access::AccountG
     let mut failure = None;
     let reads: Vec<(Read, Option<String>)> = futures::stream::iter(teams)
         .map(|(slug, name)| {
-            let request = gateway.query(format!("/v1/teams/{}/budget", super::usage::encode(&slug)));
+            let request = gateway.query(nexus_client::org_teams::budget(&slug));
             async move {
                 match request.await {
                     Ok(answer) => (

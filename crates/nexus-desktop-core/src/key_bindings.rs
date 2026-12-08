@@ -355,14 +355,15 @@ pub const JUMP: &str = "jump";
 /// go together.
 pub const FIXED: [&str; 2] = ["palette", JUMP];
 
-/// The workbench's number keys: ⌃1 to ⌃6 on a Mac, Ctrl+Alt+1 to 6 elsewhere.
-const TOOL_KEYS: [&str; 6] = [
+/// The workbench's number keys: ⌃1 to ⌃7 on a Mac, Ctrl+Alt+1 to 7 elsewhere. The seventh opens the side chat.
+const TOOL_KEYS: [&str; 7] = [
     "tool-changes",
     "tool-files",
     "open-browser",
     "open-terminal",
     "tool-artifacts",
     "tool-agents",
+    "tool-side-chat",
 ];
 
 /// Code's shortcuts with their defaults, in the cheat sheet's order.
@@ -491,6 +492,12 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             KeyBinding::at("6", "Digit6").ctrl(),
         ),
         (
+            "tool-side-chat",
+            "Side chat",
+            "Workbench",
+            KeyBinding::at("7", "Digit7").ctrl(),
+        ),
+        (
             "toggle-terminal",
             "Show or hide the terminal",
             "Workbench",
@@ -558,6 +565,30 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
             KeyBinding::at("Backspace", "Backspace"),
         ),
         (
+            "previous-prompt",
+            "Previous prompt",
+            "Session",
+            KeyBinding::at("ArrowUp", "ArrowUp").alt(),
+        ),
+        (
+            "next-prompt",
+            "Next prompt",
+            "Session",
+            KeyBinding::at("ArrowDown", "ArrowDown").alt(),
+        ),
+        (
+            "session-top",
+            "Top of the session",
+            "Session",
+            KeyBinding::at("Home", "Home"),
+        ),
+        (
+            "session-latest",
+            "Jump to latest",
+            "Session",
+            KeyBinding::at("End", "End"),
+        ),
+        (
             "cheat-sheet",
             "Keyboard shortcuts",
             "Help",
@@ -568,20 +599,23 @@ pub fn code_shortcuts() -> Vec<Shortcut> {
         rest.into_iter()
             .map(|(id, label, group, binding)| shortcut(id, label, group, binding)),
     );
-    // ⌘⌫ deletes text in a text box: Code's only outside one, or in an empty one.
-    if let Some(delete) = list.iter_mut().find(|s| s.id == "delete-session") {
-        delete.global = false;
+    // ⌘⌫ deletes text in a text box, and ⌘Home and ⌘End move its caret: Code's only outside one.
+    for shortcut in list.iter_mut().filter(|s| TEXT_BOX_KEYS.contains(&s.id)) {
+        shortcut.global = false;
     }
     list
 }
+
+/// Shortcuts whose key a text box uses itself, whatever key the person gives them: they act only outside one.
+const TEXT_BOX_KEYS: [&str; 3] = ["delete-session", "session-top", "session-latest"];
 
 /// Whether a person may change `id`'s key.
 pub fn editable(id: &str) -> bool {
     !FIXED.contains(&id)
 }
 
-/// The defaults on a platform (`forPlatform`). Off a Mac, Control is Mod, so ⌃1 to ⌃6 would be the session jumps: they
-/// become Ctrl+Alt+1 to 6. Ctrl+Alt is AltGr there, so every default with Alt leaves a text box alone.
+/// The defaults on a platform (`forPlatform`). Off a Mac, Control is Mod, so ⌃1 to ⌃7 would be the session jumps: they
+/// become Ctrl+Alt+1 to 7. Ctrl+Alt is AltGr there, so every default with Alt leaves a text box alone.
 pub fn for_platform(list: &[Shortcut], mac: bool) -> Vec<Shortcut> {
     if mac {
         return list.to_vec();
@@ -615,7 +649,7 @@ pub fn with_bindings(list: &[Shortcut], from: &Bindings, mac: bool) -> Vec<Short
                 Some(Some(binding)) => {
                     let mut bound = shortcut.clone();
                     bound.binding = binding.clone();
-                    bound.global = (mac || !binding.alt) && shortcut.id != "delete-session";
+                    bound.global = (mac || !binding.alt) && !TEXT_BOX_KEYS.contains(&shortcut.id);
                     Some(bound)
                 }
             }
@@ -847,6 +881,20 @@ mod tests {
                 .expect("delete-session shortcut")
                 .global
         );
+    }
+
+    #[test]
+    fn top_and_latest_leave_a_text_box_its_caret_keys_even_when_rebound() {
+        let mut from = Bindings::new();
+        set(&mut from, "session-latest", Some(KeyBinding::mod_key("x").shift()));
+        for mac in [true, false] {
+            let list = shortcuts(&from, mac);
+            let global = |id: &str| list.iter().find(|s| s.id == id).expect(id).global;
+            assert!(!global("session-top") && !global("session-latest"));
+            // The prompt keys have Alt: off a Mac they leave a text box alone too (AltGr).
+            assert_eq!(global("previous-prompt"), mac);
+            assert_eq!(global("next-prompt"), mac);
+        }
     }
 
     // ---- parseBindings

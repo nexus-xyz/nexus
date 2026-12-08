@@ -76,6 +76,8 @@ pub fn serve(cmd: &Cmd) -> Result<i32> {
                 &cwd,
                 cmd.ctx.var(nexus_agent_memory::tools::AGENT_ENV),
                 cmd.ctx.var(nexus_agent_memory::tools::SESSION_ENV),
+                // Unset in a hand-configured `nexus mcp`: the repository's CLI choice, which shares by default.
+                cmd.ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
             )
         });
     let mut local = vec![review_local(cwd, &send)];
@@ -237,7 +239,10 @@ pub(crate) fn memory_launch_args(
         ],
         Agent::Codex => vec![
             "-c".into(),
-            format!("mcp_servers.{MEMORY_SERVER}={{command={program},args={args}}}"),
+            format!(
+                "mcp_servers.{MEMORY_SERVER}={{command={program},args={args},env_vars={}}}",
+                json!([nexus_agent_memory::tools::SHARING_ENV])
+            ),
         ],
         _ => Vec::new(),
     }
@@ -250,6 +255,8 @@ pub(crate) fn serve_memory(args: &[String], ctx: &crate::Context) -> i32 {
         Path::new(cwd),
         Some(agent.clone()),
         Some(id.clone()),
+        // A CLI launch follows the repository's choice (`nexus memory sharing`).
+        ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
     );
     nexus_workbench::mcp_bridge::serve_lines(
         std::io::stdin().lock(),
@@ -273,7 +280,7 @@ fn memory_response(memory: Option<&nexus_agent_memory::tools::Session>, request:
             .map(|_| nexus_agent_memory::tools::definitions().to_vec()).unwrap_or_default() }),
         Some("tools/call") => {
             let result = memory
-                .ok_or_else(|| "Shared memory is off. Turn it on to use these entries.".to_string())
+                .ok_or_else(|| "Shared memory is off. Turn it on to see and add notes.".to_string())
                 .and_then(|memory| {
                     memory.call(
                         request["params"]["name"].as_str().unwrap_or_default(),
@@ -302,6 +309,9 @@ mod memory_tests {
             assert_eq!(args.len(), 2);
             assert_eq!(args[0], if agent == Agent::Claude { "--mcp-config" } else { "-c" });
             assert!(args[1].contains("nexus_memory") && args[1].contains("__memory_mcp"));
+            if agent == Agent::Codex {
+                assert!(args[1].contains(r#"env_vars=["NEXUS_MEMORY_SHARING"]"#));
+            }
         }
         let request = json!({"id": 1, "method": "tools/call", "params": {"name": "ask"}});
         assert_eq!(

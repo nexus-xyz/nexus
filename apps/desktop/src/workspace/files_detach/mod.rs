@@ -25,7 +25,7 @@ pub(crate) use returning::{closed, source_closed};
 
 impl Workspace {
     /// Only a verified concrete local reader can name this resource. A pending/remote session has no fallback.
-    pub(in crate::workspace) fn files_key(&self, session: &str) -> Option<Key> {
+    pub(in crate::workspace) fn files_key(&self, session: &str, cx: &App) -> Option<Key> {
         if !self.navigation_allowed()
             || self
                 .gateway_account_authority
@@ -41,20 +41,16 @@ impl Workspace {
             return None;
         }
         let identity = self.terminal_identity.as_ref()?;
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
         }
         let code = self.code.as_ref()?;
-        if code.is_local_session(session) {
-            return None;
-        }
         let (data, scope) = code.store_source();
         if scope != format!("{}|{}", self.gateway.url(), account.org) {
             return None;
         }
-        code.summary(session).ok()??;
-        let folder = code.folder(session).ok()?;
+        let folder = code.local_source(session)?;
         Some(Key {
             identity: identity.clone(),
             source: Source::Local {
@@ -69,6 +65,7 @@ impl Workspace {
     fn files_source(
         &self,
         session: &str,
+        cx: &App,
     ) -> Result<
         (
             Key,
@@ -80,7 +77,7 @@ impl Workspace {
         String,
     > {
         let key = self
-            .files_key(session)
+            .files_key(session, cx)
             .ok_or("This local session source is not ready.")?;
         #[cfg(test)]
         let runs = self.files_fixture_runs.clone().or_else(|| self.runs(session));
@@ -92,8 +89,7 @@ impl Workspace {
         let Source::Local { data, scope } = &key.source else {
             return Err("Files detachment is local only.".into());
         };
-        let reader =
-            CodeStore::open_reading_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?;
+        let reader = CodeStore::open_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?;
         let summary = reader.summary(session)?.ok_or("This session is no longer available.")?;
         let folder = reader.folder(session)?;
         if folder.path != key.folder || folder.base != key.base {
@@ -130,19 +126,25 @@ impl Workspace {
     pub(in crate::workspace) fn files_attached_source(
         &self,
         session: &str,
+        cx: &App,
     ) -> Result<(Key, crate::side::Place, FilesGuard), String> {
-        let (key, folder, guard, _, _) = self.files_source(session)?;
+        let (key, folder, guard, _, _) = self.files_source(session, cx)?;
         Ok((key, crate::side::Place::Here(Ok(folder)), guard))
     }
-    pub(in crate::workspace) fn files_origin(&self, session: &str, window: WindowId) -> Result<Origin, String> {
-        let (key, folder, guard, runs, title) = self.files_source(session)?;
+    pub(in crate::workspace) fn files_origin(
+        &self,
+        session: &str,
+        window: WindowId,
+        cx: &App,
+    ) -> Result<Origin, String> {
+        let (key, folder, guard, runs, title) = self.files_source(session, cx)?;
         let runs = runs.ok_or("This local session's runner is not ready; Files can still read in this window.")?;
         // Observe the same scoped indexed session as the attached Code pane, even after its Workspace closes.
         let Source::Local { data, scope } = &key.source else {
             return Err("Files detachment is local only.".into());
         };
         let reader = std::sync::Mutex::new(
-            CodeStore::open_reading_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?,
+            CodeStore::open_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?,
         );
         // This indexed baseline precedes fresh Files reconstruction. Any completion racing the
         // first worker observation remains above it; earlier completions are covered by the fresh read.
@@ -394,6 +396,16 @@ pub(super) fn focus(key: &Key, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
+/// Whether any Files tool waits to come back to a window. Reads only the registry: no source, store or file. A window
+/// looks for its own returned Files tool only then (`sync_returned_files`), since nothing else can come back.
+pub(super) fn returning(cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.presentation, Presentation::Returning { .. }))
+    })
+}
 pub(super) fn notice(key: &Key, cx: &App) -> Option<String> {
     cx.try_global::<Registry>()?
         .key(key)
@@ -426,6 +438,15 @@ fn release(entries: Vec<Entry>, cx: &mut App) {
             _ => {}
         }
     }
+}
+/// Closes what a revoked source held. The windows draw again, so one that showed this Files tool, or kept its place for
+/// it, follows in the next frame: nothing else announces the change, since the source's guard turns false on its own.
+fn retired(removed: Vec<Entry>, cx: &mut App) {
+    if removed.is_empty() {
+        return;
+    }
+    release(removed, cx);
+    cx.refresh_windows();
 }
 pub(crate) fn identity_changed(identity: Option<&Identity>, cx: &mut App) {
     if !cx.has_global::<Registry>() {
@@ -476,7 +497,7 @@ pub(crate) fn revoke_stale(cx: &mut App) {
         }
         removed
     };
-    release(removed, cx);
+    retired(removed, cx);
     refresh_completed(cx);
     probe_completed(false, cx);
 }

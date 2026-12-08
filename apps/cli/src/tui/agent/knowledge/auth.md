@@ -25,7 +25,7 @@ nexus auth logout                # revokes the token and forgets it
 
 - The token is saved in `~/.nexus/factory/config.json`, which only the person can read. `NEXUS_CONFIG` moves it.
 - `NEXUS_GATEWAY=<url>` runs one command against another Gateway, with its own sign-in.
-- In CI, a key signs in from stdin: `echo "$NEXUS_API_KEY" | nexus auth login --with-token`.
+- In CI, a key signs in from stdin: `echo "$NEXUS_API_KEY" | nexus auth login --with-token`. It cannot sync sessions.
 - An older CLI than the Gateway supports gets `426` `cli_too_old`. `nexus update` fixes it.
 
 ## OAuth clients for forks
@@ -44,11 +44,12 @@ No `nexus` command does this yet.
 
 ## Connect a computer from the phone
 
-Sign in to the same Nexus account on the phone and the computer. Each signed-in device is trusted at once.
+Sign in to the same Nexus account on the phone and the computer: the desktop app or `nexus auth login`.
+A computer uses approvals until you opt in: Trust Gateway's list in Settings › Devices, or `nexus devices trust gateway`.
+Then every device Gateway lists gets your synced sessions' keys.
 The phone lists the computer under Settings › Connections › Computers.
-Remote control is on for your own devices. A computer turns it off with its Remote control switch.
+Remote control stays off until you turn it on: its switch, or `nexus devices control on`.
 Revoking a device in Settings › Devices ends its access at once.
-A computer that approved devices before asks once, on Settings › Devices, to follow Gateway's trust.
 The phone controls the session. The computer runs the agent and keeps its files.
 
 A Gateway with `NEXUS_DEVICE_TRUST=approvals` keeps the older steps:
@@ -79,9 +80,9 @@ A call that needs a provider key the organization does not have is refused with 
 
 With `NEXUS_BYO_PROVIDERS=1`, open Settings › Local providers.
 If you are signed out, choose Continue without an account.
-On first entry, choose a CLI subscription, an API key, an OpenAI-compatible server or Nexus Cloud.
+On first entry, choose a CLI subscription, an API key, an OpenAI-compatible server or Cloud.
 An API key or server saved during setup is selected for the first local session.
-Nexus Cloud opens the Nexus sign-in.
+Cloud (Nexus Cloud) opens the Nexus sign-in.
 Open Settings from local Code to manage providers later.
 Add an Anthropic or OpenAI key, or add an OpenAI-compatible model server.
 Check contacts the saved provider and offers any model IDs the server lists.

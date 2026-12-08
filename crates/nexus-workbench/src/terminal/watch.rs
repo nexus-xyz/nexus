@@ -1,17 +1,17 @@
 //! Exit notices for watched `terminal_run` commands.
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
-//! unless an agent `terminal_read` is waiting or already read the ended status. Each session gets at most
-//! [`WATCH_MAX_NOTICES`] notices until the person types a message.
+//! unless an agent `terminal_read` is waiting or already read the ended status. The person's wake-up limit applies
+//! to each session until the person types a message.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use super::{Execution, State, Terminals};
-use crate::Workbench;
 use crate::event::{SessionAgent, WbEvent};
 use crate::harness::harness;
+use crate::{WatchNoticeLimit, Workbench};
 
 #[path = "watch_queue.rs"]
 mod queue;
@@ -21,16 +21,12 @@ mod tests;
 
 pub(crate) use queue::{Deliver, ExitQueue};
 
-/// Notices per session until the person types a message, so a loop of watched commands cannot run unattended.
-pub(crate) const WATCH_MAX_NOTICES: usize = 10;
-
 /// Where a command goes when its notice is due ([`ExitQueue`]).
 pub(crate) type Exited = Arc<ExitQueue>;
 
-/// The row for the first notice dropped because the session's budget is spent. Later drops in the same budget period
-/// write nothing. It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
-pub(crate) const BUDGET_SPENT: &str =
-    "More watched commands ended. The agent is not told about them until you send a message.";
+/// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
+/// It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
+pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
 #[derive(Default)]
@@ -45,11 +41,27 @@ pub(super) struct Watch {
     readers: usize,
     /// An agent read or retry returned the ended status, so the agent knows already.
     seen_end: bool,
+    /// The notice was claimed and is being sent: its turn is not started yet, and may never start.
+    delivering: bool,
 }
 
 impl Watch {
     fn due(&self) -> bool {
         self.requested && self.exited && !self.done && self.readers == 0 && !self.seen_end
+    }
+
+    /// A notice from this command can still wake the agent. One being delivered counts whatever the budget says: its
+    /// slot is taken before its turn exists. Otherwise the command asked for one, the session's budget has `room`, and
+    /// the command is `alive` (staged, starting or running, and not kept running for the person; a declined or denied
+    /// command never exits). A waiting read returns the end itself, so a command that ended under one sends no notice.
+    pub(super) fn pending(&self, alive: bool, room: bool) -> bool {
+        let coming = if self.exited { self.readers == 0 } else { alive };
+        self.requested && !self.seen_end && (self.delivering || (room && !self.done && coming))
+    }
+
+    /// The notice is sent, or it was not.
+    pub(super) fn delivered(&mut self) {
+        self.delivering = false;
     }
 
     /// The process exited. True when the notice is due now.
@@ -71,6 +83,7 @@ impl Watch {
     fn claim(&mut self) -> bool {
         let due = self.due();
         self.done |= due;
+        self.delivering |= due;
         due
     }
 }
@@ -117,8 +130,8 @@ impl Drop for ReaderGuard {
 struct Counter {
     sent: usize,
     epoch: u64,
-    /// A notice was dropped in this budget period, and its row written.
-    drop_noted: bool,
+    /// The cap at which the latest drop row was written this period.
+    drop_noted_at: Option<usize>,
 }
 
 /// What the budget allows for one notice.
@@ -126,7 +139,7 @@ struct Counter {
 pub(super) enum Slot {
     /// Send it. The epoch lets a failed delivery refund the slot.
     Taken(u64),
-    /// The budget is spent and this is the period's first drop: say so once.
+    /// The budget is spent and the previous drop row was for a different cap or period.
     FirstDrop,
     /// The budget is spent and the person was told already.
     Dropped,
@@ -140,13 +153,14 @@ pub(super) struct Budget {
 
 impl Budget {
     /// Reserves one notice slot for `thread`, or reports a drop when the budget is spent.
-    pub(super) fn try_take(&mut self, thread: &str) -> Slot {
+    pub(super) fn try_take(&mut self, thread: &str, limit: WatchNoticeLimit) -> Slot {
         let entry = self.threads.entry(thread.into()).or_default();
-        if entry.sent < WATCH_MAX_NOTICES {
-            entry.sent += 1;
+        let cap = limit.cap();
+        if cap.is_none_or(|cap| entry.sent < cap) {
+            entry.sent = entry.sent.saturating_add(1);
             return Slot::Taken(entry.epoch);
         }
-        if std::mem::replace(&mut entry.drop_noted, true) {
+        if std::mem::replace(&mut entry.drop_noted_at, cap) == cap {
             Slot::Dropped
         } else {
             Slot::FirstDrop
@@ -166,8 +180,14 @@ impl Budget {
     pub(super) fn reset(&mut self, thread: &str) {
         let entry = self.threads.entry(thread.into()).or_default();
         entry.sent = 0;
-        entry.drop_noted = false;
+        entry.drop_noted_at = None;
         entry.epoch = entry.epoch.wrapping_add(1);
+    }
+
+    /// Whether `thread` can still be sent a notice: [`Budget::try_take`] would take a slot.
+    pub(super) fn has_room(&self, thread: &str, limit: WatchNoticeLimit) -> bool {
+        let sent = self.threads.get(thread).map_or(0, |entry| entry.sent);
+        limit.cap().is_none_or(|cap| sent < cap)
     }
 
     pub(super) fn remove(&mut self, thread: &str) {
@@ -202,6 +222,35 @@ impl Terminals {
                 let state = entry.state();
                 state.watch.requested && !state.watch.done && state.info.runs()
             }
+        })
+    }
+}
+
+impl Terminals {
+    /// The watched command of session `thread` whose notice can still wake it, named for a parent to read: its name,
+    /// or its id, and "awaiting approval" when the person has not answered it. None: no notice will come. While one
+    /// can, an idle linked session is still at work ([`Watch::pending`]).
+    pub(crate) fn pending_watch(&self, scope: &str, thread: &str, limit: WatchNoticeLimit) -> Option<String> {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let room = registry.watch_budget.has_room(thread, limit);
+        registry.entries.iter().find_map(|entry| {
+            if entry.scope != scope || entry.thread != thread {
+                return None;
+            }
+            let state = entry.state();
+            let alive = (state.info.runs() || state.info.status == "awaitingUser") && !state.keep_running;
+            if state.info.interactive || !state.watch.pending(alive, room) {
+                return None;
+            }
+            let name = match notice_name(&state.info.for_agent().name).as_str() {
+                "" => state.info.id.clone(),
+                name => name.to_string(),
+            };
+            Some(if state.info.status == "awaitingUser" {
+                format!("{name} (awaiting approval)")
+            } else {
+                name
+            })
         })
     }
 }
@@ -282,18 +331,82 @@ fn ended(exit: &WatchExit) -> String {
     format!("The watched command {command} {how}.")
 }
 
+/// What the notice the agent gets says after how the command ended.
+const READ_IT: &str = " Read its output with terminal_read.";
+/// What the row for a notice the agent could not take says after how the command ended.
+const NOT_TOLD: &str =
+    " The agent was not told: the session was halted or its agent was not running. Send a message to tell it.";
+
 /// The notice the agent gets: the command's name, id and how it ended, never its output.
 pub(crate) fn format_notice(exit: &WatchExit) -> String {
-    format!("{} Read its output with terminal_read.", ended(exit))
+    format!("{}{READ_IT}", ended(exit))
 }
 
 /// The transcript row for a notice the agent could not take, written for the person. It never matches the notice
 /// texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) fn undelivered_notice(exit: &WatchExit) -> String {
-    format!(
-        "{} The agent was not told: the session was halted or its agent was not running. Send a message to tell it.",
-        ended(exit)
-    )
+    format!("{}{NOT_TOLD}", ended(exit))
+}
+
+/// How a watched command ended, as its notice says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEnd {
+    /// It exited with this code.
+    Exited(u32),
+    /// The person stopped it, or the session's scope changed.
+    Stopped,
+    /// Its exit status could not be read.
+    NoCode,
+}
+
+/// A watched command's exit notice, read back from the transcript's `Notice` row, so the app can draw it as a step
+/// and not as the sentence the agent reads. History keeps only the text, so the app reads it here, beside the
+/// functions that write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchNotice {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw, cleaned by [`notice_name`]; empty when it had none.
+    pub name: String,
+    pub end: WatchEnd,
+    /// False for the row that says the agent was not told ([`undelivered_notice`]).
+    pub delivered: bool,
+}
+
+/// Reads a notice written by [`format_notice`] or [`undelivered_notice`]; None for any other text.
+pub fn watch_notice(text: &str) -> Option<WatchNotice> {
+    let rest = text.trim().strip_prefix("The watched command ")?;
+    let (rest, delivered) = match rest.strip_suffix(READ_IT) {
+        Some(rest) => (rest, true),
+        None => (rest.strip_suffix(NOT_TOLD)?, false),
+    };
+    let rest = rest.strip_suffix('.')?;
+    // A name never holds a double quote (`notice_name`), so the first one after it closes it.
+    let (name, id, how) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let (name, after) = quoted.split_once("\" (")?;
+            let (id, how) = after.split_once(") ")?;
+            (name, id, how)
+        }
+        None => {
+            let (id, how) = rest.split_once(' ')?;
+            ("", id, how)
+        }
+    };
+    if id.is_empty() || id.contains(char::is_whitespace) {
+        return None;
+    }
+    let end = match how {
+        "was stopped" => WatchEnd::Stopped,
+        "ended without an exit code" => WatchEnd::NoCode,
+        how => WatchEnd::Exited(how.strip_prefix("exited with code ")?.parse().ok()?),
+    };
+    Some(WatchNotice {
+        id: id.to_string(),
+        name: name.to_string(),
+        end,
+        delivered,
+    })
 }
 
 impl Execution {
@@ -335,6 +448,38 @@ impl Workbench {
         let Some(exit) = entry.take_watch_exit() else {
             return;
         };
+        self.send_exit_notice(&exit);
+        entry.state().watch.delivered();
+        // A notice that did not start a turn leaves an idle linked session finished: its parent hears it now.
+        self.watch_settled(&exit.thread);
+    }
+
+    /// A watched command's notice can no longer wake `thread_id` (or just did): shows its summary again and lets its
+    /// parent offer the result of a session that was held for the notice.
+    pub(crate) fn watch_settled(&self, thread_id: &str) {
+        self.emit_summary(thread_id);
+        self.child_moved(thread_id);
+    }
+
+    /// The watched command a notice of which can still wake `thread_id`, so an idle linked session is still at work
+    /// ([`Terminals::pending_watch`]). A halted session refuses notices, so none can wake it.
+    pub(crate) fn watch_hold(&self, thread_id: &str, halted: bool) -> Option<String> {
+        if halted {
+            return None;
+        }
+        let terminals = &self.inner.terminals;
+        terminals.pending_watch(&self.config().scope, thread_id, self.watch_notice_limit())
+    }
+
+    /// A lowered wake-up limit can leave a session with no notice to wait for: every running session shows it again
+    /// and offers its result.
+    pub(crate) fn watch_limit_changed(&self) {
+        for (id, _) in self.all_live() {
+            self.watch_settled(&id);
+        }
+    }
+
+    fn send_exit_notice(&self, exit: &WatchExit) {
         if exit.scope != self.config().scope || !self.has_thread(&exit.thread) {
             return;
         }
@@ -345,28 +490,38 @@ impl Workbench {
                 "nexus-workbench: {thread_id}: no Tokio runtime, so the exit notice of watched command {} was not sent",
                 exit.id
             );
-            self.note_watch(thread_id, undelivered_notice(&exit));
+            self.note_watch(thread_id, undelivered_notice(exit));
             return;
         }
-        if catch_unwind(AssertUnwindSafe(|| self.send_watch(&exit))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| self.send_watch(exit))).is_err() {
             eprintln!(
                 "nexus-workbench: {thread_id}: sending the exit notice of watched command {} panicked",
                 exit.id
             );
-            self.note_watch(thread_id, undelivered_notice(&exit));
+            self.note_watch(thread_id, undelivered_notice(exit));
         }
+    }
+
+    /// The wake-up limit in use for watched commands.
+    pub fn watch_notice_limit(&self) -> WatchNoticeLimit {
+        self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .watch_notice_limit
     }
 
     /// Sends the notice within the session's budget, or writes the row that says why it was not sent.
     fn send_watch(&self, exit: &WatchExit) {
         let terminals = &self.inner.terminals;
         let thread_id = &exit.thread;
-        let epoch = match terminals.watch_budget(|budget| budget.try_take(thread_id)) {
+        let limit = self.watch_notice_limit();
+        let epoch = match terminals.watch_budget(|budget| budget.try_take(thread_id, limit)) {
             Slot::Taken(epoch) => epoch,
             Slot::FirstDrop => {
                 eprintln!(
                     "nexus-workbench: {thread_id}: the exit notice of watched command {} was dropped: the session's \
-                     {WATCH_MAX_NOTICES} notices are spent",
+                     wake-up limit for watched commands was reached",
                     exit.id
                 );
                 self.note_watch(thread_id, BUDGET_SPENT.into());

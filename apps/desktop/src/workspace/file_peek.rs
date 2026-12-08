@@ -1,10 +1,13 @@
-//! The card a file chip shows while the pointer rests on it: the lines around the named line, an image's
+//! The card a file chip shows while the pointer rests on it: the file's text opened at the named line, which scrolls
+//! both ways, an image's
 //! thumbnail, or why the file has no preview. The hover card builds it only when it opens, and it reads the file off
 //! the UI thread, from this computer or the session's server, as the Files tool does (`side/file_view.rs`).
 
+use crate::workspace::glass::FloatingGround;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,11 +21,19 @@ use crate::side::Place;
 /// The card's width, and its image's largest height.
 const WIDTH: f32 = 420.;
 const IMAGE_HEIGHT: f32 = 200.;
+/// A text line's height.
+const ROW: f32 = 18.;
 
 /// What the card shows.
 enum Peek {
     Reading,
-    Text { first: u32, lines: Vec<SharedString> },
+    /// The whole file, opened at line `top` (from 1). `widest` is the longest line's index: the list measures it, so
+    /// it scrolls sideways as far as that line goes.
+    Text {
+        top: u32,
+        lines: Vec<SharedString>,
+        widest: usize,
+    },
     Image(Arc<Image>),
     Note(SharedString),
 }
@@ -32,6 +43,8 @@ pub(super) struct FilePeek {
     palette: Palette,
     local: bool,
     peek: Peek,
+    /// The text's scroll: the wheel moves through the file while the pointer rests on the card.
+    scroll: UniformListScrollHandle,
     _read: Task<()>,
 }
 
@@ -66,6 +79,10 @@ impl FilePeek {
             let peek = read.await;
             if this
                 .update(cx, |this, cx| {
+                    if let Peek::Text { top, .. } = &peek {
+                        this.scroll
+                            .scroll_to_item_strict(*top as usize - 1, ScrollStrategy::Top);
+                    }
                     this.peek = peek;
                     cx.notify();
                 })
@@ -79,6 +96,7 @@ impl FilePeek {
             palette,
             local,
             peek: Peek::Reading,
+            scroll: UniformListScrollHandle::new(),
             _read: task,
         }
     }
@@ -130,13 +148,20 @@ fn peek_of(preview: Result<Preview, String>, line: Option<u32>, local: bool) -> 
     }
     match &preview.text {
         Some(text) => {
-            let (first, lines) = file_refs::peek_lines(text, line);
+            let (top, lines) = file_refs::peek_lines(text, line);
             if lines.is_empty() {
                 return Peek::Note("This file is empty.".into());
             }
+            // The font is monospaced, so the line with the most characters is the widest.
+            let widest = lines
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, line)| line.chars().count())
+                .map_or(0, |(ix, _)| ix);
             Peek::Text {
-                first,
+                top,
                 lines: lines.into_iter().map(SharedString::from).collect(),
+                widest,
             }
         }
         None => Peek::Note("A preview is unavailable for this file.".into()),
@@ -144,7 +169,7 @@ fn peek_of(preview: Result<Preview, String>, line: Option<u32>, local: bool) -> 
 }
 
 impl Render for FilePeek {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let reference = &self.reference;
         let app = file_refs::opens(&reference.path, self.local) == Opens::App;
@@ -181,35 +206,49 @@ impl Render for FilePeek {
                         .object_fit(ObjectFit::Contain),
                 )
                 .into_any_element(),
-            Peek::Text { first, lines } => {
+            Peek::Text { lines, widest, .. } => {
+                let count = lines.len();
+                let overflow = count > file_refs::PEEK_LINES;
                 let target = reference.line;
-                v_flex()
+                let list = uniform_list(
+                    "file-peek-lines",
+                    count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                        let Peek::Text { lines, .. } = &this.peek else {
+                            return Vec::new();
+                        };
+                        range
+                            .filter_map(|ix| lines.get(ix).map(|text| (ix, text)))
+                            .map(|(ix, text)| line_row(ix as u32 + 1, text.clone(), target, palette))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                // Lines wider than the card scroll sideways, as far as the widest one goes.
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item(Some(*widest))
+                .track_scroll(&self.scroll)
+                .h(px(ROW * count.min(file_refs::PEEK_LINES) as f32))
+                .when(overflow, |list| list.pr_3());
+                // The scrollbar shows only the axes that overflow.
+                div()
+                    .relative()
                     .py(px(6.))
                     .bg(palette.sidebar)
                     .font_family(crate::pages::ui::MONO)
                     .text_size(px(12.))
-                    .line_height(px(18.))
-                    .children(lines.iter().enumerate().map(|(ix, text)| {
-                        let number = first + ix as u32;
-                        let hit = target == Some(number);
-                        h_flex()
-                            .w_full()
-                            .when(hit, |row| row.bg(palette.selected))
-                            .child(
-                                div()
-                                    .w(px(44.))
-                                    .flex_none()
-                                    .pr(px(12.))
-                                    .text_right()
-                                    .text_color(if hit { palette.foreground } else { palette.faint })
-                                    .child(number.to_string()),
-                            )
-                            .child(div().whitespace_nowrap().text_color(palette.strong).child(text.clone()))
-                    }))
+                    .line_height(px(ROW))
+                    .child(list)
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::new(&self.scroll)
+                                .id("file-peek-scrollbar")
+                                .viewport_from_layout(),
+                        ),
+                    )
                     .into_any_element()
             }
         };
-        let action = if app { "Open in app" } else { "Open in Files" };
+        let action = if app { "Open in default app" } else { "Open in Files" };
         let foot = h_flex()
             .h(px(30.))
             .px(px(12.))
@@ -232,12 +271,32 @@ impl Render for FilePeek {
             .rounded(px(10.))
             .border_1()
             .border_color(palette.border)
-            .bg(palette.pop)
+            .floating_ground(10.0, palette.pop, true, &palette)
             .shadow_lg()
             .child(head)
             .child(body)
             .child(foot)
     }
+}
+
+/// One line of the file: its number, and the named line marked.
+fn line_row(number: u32, text: SharedString, target: Option<u32>, palette: Palette) -> Div {
+    let hit = target == Some(number);
+    h_flex()
+        .w_full()
+        .h(px(ROW))
+        .overflow_hidden()
+        .when(hit, |row| row.bg(palette.selected))
+        .child(
+            div()
+                .w(px(44.))
+                .flex_none()
+                .pr(px(12.))
+                .text_right()
+                .text_color(if hit { palette.foreground } else { palette.faint })
+                .child(number.to_string()),
+        )
+        .child(div().whitespace_nowrap().text_color(palette.strong).child(text))
 }
 
 fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -286,8 +345,8 @@ mod tests {
         let peek = cx.new(|cx| super::FilePeek::new(reference, Some((place, Vec::new())), palette, cx));
         cx.run_until_parked();
         peek.read_with(cx, |peek, _| match &peek.peek {
-            Peek::Text { first, lines } => {
-                assert_eq!(*first, 1);
+            Peek::Text { top, lines, .. } => {
+                assert_eq!(*top, 1);
                 assert_eq!(lines[1].as_ref(), "fn b() {}");
             }
             Peek::Reading => panic!("the read never finished"),
@@ -347,15 +406,20 @@ mod tests {
     }
 
     #[test]
-    fn text_shows_its_lines_around_the_named_line() {
-        let text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
-        let Peek::Text { first, lines } =
+    fn text_holds_every_line_and_opens_at_the_named_line() {
+        let mut text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        text.push_str(&"x".repeat(200));
+        let Peek::Text { top, lines, widest } =
             peek_of(Ok(preview("text/plain", Status::Ready, Some(&text))), Some(12), true)
         else {
             panic!("text shows as text");
         };
-        assert_eq!(first, 10);
-        assert_eq!(lines[2].as_ref(), "line 12");
+        assert_eq!(top, 10);
+        assert_eq!(lines.len(), 31, "the card scrolls through the whole file");
+        assert_eq!(lines[11].as_ref(), "line 12");
+        // The long last line is kept whole, and the list measures it to scroll sideways.
+        assert_eq!(lines[30].len(), 200);
+        assert_eq!(widest, 30);
     }
 
     #[test]

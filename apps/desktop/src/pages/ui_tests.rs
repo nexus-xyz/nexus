@@ -96,6 +96,45 @@ fn a_settings_field_draws_its_text_at_the_pages_13_px(cx: &mut TestAppContext) {
     });
 }
 
+#[test]
+fn a_row_meets_the_edges_of_its_card_that_no_shown_row_covers() {
+    assert_eq!(CardEdge::of(0, 1), CardEdge::ONLY);
+    assert_eq!(CardEdge::of(0, 3), CardEdge::TOP);
+    assert_eq!(CardEdge::of(1, 3), CardEdge::MIDDLE);
+    assert_eq!(CardEdge::of(2, 3), CardEdge::BOTTOM);
+    // `group` leaves out a `None` row: the rows around it meet the edges it would have.
+    assert_eq!(CardEdge::among(&[false, true, true], 1), CardEdge::TOP);
+    assert_eq!(CardEdge::among(&[true, true, false], 1), CardEdge::BOTTOM);
+    assert_eq!(CardEdge::among(&[false, true, false], 1), CardEdge::ONLY);
+    assert_eq!(CardEdge::among(&[true, false, true], 1), CardEdge::MIDDLE);
+    // Something open under the row takes its bottom edge.
+    assert_eq!(CardEdge::ONLY.above(true), CardEdge::TOP);
+    assert_eq!(CardEdge::BOTTOM.above(false), CardEdge::BOTTOM);
+}
+
+/// A reported bug: a card row's hover fill drew square corners past its card's rounded ones (Settings › Agents and
+/// plans, and every row that opens a page). GPUI clips the card's rows to a rectangle, so the row rounds them.
+#[test]
+fn a_card_row_rounds_only_the_corners_it_shares_with_its_card() {
+    let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+    let radius = |edge| {
+        let mut row = nav_row("row", Lucide::KeyRound, "Title", "Detail", false, edge, palette);
+        let corners = row.style().corner_radii.clone();
+        [
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_right,
+            corners.bottom_left,
+        ]
+    };
+    let inner = Some(px(crate::tokens::GROUP_RADIUS - 1.).into());
+    let square = Some(px(0.).into());
+    assert_eq!(radius(CardEdge::ONLY), [inner; 4]);
+    assert_eq!(radius(CardEdge::TOP), [inner, inner, square, square]);
+    assert_eq!(radius(CardEdge::BOTTOM), [square, square, inner, inner]);
+    assert_eq!(radius(CardEdge::MIDDLE), [square; 4]);
+}
+
 struct Details {
     width: f32,
     palette: Palette,

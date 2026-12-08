@@ -13,18 +13,26 @@ use super::{ThemeChoice, View, Workspace, glyph};
 use crate::i18n::tr;
 use crate::pages::{PageId, ui};
 use crate::palette::Palette;
-use crate::settings::{ApiToken, ChannelPreferences, ChannelSetting, GROUPS, NewToken};
+use crate::settings::{
+    ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
+};
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
 pub(super) mod theme_cards;
 #[path = "transparency_tune.rs"]
 pub(super) mod transparency_tune;
+// This computer's part of Notifications: the pause, "Your work" and the muted sessions.
+#[path = "notifications_view.rs"]
+pub(super) mod notifications_view;
 
 /// The channels a person turns on per group. The Inbox is not one: it always gets every group.
 const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), ("push", "Push", Lucide::Smartphone)];
 /// A channel column's width in the notifications card.
 const CELL: f32 = 84.;
+/// The "This computer" column: its head, and its width, wider than a channel's for the longer name.
+const COMPUTER: &str = "This computer";
+const COMPUTER_CELL: f32 = 116.;
 
 /// A section of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +46,10 @@ pub(super) enum SettingsSection {
     GatewayLink(super::settings_registry::Dest),
     /// A page drawn by `pages/`.
     Page(PageId),
+    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
+    Assistant,
+    /// One of the Assistant's views, inside Settings under "Nexus › <view>".
+    AssistantView(crate::pages::assistant_views::Part),
 }
 
 impl SettingsSection {
@@ -51,6 +63,8 @@ impl SettingsSection {
             SettingsSection::LocalProviders => "Local providers",
             SettingsSection::GatewayLink(dest) => dest.title(),
             SettingsSection::Page(id) => id.label(),
+            SettingsSection::Assistant => "Nexus",
+            SettingsSection::AssistantView(part) => part.title(),
         }
     }
 }
@@ -58,12 +72,10 @@ impl SettingsSection {
 /// What Settings shows.
 pub(super) struct SettingsState {
     pub notifications: ChannelPreferences,
-    /// "Your sessions" (`notify.rs`), as `settings.json` last said, and why a change did not save.
-    pub session_notifications: bool,
-    pub session_note: Option<SharedString>,
-    /// "Your organization" (`path_notices.rs`), as `settings.json` last said, and why a change did not save.
-    pub path_notifications: bool,
-    pub path_note: Option<SharedString>,
+    /// "Monthly usage report", under Usage and billing in "Email and phone".
+    pub month_report: MonthReportPreference,
+    /// This computer's notification settings and why a change did not save (`notifications_view.rs`).
+    pub this_computer: notifications_view::ThisComputer,
     pub tokens: Option<Result<Vec<ApiToken>, SharedString>>,
     pub token_label: Entity<InputState>,
     /// The key just made, shown once until the person leaves the section.
@@ -84,6 +96,8 @@ pub(super) struct SettingsState {
     pub shell: Shell,
     /// Transparency's Fine-tune: open or not, and its sliders (`transparency_tune.rs`).
     pub tune: transparency_tune::Tune,
+    /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
+    pub language: super::language_picker::Picker,
     _subscription: Subscription,
 }
 
@@ -92,18 +106,19 @@ impl SettingsState {
         let token_label =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as \u{201c}CI deploy bot\u{201d}"));
         let subscription = cx.subscribe_in(&token_label, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.create_token(window, cx);
+            match event {
+                InputEvent::PressEnter { .. } => this.create_token(window, cx),
+                // Create key waits for a name: each keystroke may turn it on or off.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         let scroll = ScrollHandle::new();
         let shell = Shell::new(window, scroll.clone(), cx);
         SettingsState {
             notifications: ChannelPreferences::default(),
-            session_notifications: true,
-            session_note: None,
-            path_notifications: true,
-            path_note: None,
+            month_report: MonthReportPreference::default(),
+            this_computer: Default::default(),
             tokens: None,
             token_label,
             new_token: None,
@@ -117,6 +132,7 @@ impl SettingsState {
             shortcuts: cx.new(|cx| super::shortcuts_page::ShortcutsPage::new(window, cx)),
             shell,
             tune: Default::default(),
+            language: Default::default(),
             _subscription: subscription,
         }
     }
@@ -130,6 +146,7 @@ impl SettingsState {
         self.shell.status.clear();
         self.shell.fields.clear();
         self.notifications = ChannelPreferences::default();
+        self.month_report = MonthReportPreference::default();
         self.tokens = None;
         self.new_token = None;
         self.token_note = None;
@@ -180,13 +197,37 @@ impl Workspace {
         self.settings.notifications.finish(channels);
     }
 
+    /// Read the channels, and the monthly usage report's switch with them.
     pub(super) fn refresh_channels(&mut self, cx: &mut Context<Self>) {
         if let Some(account) = self.account_gateway()
             && self.settings.notifications.begin_read()
         {
             account.load_notification_settings();
+            if !self.settings.month_report.pending() {
+                account.load_month_report();
+            }
             cx.notify();
         }
+    }
+
+    /// A change's answer. The switch already shows the change; a refusal puts it back and says why.
+    pub(super) fn month_report_saved(&mut self, report: Result<MonthReport, String>, cx: &mut Context<Self>) {
+        let status = match self.settings.month_report.finish(report) {
+            None => RowStatus::Saved(std::time::Instant::now()),
+            Some(error) => RowStatus::Failed(format!("Not saved: {error}").into()),
+        };
+        self.set_row_status("month-report", status, cx);
+    }
+
+    fn toggle_month_report(&mut self, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(on) = self.settings.month_report.begin_change() else {
+            return;
+        };
+        account_gateway.set_month_report(on);
+        self.set_row_status("month-report", RowStatus::Saving, cx);
     }
 
     pub(super) fn tokens_loaded(&mut self, tokens: Result<Vec<ApiToken>, String>) {
@@ -229,6 +270,10 @@ impl Workspace {
             return;
         }
         let label = self.settings.token_label.read(cx).value().trim().to_string();
+        // Gateway refuses a key with no name (`label is required`): Enter on an empty field does nothing.
+        if label.is_empty() {
+            return;
+        }
         self.settings.creating = true;
         self.settings.token_note = None;
         self.settings.new_token = None;
@@ -302,26 +347,9 @@ impl Workspace {
             .child(self.render_privacy(account, palette, cx))
     }
 
-    /// Language (`i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
-    /// Each language shows its own name, so a person who cannot read the current one still finds theirs.
+    /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
+    /// One picker for any number of languages (`language_picker.rs`).
     fn render_language(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = crate::i18n::chosen();
-        let choices = std::iter::once((None, tr("Same as this computer"))).chain(
-            crate::i18n::LANGUAGES
-                .iter()
-                .map(|&(code, name)| (Some(code), name.into())),
-        );
-        let chips = choices.enumerate().map(|(index, (code, name))| {
-            ui::chip(("settings-language", index), name, chosen.as_deref() == code, palette).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let status = match crate::i18n::set(code, cx) {
-                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
-                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
-                    };
-                    this.set_row_status("language", status, cx);
-                },
-            ))
-        });
         v_flex()
             .pt(px(14.))
             .gap(px(10.))
@@ -334,12 +362,12 @@ impl Workspace {
                         palette,
                     )),
             )
-            .child(h_flex().flex_wrap().gap(px(8.)).children(chips))
+            .child(self.render_language_picker(palette, cx))
             .children(self.row_status_tag("language", palette))
             .children(self.row_failure("language").map(|why| error_line(why, palette)))
     }
 
-    /// Text size: the Nexus app's zoom, 50% to 200%, shown as the body text's size (`zoom.rs`).
+    /// Text size: the Nexus app's zoom, 50% to 200%, shown as the body text's size (`ui/zoom.rs`).
     /// Transparency (`frost.rs`): how much of the desktop shows through the window, under the theme.
     fn render_transparency(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let detail = if crate::frost::system_solid() {
@@ -431,7 +459,7 @@ impl Workspace {
             )
     }
 
-    /// Reduce motion: every animation shows its end, and a repeating one holds still (`zoom.rs`). The switch is the
+    /// Reduce motion: every animation shows its end, and a repeating one holds still (`ui/zoom.rs`). The switch is the
     /// app's own; the system's setting applies too, as the Nexus app says.
     fn render_reduce_motion(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::reduce_motion();
@@ -469,7 +497,7 @@ impl Workspace {
         )
     }
 
-    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`sounds.rs`). Kept on this computer.
+    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`services/sounds.rs`). Kept on this computer.
     fn render_assistant_sounds(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::assistant_sounds();
         let row = h_flex()
@@ -480,7 +508,7 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Assistant sounds")))
+                    .child(div().text_size(px(13.)).child(tr("Nexus sounds")))
                     .child(note(
                         tr(
                             "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under \
@@ -593,112 +621,14 @@ impl Workspace {
             }))
     }
 
-    /// "Your sessions": the Nexus app's `sessionNotifications`, written only while this build owns the store.
-    fn toggle_session_notifications(&mut self, cx: &mut Context<Self>) {
-        if !crate::desktop_settings::writable() {
-            return;
-        }
-        let on = !self.settings.session_notifications;
-        match save_session_notifications(on) {
-            Ok(()) => {
-                self.settings.session_notifications = on;
-                self.settings.session_note = None;
-                self.set_row_status("session-notifications", RowStatus::Saved(std::time::Instant::now()), cx);
-            }
-            // The switch keeps the saved value; the line says why the change was not kept.
-            Err(error) => self.settings.session_note = Some(error.into()),
-        }
-        cx.notify();
-    }
-
-    /// "Your organization": the Nexus app's `pathNotifications`, a mute for this computer only, written only
-    /// while this build owns the store.
-    fn toggle_path_notifications(&mut self, cx: &mut Context<Self>) {
-        if !crate::desktop_settings::writable() {
-            return;
-        }
-        let on = !self.settings.path_notifications;
-        match save_path_notifications(on) {
-            Ok(()) => {
-                self.settings.path_notifications = on;
-                self.settings.path_note = None;
-                self.set_row_status("path-notifications", RowStatus::Saved(std::time::Instant::now()), cx);
-            }
-            Err(error) => self.settings.path_note = Some(error.into()),
-        }
-        cx.notify();
-    }
-
-    /// "On this computer": the two switches `settings.json` keeps, in one card. While the Nexus app runs they are
-    /// read-only, with the reason rather than a dead switch.
-    fn render_this_computer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = !crate::desktop_settings::writable();
-        let session = self.computer_row(
-            "session-notifications",
-            "Your sessions",
-            "A session finishes, needs approval or asks a question. Not while you're looking at it.",
-            self.settings.session_notifications,
-            locked,
-            palette,
-            cx.listener(|this, _, _, cx| this.toggle_session_notifications(cx)),
-        );
-        let organization = self.computer_row(
-            "path-notifications",
-            "Your organization",
-            "Spending limits, access requests, billing and security, as system notifications.",
-            self.settings.path_notifications,
-            locked,
-            palette,
-            cx.listener(|this, _, _, cx| this.toggle_path_notifications(cx)),
-        );
-        v_flex()
-            .child(card_head("On this computer", Lucide::Laptop, "Saved on this computer", palette))
-            .when(locked, |column| {
-                column.child(
-                    note(
-                        "Read-only while the Nexus app runs: it owns these two. Take over in Computer to change them here.",
-                        palette,
-                    )
-                    .mb(px(8.)),
-                )
-            })
-            .child(ui::card_frame(palette).child(session).child(ui::card_rule(palette)).child(organization))
-            .when_some(self.settings.session_note.clone(), |column, error| {
-                column.child(error_line(error, palette).mt(px(8.)))
-            })
-            .when_some(self.settings.path_note.clone(), |column, error| {
-                column.child(error_line(error, palette).mt(px(8.)))
-            })
-    }
-
-    /// One switch of "On this computer": its name and what it covers, its save status and the switch.
-    #[allow(clippy::too_many_arguments)]
-    fn computer_row(
-        &self,
-        anchor: &'static str,
-        title: &'static str,
-        detail: &'static str,
-        on: bool,
-        locked: bool,
-        palette: Palette,
-        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
-        ui::card_row()
-            .child(ui::setting_lines(title, detail, palette).flex_1())
-            .children(self.row_status_tag(anchor, palette))
-            .child(
-                ui::switch(SharedString::from(format!("settings-{anchor}")), on, locked, palette)
-                    .when(!locked, |switch| switch.on_click(toggle)),
-            )
-    }
-
-    /// "Email and phone": each group's Email and Push, as Gateway keeps them for the account. The Inbox always gets
-    /// every group, so it has no column; a group no channel carries (the person's own sessions) has no row.
+    /// "Your organization": each group's Email and Push, as Gateway keeps them for the account, and "This computer",
+    /// which `settings.json` keeps (`notifications_view.rs`). The Inbox always gets every group, so it has no column;
+    /// a group no channel carries (the person's own sessions) has no row.
     fn render_channels(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let head = h_flex().gap(px(8.)).child(div().flex_1().child(card_head(
-            "Email and phone",
+            "Your organization",
             Lucide::Cloud,
-            "Saved to your account",
+            "Email and push saved to your account",
             palette,
         )));
         if self.is_local() {
@@ -706,12 +636,18 @@ impl Workspace {
             let mut card = ui::card_frame(palette).child(
                 ui::card_row()
                     .child(div().flex_1().child(ui::requires_sign_in(palette)))
-                    .children(CHANNELS.map(|(_, label, _)| {
-                        div()
-                            .w(cell_width)
-                            .text_center()
-                            .child(ui::setting_detail(label, palette))
-                    })),
+                    .children(
+                        CHANNELS
+                            .map(|(_, label, _)| label)
+                            .into_iter()
+                            .chain([COMPUTER])
+                            .map(|label| {
+                                div()
+                                    .w(cell_width)
+                                    .text_center()
+                                    .child(ui::setting_detail(label, palette))
+                            }),
+                    ),
             );
             for (group, label) in GROUPS.into_iter().filter(|(group, _)| *group != "my_sessions") {
                 card = card.child(ui::card_rule(palette)).child(
@@ -721,14 +657,20 @@ impl Workspace {
                                 .flex_1()
                                 .opacity(0.7),
                         )
-                        .children(CHANNELS.map(|(channel, _, _)| {
-                            h_flex().w(cell_width).justify_center().child(ui::switch(
-                                SharedString::from(format!("notify-{group}-{channel}")),
-                                false,
-                                true,
-                                palette,
-                            ))
-                        })),
+                        .children(
+                            CHANNELS
+                                .map(|(channel, _, _)| channel)
+                                .into_iter()
+                                .chain(["computer"])
+                                .map(|channel| {
+                                    h_flex().w(cell_width).justify_center().child(ui::switch(
+                                        SharedString::from(format!("notify-{group}-{channel}")),
+                                        false,
+                                        true,
+                                        palette,
+                                    ))
+                                }),
+                        ),
                 );
             }
             return v_flex().child(head).child(card);
@@ -737,7 +679,11 @@ impl Workspace {
             .child(head)
             .when_some(self.settings.notifications.note.clone(), |column, error| {
                 column.child(error_line(error.into(), palette).mb(px(8.)))
-            });
+            })
+            .children(
+                self.row_failure("month-report")
+                    .map(|why| error_line(why, palette).mb(px(8.))),
+            );
         let channels = match &self.settings.notifications.channels {
             // Read when the page opens: rows of grey bars hold the card's shape until Gateway answers.
             None => {
@@ -809,7 +755,16 @@ impl Workspace {
                         .gap(px(6.))
                         .child(glyph(*icon, palette.faint))
                         .child(*label)
-                })),
+                }))
+                .child(
+                    h_flex()
+                        .w(px(COMPUTER_CELL))
+                        .flex_none()
+                        .justify_center()
+                        .gap(px(6.))
+                        .child(glyph(Lucide::Laptop, palette.faint))
+                        .child(COMPUTER),
+                ),
         );
         for (ix, (group, label)) in groups.iter().enumerate() {
             let group: &'static str = group;
@@ -834,21 +789,68 @@ impl Workspace {
                     None => cell.child(div().text_color(palette.faint).child("–")),
                 }
             }));
+            // Gateway sends this computer a group's notices only while its Push is on.
+            let push_off = available(group, "push").is_some_and(|setting| !setting.on);
+            let row = row.child(
+                h_flex()
+                    .w(px(COMPUTER_CELL))
+                    .flex_none()
+                    .justify_center()
+                    .child(self.settings.this_computer.cell(group, push_off, palette, cx)),
+            );
             if ix > 0 {
                 card = card.child(ui::card_rule(palette));
             }
             card = card.child(row);
+            if group == "usage_and_billing"
+                && let Some(report) = self.settings.month_report.visible()
+            {
+                card =
+                    card.child(ui::card_rule(palette))
+                        .child(self.month_report_row(report, shown.len(), palette, cx));
+            }
         }
         column.when(!groups.is_empty(), |column| column.child(card))
     }
 
+    /// "Monthly usage report", under Usage and billing: one switch, across the channel columns, for the report's email
+    /// and push. Shown only to the people the report reaches (`MonthReport::applies`).
+    fn month_report_row(&self, report: MonthReport, columns: usize, palette: Palette, cx: &mut Context<Self>) -> Div {
+        ui::card_row()
+            .child(
+                ui::setting_lines(
+                    "Monthly usage report",
+                    "An email after each month closes, with that month's spend in this organization. Your inbox keeps it \
+                     either way.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .children(self.row_status_tag("month-report", palette))
+            .child(
+                h_flex()
+                    .w(px(CELL * columns as f32))
+                    .flex_none()
+                    .justify_center()
+                    .child(
+                        ui::switch("notify-month-report", report.on, self.settings.month_report.pending(), palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_month_report(cx))),
+                    ),
+            )
+            // The report is an email: "This computer" has nothing to say about it.
+            .child(div().w(px(COMPUTER_CELL)).flex_none())
+    }
+
     pub(super) fn render_notifications(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this_computer = &self.settings.this_computer;
+        let tag = |anchor: &'static str| self.row_status_tag(anchor, palette);
         v_flex()
             .w_full()
             .min_w(px(0.))
             .child(ui::lead("Choose what reaches you, and where.", palette).mb(px(0.)))
-            .child(self.render_this_computer(palette, cx))
+            .child(this_computer.render(&tag, palette, cx))
             .child(self.render_channels(palette, cx))
+            .children(this_computer.render_muted(!crate::desktop_settings::writable(), palette, cx))
     }
 
     pub(super) fn render_account(
@@ -857,7 +859,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let account = self.account.as_ref().filter(|_| ctx.is_some());
+        let account = self.org_scope.account(cx).filter(|_| ctx.is_some());
         let or_dash = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned().unwrap_or("–".into());
         let name = or_dash(account.map(|account| &account.name));
         let email = or_dash(account.map(|account| &account.email));
@@ -922,6 +924,28 @@ impl Workspace {
                     .text_color(palette.strong)
                     .child(ctx.map_or_else(|| "–".into(), |ctx| gateway_label(ctx.gateway.url()))),
             );
+        // Google, Apple and the email code connect on the web's account page: this app signs in through the web.
+        let manage = if ctx.is_none() {
+            ui::disabled_button("settings-sign-in-methods", "Manage sign-in methods", palette)
+        } else {
+            ui::button("settings-sign-in-methods", "Manage sign-in methods", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx)))
+        };
+        let methods = h_flex()
+            .min_h(px(48.))
+            .px(px(16.))
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                ui::setting_lines(
+                    "Sign-in methods",
+                    "Google, Apple and email code. Opens in your browser.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .child(manage);
         v_flex()
             .child(
                 v_flex()
@@ -936,7 +960,8 @@ impl Workspace {
                             .child(who)
                             .child(sign_out),
                     )
-                    .child(gateway),
+                    .child(gateway)
+                    .child(methods),
             )
             .child(
                 ui::setting_detail("Signing out also signs out the Nexus app on this computer.", palette)
@@ -951,24 +976,6 @@ impl Workspace {
 fn gateway_label(url: &str) -> String {
     let url = url.trim_end_matches('/');
     url.strip_prefix("https://").unwrap_or(url).to_string()
-}
-
-/// Saves the setting; refused while the Nexus app owns the store (`desktop_settings::update`).
-fn save_session_notifications(on: bool) -> Result<(), String> {
-    crate::desktop_settings::update(|settings| {
-        settings.session_notifications = Some(on);
-        Ok(())
-    })
-    .map(|_| ())
-}
-
-/// Saves the setting; refused while the Nexus app owns the store (`desktop_settings::update`).
-fn save_path_notifications(on: bool) -> Result<(), String> {
-    crate::desktop_settings::update(|settings| {
-        settings.path_notifications = Some(on);
-        Ok(())
-    })
-    .map(|_| ())
 }
 
 /// A setting's row: its name and what it does, wrapping in the column; the caller adds the control on the right.
@@ -999,8 +1006,8 @@ fn card_head(title: &'static str, icon: Lucide, place: &'static str, palette: Pa
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.muted)
                 .child(title),
         )

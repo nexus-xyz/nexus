@@ -19,7 +19,7 @@ pub(super) struct Shown {
 }
 
 impl Workspace {
-    /// Bring `self.entries` up to the run at `key`, reading its messages in place.
+    /// Bring `self.open_chat.entries()` up to the run at `key`, reading its messages in place.
     ///
     /// The entries keep their native answers (and so their selection) while their ids and roles match the run's.
     /// A message changed since the last projection of this run is applied again. Any other message is applied
@@ -32,42 +32,45 @@ impl Workspace {
     ) -> Shown {
         let state = state.borrow();
         let Some(run) = state.runs.get(&key) else {
-            self.chat_projected = None;
+            self.chat_run.projected = None;
             return Shown {
                 grew: false,
                 streamed: false,
             };
         };
-        let grew = self.entries.last().map(|entry| entry.streamed.as_str())
+        let grew = self.open_chat.entries().last().map(|entry| entry.streamed.as_str())
             != run.entries.last().map(|entry| entry.streamed.as_str());
         // Read before applying: a message changed after this is applied next time.
         let revision = model::revision();
-        if self.entries.len() <= run.entries.len()
+        if self.open_chat.entries().len() <= run.entries.len()
             && self
-                .entries
+                .open_chat
+                .entries()
                 .iter()
                 .zip(&run.entries)
                 .all(|(a, b)| a.id == b.id && a.role == b.role)
         {
             let since = self
-                .chat_projected
-                .filter(|seen| seen.key == key && seen.len == self.entries.len())
+                .chat_run
+                .projected
+                .filter(|seen| seen.key == key && seen.len == self.open_chat.entries().len())
                 .map(|seen| seen.revision);
-            let before = self.entries.len();
-            for (entry, data) in self.entries.iter_mut().zip(&run.entries) {
+            let before = self.open_chat.entries().len();
+            for (entry, data) in self.open_chat.entries_mut().iter_mut().zip(&run.entries) {
                 if since.is_none_or(|since| data.revision > since) {
                     data.apply(entry, cx);
                 }
             }
-            self.entries
+            self.open_chat
                 .extend(run.entries[before..].iter().map(|entry| entry.present(cx)));
         } else {
-            self.entries = run.entries.iter().map(|entry| entry.present(cx)).collect();
+            self.open_chat
+                .set_entries(run.entries.iter().map(|entry| entry.present(cx)).collect());
         }
-        self.chat_projected = Some(Projected {
+        self.chat_run.projected = Some(Projected {
             key,
             revision,
-            len: self.entries.len(),
+            len: self.open_chat.entries().len(),
         });
         Shown {
             grew,

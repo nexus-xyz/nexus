@@ -1,6 +1,5 @@
 //! Whether this computer follows Gateway's own device trust. With `trust: "gateway"`, Gateway makes every device it
-//! lists trusted and turns Remote control on, so a computer that relied on approvals follows it only after the person
-//! opts in here. Gateway's answer alone never moves it. The pin is in the app's session sync key store, which the
+//! lists a key holder, so a computer, a new one too, follows it only after the person opts in here. Gateway's answer alone never moves it. The pin is in the app's session sync key store, which the
 //! engine reads too (`KeyStore::settle_trust`). `view.rs` draws the card.
 
 use nexus_workbench::session_sync::DeviceTrust as Followed;
@@ -15,7 +14,10 @@ impl DevicesPage {
         }
         self.settling = true;
         let gateway = self.ctx.gateway.url().to_string();
-        let whoami = self.ctx.gateway.request(Verb::Get, "/v1/auth/whoami".into(), None);
+        let whoami = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::WHOAMI.into(), None);
         cx.spawn(async move |this, cx| {
             let settled = match whoami.await.and_then(|whoami| approver::owner(&gateway, &whoami)) {
                 Ok(owner) => {

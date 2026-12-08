@@ -70,7 +70,7 @@ pub fn launch(
     if request.via == crate::event::Via::Subscription {
         return Err("Nexus's agent runs through Nexus Gateway only: start the session through Nexus.".into());
     }
-    env.insert("NEXUS_API_KEY".into(), token.to_string());
+    env.insert(nexus_credentials::NEXUS_API_KEY_ENV.into(), token.to_string());
     env.insert("NEXUS_URL".into(), gateway.to_string());
     env.insert(HOST_VARIABLE.into(), HOST.into());
     Ok(crate::Launch {
@@ -573,6 +573,7 @@ impl Protocol for Driver {
                 .get("task")
                 .map(|task| self.task(&event["turn"], task))
                 .unwrap_or_default(),
+            // nosemgrep: rust-permissive-default -- an approve event with no ask shows nothing and approves nothing
             "approve" => event.get("ask").map(|ask| self.approve(ask)).unwrap_or_default(),
             "done" => {
                 self.total_cost += event.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
@@ -651,6 +652,7 @@ mod tests {
             args: vec!["__agent".into()],
             scope: "https://gateway.example|acme".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let launched = launch(
             &request,

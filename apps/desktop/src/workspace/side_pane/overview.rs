@@ -10,14 +10,15 @@
 //! A row's tooltip names it with its shortcut, so a row keeps no room for a hint and its name is never cut.
 //!
 //! Its rows are the Workbench's entries (`entries.rs`), as "+" offers them: the tools under their tabs' names, with
-//! their tabs' unread dot and Agents count, then New terminal under a hairline.
+//! their tabs' unread dot and Agents count, then New terminal under a hairline. Side chat carries its side chat's
+//! state (`side_chat_status.rs`).
 
 use super::entries::Entry;
 use super::*;
 use crate::motion::Tween;
 use std::time::Instant;
 
-/// The named column fits the Background tasks label, icon, gap and padding.
+/// The named column fits its widest label, icon, gap and padding.
 const WIDTH: f32 = 158.;
 /// The column's width with icons only: a row's padding and its icon.
 const ICONS_WIDTH: f32 = 35.;
@@ -86,7 +87,7 @@ impl Layout {
 
 /// How the column fits a main area `room` px wide, with the conversation's text `column` px wide in its middle: the
 /// widest layout whose rows stay clear of the text, or None. Code blocks and tables may grow wider than the text
-/// (`chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
+/// (`ui/chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
 /// wider presets.
 fn layout(room: f32, column: f32) -> Option<Layout> {
     let gutter = (room - column) / 2.;
@@ -100,7 +101,8 @@ impl Workspace {
     pub(super) fn can_pick_tool(&self, tool: Tool) -> bool {
         let available = match tool {
             Tool::Changes | Tool::Files => self.side.has_folder(),
-            Tool::Artifacts => self.page.is_some(),
+            // A started session or a chat can open it with nothing made yet, on its empty state (`artifact_list.rs`).
+            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts() || self.offers_artifacts_page(),
             Tool::Agents => matches!(self.view, View::Code(_)),
             Tool::Terminal | Tool::Browser => true,
         };
@@ -129,12 +131,13 @@ impl Workspace {
         if open && !moving {
             return None;
         }
-        // The find bar takes the same corner (`find_bar.rs`).
-        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || self.find.open {
+        // The find bar takes the same corner (`find_bar.rs`): a chat's find, or a Code session's (`code_find.rs`).
+        let finding = self.find.open || matches!(&self.view, View::Code(view) if view.find.open);
+        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || finding {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);
-        if self.sidebar_open {
+        if self.sidebar.open {
             room -= self.sidebar_room();
         }
         let layout = layout(room, self.chat_widths().column)?;
@@ -176,7 +179,9 @@ impl Workspace {
                 .absolute()
                 .top(px(TOP))
                 .right(px(RIGHT))
-                .w(px(layout.width()))
+                // At least the layout's width, and wider when a row needs it: the Overview row's count
+                // keeps the row's padding to its right instead of running into its hover fill.
+                .min_w(px(layout.width()))
                 .with_tween(
                     "workbench-overview-rows",
                     if showing { 1. } else { 0. },
@@ -208,9 +213,14 @@ impl Workspace {
         let refusal = self.entry_refusal(entry);
         let dot = matches!(entry, Entry::Tab(Tab::Tool(tool)) if self.side_tab_dot(tool, cx));
         let agents = entry == Entry::Tab(Tab::Tool(Tool::Agents));
+        // The side chat's state (`side_chat_status.rs`): its mark takes the unread dot's place.
+        let side_state = (entry == Entry::Tab(Tab::SideChat))
+            .then(|| self.side_chat_state(cx))
+            .flatten();
+        let loud = crate::workspace::side_chat_status::loud(side_state);
         let tooltip: SharedString = match self.agents_live_count().filter(|_| agents && layout == Layout::Icons) {
             Some(count) => format!("{label}, {count} live").into(),
-            None => label.into(),
+            None => crate::workspace::side_chat_status::tooltip(label, side_state).into(),
         };
         let group: SharedString = format!("workbench-overview-{slug}").into();
         h_flex()
@@ -223,7 +233,7 @@ impl Workspace {
             .gap(px(10.))
             .rounded(px(8.))
             .text_size(px(13.))
-            .text_color(palette.muted)
+            .text_color(if loud { palette.foreground } else { palette.muted })
             .when(live && refusal.is_none(), |row| {
                 row.cursor_pointer()
                     .child(crate::motion::hover_fill("hover", palette.hover, 8.))
@@ -239,9 +249,9 @@ impl Workspace {
                 div()
                     .flex_none()
                     .relative()
-                    .text_color(palette.icon)
+                    .text_color(if loud { palette.foreground } else { palette.icon })
                     .group_hover(group, |style| style.text_color(palette.foreground))
-                    .child(Icon::new(entry.icon()).size(px(15.)))
+                    .child(Icon::new(entry.icon()).size(px(16.)))
                     .when(dot && layout == Layout::Icons, |icon| {
                         icon.child(
                             div()
@@ -252,6 +262,12 @@ impl Workspace {
                                 .rounded_full()
                                 .bg(palette.muted),
                         )
+                    })
+                    .when(layout == Layout::Icons, |icon| {
+                        icon.children(
+                            self.side_chat_mark(side_state, palette)
+                                .map(|mark| div().absolute().top(px(-4.)).right(px(-5.)).child(mark)),
+                        )
                     }),
             )
             .when(layout == Layout::Names, |row| {
@@ -259,6 +275,7 @@ impl Workspace {
                     .when(dot, |row| {
                         row.child(div().flex_none().size(px(5.)).rounded_full().bg(palette.muted))
                     })
+                    .children(self.side_chat_mark(side_state, palette))
                     .when(agents, |row| row.children(self.agents_tab_badge(palette)))
             })
     }

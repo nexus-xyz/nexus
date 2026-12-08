@@ -207,18 +207,18 @@ fn top(rows: &[(i32, Row)]) -> Option<(usize, i32)> {
 
 impl Workspace {
     /// The menu's rows for the search typed now (`MenuRows`).
-    pub(super) fn project_rows(&self) -> MenuRows {
+    pub(super) fn project_rows(&self, cx: &App) -> MenuRows {
         use super::repo_groups::{cloud_repo_key, group_projects, repo_key};
         use crate::project_groups::Home;
         let query = project_match::normalize(self.repo_query());
         let searching = !query.is_empty();
         let found = |text: &str| project_match::find(&query, text);
-        let plain = matches!(self.view, View::Chat);
+        let plain = self.new_plain();
         let cloud = self.cloud_ui.on && !plain;
         let picked_key = if cloud {
             self.cloud_ui.repo.as_ref()
         } else {
-            self.cloud_ui.missing.as_ref()
+            self.cloud_ui.missing_repo(cx)
         }
         .and_then(cloud_repo_key);
         let picked_plain = match (&self.groups.pending, plain) {
@@ -398,8 +398,8 @@ impl Workspace {
     }
 
     /// The project menu's rows in the order it draws them, for Up, Down and Enter from its search.
-    pub(super) fn project_picks(&self) -> Vec<ProjectPick> {
-        self.project_rows().picks()
+    pub(super) fn project_picks(&self, cx: &App) -> Vec<ProjectPick> {
+        self.project_rows(cx).picks()
     }
 
     /// The name "New project" gives the project: what is typed, unless it is a GitHub URL. None opens the name field.
@@ -415,10 +415,15 @@ impl Workspace {
         }
         match pick {
             ProjectPick::NoProject => {
+                // Only the context row changes: the machine and the model stay picked.
                 self.overlay.close_launch_menu();
                 self.code_form.plain = true;
+                self.groups.pending = None;
                 self.code_form.remember();
-                self.new_chat(window, cx);
+                if !matches!(self.view, View::NewCode) {
+                    self.new_plain_session(window, cx);
+                }
+                cx.notify();
             }
             ProjectPick::Own(id) => self.pick_own_project(id, window, cx),
             ProjectPick::Repo(ids) => self.pick_repo_project(ids, window, cx),
@@ -433,7 +438,7 @@ impl Workspace {
                 None => self.begin_new_project(true, window, cx),
             },
         }
-        self.project_picked();
+        self.project_picked(cx);
         self.check_claude_trust(cx);
     }
 
@@ -448,7 +453,7 @@ impl Workspace {
     ) -> bool {
         match key {
             "up" | "down" => {
-                let rows = self.project_rows();
+                let rows = self.project_rows(cx);
                 let count = rows.picks().len();
                 self.cloud_ui.cursor = picker_navigation::step(self.cloud_ui.cursor, count, key == "down");
                 if let Some(child) = rows.child_of(self.cloud_ui.cursor) {
@@ -456,7 +461,7 @@ impl Workspace {
                 }
             }
             "enter" => {
-                if let Some(pick) = self.project_rows().lit(self.cloud_ui.cursor) {
+                if let Some(pick) = self.project_rows(cx).lit(self.cloud_ui.cursor) {
                     self.pick_project(pick, window, cx);
                 }
             }
@@ -495,7 +500,7 @@ impl Workspace {
                 .child(adding.0)
                 .into_any_element();
         }
-        let rows = self.project_rows();
+        let rows = self.project_rows(cx);
         let lit = rows.lit(self.cloud_ui.cursor);
         let groups = super::repo_groups::group_projects(&self.projects);
         let now = crate::code::now_ms();
@@ -634,7 +639,7 @@ impl Workspace {
                     .px(px(9.))
                     .gap(px(5.))
                     .rounded_full()
-                    .text_size(px(11.5))
+                    .text_size(px(11.))
                     .cursor_pointer()
                     .when(on, |chip| chip.bg(palette.menu_hover).text_color(palette.foreground))
                     .when(!on, |chip| {
@@ -718,7 +723,17 @@ impl Workspace {
                 "launch-no-project",
                 Lucide::MessageSquare,
                 name("No project".into()),
-                Some("A chat, in Recent".into()),
+                // Recents retired: a session with no project goes to the default section, by the name the person gave it.
+                Some(
+                    format!(
+                        "A chat, in {}",
+                        self.groups.groups.default_section().map_or_else(
+                            || crate::i18n::tr("General").to_string(),
+                            |section| section.name.clone()
+                        )
+                    )
+                    .into(),
+                ),
                 Badge::None,
                 row.picked,
                 palette,
@@ -819,7 +834,7 @@ fn section_label(title: SharedString, count: Option<SharedString>, palette: Pale
         .px(px(10.))
         .pt(px(8.))
         .pb(px(2.))
-        .text_size(px(11.5))
+        .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.faint)
         .child(div().flex_1().min_w(px(0.)).truncate().child(title))
@@ -846,11 +861,12 @@ fn render_hints(lit: Option<&ProjectPick>, searching: bool, palette: Palette) ->
         .flex_none()
         .mt(px(6.))
         .pt(px(6.))
+        .pb(px(2.))
         .px(px(10.))
         .gap(px(14.))
         .border_t_1()
         .border_color(palette.border)
-        .text_size(px(11.5))
+        .text_size(px(11.))
         .text_color(palette.faint)
         .child(hint("↑↓", "move"))
         .children(enter.map(|what| hint("↵", what)))
@@ -913,7 +929,7 @@ pub(super) fn pick_row(
         }
         Badge::GitHub { private, age } => div()
             .gap(px(4.))
-            .text_size(px(11.5))
+            .text_size(px(11.))
             .text_color(palette.faint)
             .when(private, |badge| {
                 badge.child(glyph(Lucide::Lock, palette.faint).size(px(11.)))

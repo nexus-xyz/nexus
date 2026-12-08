@@ -13,7 +13,7 @@
 //!   running show here again, with what they did while this build was away.
 //! - **At quit** the connection closes, and the service and its agents keep running. That is the hand-over.
 //! - With the switch **off**, or the policy holding it off, nothing here runs. A service still running holds the
-//!   store's lock, so this build reads only and offers Take over (`owner.rs`).
+//!   store's lock, so this build reads only and offers Take over (`services/owner.rs`).
 //! - Never two owners: when the Nexus app holds the lock itself (its switch off), this build does not start a
 //!   service, which would be refused anyway (nexus-host takes the lock before it opens the store).
 //!
@@ -36,7 +36,7 @@ use std::path::Path;
 use nexus_desktop_core::settings::Settings;
 use nexus_remote::machine::Status;
 
-/// The shared app identifier: the service socket's folder in the runtime folder (`paths.rs` has its data folder).
+/// The shared app identifier: the service socket's folder in the runtime folder (`services/paths.rs` has its data folder).
 pub const APP_ID: &str = "xyz.nexus.desktop";
 
 /// Whether this launch runs Code sessions in the service: the switch is on, and the policy lets it be.

@@ -14,6 +14,10 @@ pub(in crate::workspace) type AgentCall = (
     crate::agent::Call,
     futures::channel::mpsc::UnboundedSender<crate::agent::Chunk>,
 );
+/// A request the probe took: its verb, path and body.
+pub(in crate::workspace) type Sent = (Verb, String, Option<Value>);
+/// A fixed answer for a verb and path.
+pub(in crate::workspace) type Answer = (Verb, String, Value);
 #[derive(Clone)]
 pub(in crate::workspace) struct BackendProbe {
     pub url: String,
@@ -30,6 +34,13 @@ pub(in crate::workspace) struct BackendProbe {
     pub agent_calls: Arc<Mutex<Vec<AgentCall>>>,
     /// `GET /v1/agents/profiles`'s answer; `{}` (no profiles) when None.
     pub profiles: Arc<Mutex<Option<Value>>>,
+    /// Every `request`, in order, with its verb and body.
+    pub sent: Arc<Mutex<Vec<Sent>>>,
+    /// A fixed answer for a verb and path, in place of `{}`.
+    pub answers: Arc<Mutex<Vec<Answer>>>,
+    /// Paths whose reads wait for the test (`hold_read`, `release_hold`) instead of the fixture's answer.
+    pub holds: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub held: Arc<Mutex<Vec<(String, MemberReply)>>>,
     sequence: Arc<AtomicU64>,
 }
 impl BackendProbe {
@@ -46,11 +57,32 @@ impl BackendProbe {
             member_count: 0,
             agent_calls: Arc::default(),
             profiles: Arc::default(),
+            sent: Arc::default(),
+            answers: Arc::default(),
+            holds: Arc::default(),
+            held: Arc::default(),
             sequence: Arc::new(AtomicU64::new(1)),
         }
     }
     fn called(&self, name: &'static str) {
         self.calls.lock().expect("fixture backend calls").push(name);
+    }
+
+    /// Hold every read of `path` until the test releases it.
+    pub fn hold_read(&self, path: &str) {
+        self.holds.lock().expect("held paths").insert(path.to_string());
+    }
+
+    /// Answer the oldest held read of `path`.
+    pub fn release_hold(&self, path: &str, answer: Value) {
+        let mut held = self.held.lock().expect("held reads");
+        let at = held
+            .iter()
+            .position(|(at, _)| at == path)
+            .unwrap_or_else(|| panic!("No held read of {path}"));
+        let (_, answer_to) = held.remove(at);
+        drop(held);
+        let _ = answer_to.send(Ok(answer));
     }
 
     pub fn member_ids(&self) -> Vec<u64> {
@@ -82,9 +114,28 @@ impl Backend for BackendProbe {
     fn site_url(&self) -> String {
         "https://ui.example.test".into()
     }
-    fn request(&self, _verb: Verb, path: String, _body: Option<Value>) -> Request {
+    fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         self.called("request");
         self.reads.lock().expect("fixture calls").push(path.clone());
+        self.sent
+            .lock()
+            .expect("fixture calls")
+            .push((verb, path.clone(), body));
+        let fixed = self
+            .answers
+            .lock()
+            .expect("fixture answers")
+            .iter()
+            .find(|(on, at, _)| *on == verb && *at == path)
+            .map(|(_, _, answer)| answer.clone());
+        if let Some(answer) = fixed {
+            return Box::pin(async move { Ok(answer) });
+        }
+        if self.holds.lock().expect("held paths").contains(path.as_str()) {
+            let (answer_to, read) = oneshot::channel();
+            self.held.lock().expect("held reads").push((path.clone(), answer_to));
+            return Box::pin(async move { read.await.map_err(|_| "fixture read lost".to_string())? });
+        }
         if path == "/v1/orgs/members" && self.hold_members {
             let (send, read) = oneshot::channel();
             let id = self.sequence.fetch_add(1, Ordering::SeqCst);
@@ -239,6 +290,12 @@ impl Backend for BackendProbe {
     }
     fn set_notification_setting(&self, _group: String, _channel: String, _on: bool) {
         self.called("set_notification_setting");
+    }
+    fn load_month_report(&self) {
+        self.called("load_month_report");
+    }
+    fn set_month_report(&self, _on: bool) {
+        self.called("set_month_report");
     }
     fn list_tokens(&self) {
         self.called("list_tokens");

@@ -1,4 +1,5 @@
-//! Code model picker rules, independent of the window and its input events.
+//! The model picker's rules, independent of the window and its input events. One picker serves every
+//! session, with or without a project: it lists models by source, and the source decides the agent that runs them.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row<A> {
@@ -18,11 +19,42 @@ pub(crate) struct Model {
     pub name: String,
 }
 
+/// Where a model's calls go (P32's browse groups). A linked plan runs that vendor's own agent (Claude Code, Codex);
+/// everything else runs the Nexus agent through Gateway. The organization's keys have no group yet: the desktop does
+/// not read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Source {
+    Plans,
+    Gateway,
+}
+
+impl Source {
+    /// The group's label in the picker.
+    pub(crate) fn heading(self) -> &'static str {
+        match self {
+            Source::Plans => "Your plans",
+            Source::Gateway => "Gateway",
+        }
+    }
+
+    /// A vendor's coding agent runs on that vendor's plan; Nexus's own agent runs on Gateway.
+    pub(crate) fn of(agent: nexus_workbench::event::SessionAgent) -> Source {
+        if agent.coding().is_some() {
+            Source::Plans
+        } else {
+            Source::Gateway
+        }
+    }
+}
+
 pub(crate) struct Catalog<A> {
     pub agent: A,
+    /// The group it lists under. Catalogs are listed by source, Your plans first (`order_by_source`).
+    pub source: Source,
     pub name: String,
     pub installed: bool,
-    pub default_name: String,
+    /// The name of its Default row, the model the agent's default runs. None for a set that lists models only.
+    pub default_name: Option<String>,
     /// The models after the agent's default and aliases of it have been folded into the default row.
     pub models: Vec<Model>,
 }
@@ -103,15 +135,31 @@ pub(crate) fn rows<A: Copy + Eq>(
     favorites: &[Row<A>],
     query: &str,
 ) -> Vec<Row<A>> {
+    grouped_rows(catalogs, ready, session_agent, section, favorites, query)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+/// The rows [`rows`] lists, each with the group it lists under: its catalog's source, or none for a favorite, which
+/// lists under Pinned.
+fn grouped_rows<A: Copy + Eq>(
+    catalogs: &[Catalog<A>],
+    ready: bool,
+    session_agent: Option<A>,
+    section: Section<A>,
+    favorites: &[Row<A>],
+    query: &str,
+) -> Vec<(Option<Source>, Row<A>)> {
     if !ready {
         return Vec::new();
     }
     let query = query.trim().to_lowercase();
     if session_agent.is_none() && query.is_empty() && matches!(section, Section::Favorites) {
-        let mut rows = Vec::new();
+        let mut rows: Vec<(Option<Source>, Row<A>)> = Vec::new();
         for row in favorites {
-            if can_pick(catalogs, ready, session_agent, row) && !rows.contains(row) {
-                rows.push(row.clone());
+            if can_pick(catalogs, ready, session_agent, row) && !rows.iter().any(|(_, listed)| listed == row) {
+                rows.push((None, row.clone()));
             }
         }
         return rows;
@@ -127,52 +175,133 @@ pub(crate) fn rows<A: Copy + Eq>(
                 }
         })
         .flat_map(|catalog| {
-            std::iter::once((None, catalog.default_name.as_str()))
-                .chain(
-                    catalog
-                        .models
-                        .iter()
-                        .map(|model| (Some(model.id.as_str()), model.name.as_str())),
-                )
-                .filter(|(id, name)| {
-                    query.is_empty()
-                        || [*name, id.unwrap_or_default(), catalog.name.as_str()]
-                            .iter()
-                            .any(|field| field.to_lowercase().contains(&query))
-                })
-                .map(|(model, _)| Row {
-                    agent: catalog.agent,
-                    model: model.map(str::to_owned),
-                })
+            let source = catalog.source;
+            catalog_rows(catalog, &query)
+                .into_iter()
+                .map(move |row| (Some(source), row))
         })
         .collect()
 }
 
-/// The model panel's one list: Favorites, then each installed agent's rows without the favorites, so a
-/// favorite shows once. A search or an open session lists as `rows` does. Also answers how many rows are favorites.
+/// The rows one catalog lists for `query`: its Default row when it has one, then its models.
+fn catalog_rows<A: Copy + Eq>(catalog: &Catalog<A>, query: &str) -> Vec<Row<A>> {
+    catalog
+        .default_name
+        .as_deref()
+        .map(|name| (None, name))
+        .into_iter()
+        .chain(
+            catalog
+                .models
+                .iter()
+                .map(|model| (Some(model.id.as_str()), model.name.as_str())),
+        )
+        .filter(|(id, name)| {
+            query.is_empty()
+                || [*name, id.unwrap_or_default(), catalog.name.as_str()]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(query))
+        })
+        .map(|(model, _)| Row {
+            agent: catalog.agent,
+            model: model.map(str::to_owned),
+        })
+        .collect()
+}
+
+/// The group a listed row belongs to: the source of the catalog that lists it. A Default row belongs to the catalog
+/// that has one, as OpenCode's Gateway set lists models only.
+pub(crate) fn source_of<A: Copy + Eq>(catalogs: &[Catalog<A>], row: &Row<A>) -> Option<Source> {
+    catalogs
+        .iter()
+        .find(|catalog| {
+            catalog.agent == row.agent
+                && match &row.model {
+                    None => catalog.default_name.is_some(),
+                    Some(id) => catalog.models.iter().any(|model| &model.id == id),
+                }
+        })
+        .map(|catalog| catalog.source)
+}
+
+/// The model panel's list (P32): calm by default, so only the pinned models show, followed by "More models". Browsing
+/// adds every installed agent's rows, Your plans first, without the favorites, so a favorite shows once. With no
+/// favorite there is nothing to be calm about, so the panel browses at once. A search or an open session lists as
+/// `rows` does.
+pub(crate) struct Panel<A> {
+    pub rows: Vec<Row<A>>,
+    /// Each group's heading, in list order: its source and the index of the first row under it. Favorites list first,
+    /// under Pinned, and have none.
+    pub groups: Vec<(Source, usize)>,
+    /// How many of `rows` are favorites, at the top.
+    pub starred: usize,
+    /// Only the pinned models are listed: the panel draws "More models" under them.
+    pub calm: bool,
+}
+
 pub(crate) fn panel_rows<A: Copy + Eq>(
     catalogs: &[Catalog<A>],
     ready: bool,
     session_agent: Option<A>,
     favorites: &[Row<A>],
     query: &str,
-) -> (Vec<Row<A>>, usize) {
+    browse: bool,
+) -> Panel<A> {
     if session_agent.is_some() || !query.trim().is_empty() {
-        return (
-            rows(catalogs, ready, session_agent, Section::Favorites, favorites, query),
-            0,
-        );
+        let mut rows = Vec::new();
+        let mut groups: Vec<(Source, usize)> = Vec::new();
+        for (source, row) in grouped_rows(catalogs, ready, session_agent, Section::Favorites, favorites, query) {
+            if let Some(source) = source
+                && groups.last().map(|(group, _)| *group) != Some(source)
+            {
+                groups.push((source, rows.len()));
+            }
+            rows.push(row);
+        }
+        return Panel {
+            rows,
+            groups,
+            starred: 0,
+            calm: false,
+        };
     }
     let mut listed = listed_favorites(catalogs, ready, favorites);
     let starred = listed.len();
-    for catalog in catalogs {
-        for row in rows(catalogs, ready, None, Section::Agent(catalog.agent), favorites, "") {
-            if !listed[..starred].contains(&row) {
+    if !browse && starred > 0 {
+        return Panel {
+            rows: listed,
+            groups: Vec::new(),
+            starred,
+            calm: true,
+        };
+    }
+    let mut groups = Vec::new();
+    let mut group = None;
+    if ready {
+        for catalog in catalogs.iter().filter(|catalog| catalog.installed) {
+            for row in catalog_rows(catalog, "") {
+                if listed[..starred].contains(&row) {
+                    continue;
+                }
+                if group != Some(catalog.source) {
+                    groups.push((catalog.source, listed.len()));
+                    group = Some(catalog.source);
+                }
                 listed.push(row);
             }
         }
     }
-    (listed, starred)
+    Panel {
+        rows: listed,
+        groups,
+        starred,
+        calm: false,
+    }
+}
+
+/// Lists the catalogs by source, Your plans first, keeping each source's own order.
+pub(crate) fn order_by_source<A>(catalogs: &mut [Catalog<A>]) {
+    catalogs.sort_by_key(|catalog| catalog.source);
 }
 
 /// The favorites the panel lists, in order: once each, only those that can be picked now. Their places are the
@@ -183,11 +312,6 @@ pub(crate) fn listed_favorites<A: Copy + Eq>(
     favorites: &[Row<A>],
 ) -> Vec<Row<A>> {
     rows(catalogs, ready, None, Section::Favorites, favorites, "")
-}
-
-/// Effort belongs to a model. Keep it only when the effective model stays the same.
-pub(crate) fn effort_after_pick<E>(current: Option<&str>, picked: Option<&str>, effort: Option<E>) -> Option<E> {
-    if current == picked { effort } else { None }
 }
 
 #[cfg(test)]
@@ -218,9 +342,10 @@ mod tests {
         .into_iter()
         .map(|(agent, name, default_name, id, model_name)| Catalog {
             agent,
+            source: Source::Plans,
             name: name.into(),
             installed: agent != Missing,
-            default_name: default_name.into(),
+            default_name: Some(default_name.into()),
             models: vec![Model {
                 id: id.into(),
                 name: model_name.into(),
@@ -277,7 +402,7 @@ mod tests {
     #[test]
     fn searching_default_finds_the_default_row() {
         let mut catalog = catalogs();
-        catalog[0].default_name = default_label(Some("Opus"));
+        catalog[0].default_name = Some(default_label(Some("Opus")));
         assert_eq!(
             rows(&catalog, true, Some(Claude), Section::Favorites, &[], "default"),
             [row(Claude, None)]
@@ -367,8 +492,8 @@ mod tests {
         let favorites = [row(Claude, Some("removed")), row(Codex, None)];
         let listed = listed_favorites(&catalogs(), true, &favorites);
         assert_eq!(listed, [row(Codex, None)]);
-        let (panel, starred) = panel_rows(&catalogs(), true, None, &favorites, "");
-        assert_eq!(panel[..starred], listed[..]);
+        let panel = panel_rows(&catalogs(), true, None, &favorites, "", true);
+        assert_eq!(panel.rows[..panel.starred], listed[..]);
     }
 
     #[test]
@@ -410,10 +535,10 @@ mod tests {
     #[test]
     fn the_panel_lists_favorites_once_then_every_installed_agent() {
         let favorites = [row(Codex, Some("codex-mini")), row(Missing, None)];
-        let (rows, starred) = panel_rows(&catalogs(), true, None, &favorites, "");
-        assert_eq!(starred, 1);
+        let panel = panel_rows(&catalogs(), true, None, &favorites, "", true);
+        assert_eq!(panel.starred, 1);
         assert_eq!(
-            rows,
+            panel.rows,
             [
                 row(Codex, Some("codex-mini")),
                 row(Claude, None),
@@ -422,28 +547,102 @@ mod tests {
             ]
         );
         // A search and an open session list as before, with no favorites on top.
+        let found = panel_rows(&catalogs(), true, None, &favorites, "sonnet", false);
+        assert_eq!((found.rows, found.starred), (vec![row(Claude, Some("sonnet"))], 0));
         assert_eq!(
-            panel_rows(&catalogs(), true, None, &favorites, "sonnet"),
-            (vec![row(Claude, Some("sonnet"))], 0)
-        );
-        assert_eq!(
-            panel_rows(&catalogs(), true, Some(Claude), &favorites, "").0,
+            panel_rows(&catalogs(), true, Some(Claude), &favorites, "", false).rows,
             [row(Claude, None), row(Claude, Some("sonnet"))]
         );
-        assert_eq!(panel_rows(&catalogs(), false, None, &favorites, ""), (Vec::new(), 0));
+        assert!(
+            panel_rows(&catalogs(), false, None, &favorites, "", true)
+                .rows
+                .is_empty()
+        );
     }
 
     #[test]
-    fn effort_survives_only_reselecting_the_same_effective_model() {
-        for (current, picked, expected) in [
-            (None, None, Some("high")),
-            (Some("sonnet"), Some("sonnet"), Some("high")),
-            (Some("sonnet"), None, None),
-            (None, Some("sonnet"), None),
-            (Some("sonnet"), Some("opus"), None),
-        ] {
-            assert_eq!(effort_after_pick(current, picked, Some("high")), expected);
-        }
-        assert_eq!(effort_after_pick::<&str>(Some("sonnet"), Some("sonnet"), None), None);
+    fn the_panel_is_calm_until_all_models_and_browses_with_no_favorite() {
+        let favorites = [row(Codex, Some("codex-mini"))];
+        let calm = panel_rows(&catalogs(), true, None, &favorites, "", false);
+        assert!(calm.calm);
+        assert_eq!(calm.rows, favorites);
+        // Nothing starred: the panel browses at once.
+        let browsing = panel_rows(&catalogs(), true, None, &[], "", false);
+        assert!(!browsing.calm);
+        assert_eq!(browsing.rows.len(), 4);
+        // Typing searches every model, calm or not.
+        let found = panel_rows(&catalogs(), true, None, &favorites, "sonnet", false);
+        assert!(!found.calm);
+        assert_eq!(found.rows, [row(Claude, Some("sonnet"))]);
+    }
+
+    #[test]
+    fn plans_list_before_gateway_whatever_the_agents_order() {
+        let mut catalog = catalogs();
+        catalog[0].source = Source::Gateway;
+        order_by_source(&mut catalog);
+        let agents: Vec<_> = catalog.iter().map(|catalog| catalog.agent).collect();
+        assert_eq!(agents, [Codex, Missing, Claude]);
+    }
+
+    #[test]
+    fn a_vendor_agent_runs_on_its_plan_and_nexus_on_gateway() {
+        use nexus_workbench::event::SessionAgent;
+        assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
+        assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
+        assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
+    }
+
+    /// One agent under two groups, as OpenCode lists its own providers and Gateway: the second set has no Default row.
+    fn split_catalogs() -> Vec<Catalog<Agent>> {
+        vec![
+            Catalog {
+                agent: Claude,
+                source: Source::Plans,
+                name: "Claude Code".into(),
+                installed: true,
+                default_name: Some("Opus \u{b7} Default".into()),
+                models: vec![Model {
+                    id: "sonnet".into(),
+                    name: "Sonnet".into(),
+                }],
+            },
+            Catalog {
+                agent: Claude,
+                source: Source::Gateway,
+                name: "Claude Code".into(),
+                installed: true,
+                default_name: None,
+                models: vec![Model {
+                    id: "deepseek/deepseek-v4.1-flash".into(),
+                    name: "DeepSeek V4.1 Flash".into(),
+                }],
+            },
+        ]
+    }
+
+    #[test]
+    fn one_agent_lists_both_of_its_sets_under_their_own_groups() {
+        let catalogs = split_catalogs();
+        let deepseek = row(Claude, Some("deepseek/deepseek-v4.1-flash"));
+        let browsed = panel_rows(&catalogs, true, None, &[], "", true);
+        assert!(!browsed.calm);
+        assert_eq!(
+            browsed.rows,
+            [row(Claude, None), row(Claude, Some("sonnet")), deepseek.clone()]
+        );
+        assert_eq!(browsed.groups, [(Source::Plans, 0), (Source::Gateway, 2)]);
+        // A search finds both sets, each under its group, and the Gateway set lists no Default row.
+        let found = panel_rows(&catalogs, true, None, &[], "deepseek", false);
+        assert_eq!(found.rows, std::slice::from_ref(&deepseek));
+        assert_eq!(found.groups, [(Source::Gateway, 0)]);
+        assert_eq!(
+            rows(&catalogs, true, Some(Claude), Section::Agent(Claude), &[], ""),
+            [row(Claude, None), row(Claude, Some("sonnet")), deepseek.clone()]
+        );
+        assert_eq!(source_of(&catalogs, &row(Claude, None)), Some(Source::Plans));
+        assert_eq!(source_of(&catalogs, &row(Claude, Some("sonnet"))), Some(Source::Plans));
+        assert_eq!(source_of(&catalogs, &deepseek), Some(Source::Gateway));
+        assert_eq!(source_of(&catalogs, &row(Missing, None)), None);
     }
 }

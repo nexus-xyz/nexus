@@ -7,6 +7,34 @@ use crate::pages::subscriptions::login::Mode;
 pub(super) struct Cursor;
 
 impl AgentUi for Cursor {
+    fn brand_slug(&self) -> &'static str {
+        "cursor"
+    }
+
+    fn settings_anchor(&self) -> &'static str {
+        "agent-cursor"
+    }
+
+    fn plan_usage_section_title(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_starts_open(&self) -> bool {
+        false
+    }
+
+    fn plan_sign_in_note(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_details(
+        &self,
+        _plan: &nexus_workbench::plans::PlanUsage,
+        _now: i64,
+    ) -> Option<super::PlanUsageDetails> {
+        None
+    }
+
     fn short_name(&self) -> &'static str {
         "Cursor"
     }
@@ -15,13 +43,9 @@ impl AgentUi for Cursor {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    fn fast_mode(&self) -> bool {
-        false
-    }
-
-    /// Nexus does not read Cursor's plan.
-    fn reads_plan(&self) -> bool {
-        false
+    /// Check Cursor's plan usage in Cursor.
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        Some("Check it in Cursor.")
     }
 
     fn sign_in_hint(&self) -> &'static str {

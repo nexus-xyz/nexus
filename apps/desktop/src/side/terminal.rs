@@ -11,6 +11,7 @@ mod server_shell;
 pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -38,7 +39,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use crate::palette::Palette;
 use crate::shortcut_label;
 
-const FONT_SIZE: f32 = 12.5;
+const FONT_SIZE: f32 = 12.;
 /// One line of the grid. A Commands well is sized in these (`side::well`).
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// The grid's inset from the terminal's top and bottom edges.
@@ -663,10 +664,33 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let mut processor: Processor = Processor::new();
+        processor.advance(&mut *self.term.lock().expect("fixture terminal grid"), bytes);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_grid_cell(&self, column: f32, row: f32) -> Point<Pixels> {
+        let (origin, cell) = self.layout.get().expect("painted terminal grid");
+        origin + point(cell * column, px(LINE_HEIGHT * row))
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        if self.retired {
+            return None;
+        }
+        self.term
+            .lock()
+            .ok()?
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
     /// Put the selection on the clipboard. False when nothing is selected.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().ok().and_then(|term| term.selection_to_string());
-        match text.filter(|text| !text.is_empty()) {
+        match self.selected_text() {
             Some(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 true
@@ -744,7 +768,14 @@ impl Terminal {
         cx.notify();
     }
 
-    fn render_menu(&self, at: Point<Pixels>, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu(
+        &self,
+        at: Point<Pixels>,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::workspace::AddSelectionToChat;
         // Cmd+C on macOS; elsewhere Ctrl+C is the shell's interrupt, so Ctrl+Shift+C, as GNOME Terminal.
         let (copy_keys, paste_keys) = if cfg!(target_os = "macos") {
             ("cmd-c", "cmd-v")
@@ -753,6 +784,7 @@ impl Terminal {
         };
         let (copy_keys, paste_keys) = (shortcut_label::label(copy_keys), shortcut_label::label(paste_keys));
         let can_copy = self.has_selection();
+        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus);
         let row = |id: &'static str, label: &'static str, keys: String, enabled: bool| {
             h_flex()
                 .id(id)
@@ -780,7 +812,7 @@ impl Terminal {
                     .w(px(200.))
                     .p(px(4.))
                     .rounded(px(10.))
-                    .bg(palette.menu)
+                    .floating_ground(10.0, palette.menu, false, &palette)
                     .shadow(palette.pop_shadow(palette.pop_ring()))
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -794,6 +826,23 @@ impl Terminal {
                             cx.notify();
                         }))
                     }))
+                    .when(can_add, |menu| {
+                        menu.child(
+                            row(
+                                "terminal-add-to-chat",
+                                "Add to Chat",
+                                shortcut_label::label(shortcut_label::ADD_IDE_SELECTION),
+                                true,
+                            )
+                            .debug_selector(|| "terminal-add-to-chat".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                window.focus(&this.focus, cx);
+                                window.dispatch_action(Box::new(AddSelectionToChat), cx);
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(row("terminal-paste", "Paste", paste_keys, true).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.menu = None;
@@ -1032,7 +1081,9 @@ impl Render for Terminal {
                     .py(px(PADDING))
                     .child(grid),
             )
-            .when_some(self.menu, |view, at| view.child(self.render_menu(at, palette, cx)))
+            .when_some(self.menu, |view, at| {
+                view.child(self.render_menu(at, palette, window, cx))
+            })
             .when_some(note, |view, note| {
                 view.child(
                     div()
@@ -1040,7 +1091,7 @@ impl Render for Terminal {
                         .px(px(PADDING_X))
                         .py(px(8.))
                         .bg(palette.hover)
-                        .text_size(px(12.5))
+                        .text_size(px(12.))
                         .text_color(palette.muted)
                         .child(note),
                 )
@@ -1066,7 +1117,7 @@ fn spawn(
         .map_err(|error| error.to_string())?;
     // Without it, Backspace in a program that reads a line erases part of a letter and walks into the prompt.
     if let Err(error) = nexus_workbench::pty::utf8_line_editing(&*pair.master) {
-        eprintln!("nexus-desktop-gpui: terminal: UTF-8 line editing: {error}");
+        log::warn!("terminal: UTF-8 line editing: {error}");
     }
     // None: the person's login shell.
     let mut command = match &run {
@@ -1851,5 +1902,45 @@ mod tests {
         let term = term.lock().unwrap_or_else(|error| panic!("{error}"));
         let text: String = term.renderable_content().display_iter.map(|cell| cell.cell.c).collect();
         assert!(text.contains(&format!("at:{}", dir.display())), "{text}");
+    }
+
+    /// A test's shell has the test home and keeps its history there, never in the person's `~/.bash_history`.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_shell_keeps_its_home_and_history_under_the_test_root() {
+        let (input, _) = channel();
+        let term = Arc::new(Mutex::new(Term::new(
+            Config::default(),
+            &TermSize::new(200, 24),
+            Listener::new(input),
+        )));
+        let (shell, ended) = spawn(
+            &std::env::temp_dir(),
+            Some("/bin/sh"),
+            None,
+            200,
+            24,
+            term.clone(),
+            OutputWake::default(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let _ = shell
+            .input
+            .send(b"echo \"home:$HOME\"; echo \"history:$HISTFILE\"; exit\n".to_vec());
+        for _ in 0..100 {
+            if ended.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let term = term.lock().unwrap_or_else(|error| panic!("{error}"));
+        let text: String = term.renderable_content().display_iter.map(|cell| cell.cell.c).collect();
+        let home = crate::code_run::test_agents::home();
+        assert!(home.starts_with(crate::paths::test_root()), "{}", home.display());
+        assert!(text.contains(&format!("home:{}", home.display())), "{text}");
+        assert!(
+            text.contains(&format!("history:{}", home.join(".sh_history").display())),
+            "{text}"
+        );
     }
 }

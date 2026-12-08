@@ -110,7 +110,7 @@ fn workspace_with<'a>(
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.title = title.into();
+        workspace.open_chat.set_title(title.into());
         workspace.projects = vec![CodeProject {
             id: "project".into(),
             name: "project".into(),
@@ -120,6 +120,7 @@ fn workspace_with<'a>(
             sessions,
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         // Drawn, an open session reads its agents and its project's commands from the store in the person's data
         // folder (`sync_agents_tool`, `project_commands::read`). Both are known up front here, so no test opens it.

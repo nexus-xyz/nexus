@@ -23,7 +23,7 @@ pub(crate) use dispatch::Dispatch;
 pub(crate) use retention::RetainedSharedTerminals;
 // The Commands pane's parts, which a session's shells use before it starts (`terminals/commands.rs`).
 pub(crate) use pane::{frame as pane_frame, item as pane_item};
-pub(crate) use rows::{ROW, ROW_RADIUS, row_button};
+pub(crate) use rows::{ROW, ROW_RADIUS, folder_slot, row_button};
 pub(crate) type Guard = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 use crate::pages::ui;
 use crate::workspace::glyph;
@@ -46,6 +46,9 @@ use std::{
 struct Entry {
     id: String,
     name: String,
+    /// A shell the person types into, not one command: its `command` is only the words "Interactive shell".
+    #[serde(default)]
+    interactive: bool,
     command: String,
     reason: Option<String>,
     cwd: String,
@@ -160,6 +163,8 @@ pub enum SharedTerminalsEvent {
     OpenCommands,
     /// What the tray above the composer shows changed while it may not be drawn: a finished card came or went.
     Activity,
+    /// The commands' list changed (`registry_revision`): the Workbench's navigation reads it again.
+    Registry,
     Deleted(Vec<String>),
     RestoreFailed(Vec<String>, String),
     /// A setup fix's command (`run_watched`) ended: well when it exited 0.
@@ -231,6 +236,8 @@ pub struct SharedTerminals {
     /// When each command arrived, and when its state last changed, for their short entrances.
     arrived: HashMap<String, Instant>,
     changed: HashMap<String, Instant>,
+    /// One redraw when a stop's hold-off ends, so its word starts to shimmer (`rows::word`).
+    stop_wake: Option<Task<()>>,
     /// Requests the person accepted that have not ended yet, and the cards of those that have (`finished.rs`).
     accepted: HashSet<String>,
     finished: Vec<finished::Finished>,
@@ -243,6 +250,11 @@ pub struct SharedTerminals {
     watched: HashMap<String, u64>,
     /// Each open command's output well: its height, its drag and the maximized one (`side::well`).
     wells: crate::side::well::Wells,
+    /// Whether each open row cuts its command's first line, as its last paint measured it (`rows::cut_probe`).
+    /// The details repeat the command only when the row does not show it whole.
+    cut: Rc<std::cell::RefCell<HashMap<String, bool>>>,
+    /// Open rows whose record of the agent's typed inputs the person opened with Show; folded to one line otherwise.
+    inputs_open: HashSet<String>,
 }
 impl SharedTerminals {
     pub(crate) fn has_modal(&self) -> bool {
@@ -348,6 +360,7 @@ impl SharedTerminals {
             seen: None,
             arrived: HashMap::new(),
             changed: HashMap::new(),
+            stop_wake: None,
             accepted: HashSet::new(),
             finished: Vec::new(),
             reveal: None,
@@ -355,6 +368,8 @@ impl SharedTerminals {
             watch_next: None,
             watched: HashMap::new(),
             wells: Default::default(),
+            cut: Rc::default(),
+            inputs_open: HashSet::new(),
         };
         view.start_poll(cx);
         view
@@ -401,9 +416,11 @@ impl SharedTerminals {
             cx.notify();
         }
     }
-    /// Record what arrived and what changed state since the last read. The first read only records.
-    fn note_motion(&mut self, entries: &[Entry]) {
+    /// Record what arrived and what changed state since the last read. The first read only records. True when a
+    /// command began to stop.
+    fn note_motion(&mut self, entries: &[Entry]) -> bool {
         let now = Instant::now();
+        let mut stopping = false;
         match &mut self.seen {
             None => self.seen = Some(entries.iter().map(|entry| entry.id.clone()).collect()),
             Some(seen) => {
@@ -416,6 +433,7 @@ impl SharedTerminals {
                         .is_some_and(|old| list::tone(old) != list::tone(entry))
                     {
                         self.changed.insert(entry.id.clone(), now);
+                        stopping |= list::tone(entry) == list::Tone::Stopping;
                     }
                 }
             }
@@ -423,6 +441,7 @@ impl SharedTerminals {
         let fresh = Duration::from_secs(1);
         self.arrived.retain(|_, at| at.elapsed() < fresh);
         self.changed.retain(|_, at| at.elapsed() < fresh);
+        stopping
     }
     pub fn registry_revision(&self) -> u64 {
         self.registry_revision
@@ -510,6 +529,7 @@ impl SharedTerminals {
                             let changed = this.entries != entries;
                             if changed {
                                 this.registry_revision += 1;
+                                cx.emit(SharedTerminalsEvent::Registry);
                             }
                             let before = (this.inline_selected.clone(), this.selected.clone());
                             // Every command arrives closed: its row's own buttons decide it, take it or stop it. Only
@@ -533,7 +553,13 @@ impl SharedTerminals {
                             );
                             this.inline_initialized = entries.iter().any(Entry::active);
                             this.pending_rows.follow(&entries);
-                            this.note_motion(&entries);
+                            if this.note_motion(&entries) {
+                                this.stop_wake = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(crate::motion::HOLD_OFF).await;
+                                    // A pane closed meanwhile has nothing to redraw.
+                                    this.update(cx, |_, cx| cx.notify()).ok();
+                                }));
+                            }
                             let finished = this.note_finished(&entries);
                             if finished {
                                 cx.emit(SharedTerminalsEvent::Activity);

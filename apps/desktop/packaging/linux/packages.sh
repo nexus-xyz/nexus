@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make the Linux system packages from the release tarball that package.sh wrote:
 #
-#   packaging/linux/packages.sh target/package/nexus-desktop-<ver>-linux-x86_64.tar.xz target/package
+#   packaging/linux/packages.sh ../../target/package/nexus-desktop-<ver>-linux-x86_64.tar.xz ../../target/package
 #
 # writes, beside the tarball:
 #   nexus-desktop_<ver>_amd64.deb                 Debian, Ubuntu (22.04 or later: the binary needs glibc 2.35)
@@ -9,7 +9,7 @@
 #   nexus-desktop-<ver>-linux-x86_64.AppImage     any x86_64 distribution with FUSE
 #
 # The .deb and .rpm install the app in /opt/nexus-desktop, with /usr/bin/nexus-desktop-gpui, a menu entry and the
-# nexus:// handler. They leave out install.sh, so the app's own updater stays off (src/updates/install.rs: `packaged`
+# nexus:// handler. They leave out install.sh, so the app's own updater stays off (src/services/updates/install.rs: `packaged`
 # needs install.sh beside the binary). Install updates manually until a package repository exists.
 # The AppImage also leaves out install.sh because its files are read-only.
 #

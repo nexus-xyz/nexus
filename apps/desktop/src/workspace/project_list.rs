@@ -1,7 +1,7 @@
 //! The sidebar's one list of projects. The pinned Code projects come first. Then every project, Code or
 //! plain, by when it was added, the newest first. What agents do never moves a project. Plain projects have no pin.
 //!
-//! Once the person drags a project, the list keeps their order (`project_groups.rs`), by each project's [`Entry::key`].
+//! Once the person drags a project, the list keeps their order (`workspace/project_groups.rs`), by each project's [`Entry::key`].
 //! Pinned projects stay above the others, and a project the order does not name yet shows on top of its part.
 
 use super::repo_groups::RepoGroup;
@@ -18,6 +18,8 @@ impl<T> Entry<'_, T> {
     /// keeps its place when its lead changes; a folder with no remote keeps its Code project's id.
     pub fn key(&self) -> String {
         match self {
+            // A Gateway project keeps its place by its id (`gw:<id>`, its lead's).
+            Entry::Code(repo) if repo.gateway => repo.lead.id.clone(),
             Entry::Code(repo) => match super::repo_groups::repo_key(&repo.lead.remotes) {
                 Some(key) => format!("repo:{key}"),
                 None => format!("code:{}", repo.lead.id),
@@ -29,6 +31,8 @@ impl<T> Entry<'_, T> {
     /// Whether the project is pinned: a repository is when one of its copies is. A plain project has no pin.
     pub fn pinned(&self) -> bool {
         match self {
+            // A Gateway project's pin is its own, on this computer (`project_store.rs`).
+            Entry::Code(repo) if repo.gateway => repo.lead.pinned,
             Entry::Code(repo) => repo.members.iter().any(|project| project.pinned),
             Entry::Plain(_) => false,
         }
@@ -101,6 +105,7 @@ mod tests {
             sessions: Vec::new(),
             machine: None,
             added_at,
+            empty_workspace: false,
         }
     }
 

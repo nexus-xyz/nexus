@@ -1,7 +1,7 @@
 # The person's assistant
 
 Each person has an assistant of their own, with its memory and its saved model.
-The apps call its place "Assistant". The one the person talks to is Nexus. In Slack it is `@nexus`.
+The apps call it Nexus, the first row of the sidebar. In Slack it is `@nexus`.
 It is not you. You are the coding agent of this session. See the three agents in `overview`.
 Read this page when the person asks about `@nexus`. Slack, routines and the inbox are in `slack-and-inbox`.
 
@@ -17,7 +17,7 @@ nexus agent chat                                       # one conversation, in a 
 - A write that asks first runs only after the person approves it. It writes as an agent link of the person, never as their own key.
 - In the Assistant pane, the person approves or declines the write on its card. Elsewhere it prints the Nexus UI page for it.
 - A mail it sends as the person through Outlook ends with "Sent using Nexus", as its card shows.
-- The person turns that line off under Assistant › Approvals: "Sign messages with Sent using Nexus".
+- The person turns that line off under Nexus › Approvals: "Sign messages with Sent using Nexus".
 - A message it sends as itself ends with "Sent by Nexus, <name>'s assistant" instead.
 - It needs the agent API. The CLI reads its address from `NEXUS_AGENTS_API_URL`.
 - Nexus UI and Nexus for desktop show it as the Assistant pane, where the agent API is set up.
@@ -40,7 +40,7 @@ nexus agent chat                                       # one conversation, in a 
 
 - Nexus for iPhone and Android has the Assistant as the drawer's first row: the brief, quick replies and errand cards.
 - The ⋯ button in its bar opens the menu: History, New conversation, Errands, Projects and Assistant settings.
-- Account › Assistant opens Memory, Discover, Proactivity, Privacy and Passwords.
+- Account › Assistant opens Memory, Discover, Privacy and Passwords.
 - Memory lists the memory files. Tap a fact to see its source, edit it or delete it.
 - On the phone, the person can ask "Text Ana that I'm running late" or "Invite Ana to Nexus".
 - The Assistant shows a text card. The phone finds Ana in its contacts, which never leave the phone.
@@ -48,13 +48,27 @@ nexus agent chat                                       # one conversation, in a 
 - Send opens the phone's Messages app. Nothing goes until the person taps Send there.
 - Account › Referrals has Text a friend: Messages opens with the referral link, and the person picks who gets it.
 
-## How often it writes first
+## When it writes first
 
-- The person sets it in Nexus UI: Assistant, then Approvals, then Proactivity.
-- One dial: Quiet, Balanced or Hands-on. Balanced is the default.
-- Quiet sends only what the person asked for, such as a watch, and approvals. Balanced also sends the morning brief.
-- Quiet hours hold every notice until they end. More than one push in 15 minutes becomes one.
-- A brief in the Assistant pane has "Why am I seeing this?", with "Fewer like this" and "Turn off".
+- Nexus does not message the person first on its own. There is no setting for how often.
+- Without a fresh ask, it writes only about work the person gave it and routines they set up.
+- That is: a session it started needs them, finished or failed; a reply to a message it sent for them; a limit that
+  stopped its work; and a routine's result, such as the morning brief or a watch.
+- It never sends offers, tips, nudges or summaries of the inbox.
+- Nexus has no quiet hours. The device's Focus or Do Not Disturb silences it. More than one push in 15 minutes becomes one.
+
+## Trust: how freely it messages colleagues
+
+- Each person sets, per colleague, how freely their Nexus may message that colleague for them.
+- The levels are Never, Ask first (the default), Replies and Trusted.
+- Replies: a follow-up in a thread it already wrote to them in goes without asking.
+- Trusted: messages go without asking, once it has written to them before.
+- The organization sets the most it allows (Replies by default). A higher level acts as that cap.
+
+```sh
+nexus agent trust                                      # the cap, and each colleague's level
+nexus agent trust set ana@example.com replies          # an email or a user id; never|ask_first|replies|trusted
+```
 
 ## Passwords and payments
 

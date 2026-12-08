@@ -4,7 +4,7 @@
 ;
 ; package.ps1 defines VERSION, STAGE (the folder with the exe and CEF's files), ICON and OUTFILE.
 ;
-; The app's updater (src/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits. /UPDATE waits for that copy
+; The app's updater (src/services/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits. /UPDATE waits for that copy
 ; to close, then starts the new version when the install is done.
 ;
 ; Builds before the rename were "Nexus GPUI", in %LOCALAPPDATA%\Programs\Nexus GPUI. Install removes that folder and its
@@ -97,7 +97,7 @@ Section "Install"
   ${If} $R2 != ""
     WriteRegStr HKCU "${RUN_KEY}" "${LOGIN_ITEM}" '${AUTOSTART}'
   ${EndIf}
-  ; nexus:// links (links.rs reads them from the arguments).
+  ; nexus:// links (services/links.rs reads them from the arguments).
   WriteRegStr HKCU "${SCHEME_KEY}" "" "URL:Nexus protocol"
   WriteRegStr HKCU "${SCHEME_KEY}" "URL Protocol" ""
   WriteRegStr HKCU "${SCHEME_KEY}\DefaultIcon" "" '"$INSTDIR\${EXE}",0'

@@ -73,7 +73,7 @@ pub(super) fn fresh_source_factory(
                     if ready {
                         install_source(&mut workspace, &source, &rpc);
                     } else {
-                        workspace.account = None;
+                        workspace.org_scope.put_account(None, cx);
                         workspace.terminal_identity = None;
                         workspace.gateway_account_authority = None;
                         workspace.code = None;
@@ -124,12 +124,13 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
     original_files.update_in(cx, |files, window, cx| {
         files.open_at("hello.rs".into(), Some(1), window, cx)
     });
+    cx.run_until_parked();
     let before = original_files.read_with(cx, |files, cx| files.snapshot(cx));
     let (page, page_probe) = crate::web::fixture_page(8101);
     let (browser_window, detached_browser, _, files_window, detached_files) =
         detach_both(&workspace, &source, page, cx);
     let weak_workspace = workspace.downgrade();
-    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.downgrade());
+    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.text.downgrade());
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.cx.update(|_| drop(workspace));
     cx.run_until_parked();
@@ -189,8 +190,8 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     let (page, page_probe) = crate::web::fixture_page(8102);
     let (browser_window, old_browser, _, files_window, old_files) = detach_both(&workspace, &source, page, cx);
     let files_key = key(&workspace, cx);
-    let browser_key = workspace.read_with(cx, |workspace, _| {
-        workspace.browser_detach_key(THREAD).expect("original Browser key")
+    let browser_key = workspace.read_with(cx, |workspace, cx| {
+        workspace.browser_detach_key(THREAD, cx).expect("original Browser key")
     });
     let source_window = workspace.update_in(cx, |workspace, window, cx| {
         // Leaving the last attached tool may open the real Shell fallback. This fixture
@@ -312,8 +313,8 @@ fn installed_quit_hook_retires_both_tools_and_stale_return_requests_cannot_reope
     let (page, page_probe) = crate::web::fixture_page(8104);
     let (_, old_browser, _, _, old_files) = detach_both(&workspace, &source, page, cx);
     let files_key = key(&workspace, cx);
-    let browser_key = workspace.read_with(cx, |workspace, _| {
-        workspace.browser_detach_key(THREAD).expect("original Browser key")
+    let browser_key = workspace.read_with(cx, |workspace, cx| {
+        workspace.browser_detach_key(THREAD, cx).expect("original Browser key")
     });
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
@@ -342,9 +343,13 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     let source = SourceStore::new(&probe);
     let rpc = Rpc::default();
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
-    let (account, proof) = workspace.read_with(cx, |workspace, _| {
+    let (account, proof) = workspace.read_with(cx, |workspace, cx| {
         (
-            workspace.account.clone().expect("original accepted Account"),
+            workspace
+                .org_scope
+                .account(cx)
+                .cloned()
+                .expect("original accepted Account"),
             workspace
                 .gateway_account_authority
                 .clone()
@@ -354,8 +359,8 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     let (page, page_probe) = crate::web::fixture_page(if browser_first { 8105 } else { 8106 });
     let (_, old_browser, _, _, old_files) = detach_both(&workspace, &source, page, cx);
     let files_key = key(&workspace, cx);
-    let browser_key = workspace.read_with(cx, |workspace, _| {
-        workspace.browser_detach_key(THREAD).expect("Browser source key")
+    let browser_key = workspace.read_with(cx, |workspace, cx| {
+        workspace.browser_detach_key(THREAD, cx).expect("Browser source key")
     });
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
@@ -370,8 +375,8 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(created.borrow().len(), 1);
     let (window, fresh) = created.borrow()[0].clone();
-    fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+    fresh.read_with(cx, |workspace, cx| {
+        assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert_eq!(workspace.browser_return.is_some(), browser_first);
         assert_eq!(workspace.files_return.is_some(), !browser_first);
     });
@@ -389,8 +394,8 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
         "the second tool must reuse the original pending source destination"
     );
     draw(window, cx);
-    fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+    fresh.read_with(cx, |workspace, cx| {
+        assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
         assert!(workspace.browser_return.is_some() && workspace.files_return.is_some());
         assert!(workspace.fixture_session_browser(THREAD).is_none());
     });
@@ -407,7 +412,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
                 // Exercise Account identity and primary journal adoption without starting live services.
                 workspace.accept_navigation_identity(&account, cx);
                 workspace.gateway_account_authority = Some(proof);
-                workspace.account = Some(account);
+                workspace.org_scope.put_account(Some(account), cx);
                 install_source(workspace, &source.source(), &rpc);
                 workspace.files_fixture_runs = None;
                 workspace.browser_detach_runs = None;

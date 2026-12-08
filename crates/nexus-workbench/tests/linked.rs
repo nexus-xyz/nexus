@@ -466,7 +466,7 @@ async fn refuses_past_the_parents_child_worktrees() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A child at the depth limit gets no tools; the starts count up per tree.
+/// A child at the depth limit cannot start children; the starts count up per tree.
 #[tokio::test]
 async fn limits_depth_and_starts() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -493,7 +493,7 @@ async fn limits_depth_and_starts() {
             code(s.workbench.start_child(&leaf.id, child(agent, "Deeper")).await),
             OrchCode::DepthLimit
         );
-        // At the deepest level its agent gets no tools: its summary says so, and its orchestration can't be turned on.
+        // At the deepest level its agent cannot start children or turn orchestration on.
         assert_eq!((middle.at_depth_limit, leaf.at_depth_limit), (false, true));
         let on = ThreadPatch {
             orchestration: Some(true),
@@ -782,6 +782,8 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => {}
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;
@@ -898,7 +900,33 @@ async fn raising_a_childs_effort_above_its_parent_is_refused() {
         .unwrap_or_default();
     assert!(error.contains("high effort"), "{error}");
     // The model's default may be higher too.
-    assert!(s.workbench.update(&done.id, effort(None)).is_err());
+    let default = s
+        .workbench
+        .update(
+            &done.id,
+            ThreadPatch {
+                model: Some(Some("plain".into())),
+                ..effort(None)
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("the ancestor's effort must prevent this update"));
+    assert_eq!(
+        default,
+        "This session can't use the model's default level while a session it was started under runs at high \
+         effort. Set the sessions it was started under to Default, or pick a model that offers high effort or lower."
+    );
+    let effort_only = s
+        .workbench
+        .update(&done.id, effort(None))
+        .err()
+        .unwrap_or_else(|| panic!("Default must be refused"));
+    assert_eq!(
+        effort_only,
+        "This session can't use the model's default level while a session it was started under runs at high \
+         effort. Set the sessions it was started under to Default, or pick high effort or lower."
+    );
+    assert_eq!(thread(&s.workbench, &done.id).model, done.model);
     assert_eq!(thread(&s.workbench, &done.id).effort, Some(Effort::High));
     s.workbench
         .update(&done.id, effort(Some(Effort::Low)))

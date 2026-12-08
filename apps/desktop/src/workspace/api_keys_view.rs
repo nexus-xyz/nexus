@@ -30,6 +30,27 @@ const SIGN_IN_INSET: f32 = ROW_INSET + APP_ICON + 16.;
 /// A sign-in's row, shorter than its app's: it has one line.
 const SIGN_IN_HEIGHT: f32 = 44.;
 
+/// What a new key's lifetime is, said before it is made. Gateway gives `api` keys no expiry:
+/// a key works until someone revokes it.
+const NEW_KEY_LIFETIME: &str = "Never expires";
+
+/// What Create key shows.
+#[derive(Debug, PartialEq, Eq)]
+enum CreateButton {
+    Creating,
+    /// Gateway refuses a key with no name, so the button waits for one.
+    NeedsName,
+    Ready,
+}
+
+fn create_button(creating: bool, named: bool) -> CreateButton {
+    match (creating, named) {
+        (true, _) => CreateButton::Creating,
+        (false, false) => CreateButton::NeedsName,
+        (false, true) => CreateButton::Ready,
+    }
+}
+
 /// One app's sign-ins: the tokens of one kind that carry one name.
 pub(super) struct App<'a> {
     /// What `SettingsState::open_apps` keeps for an opened app.
@@ -279,7 +300,10 @@ impl Workspace {
                     let rows = keys
                         .iter()
                         .enumerate()
-                        .map(|(ix, token)| (ROW_INSET, self.key_row(ix, token, this_year, palette, cx)))
+                        .map(|(ix, token)| {
+                            let edge = ui::CardEdge::of(ix, keys.len());
+                            (ROW_INSET, self.key_row(ix, token, edge, this_year, palette, cx))
+                        })
                         .collect();
                     column.child(card(rows, palette))
                 };
@@ -288,7 +312,8 @@ impl Workspace {
                     let count = apps.iter().map(|app| app.sign_ins.len()).sum();
                     let mut rows = Vec::new();
                     for (ix, app) in apps.iter().enumerate() {
-                        self.app_rows(ix, app, this_year, palette, cx, &mut rows);
+                        let edge = ui::CardEdge::of(ix, apps.len());
+                        self.app_rows(ix, app, edge, this_year, palette, cx, &mut rows);
                     }
                     column = column
                         .child(head("Signed-in apps", Some(count), palette))
@@ -333,6 +358,7 @@ impl Workspace {
     /// The field that names a new key, and the button that makes it.
     fn render_create(&self, locked: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.settings;
+        let named = !state.token_label.read(cx).value().trim().is_empty();
         ui::card_frame(palette)
             .child(
                 ui::card_row()
@@ -353,14 +379,24 @@ impl Workspace {
                                     .child(Input::new(&state.token_label).appearance(false).disabled(locked)),
                             ),
                     )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(NEW_KEY_LIFETIME),
+                    )
                     .child(if locked {
                         ui::disabled_button("settings-create-key", "Create key", palette)
                             .debug_selector(|| "settings-create-key-locked".into())
-                    } else if state.creating {
-                        ui::disabled_button("settings-create-key", "Creating…", palette)
                     } else {
-                        ui::primary_button("settings-create-key", "Create key", palette)
-                            .on_click(cx.listener(|this, _, window, cx| this.create_token(window, cx)))
+                        match create_button(state.creating, named) {
+                            CreateButton::Creating => ui::disabled_button("settings-create-key", "Creating…", palette),
+                            CreateButton::NeedsName => {
+                                ui::disabled_button("settings-create-key", "Create key", palette)
+                            }
+                            CreateButton::Ready => ui::primary_button("settings-create-key", "Create key", palette)
+                                .on_click(cx.listener(|this, _, window, cx| this.create_token(window, cx))),
+                        }
                     }),
             )
             .into_any_element()
@@ -459,11 +495,14 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A key the person made: its name, its prefix and dates, and Revoke.
+    /// A key the person made: its name, its prefix and dates, and Revoke. A new key's tint rounds the corners it shares
+    /// with the card (`edge`).
+    #[allow(clippy::too_many_arguments)]
     fn key_row(
         &self,
         ix: usize,
         token: &ApiToken,
+        edge: ui::CardEdge,
         this_year: i32,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -477,7 +516,7 @@ impl Workspace {
         } else {
             dates(token, fresh, this_year)
         };
-        ui::card_row()
+        ui::card_edge(ui::card_row(), edge)
             .group(group.clone())
             .when(fresh, |row| row.bg(Palette::success().opacity(0.06)))
             .child(
@@ -513,11 +552,13 @@ impl Workspace {
     }
 
     /// An app's row, and when it is open, each of its sign-ins and a row that signs the others out. An app with one
-    /// sign-in has nothing to open: its row is the sign-in.
+    /// sign-in has nothing to open: its row is the sign-in. `edge`: the card's edges the app's rows meet.
+    #[allow(clippy::too_many_arguments)]
     fn app_rows(
         &self,
         ix: usize,
         app: &App,
+        edge: ui::CardEdge,
         this_year: i32,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -576,8 +617,9 @@ impl Workspace {
             short_day(app.latest(), this_year)
         );
         let key = app.key.clone();
-        let header = ui::focusable(
-            lead(ui::card_row())
+        // Open, its sign-ins show under it in the card.
+        let header = ui::card_focusable(
+            lead(ui::card_edge(ui::card_row(), edge.above(open)))
                 .id(SharedString::from(format!("settings-app-{ix}")))
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
@@ -739,7 +781,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings gpui's own `test` attribute in with `gpui_kit::*`.
-    use super::{ApiToken, apps, dates, keys, short_day};
+    use super::{ApiToken, CreateButton, apps, create_button, dates, keys, short_day};
 
     fn token(id: &str, kind: &str, label: &str, created_at: &str, current: bool) -> ApiToken {
         ApiToken {
@@ -782,6 +824,14 @@ mod tests {
         assert_eq!(short_day("2026-11-12T22:18:36Z", 2026), "Nov 12");
         assert_eq!(short_day("2027-02-10T00:00:00Z", 2026), "Feb 10, 2027");
         assert_eq!(short_day("soon", 2026), "soon");
+    }
+
+    #[test]
+    fn create_key_waits_for_a_name() {
+        assert_eq!(create_button(false, false), CreateButton::NeedsName);
+        assert_eq!(create_button(false, true), CreateButton::Ready);
+        assert_eq!(create_button(true, true), CreateButton::Creating);
+        assert_eq!(create_button(true, false), CreateButton::Creating);
     }
 
     #[test]

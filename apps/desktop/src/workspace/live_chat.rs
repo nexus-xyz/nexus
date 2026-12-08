@@ -5,6 +5,18 @@ use crate::gateway::{ChatChoices, Event};
 use crate::model::{ModelChoice, Role, SessionSummary};
 use gpui_kit::*;
 use nexus_workbench::chat_queue::{Item, Outcome, Queues};
+use std::collections::HashMap;
+
+/// The turns of the open chat and of the chats kept running off screen.
+#[derive(Default)]
+pub(super) struct ChatTurns {
+    /// The last turn id handed out. Detached chats retain their own turn ids.
+    pub(super) turn: u64,
+    /// The turn whose answer the open chat shows, while it is under way.
+    pub(super) asking: Option<u64>,
+    /// Chats whose answer goes on after the person left them, by turn.
+    pub(super) detached: HashMap<u64, DetachedChat>,
+}
 
 pub(super) struct DetachedChat {
     turn: u64,
@@ -113,45 +125,53 @@ impl Workspace {
     /// An attachment read belongs to its original entry, even when a running chat leaves the screen, or a chat left
     /// keeps its entries (`kept_chats.rs`).
     pub(super) fn chat_entry_mut(&mut self, id: usize) -> Option<&mut Entry> {
-        self.entries
+        self.open_chat
+            .entries_mut()
             .iter_mut()
             .chain(
-                self.detached_chats
+                self.chat_turns
+                    .detached
                     .values_mut()
                     .flat_map(|chat| chat.entries.iter_mut()),
             )
-            .chain(self.kept_chats.entries_mut())
+            .chain(self.chat_open.kept.entries_mut())
             .find(|entry| entry.id == id)
     }
 
     /// Move a running view into memory, keeping its request and queue alive.
-    pub(super) fn detach_live_chat(&mut self) -> bool {
+    pub(super) fn detach_live_chat(&mut self, cx: &App) -> bool {
         if self.detach_gateway_chat() {
             return true;
         }
-        let Some(turn) = self.asking else { return false };
-        let choices = self.chat_choices();
-        let queue_key = self.current.clone().unwrap_or_else(|| format!("pending-chat:{turn}"));
-        if self.current.is_none() {
+        let Some(turn) = self.chat_turns.asking else {
+            return false;
+        };
+        let choices = self.chat_choices(cx);
+        let queue_key = self
+            .open_chat
+            .id()
+            .map(String::from)
+            .unwrap_or_else(|| format!("pending-chat:{turn}"));
+        if self.open_chat.id().is_none() {
             self.chat_queue.queues.rename("", &queue_key);
         }
         self.chat_queue.editing = None;
         let run = DetachedChat {
             turn,
             draft: self.detach_draft(),
-            id: self.current.clone(),
-            title: self.title.clone(),
-            entries: std::mem::take(&mut self.entries),
+            id: self.open_chat.id().map(String::from),
+            title: self.open_chat.title().clone(),
+            entries: self.open_chat.take_entries(),
             model: self.model.clone(),
             choices,
-            archived: self.chat_archived,
+            archived: self.open_chat.archived(),
             running: true,
             queue_key,
             sent: self.chat_queue.sent.take(),
-            edit: self.edit_sent.take(),
+            edit: self.chat_edits.edit_sent.take(),
         };
-        self.asking = None;
-        self.detached_chats.insert(turn, run);
+        self.chat_turns.asking = None;
+        self.chat_turns.detached.insert(turn, run);
         true
     }
 
@@ -160,9 +180,10 @@ impl Workspace {
         if self.gateway_chat_answering(id) {
             return true;
         }
-        (self.asking.is_some() && self.current.as_deref() == Some(id))
+        (self.chat_turns.asking.is_some() && self.open_chat.is(id))
             || self
-                .detached_chats
+                .chat_turns
+                .detached
                 .values()
                 .any(|run| run.running && run.id.as_deref() == Some(id))
     }
@@ -172,15 +193,16 @@ impl Workspace {
         if self.cancel_gateway_chat(id) {
             return;
         }
-        if self.current.as_deref() == Some(id)
-            && let Some(turn) = self.asking.take()
+        if self.open_chat.is(id)
+            && let Some(turn) = self.chat_turns.asking.take()
         {
             if let Some(account) = self.account_gateway() {
                 account.stop(turn);
             }
         }
         let turns: Vec<_> = self
-            .detached_chats
+            .chat_turns
+            .detached
             .iter()
             .filter(|(_, run)| run.id.as_deref() == Some(id))
             .map(|(turn, _)| *turn)
@@ -189,7 +211,7 @@ impl Workspace {
             if let Some(account) = self.account_gateway() {
                 account.stop(turn);
             }
-            self.detached_chats.remove(&turn);
+            self.chat_turns.detached.remove(&turn);
         }
         self.chat_queue.queues.clear(id);
     }
@@ -198,17 +220,17 @@ impl Workspace {
     /// answer ends as Stop leaves it: what streamed stays, marked as stopped, and its Thinking animation ends.
     pub(super) fn cancel_live_chats(&mut self) {
         self.revoke_gateway_chat();
-        if let Some(turn) = self.asking.take() {
+        if let Some(turn) = self.chat_turns.asking.take() {
             if let Some(account) = self.account_gateway() {
                 account.stop(turn);
             }
-            if let Some(entry) = self.entries.last_mut() {
+            if let Some(entry) = self.open_chat.entries_mut().last_mut() {
                 entry.streaming = false;
                 entry.stopped = true;
             }
         }
         let account = self.account_gateway();
-        for (_, run) in self.detached_chats.drain() {
+        for (_, run) in self.chat_turns.detached.drain() {
             if run.running
                 && let Some(account) = &account
             {
@@ -224,7 +246,7 @@ impl Workspace {
             return false;
         };
         let Some(turn) = event_turn(event) else { return false };
-        let Some(mut run) = self.detached_chats.remove(&turn) else {
+        let Some(mut run) = self.chat_turns.detached.remove(&turn) else {
             return false;
         };
         update_entries(&mut run.entries, event, cx);
@@ -235,17 +257,12 @@ impl Workspace {
                 run.queue_key = id.clone();
                 run.id = Some(id.clone());
                 run.title = title.clone().into();
-                if !self.sessions.iter().any(|session| session.id == *id) {
-                    self.sessions.insert(
-                        0,
-                        SessionSummary {
-                            id: id.clone(),
-                            title: title.clone(),
-                            day: Some(crate::model::today()),
-                            at_ms: Some(crate::code::now_ms()),
-                        },
-                    );
-                }
+                self.chat_sessions.add_if_new(SessionSummary {
+                    id: id.clone(),
+                    title: title.clone(),
+                    day: Some(crate::model::today()),
+                    at_ms: Some(crate::code::now_ms()),
+                });
             }
             Event::Asked { .. } => {
                 run.sent = None;
@@ -270,14 +287,13 @@ impl Workspace {
                 );
                 account.list_sessions();
                 if let Some(item) = next {
-                    self.turn += 1;
-                    run.turn = self.turn;
+                    self.chat_turns.turn += 1;
+                    run.turn = self.chat_turns.turn;
                     run.running = true;
-                    self.next_entry += 1;
-                    run.entries
-                        .push(Entry::user(self.next_entry, item.text.clone()).with_attachments(item.payload.clone()));
-                    self.next_entry += 1;
-                    run.entries.push(Entry::answer(self.next_entry, "", true, cx));
+                    run.entries.push(
+                        Entry::user(self.open_chat.next_id(), item.text.clone()).with_attachments(item.payload.clone()),
+                    );
+                    run.entries.push(Entry::answer(self.open_chat.next_id(), "", true, cx));
                     account.ask(
                         run.turn,
                         run.id.clone(),
@@ -295,7 +311,7 @@ impl Workspace {
             }
             _ => {}
         }
-        self.detached_chats.insert(run.turn, run);
+        self.chat_turns.detached.insert(run.turn, run);
         cx.notify();
         true
     }
@@ -305,30 +321,30 @@ impl Workspace {
             return true;
         }
         let turn = self
-            .detached_chats
+            .chat_turns
+            .detached
             .iter()
             .filter(|(_, run)| run.id.as_deref() == id)
             .map(|(turn, _)| *turn)
             .max();
         let Some(turn) = turn else { return false };
-        let Some(run) = self.detached_chats.remove(&turn) else {
+        let Some(run) = self.chat_turns.detached.remove(&turn) else {
             return false;
         };
         if run.id.is_none() {
             self.chat_queue.queues.rename(&run.queue_key, "");
         }
-        self.current = run.id;
-        self.title = run.title;
-        self.entries = run.entries;
-        self.asking = run.running.then_some(turn);
+        self.open_chat.show(run.id, run.title);
+        self.open_chat.set_entries(run.entries);
+        self.chat_turns.asking = run.running.then_some(turn);
         self.model = run.model;
         self.choices.team = Some(run.choices.team.unwrap_or_default());
         self.choices.web_search = Some(run.choices.web_search);
         self.choices.session_web_search = Some(run.choices.web_search);
-        self.chat_archived = run.archived;
+        self.open_chat.set_archived(run.archived);
         self.chat_queue.sent = run.sent;
-        self.edit_sent = run.edit;
-        self.opening = false;
+        self.chat_edits.edit_sent = run.edit;
+        self.chat_open.loading = false;
         if !run.running {
             self.edit_not_sent(turn, window, cx);
         }

@@ -3,6 +3,7 @@
 use crate::Result;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A verified person in one Gateway and organization. `scope` is the workbench's Gateway/organization scope.
@@ -27,6 +28,8 @@ pub enum ContentPolicy {
 pub const KEY_ROTATED: &str = "session sync: the thread's content key rotated";
 /// One person's synced threads in the organization hold Gateway's limit (413 `session_store_full`).
 pub const STORE_FULL: &str = "session sync: synced sessions are full in this organization; delete some";
+/// Gateway no longer has the thread (410 `thread_deleted`, 404 `thread_not_found`). Its phone control ends.
+pub const THREAD_GONE: &str = "session sync: Gateway no longer has the thread";
 
 /// How Gateway vouches for the person's devices: `GET /v1/devices`'s `trust`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -81,9 +84,50 @@ pub trait Backend: Send + Sync {
     fn append(&self, batch: Batch) -> BoxFuture<'_, Result<u64>>;
     /// Idempotently remove the remote thread and its locked keys (crypto-shredding).
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>>;
+    /// Whether each of the person's synced threads that Gateway lists is archived, by synced id. None when Gateway does
+    /// not say, as one from before archives: the engine then leaves every archive alone. A thread it does not list is
+    /// left alone too.
+    fn archives(&self) -> BoxFuture<'_, Result<Option<HashMap<String, bool>>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Archive a synced thread for every device, or bring it back. Called only after [`Backend::archives`] answered.
+    fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err(NO_ARCHIVES.to_string()) })
+    }
+    /// Keep a synced thread from the person's teammates. Gateway takes it before the first event once this person's
+    /// keys for the thread are stored, and then makes the thread private. A backend that cannot refuses, so a thread
+    /// that must stay private is never uploaded.
+    fn set_private(&self, _thread: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err("session sync: this backend cannot keep a thread private".to_string()) })
+    }
+    /// Whether the person deleted this synced thread elsewhere: true only when Gateway keeps its deletion (410
+    /// `thread_deleted`). A thread Gateway never had (404) is not deleted: its first upload may not have landed yet.
+    fn deleted(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals
+    }
+    /// How many times a directory read found a trusted device this backend had not seen, its first read included. 0
+    /// before any read. When it changes, the engine gives that device every synced thread's keys at once
+    /// ([`Backend::lacking_copies`]), not a few idle threads at a time.
+    fn holders_gained(&self) -> u64 {
+        0
+    }
+    /// Of `threads` (synced ids), the ones whose stored keys a trusted device lacks, by this computer's own records of
+    /// whom it gave each epoch to. Local: no network.
+    fn lacking_copies(&self, _threads: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The person's devices other than this one whose signed commands this computer opens, as the last verified
+    /// directory read named them. Empty before a read, and after one refused this device.
+    fn controllers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The name Gateway's device list gave one of [`Backend::controllers`] at the last verified directory read.
+    fn device_name(&self, _device_id: &str) -> Option<String> {
+        None
     }
     /// Advertise the computer's local opt-in. Legacy backends never receive remote commands.
     fn supports_control(&self) -> bool {
@@ -92,9 +136,59 @@ pub trait Backend: Send + Sync {
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
+    /// the session offline. A backend without its own publishes a disabled lease.
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.control_lease(thread, false)
+    }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// One thread's commands, as [`Backend::control_commands`] checks them. A CLI run reads only its own thread, so
+    /// other threads' commands cannot fill its read. By default, the device inbox, kept to `thread`.
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            let mut commands = self.control_commands().await?;
+            commands.retain(|command| command.thread_id == thread);
+            Ok(commands)
+        })
+    }
+    /// The inbox with the commands this computer refuses: addressed to it, but from an untrusted sender, badly
+    /// signed, unreadable, expired or invalid. The loop claims each one and rejects it. A backend that refuses nothing
+    /// returns only [`Backend::control_commands`].
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async {
+            Ok(super::control::Inbox {
+                commands: self.control_commands().await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// One thread's inbox, with the commands refused there, as [`Backend::control_inbox`] reads the device's. A
+    /// backend that refuses nothing returns only [`Backend::control_thread_commands`].
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            Ok(super::control::Inbox {
+                commands: self.control_thread_commands(&thread).await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// Gateway's clock now, in Unix milliseconds, as far as this backend knows it: command expiry is judged by it.
+    /// This computer's clock when Gateway has not said.
+    fn control_now(&self) -> i64 {
+        crate::now_ms()
+    }
+    /// Gateway's clock minus this computer's, as last measured. None before a measurement, or from an older Gateway.
+    fn control_skew(&self) -> Option<i64> {
+        None
+    }
+    /// Why Remote control cannot work now, as the last read of the device directory found it.
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        None
     }
     fn control_claim(&self, _thread: &str, _id: &str) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async { Ok(false) })
@@ -102,16 +196,62 @@ pub trait Backend: Send + Sync {
     fn control_finish(&self, _thread: &str, _id: &str, _completed: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Phone control's wake-up: follow the person's live command states, and notify `wake` when a command
-    /// may wait in this computer's inbox, and once when the stream opens. Returns when the stream ends, and an error when
-    /// it cannot open. A backend without one never wakes the loop: its inbox poll goes on.
-    fn control_watch(&self, _wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
+    /// Phone control's wake-up: follow the person's live events, notify `wakes.commands` when a command may wait in
+    /// this computer's inbox, and `wakes.sessions` when a local session has an input for this computer. Both once when
+    /// the stream opens. Returns when the stream ends, and an error when it cannot open. A backend without one never
+    /// wakes the loops: their polls go on.
+    fn control_watch(&self, _wakes: Wakes) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
+    /// The device link (LINK.md): who this computer is to Gateway's link routes and to a phone. None, the default: no
+    /// link. No network.
+    fn link_access(&self) -> Option<LinkAccess> {
+        None
+    }
+    /// This device's Ed25519 signature for the link: `auth` bytes over a handshake hash, or a Gateway proof text.
+    fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
+        None
+    }
+    /// This device's id, from the cached directory.
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async { Err("device link: this backend has no link".to_string()) })
+    }
+    /// A phone's Ed25519 signing key when it is one of the person's verified holders, from the cached directory. A device
+    /// the cache does not know refreshes the directory once, at most every so often per `source` (the address or relay
+    /// stream it came from), so one peer cannot spend the refreshes another needs. None for a known phone's recheck.
+    fn link_phone<'a>(&'a self, _device: &'a str, _source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(async { None })
+    }
+    /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
+    /// elsewhere is dropped within a minute.
+    fn link_peers(&self, _linked: bool) {}
+}
+
+/// Who this computer is on the device link, for [`Backend::link_access`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkAccess {
+    /// Gateway's base URL, as the person's client uses it.
+    pub gateway: String,
+    pub tenant_id: String,
+    pub person_id: String,
+    /// The person's token, for the host connection's `Authorization`.
+    pub token: String,
+    /// `x-nexus-client`.
+    pub client: String,
+}
+
+/// What the live stream wakes ([`Backend::control_watch`]): the command pass and the local-children pass.
+#[derive(Clone, Default)]
+pub struct Wakes {
+    pub commands: Arc<tokio::sync::Notify>,
+    pub sessions: Arc<tokio::sync::Notify>,
 }
 
 /// [`Backend::control_watch`]'s answer from a backend that has no live stream.
 pub const NO_CONTROL_WATCH: &str = "phone control: this backend has no live command stream";
+
+/// [`Backend::set_archived`]'s answer from a backend that keeps no archive.
+pub const NO_ARCHIVES: &str = "session sync: this backend keeps no archive";
 
 /// An opaque key owned by the shared crypto core. Never expose secret bytes, Debug, or serialization here.
 pub trait ContentKey: Send + Sync {

@@ -128,6 +128,8 @@ pub(crate) struct LinuxCommon {
     pub(crate) signal: LoopSignal,
     pub(crate) menus: Vec<OwnedMenu>,
     app_name: Option<String>,
+    // Nexus: D-Bus notifications require a graphical backend.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     system_notifications: crate::linux::system_notifications::SystemNotificationState,
     #[cfg_attr(
         not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))),
@@ -167,6 +169,11 @@ impl LinuxCommon {
 
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
 
+        // Nexus: The platform owns one notification task.
+        #[cfg(any(feature = "wayland", feature = "x11"))]
+        let system_notifications =
+            crate::linux::system_notifications::SystemNotificationState::new(&background_executor);
+
         let common = LinuxCommon {
             background_executor,
             foreground_executor: ForegroundExecutor::new(dispatcher),
@@ -179,8 +186,8 @@ impl LinuxCommon {
             signal,
             menus: Vec::new(),
             app_name: None,
-            system_notifications: crate::linux::system_notifications::SystemNotificationState::new(
-            ),
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            system_notifications,
             power_sender,
             power_listener_started: false,
             power_mode: PowerMode::Unknown,
@@ -1028,6 +1035,7 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.app_name = Some(name.to_string()));
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
         self.with_common(|common| {
             common
@@ -1036,10 +1044,12 @@ impl Platform for LinuxPlatform {
         });
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     fn dismiss_system_notification(&self, tag: &str) {
         self.with_common(|common| common.system_notifications.dismiss(tag));
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     fn on_system_notification_response(
         &self,
         callback: Box<dyn FnMut(gpui::SystemNotificationResponse)>,

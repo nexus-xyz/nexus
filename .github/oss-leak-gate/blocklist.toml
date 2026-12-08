@@ -11,6 +11,12 @@ regex = '''eng/factory|oss/(?:export|INVENTORY|go-no-go|split-rehearsal)|factory
 keywords = ["eng/factory", "oss/", "factory-release", "services/frontend", "nexus-gateway/"]
 
 [[rules]]
+id = "private-repo-name"
+description = "A private repository of Nexus by name: the monorepo or a service. Readers of this repository cannot open it."
+regex = '''(?i)\bnexus-monorepo\b|\bnexus-[a-z]+-service\b'''
+keywords = ["nexus-monorepo", "-service"]
+
+[[rules]]
 id = "internal-ticket-id"
 description = "An internal tracker id (ENG-n, INF-n)."
 regex = '''\b(?:ENG|INF)-[0-9]+\b'''
@@ -18,7 +24,7 @@ keywords = ["eng-", "inf-"]
 
 [[rules]]
 id = "agent-session-link"
-description = "A link to a private coding-agent session. Only its owner can open it."
+description = "A link to a private Claude Code session. Only its owner can open it."
 regex = '''claude\.ai/code/session_[A-Za-z0-9]+'''
 keywords = ["claude.ai/code/session_"]
 
@@ -96,3 +102,18 @@ condition = "AND"
 paths = ['''(^|/)(nexus-cli|apps/cli)/tests/help\.rs$''']
 regexTarget = "match"
 regexes = ['''^ada@gmail\.com$''']
+
+# The phone app (2026-11-27). app.json names no store account: app.config.ts reads them from the environment, so a
+# fork builds under its own. A store account id written back into the app's config is reported here.
+[[rules]]
+id = "store-account"
+description = "A store account in the phone app's config: EAS project or owner, App Store Connect app, Apple team."
+path = '''(^|/)apps/mobile/[^/]+\.json$'''
+regex = '''"(?:ascAppId|appleTeamId|projectId|owner)"\s*:\s*"'''
+keywords = ["ascappid", "appleteamid", "projectid", "owner"]
+
+[[rules]]
+id = "app-host"
+description = "A Fly or Vercel app host: a deployment's own name, not a public domain."
+regex = '''(?i)\b[a-z0-9-]+\.(?:fly\.dev|vercel\.app)\b'''
+keywords = ["fly.dev", "vercel.app"]

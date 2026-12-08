@@ -554,8 +554,6 @@ fn prepaint_view(
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
-                    // Nexus: the layout dump needs every element painted, every frame (`layout_dump.rs`).
-                    && !crate::layout_dump::enabled()
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -637,12 +635,22 @@ fn paint_view(
                     // actually painted, and output replayed under a different opacity is
                     // redrawn on the next frame.
                     if let Some(element) = element {
+                        // Nexus: the layout dump keeps what the view records, for the frames that reuse its paint.
+                        let dump_start = crate::layout_dump::enabled()
+                            .then(crate::layout_dump::view_start)
+                            .flatten();
                         let refreshing = mem::replace(&mut window.refreshing, true);
                         element.paint(window, cx);
                         window.refreshing = refreshing;
                         element_state.cache_key.opacity = opacity;
+                        if let Some(start) = dump_start {
+                            crate::layout_dump::view_painted(entity_id.as_u64(), start);
+                        }
                     } else {
                         window.reuse_paint(element_state.paint_range.clone());
+                        if crate::layout_dump::enabled() {
+                            crate::layout_dump::view_reused(entity_id.as_u64());
+                        }
                         if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
                             window.request_animation_frame();
                         }

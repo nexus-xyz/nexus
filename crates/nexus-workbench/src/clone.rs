@@ -134,10 +134,14 @@ fn clone_args(url: &str, cloud: bool) -> Vec<&str> {
 pub struct GithubAuth(String);
 
 impl GithubAuth {
-    /// None for a token that is not letters, digits and `_` (every GitHub token is).
+    /// None for a token that is not letters, digits, `_`, `-` and `.`. GitHub's newer installation tokens carry `-`
+    /// and `.` (about 390 characters).
     pub fn new(token: &str) -> Option<GithubAuth> {
-        let plain =
-            !token.is_empty() && token.len() <= 512 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let plain = !token.is_empty()
+            && token.len() <= 512
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
         plain.then(|| GithubAuth(token.to_string()))
     }
 
@@ -707,12 +711,19 @@ fn refresh(
 /// On a cloud machine, for a setup a person or organization opted into: runs the repository's `.agents/setup` once when it is an
 /// executable file, from `dest`, for at most [`AGENTS_SETUP_LIMIT`], with what it printed in [`AGENTS_SETUP_LOG`].
 /// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
-/// could not start, git config it planted) answers why, for the person: the clone stands either way.
-pub fn agents_setup(dest: &Path, home: &Path, path: &str, progress: &dyn Fn(Progress)) -> Result<(), String> {
+/// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
+/// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike.
+pub fn agents_setup(
+    dest: &Path,
+    others: &[PathBuf],
+    home: &Path,
+    path: &str,
+    progress: &dyn Fn(Progress),
+) -> Result<(), String> {
     if !blobless() {
         return Ok(());
     }
-    run_setup(dest, home, path, AGENTS_SETUP_LIMIT, true, progress)
+    run_setup(dest, others, home, path, AGENTS_SETUP_LIMIT, true, progress)
 }
 
 /// `.agents/setup` run as the host's own user: tests of what does not depend on the user.
@@ -724,13 +735,19 @@ pub(crate) fn run_agents_setup(
     limit: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(dest, home, path, limit, false, progress)
+    run_setup(dest, &[], home, path, limit, false, progress)
 }
 
 /// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) fn run_agents_setup_as_user(dest: &Path, home: &Path, path: &str, limit: Duration) -> Result<(), String> {
-    run_setup(dest, home, path, limit, true, &|_| {})
+pub(crate) fn run_agents_setup_as_user(
+    dest: &Path,
+    others: &[PathBuf],
+    home: &Path,
+    path: &str,
+    limit: Duration,
+) -> Result<(), String> {
+    run_setup(dest, others, home, path, limit, true, &|_| {})
 }
 
 /// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
@@ -738,6 +755,7 @@ pub(crate) fn run_agents_setup_as_user(dest: &Path, home: &Path, path: &str, lim
 /// as the host's user instead.
 fn run_setup(
     dest: &Path,
+    others: &[PathBuf],
     home: &Path,
     path: &str,
     limit: Duration,
@@ -750,13 +768,21 @@ fn run_setup(
     }
     progress(Progress::stage("Running .agents/setup"));
     // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
-    let hooks_before = separate.then(|| hooks_of(dest));
+    let repos: Vec<&Path> = std::iter::once(dest)
+        .chain(others.iter().map(PathBuf::as_path))
+        .collect();
+    let hooks_before: Option<Vec<_>> = separate.then(|| repos.iter().map(|repo| hooks_of(repo)).collect());
     if separate {
         #[cfg(target_os = "linux")]
         // A clone handed over in part goes back whole.
-        let handed = crate::setup_user::hand_over(home, dest).inspect_err(|_| {
-            let _ = crate::setup_user::take_back(dest);
-        });
+        let handed = repos
+            .iter()
+            .try_for_each(|repo| crate::setup_user::hand_over(home, repo))
+            .inspect_err(|_| {
+                for repo in &repos {
+                    let _ = crate::setup_user::take_back(repo);
+                }
+            });
         #[cfg(not(target_os = "linux"))]
         let handed: Result<(), String> = Err("a separate setup user needs Linux".into());
         if let Err(why) = handed {
@@ -829,7 +855,12 @@ fn run_setup(
     // The clone goes back to the host's user before git reads its config as that user. Until it does, the setup has
     // not ended: a clone left the setup user's is never the agent's.
     #[cfg(target_os = "linux")]
-    if separate && let Err(error) = crate::setup_user::take_back(dest) {
+    if separate
+        && let Some(error) = repos
+            .iter()
+            .filter_map(|repo| crate::setup_user::take_back(repo).err())
+            .next()
+    {
         let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
@@ -837,9 +868,21 @@ fn run_setup(
         }
         return Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."));
     }
-    let mut planted = take_out_planted_config(dest, path);
-    if let Some(before) = &hooks_before {
-        planted.extend(take_out_planted_hooks(dest, before));
+    let mut planted = Vec::new();
+    for (at, repo) in repos.iter().enumerate() {
+        let mut found = take_out_planted_config(repo, path);
+        if let Some(before) = hooks_before.as_ref().and_then(|all| all.get(at)) {
+            found.extend(take_out_planted_hooks(repo, before));
+        }
+        let name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        planted.extend(
+            found
+                .into_iter()
+                .map(|entry| if at == 0 { entry } else { format!("{name}: {entry}") }),
+        );
     }
     let said = if planted.is_empty() {
         said
@@ -866,11 +909,10 @@ fn run_setup(
     }
 }
 
-/// Runs the repository's `.agents/resume` from `dest` for at most `limit`, with exactly `env` as its environment: the
-/// agent's own (the host's, with the person's credentials from `agent.env`), so it can do what a session could. Ok when
-/// it finished well or there is none to run. A failure (a non-zero exit, a stop at the limit, a run that could not
-/// start) answers a short why for the status line; it never blocks anything. What it printed is in
-/// [`AGENTS_RESUME_LOG`], and what it left running ends with it.
+/// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
+/// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
+/// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
+/// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
 pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], limit: Duration) -> Result<(), String> {
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {
@@ -2105,7 +2147,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap_or_default();
         track_all_branches(&dest, &path).unwrap_or_else(|e| panic!("{e}"));
         let wt = root.join("wt");
-        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path).unwrap_or_else(|e| panic!("{e}"));
+        git::add_review_worktree(&dest, &wt, "review/pr-7", 7, "main", &path, None).unwrap_or_else(|e| panic!("{e}"));
         let shallow = git::git(&dest, &["rev-parse", "--is-shallow-repository"]).unwrap_or_default();
         assert_eq!(shallow, "false", "the history was completed before the worktree");
         assert!(git::merge_base(&wt, "origin/main", "HEAD").is_ok());

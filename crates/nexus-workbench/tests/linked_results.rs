@@ -53,6 +53,13 @@ fn started(events: &[nexus_workbench::event::StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
 }
 
+// Workbench logs Session after spawning the process, even if a stop arrived during spawn.
+// These tests have not stopped the child yet, so its process is running.
+// TurnStart comes before spawn. An interrupt at that point cancels the launch in stop_turn.
+fn spawned(events: &[nexus_workbench::event::StoredEvent]) -> bool {
+    events.iter().any(|e| matches!(e.event, WbEvent::Session { .. }))
+}
+
 fn reads(events: &[nexus_workbench::event::StoredEvent]) -> Vec<i64> {
     events
         .iter()
@@ -86,6 +93,8 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         // Not among the agents this test runs.
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "cursor")]
         SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
@@ -172,7 +181,7 @@ async fn result_message(name: &str, agent: SessionAgent) {
     assert!(text.contains("status=\"completed\""));
     until("the message is read", || !has_result(&s.workbench, &lead.id, &a.id)).await;
     assert!(reads(&s.workbench.events(&lead.id, 0).unwrap_or_default()).contains(&row.seq));
-    assert_eq!(launches_of(&s, &lead.id).len(), 1, "a result never starts a process");
+    assert_eq!(launches_of(&s, &lead.id).len(), 1, "the result uses the existing run");
     let children = s.workbench.list_children(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         children.limits.turns_left,
@@ -193,10 +202,8 @@ async fn happy_result_message_for_a_codex_lead() {
     result_message("happy-message-codex", SessionAgent::Codex).await;
 }
 
-/// The reaper stopped the lead. Its child's result never starts it; it
-/// goes in front of the person's next message, logged as a row of its own before it.
 #[tokio::test]
-async fn f5_result_waits_for_the_person() {
+async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup_with(&format!("f5-{agent:?}"), bounded(), true, |config| Config {
             idle_after: Duration::from_millis(1),
@@ -212,7 +219,7 @@ async fn f5_result_waits_for_the_person() {
         )
         .await;
         let c = start(&s, &lead.id, agent, "Builder", "slow Build it").await;
-        wait_for(&s.workbench, &c.id, started).await;
+        wait_for(&s.workbench, &c.id, spawned).await;
         until("the reaper stops the lead", || {
             s.workbench.reap_idle();
             !s.workbench.is_live(&lead.id)
@@ -221,27 +228,13 @@ async fn f5_result_waits_for_the_person() {
         assert!(s.workbench.is_live(&c.id), "a child in a turn is not idle");
         s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
-        until("the lead counts the result", || {
-            thread(&s.workbench, &lead.id).pending_results == 1
-        })
-        .await;
-        assert!(!s.workbench.is_live(&lead.id));
-        assert_eq!(launches_of(&s, &lead.id).len(), 1);
-
-        s.workbench
-            .send(&lead.id, "Go on")
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
         let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+        assert_eq!(turn_ends(&events), [TurnStatus::Completed; 2]);
         let rows = users(&events);
-        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[1].0.starts_with(RESULTS_HEADER) && rows[1].0.contains("status=\"stopped\""));
         assert_eq!(rows[1].1, from(&c.id, "Builder"));
-        assert_eq!(rows[2], ("Go on".to_string(), None));
-        until("the person's message is read", || {
-            !has_result(&s.workbench, &lead.id, &c.id)
-        })
-        .await;
+        until("the result is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
         assert_eq!(launches_of(&s, &lead.id).len(), 2);
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
@@ -348,8 +341,8 @@ async fn u1_dead_wait_is_cut_at_turn_end() {
 
 /// A child's result never joins its lead's turn under way, as Nexus's own notice can (`Workbench::steer_notice`): a
 /// result goes by one way at a time. With no wait open, it stays
-/// pending until the lead's turn ends, then goes in as a message of its own. `message_session` is pinned the same way
-/// by `message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own`.
+/// pending until the lead's turn ends, then goes in as a message of its own. Non-steering `message_session` targets
+/// stay pinned by `message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own`.
 #[tokio::test]
 async fn a_result_never_joins_the_leads_turn_under_way() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -640,9 +633,10 @@ async fn a_new_wait_supersedes_the_open_one() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A command cannot launch a replacement process. Pending child results survive rejection and resume normally.
+/// With no process, a command resumes the lead as any message does, but goes alone: a pending child result is not
+/// framed into it, and follows as its own message after the command's turn.
 #[tokio::test]
-async fn an_unavailable_slash_command_preserves_results_until_a_normal_resume() {
+async fn a_slash_command_resumes_a_stopped_lead_alone_and_its_results_follow() {
     let s = setup("slash", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     // Not running, and not halted as the person's Stop would.
@@ -654,20 +648,21 @@ async fn an_unavailable_slash_command_preserves_results_until_a_normal_resume() 
         thread(&s.workbench, &lead.id).pending_results == 1
     })
     .await;
-    let before = s.workbench.events(&lead.id, 0).expect("existing events").len();
-    assert!(s.workbench.send(&lead.id, "/compact").await.is_err());
-    assert!(!s.workbench.is_live(&lead.id));
-    assert_eq!(s.workbench.events(&lead.id, 0).expect("unchanged events").len(), before);
-    assert_eq!(thread(&s.workbench, &lead.id).pending_results, 1);
+    let rows_before = users(&s.workbench.events(&lead.id, 0).expect("existing events")).len();
     s.workbench
-        .send(&lead.id, "Resume the release")
+        .send(&lead.id, "/compact")
         .await
-        .expect("normal resume");
-    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() >= 2).await;
-    let rows = users(&events);
-    assert!(rows.iter().all(|(text, _)| text != "/compact"));
-    assert!(rows.iter().any(|(text, _)| text == "Resume the release"));
-    until("the message is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
+        .expect("the command resumes the lead");
+    until("the result follows the command", || {
+        !has_result(&s.workbench, &lead.id, &c.id)
+    })
+    .await;
+    let rows = users(&s.workbench.events(&lead.id, 0).expect("events"));
+    let after = &rows[rows_before..];
+    assert_eq!(after.len(), 2, "{rows:?}");
+    assert_eq!(after[0], ("/compact".to_string(), None), "the command goes alone");
+    assert!(after[1].0.starts_with(RESULTS_HEADER), "{:?}", after[1]);
+    assert!(matches!(&after[1].1, Some(Sender::Session { thread_id, .. }) if *thread_id == c.id));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -700,7 +695,7 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let first = last_end(&s, &lead.id);
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     let refused = s
         .workbench
         .revert_to_turn(&lead.id, first)
@@ -827,7 +822,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let plain = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     until("the reaper stops the lead with no crew", || {
         s.workbench.reap_idle();
         !s.workbench.is_live(&plain.id)
@@ -840,15 +835,15 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// `message_session` answers `busy` while the child has a turn, and `not_your_session` for any session that is not a
-/// direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
+/// `message_session` answers `busy` while a non-steering child has a turn, and `not_your_session` for any session
+/// that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
 #[tokio::test]
 async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() {
-    let s = setup("message", bounded());
+    let s = setup_all_agents("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
-    let c = start(&s, &lead.id, SessionAgent::Codex, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    let c = start(&s, &lead.id, SessionAgent::Antigravity, "Holder", "please run ls").await;
+    approval(&s.workbench, &c.id).await;
     let message = |parent: &str, child: &str| {
         let (workbench, parent, child) = (s.workbench.clone(), parent.to_string(), child.to_string());
         async move {

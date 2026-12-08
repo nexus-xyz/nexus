@@ -26,6 +26,7 @@ mod api_explorer;
 mod audit;
 mod billing;
 mod cloud;
+mod co_author;
 mod connectors;
 mod design_systems;
 /// Settings › App, and the panel's Settings (`workspace/panel_view.rs`).
@@ -35,6 +36,7 @@ mod download;
 mod gateways;
 mod general;
 mod hooks;
+mod keep_awake;
 pub(crate) mod local_providers;
 mod local_sessions;
 mod mcp;
@@ -106,6 +108,7 @@ pub enum PageId {
     Servers,
     Cloud,
     DesktopApp,
+    KeepAwake,
     LocalSessions,
     SharedMemory,
     Privacy,
@@ -124,7 +127,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 38] = [
+    pub const ALL: [PageId; 39] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -150,6 +153,7 @@ impl PageId {
         PageId::Servers,
         PageId::Cloud,
         PageId::DesktopApp,
+        PageId::KeepAwake,
         PageId::LocalSessions,
         PageId::SharedMemory,
         PageId::Privacy,
@@ -194,7 +198,7 @@ impl PageId {
         match self {
             PageId::Overview => "Overview",
             PageId::Usage => "Usage",
-            PageId::Agent => "Assistant",
+            PageId::Agent => "Nexus",
             PageId::AgentErrands => "Errands",
             PageId::AgentDiscover => "Discover",
             // Nexus UI's name for the view; "What Nexus knows" before the design named it.
@@ -219,6 +223,7 @@ impl PageId {
             PageId::Servers => "Remote servers",
             PageId::Cloud => "Cloud",
             PageId::DesktopApp => "Desktop app",
+            PageId::KeepAwake => "Keep awake",
             PageId::LocalSessions => "Local sessions",
             PageId::SharedMemory => "Shared memory",
             PageId::Privacy => "Privacy",
@@ -262,6 +267,7 @@ impl PageId {
             PageId::Servers => servers::NATIVE,
             PageId::Cloud => cloud::NATIVE,
             PageId::DesktopApp => desktop_app::NATIVE,
+            PageId::KeepAwake => true,
             PageId::LocalSessions => local_sessions::NATIVE,
             PageId::SharedMemory => true,
             PageId::Privacy => privacy::NATIVE,
@@ -309,6 +315,7 @@ impl PageId {
             PageId::Servers => "settings/servers",
             PageId::Cloud => "settings/cloud",
             PageId::DesktopApp => "settings/this-computer",
+            PageId::KeepAwake => "settings/keep-awake",
             PageId::LocalSessions => "settings/local-sessions",
             PageId::SharedMemory => "settings/shared-memory",
             PageId::Privacy => "settings/privacy",
@@ -548,7 +555,9 @@ impl PageId {
             ),
             Self::Gateways => Device(|_, ctx, window, cx| gateways::build(ctx, window, cx)),
             Self::Worktrees => Mixed(|_, device, account, window, cx| worktrees::build(device, account, window, cx)),
-            Self::Subsessions => Device(|_, ctx, window, cx| subsessions::build(ctx, window, cx)),
+            Self::Subsessions => {
+                Mixed(|_, device, account, window, cx| subsessions::build(device, account, window, cx))
+            }
             Self::Hooks => Device(|_, ctx, window, cx| hooks::build(ctx, window, cx)),
             Self::Servers => Mixed(|_, device, account, window, cx| servers::build(device, account, window, cx)),
             Self::Cloud => Builder::account_with_locked(
@@ -556,8 +565,9 @@ impl PageId {
                 |_, _, cx| Some(cloud::build_locked(cx)),
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
+            Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
-            Self::SharedMemory => Device(|_, _, _, cx| shared_memory::build(cx)),
+            Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),
             Self::Members => Builder::account_with_locked(
                 |_, ctx, window, cx| members::build(ctx, window, cx),

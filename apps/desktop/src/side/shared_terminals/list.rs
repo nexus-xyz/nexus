@@ -10,8 +10,10 @@ pub(super) enum Tone {
     Attention,
     /// Running now: the mark breathes.
     Running,
-    /// Starting, waiting on the provider, or stopping.
+    /// Starting, or waiting on the provider.
     Pending,
+    /// The person asked it to stop, and it has not ended yet: the running dot becomes a filled square.
+    Stopping,
     /// Ended with exit code 0.
     Done,
     /// Ended with another code, or failed to start.
@@ -29,7 +31,7 @@ pub(super) fn tone(entry: &Entry) -> Tone {
         return Tone::Attention;
     }
     if entry.stop_requested && entry.status == "running" {
-        return Tone::Pending;
+        return Tone::Stopping;
     }
     match (entry.status.as_str(), entry.exit_code) {
         ("running", _) => Tone::Running,
@@ -58,6 +60,50 @@ pub(super) fn label(name: &str, command: &str) -> Option<String> {
     let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = flat(name);
     (!name.is_empty() && !flat(command).starts_with(&name)).then_some(name)
+}
+
+/// Whether an open command's details show its whole command. A request always does: the person reviews it there. A
+/// command of more lines does, and so does one the row cuts. `cut` is the row's last measure, `None` before its first
+/// paint: the box shows until the row is known to show the command whole.
+pub(super) fn shows_command(more_lines: usize, request: bool, cut: Option<bool>) -> bool {
+    request || more_lines > 0 || cut.unwrap_or(true)
+}
+
+/// Whether an open row folds the agent's typed inputs to one line: only beside the output well, which already echoes
+/// them, and until the person opens the record.
+pub(super) fn folds_inputs(output_shown: bool, opened: bool) -> bool {
+    output_shown && !opened
+}
+
+/// The folded line: "The agent typed 1 input", "The agent typed 3 inputs".
+pub(super) fn inputs_summary(count: u64) -> String {
+    format!("The agent typed {count} input{}", if count == 1 { "" } else { "s" })
+}
+
+/// A shell's row title: its name, or "Shell" when it has none.
+pub(super) fn shell_name(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() { "Shell".into() } else { name }
+}
+
+/// A folder as a row shows it: the home folder as `~`, and no trailing slash.
+pub(crate) fn folder(path: &str, home: Option<&str>) -> String {
+    let path = match path.trim_end_matches('/') {
+        "" => "/",
+        trimmed => trimmed,
+    };
+    let Some(home) = home
+        .map(|home| home.trim_end_matches('/'))
+        .filter(|home| !home.is_empty())
+    else {
+        return path.to_string();
+    };
+    match path.strip_prefix(home) {
+        Some("") => "~".into(),
+        // Only at a folder boundary: `/home/ana2` is not in `/home/ana`.
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
 }
 
 /// A command as a hover tooltip shows it: at most 6 lines of at most 120 characters, each cut with "…", and a last
@@ -190,7 +236,7 @@ mod tests {
         assert_eq!(tone(&entry("running", None)), Tone::Running);
         let mut stopping = entry("running", None);
         stopping.stop_requested = true;
-        assert_eq!(tone(&stopping), Tone::Pending);
+        assert_eq!(tone(&stopping), Tone::Stopping, "a stop is not a start");
         assert_eq!(tone(&entry("providerPending", None)), Tone::Pending);
         assert_eq!(tone(&entry("completed", Some(0))), Tone::Done);
         assert_eq!(tone(&entry("failed", Some(2))), Tone::Failed);
@@ -232,6 +278,41 @@ mod tests {
         assert_eq!(label(&command[..41], command), None);
         assert_eq!(label("Run\n tests", "cargo test").as_deref(), Some("Run tests"));
         assert_eq!(label("  ", "cargo test"), None);
+    }
+
+    #[test]
+    fn a_folder_shows_home_as_a_tilde_only_at_a_folder_boundary() {
+        let home = Some("/home/ana");
+        assert_eq!(folder("/home/ana/code/cortex-sim/", home), "~/code/cortex-sim");
+        assert_eq!(folder("/home/ana", home), "~");
+        assert_eq!(folder("/home/ana2/code", home), "/home/ana2/code");
+        assert_eq!(folder("/srv/repo", home), "/srv/repo");
+        assert_eq!(folder("/", home), "/");
+        assert_eq!(folder("/home/ana/x", None), "/home/ana/x");
+    }
+
+    #[test]
+    fn the_details_repeat_a_command_only_when_the_row_cannot_show_it_whole() {
+        assert!(!shows_command(0, false, Some(false)), "a short line shown whole");
+        assert!(shows_command(0, false, Some(true)), "a line the row cuts");
+        assert!(shows_command(2, false, Some(false)), "more lines than the row's one");
+        assert!(shows_command(0, true, Some(false)), "a request is reviewed in its box");
+        assert!(shows_command(0, false, None), "not measured yet");
+    }
+
+    #[test]
+    fn typed_inputs_fold_only_beside_the_well_that_echoes_them() {
+        assert!(folds_inputs(true, false));
+        assert!(!folds_inputs(true, true), "the person opened the record");
+        assert!(!folds_inputs(false, false), "no well: the record is the only trace");
+        assert_eq!(inputs_summary(1), "The agent typed 1 input");
+        assert_eq!(inputs_summary(3), "The agent typed 3 inputs");
+    }
+
+    #[test]
+    fn a_shell_without_a_name_is_called_shell() {
+        assert_eq!(shell_name("Rig\n stream"), "Rig stream");
+        assert_eq!(shell_name("  "), "Shell");
     }
 
     #[test]

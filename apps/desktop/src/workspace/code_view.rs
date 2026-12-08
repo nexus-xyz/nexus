@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use crate::ui::format;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,7 +12,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::event::{Decision, PermissionMode, TurnStatus};
@@ -25,7 +26,9 @@ use std::time::{Duration, Instant};
 use super::answer_links::AnswerFiles;
 use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
+use super::message_editor;
 use super::message_text::MessageText;
+use super::mic::Field;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
 use crate::code::{self, AgentEnd, AgentRow, Block, CodeSession, MOVED_ON, Status, Transcript};
@@ -43,6 +46,9 @@ const OVERDRAW: Pixels = px(800.);
 
 /// How near the top, in blocks, the reader scrolls before the page before loads (`timeline-view.tsx` counts pixels).
 const OLDER_MARGIN: usize = 10;
+
+/// How much a message a rewind took back, and what answered an earlier version, fade.
+const REWOUND_OPACITY: f32 = 0.5;
 
 /// A session sent from New session that the runner is still making (`new-session.tsx`'s launch): the view opens at
 /// once under a draft id, shows the message, and takes the session's id when it is made.
@@ -80,10 +86,21 @@ pub(super) struct Editing {
     /// The message's event.
     pub seq: i64,
     pub input: Entity<TextareaState>,
-    pub images: Vec<nexus_workbench::event::Image>,
-    pub busy: bool,
+    /// The message's images, then what the person adds or removes while editing.
+    pub attachments: message_editor::EditAttachments,
+    pub phase: message_editor::Phase,
     pub error: Option<SharedString>,
     _subscription: Subscription,
+    /// Stop and send's wait for the stopped turn to end. It goes with the editor.
+    _stop: Option<Task<()>>,
+}
+
+impl Editing {
+    /// Whether Send has nothing to send yet: no text and no attachment, or an attach still being read.
+    pub fn empty(&self, cx: &gpui_kit::App) -> bool {
+        let held = &self.attachments;
+        !message_editor::can_send(&self.input.read(cx).value(), held.count(), held.attaching, false)
+    }
 }
 
 /// Where "Restore to here"'s confirmation is (`revert.ts`'s `Step`): counting the files, ready, restoring, or failed.
@@ -154,10 +171,14 @@ pub(super) struct CodeView {
     pub copied: Option<i64>,
     /// The turn a fork is being made from: its Fork waits, so a second click makes no second fork.
     pub forking: Option<i64>,
-    hovered_message: Option<i64>,
+    /// The message under the pointer, the person's or a linked session's: its actions show.
+    pub(super) hovered_message: Option<i64>,
+    /// The row of a batch of subsession results under the pointer (the message's seq, the child): its Open fades in.
+    pub(super) hovered_result: Option<(i64, usize)>,
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
+    /// Each hover footer's fade: a message's by its seq, a turn's by `-seq - 1`, as `copied` keys them.
     message_actions: RefCell<HashMap<i64, super::message_actions::Motion>>,
     copied_reset: Option<Task<()>>,
     /// The message the person asked to rewind to; its confirmation shows under it.
@@ -171,12 +192,16 @@ pub(super) struct CodeView {
     pub open_errors: HashSet<String>,
     /// Sub-agent rows the person opened (true) or folded (false), by call. The rest start collapsed.
     pub open_agents: HashMap<String, bool>,
+    /// The sub-agent whose own view shows (`agent_view.rs`), by call: the transcript draws only its part.
+    pub focus: Option<String>,
     /// Each sub-agent in the blocks, by call: where its row and its end are, and whether it runs.
     pub agents: HashMap<String, AgentAt>,
     /// What each running sub-agent is still writing (`stream.rs`), by call: drawn at the end of its open body.
     pub agent_drafts: Vec<(String, String)>,
     /// Tool rows opened to what they did (`tool_body.rs`), by call.
     pub open_tools: HashSet<String>,
+    /// The tool row under the pointer, by call: its chevron fades in (`tool_body.rs`).
+    pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
     /// Commands being moved to the background, by call id.
@@ -206,11 +231,18 @@ pub(super) struct CodeView {
     /// The cards and folds the person opened (true) or closed (false), by key (`code_folds::Head::key`).
     pub fold_open: std::collections::HashMap<super::code_folds::Key, bool>,
     /// The cards whose earlier steps the person asked to see.
-    pub fold_all: HashSet<isize>,
-    /// The thoughts opened to their text, by the same keys.
-    pub thoughts_open: HashSet<isize>,
+    pub fold_all: HashSet<i64>,
+    /// The rows a card or fold just showed or hid (`code_folds::Moving`).
+    pub fold_moving: super::code_folds::Moving,
+    /// The thoughts opened to their text, by event seq.
+    pub thoughts_open: HashSet<i64>,
+    /// The linked sessions' messages the person turned from how they start (`session_message.rs`): by the message's
+    /// event, and `Some(n)` for its batch's child `n`.
+    pub messages_turned: HashSet<(i64, Option<usize>)>,
     /// What the turn still running has cost so far: the working line's "$0.84 so far".
     pub turn_cost: Option<f64>,
+    /// How long the session's prompt cache stays warm: the meter's "Cache warm · 4:12 left" (`code_meter.rs`).
+    pub cache: nexus_workbench::prompt_cache::CacheClock,
     /// A turn ended interrupted since the person's last message, and what its crew still runs (`interrupt_bars.rs`).
     pub interrupted: bool,
     pub crew: nexus_workbench::crew_fold::CrewCounts,
@@ -218,12 +250,26 @@ pub(super) struct CodeView {
     pub continued_at: Option<i64>,
     /// Up and Down's walk through the messages sent in this session (`prompt_history.rs`).
     pub recall: Option<super::prompt_history::Walk>,
+    /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
+    pub versions: super::message_versions::Versions,
+    /// A move by the session keys waiting on an older page (`code_nav.rs`).
+    pub nav: super::code_nav::CodeNav,
+    /// The blocks that arrived while the reader was scrolled up (`code_scrollback.rs`): "N new" on the jump button.
+    pub scrollback: super::code_scrollback::Scrollback,
 }
 
 impl CodeView {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Workspace>) -> CodeView {
         let list = transcript_list();
-        list.set_scroll_handler(cx.listener(|this, _, window, cx| this.cite_scrolled(window, cx)));
+        list.set_scroll_handler(cx.listener(|this, event: &ListScrollEvent, window, cx| {
+            // Back at the end, nothing is new.
+            if event.is_following_tail
+                && let View::Code(view) = &mut this.view
+            {
+                view.scrollback.caught_up();
+            }
+            this.cite_scrolled(window, cx)
+        }));
         CodeView {
             id,
             start_card: super::session_start::StartCard::new(cx),
@@ -254,6 +300,7 @@ impl CodeView {
             copied: None,
             forking: None,
             hovered_message: None,
+            hovered_result: None,
             hovered_turn: None,
             message_actions: Default::default(),
             copied_reset: None,
@@ -263,9 +310,11 @@ impl CodeView {
             agent_switch: None,
             open_errors: HashSet::new(),
             open_agents: HashMap::new(),
+            focus: None,
             agents: HashMap::new(),
             agent_drafts: Vec::new(),
             open_tools: HashSet::new(),
+            hovered_tool: None,
             all_output: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
@@ -281,12 +330,18 @@ impl CodeView {
             folds: Vec::new(),
             fold_open: Default::default(),
             fold_all: HashSet::new(),
+            fold_moving: Default::default(),
             thoughts_open: HashSet::new(),
+            messages_turned: HashSet::new(),
             turn_cost: None,
+            cache: Default::default(),
             interrupted: false,
             crew: Default::default(),
             continued_at: None,
             recall: None,
+            versions: Default::default(),
+            nav: Default::default(),
+            scrollback: Default::default(),
         }
     }
 
@@ -363,8 +418,10 @@ impl CodeView {
             start,
             more,
             turn_cost,
+            cache,
             interrupted,
             crew,
+            versions,
             ..
         } = read;
         self.setup_scrolls.retain(|id, _| {
@@ -385,6 +442,10 @@ impl CodeView {
         self.interrupted = interrupted;
         self.crew = crew;
         self.context_estimate = context_estimate;
+        // Snapshot the fold keys that correspond to `self.folds` before prepending any older page.
+        let old_fold_keys = super::code_folds::fold_keys(&self.blocks, &self.starts);
+        // And the events the message versions' rows were laid out for.
+        let old_starts = self.starts.clone();
         // An older page landed above: its blocks go in before the ones shown. The list moves its anchor past them,
         // which keeps the reader on the block they were reading.
         let earlier = matches!((self.start, start), (Some(shown), Some(read)) if read < shown);
@@ -396,32 +457,31 @@ impl CodeView {
         if above > 0 {
             self.texts.splice(0..0, std::iter::repeat_n(None, above));
             self.blocks.splice(0..0, blocks[..above].iter().cloned());
+            self.starts.splice(0..0, starts[..above].iter().copied());
             self.list.splice(0..0, above);
+            // The previous row 0 carried 28 px top padding; now that blocks sit above it, it drops to 14 px.
+            if above < blocks.len() {
+                self.list.remeasure_items(above..above + 1);
+            }
             self.shifted += above;
         }
-        let texts = retain_texts(&self.blocks, &mut self.texts, &blocks, cx);
-        // Only the blocks that changed are measured again; the tail always is. A splice puts the reader at the top of
-        // the first block it replaces, so it takes only the blocks added or removed. A change above the reader, such as
-        // a sub-agent's step under its row, leaves them on the line they were reading.
-        let mut same = common_prefix(&self.blocks, &blocks);
-        // The block where an older page joins can take in its events: when only it changed, only it is measured again.
-        if above > 0
-            && same == above
-            && self.blocks.get(above + 1).is_some()
-            && self.blocks.get(above + 1) == blocks.get(above + 1)
-        {
-            self.list.remeasure_items(above..above + 1);
-            same = above + 1 + common_prefix(&self.blocks[above + 1..], &blocks[above + 1..]);
+        let texts = retain_texts(&self.blocks, &self.starts, &mut self.texts, &blocks, &starts, cx);
+        let live_texts: HashSet<EntityId> = texts
+            .iter()
+            .filter_map(|view| view.as_ref().map(Entity::entity_id))
+            .collect();
+        self.cite.observers.retain(|id, _| live_texts.contains(id));
+        // Plan minimal per-hunk list edits and dirty answer-link rows in one alignment pass so insertions under one
+        // running subagent splice at that subagent without disturbing unrelated rows or re-scanning earlier turns.
+        let updates = sync::plan_updates(&self.blocks, &self.starts, &blocks, &starts);
+        for edit in updates.edits {
+            match edit {
+                sync::ListEdit::Remeasure(range) => self.list.remeasure_items(range),
+                sync::ListEdit::Splice { range, count } => self.list.splice(range, count),
+            }
         }
-        let kept = common_suffix(&self.blocks[same..], &blocks[same..]);
-        let (old_end, new_end) = (self.blocks.len() - kept, blocks.len() - kept);
-        let in_place = (old_end - same).min(new_end - same);
-        self.list.remeasure_items(same..same + in_place);
-        self.list.splice(same + in_place..old_end, new_end - same - in_place);
         self.list.remeasure_items(blocks.len()..blocks.len() + 1);
-        // The message whose answer changed shows a new row of links (`answer_links.rs`): measured again too.
-        let row = super::answer_links::row_of(&blocks, same);
-        if row < same {
+        for row in updates.changed_answer_rows {
             self.list.remeasure_items(row..row + 1);
         }
         self.start = start;
@@ -442,11 +502,13 @@ impl CodeView {
         self.starts = starts;
         self.texts = texts;
         self.turn_cost = turn_cost;
-        if above > 0 {
-            // The places from the last layout sit `above` blocks lower now.
-            self.folds.splice(0..0, std::iter::repeat_n(Default::default(), above));
-        }
-        self.relayout();
+        self.cache = cache;
+        self.relayout_from(&old_fold_keys);
+        self.versions.set_groups(versions);
+        self.relayout_versions(&old_starts);
+        // What arrived while the reader was scrolled up: "N new" (`code_scrollback.rs`).
+        let away = self.loaded && !self.list.is_following_tail();
+        self.scrollback.landed(away, self.last_seq, &self.blocks, &self.starts);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -459,6 +521,23 @@ pub struct AgentAt {
     pub row: usize,
     pub end: usize,
     pub running: bool,
+}
+
+/// Whether `block` draws, and at what depth, when the transcript shows sub-agent `focus`'s part only (None: the whole
+/// session). `open`: whether a sub-agent's row is open. The focused agent's own row is the lead's message to it, at 0.
+pub(super) fn place_in_focus(block: &Block, focus: Option<&str>, open: impl Fn(&str) -> bool) -> Option<usize> {
+    let path = block.path();
+    let Some(focus) = focus else {
+        return path.iter().all(|call| open(call)).then_some(path.len());
+    };
+    if matches!(block.inner(), Block::Agent(row) if row.call_id == focus) {
+        return Some(0);
+    }
+    let at = path.iter().position(|call| call == focus)?;
+    path[at + 1..]
+        .iter()
+        .all(|call| open(call))
+        .then_some(path.len() - at - 1)
 }
 
 /// Every sub-agent in `blocks`, by its call.
@@ -498,6 +577,57 @@ impl CodeView {
         block.path().iter().all(|call| self.agent_open(call))
     }
 
+    /// Whether `block` draws, and at what depth. In a sub-agent's view only its part draws: its own row (the lead's
+    /// message to it), what it did, and its end, from depth 0.
+    pub fn place_in_view(&self, block: &Block) -> Option<usize> {
+        place_in_focus(block, self.focus.as_deref(), |call| self.agent_open(call))
+    }
+
+    /// Whether `block` is one agent's words to another in the focused sub-agent's view: its own row (the lead's task),
+    /// a later message in its own part (the person never writes there: the lead does), or its end once it reported.
+    pub fn focus_edge(&self, block: &Block) -> bool {
+        let Some(call) = &self.focus else {
+            return false;
+        };
+        match block.inner() {
+            Block::Agent(row) => &row.call_id == call,
+            Block::User { from: None, .. } => block.path().last() == Some(call),
+            // While it runs, or when it handed nothing back, its end draws as in the conversation.
+            Block::AgentEnd(end) => &end.call_id == call && !end.running && end.outcome.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Show only sub-agent `call`'s part of the transcript, or the whole session again (None). Every row is measured
+    /// again, and the list goes to the agent's row: its start in its view, its place in the conversation. True when the
+    /// focus changed.
+    pub fn focus_agent(&mut self, call: Option<String>) -> bool {
+        if self.focus == call {
+            return false;
+        }
+        let shown = call.as_ref().or(self.focus.as_ref()).cloned();
+        self.focus = call;
+        let count = self.list.item_count();
+        self.list.splice(0..count, count);
+        // An open find counts again, in what shows now.
+        if self.find.open {
+            super::code_find::update_matches(self);
+        }
+        let Some(at) = shown.and_then(|call| self.agents.get(&call)).copied() else {
+            return true;
+        };
+        // A running agent's view follows it as the session does.
+        if self.focus.is_some() && at.running {
+            self.list.set_follow_mode(FollowMode::Tail);
+        } else {
+            self.list.scroll_to(ListOffset {
+                item_ix: at.row,
+                offset_in_item: px(0.),
+            });
+        }
+        true
+    }
+
     /// Opens or folds sub-agent `call`'s row. Its row and everything under it are measured again.
     pub fn toggle_agent(&mut self, call: &str) {
         let open = !self.agent_open(call);
@@ -527,6 +657,31 @@ impl CodeView {
         true
     }
 
+    /// Lay the message versions' rows out again after the blocks moved from `old_starts`, or the version shown
+    /// changed: the rows whose look changed are measured again.
+    pub fn relayout_versions(&mut self, old_starts: &[i64]) {
+        let old = self.versions.relayout(&self.blocks);
+        for run in super::message_versions::changed(old_starts, &old, &self.starts, self.versions.rows()) {
+            self.list.remeasure_items(run);
+        }
+    }
+
+    /// Show version `seq` of the message whose first version is `key`, or its latest (None), and scroll to it.
+    pub fn show_version(&mut self, key: i64, seq: Option<i64>) {
+        match seq {
+            Some(seq) => self.versions.show(key, seq),
+            None => self.versions.back(key),
+        }
+        let starts = self.starts.clone();
+        self.relayout_versions(&starts);
+        if let Some(row) = self.versions.shown_row(key) {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     /// What sub-agent `call` is still writing.
     pub fn agent_draft(&self, call: &str) -> Option<&str> {
         self.agent_drafts
@@ -534,20 +689,6 @@ impl CodeView {
             .find(|(of, _)| of == call)
             .map(|(_, text)| text.as_str())
     }
-}
-
-/// How many blocks at the start are as they were.
-fn common_prefix(old: &[Block], new: &[Block]) -> usize {
-    old.iter().zip(new).take_while(|(old, new)| old == new).count()
-}
-
-/// How many blocks at the end are as they were: they keep their heights.
-fn common_suffix(old: &[Block], new: &[Block]) -> usize {
-    old.iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count()
 }
 
 /// How many blocks an older page put above the ones shown (`old`), now read as `new`. The first block shown can take
@@ -566,27 +707,35 @@ fn older_blocks(old: &[Block], new: &[Block]) -> usize {
         .unwrap_or(added)
 }
 
-/// Keep parsed Markdown only for rows the virtual list has requested.
+/// Keep parsed Markdown only for rows the virtual list has requested, matched by each block's originating event seq
+/// so mid-list insertions under a subagent never drop or re-parse unchanged answers below it.
 fn retain_texts(
     previous: &[Block],
+    previous_starts: &[i64],
     cached: &mut [Option<Entity<TextViewState>>],
     blocks: &[Block],
+    starts: &[i64],
     cx: &mut App,
 ) -> Vec<Option<Entity<TextViewState>>> {
+    let plan = sync::plan_text_retention(
+        previous,
+        previous_starts,
+        |ix| cached.get(ix).is_some_and(Option::is_some),
+        blocks,
+        starts,
+    );
     let mut texts = Vec::with_capacity(blocks.len());
-    for (ix, block) in blocks.iter().enumerate() {
-        let Block::Text(markdown) = block.inner() else {
-            texts.push(None);
-            continue;
-        };
-        let kept = match (previous.get(ix).map(Block::inner), cached.get_mut(ix)) {
-            (Some(Block::Text(old)), Some(view @ Some(_))) if old == markdown => view.take(),
-            (Some(Block::Text(_)), Some(Some(view))) => {
-                let view = view.clone();
-                view.update(cx, |state, cx| state.set_text(markdown, cx));
-                Some(view)
+    for (ix, step) in plan.into_iter().enumerate() {
+        let kept = match step {
+            sync::TextMatch::Keep(old_ix) => cached.get_mut(old_ix).and_then(Option::take),
+            sync::TextMatch::Update(old_ix) => {
+                let view = cached.get_mut(old_ix).and_then(Option::take);
+                if let (Some(view), Block::Text(markdown)) = (&view, blocks[ix].inner()) {
+                    view.update(cx, |state, cx| state.set_text(markdown, cx));
+                }
+                view
             }
-            _ => None,
+            sync::TextMatch::Fresh => None,
         };
         // Unseen answers stay unparsed until the virtual list requests their row.
         texts.push(kept);
@@ -639,15 +788,14 @@ impl Workspace {
             && let Some(id) = self.code_form.provider.clone()
             && let Some(runner) = self.runner.as_ref()
             && self.local_code_blocker().is_none()
-            && !self.start_blocked()
+            && !self.start_blocked(cx)
         {
             let source = runner.source_guard();
             let signed_out = self.gateway.signed_out_guard();
-            self.sync_draft(window, cx);
             let agent = self.code_form.agent;
             let project = self.code_form.project.clone();
             let model = self.code_form.model.clone();
-            let text = self.composer.read(cx).value();
+            let text = self.composer.text.read(cx).value();
             let prepared = self.compose_code_prompt(&prompt);
             let attachment_ids: Vec<_> = self.draft.all().map(|item| item.id).collect();
             let server_model = self.code_form.selected_server_model().map(str::to_owned);
@@ -670,7 +818,7 @@ impl Workspace {
                         && this.code_form.project == project
                         && this.code_form.model == model
                         && this.code_form.selected_server_model() == server_model.as_deref()
-                        && this.composer.read(cx).value() == text
+                        && this.composer.text.read(cx).value() == text
                         && this.compose_code_prompt(&prompt) == prepared
                         && this.draft.all().map(|item| item.id).eq(attachment_ids)
                     {
@@ -699,17 +847,50 @@ impl Workspace {
     }
 
     fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // No project on this computer: the session runs in the empty workspace, made first when missing.
+        if matches!(self.view, View::NewCode)
+            && self.code_form.plain
+            && self.code_form.project.is_none()
+            && !self.cloud_ui.on
+            && !self.is_local()
+            && let Some(runner) = self.runner.as_ref()
+        {
+            let made = runner.default_project();
+            cx.spawn_in(window, async move |this, cx| {
+                let made = made
+                    .await
+                    .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
+                this.update_in(cx, |this, window, cx| {
+                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.code_form.project.is_some()
+                    {
+                        return;
+                    }
+                    match made {
+                        Ok(project) => {
+                            this.code_form.project = Some(project);
+                            this.submit_code_checked(prompt, queued, window, cx);
+                            // The context row still reads No project.
+                            this.code_form.project = None;
+                        }
+                        Err(error) => this.composer.set_note(Some(error.into()), cx),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
             return;
         }
-        self.sync_draft(window, cx);
         let submitted = self.draft_submission(cx);
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`stacked_replies.rs`).
         let prompt = self.compose_code_prompt(&prompt);
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.attaching > 0 {
+        if self.composer.state(cx).attaching > 0 {
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -719,11 +900,13 @@ impl Workspace {
         }
         // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
         if self.uploading() {
-            self.composer_note = Some("Files are still sending. Wait, or cancel them.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Files are still sending. Wait, or cancel them.".into())
+            });
             cx.notify();
             return;
         }
-        if matches!(self.view, View::NewCode) && self.start_blocked() {
+        if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
             if self.hold_for_plans(cx) {
                 cx.notify();
@@ -731,7 +914,9 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer_note = Some("Resolve the session setup item above before sending.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("Resolve the session setup item above before sending.".into())
+                });
             }
             cx.notify();
             return;
@@ -740,17 +925,23 @@ impl Workspace {
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             if self.code_form.starting.is_some() {
-                self.composer_note = Some("The last session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The last session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
-                self.diff_comments.remove(super::diff_comments::NEW_CODE_DRAFT);
-                self.save_diff_comments();
-                self.composer_note = None;
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
+                self.code_state
+                    .diff_comments
+                    .remove(super::diff_comments::NEW_CODE_DRAFT);
+                self.save_diff_comments(cx);
+                self.composer.edit(cx, |composer, _| composer.note = None);
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.edit(cx, |composer, _| composer.empty = true);
                 self.draft_submitted(submitted, window, cx);
             }
             cx.notify();
@@ -759,19 +950,23 @@ impl Workspace {
         // A cloud session still starting: the message waits behind the first (`cloud_view.rs`).
         if self.starting_cloud().is_some() {
             if self.starting_cloud().is_some_and(|start| start.waiting.is_full()) {
-                self.composer_note = Some(super::cloud_view::waiting_full_note().into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some(super::cloud_view::waiting_full_note().into())
+                });
                 cx.notify();
                 return;
             }
             self.cancel_dictation();
-            self.send_while_starting(prompt);
+            self.send_while_starting(prompt, cx);
             if let View::Code(view) = &self.view {
                 let id = view.id.clone();
                 self.replies_sent(&id);
             }
-            self.composer_note = None;
-            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-            self.composer_empty = true;
+            self.composer.edit(cx, |composer, _| composer.note = None);
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.composer.edit(cx, |composer, _| composer.empty = true);
             self.draft_submitted(submitted, window, cx);
             cx.notify();
             return;
@@ -787,20 +982,24 @@ impl Workspace {
             None => self.runner.is_some(),
         };
         if !runs {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         }
         if matches!(self.auth, super::Auth::SignedIn)
             && self.code_session().is_some_and(|session| session.saved_provider)
         {
-            self.composer_note = Some("Sign out to continue on this provider".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Sign out to continue on this provider".into())
+            });
             cx.notify();
             return;
         }
         let new = match &self.view {
             View::Code(view) if view.pending.is_some() => {
-                self.composer_note = Some("The session is still starting.".into());
+                self.composer.edit(cx, |composer, _| {
+                    composer.note = Some("The session is still starting.".into())
+                });
                 cx.notify();
                 return;
             }
@@ -814,27 +1013,33 @@ impl Workspace {
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
-                    self.diff_comments.remove(&id);
-                    self.save_diff_comments();
+                    self.code_state.diff_comments.remove(&id);
+                    self.save_diff_comments(cx);
                     self.replies_sent(&id);
                 }
                 None
             }
             View::NewCode => {
                 if self.code_form.starting.is_some() {
-                    self.composer_note = Some("The last session is still starting.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("The last session is still starting.".into())
+                    });
                     cx.notify();
                     return;
                 }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
-                    self.composer_note = Some(super::place_links::NO_PROJECT.into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some(super::place_links::NO_PROJECT.into())
+                    });
                     cx.notify();
                     return;
                 };
                 if self.code_form.review.on && self.code_form.review.number.is_none() {
-                    self.composer_note = Some("Choose the pull request to review, under Review a pull request.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("Choose the pull request to review, under Review a pull request.".into())
+                    });
                     cx.notify();
                     return;
                 }
@@ -847,13 +1052,15 @@ impl Workspace {
         };
         self.cancel_dictation();
         if let Some(new) = new {
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
-        self.composer_note = None;
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer_empty = true;
+        self.composer.edit(cx, |composer, _| composer.note = None);
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.edit(cx, |composer, _| composer.empty = true);
         self.draft_submitted(submitted, window, cx);
         cx.notify();
     }
@@ -882,14 +1089,15 @@ impl Workspace {
             self.local_mode.starts.insert(view.id.clone(), provider_start);
         }
         self.code_form.starting = Some(view.id.clone());
+        self.hold_section_start(&view.id, Some(&new.project_id));
         // The organization's API for one session: the next one asks again.
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
-        self.reset_chat();
+        self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.title = title.into();
-        self.view = View::Code(view);
+        self.open_chat.set_title(title.into());
+        self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
     }
 
@@ -949,7 +1157,10 @@ impl Workspace {
         let Some(mut pending) = view.pending.take() else {
             return;
         };
+        let draft = view.id.clone();
         self.open_new_code_form(window, cx);
+        // A start from a section's "+" goes back to New session still meant for that section.
+        self.groups.section_pending = self.groups.section_starts.remove(&draft).map(|start| start.section);
         if let Some(start) = &pending.cloud {
             for message in start.waiting.take_all() {
                 pending.new.text = [pending.new.text.as_str(), message.text.as_str()]
@@ -961,35 +1172,49 @@ impl Workspace {
                 pending.new.attachments.files.extend(message.attachments.files);
             }
             start.waiting.end();
-            // Back on Cloud, with the same repository.
+            // Back on Cloud, with the same repository, or none.
             self.cloud_ui.on = true;
-            self.cloud_ui.repo = Some(crate::cloud::CloudRepo {
-                name: start.repo.clone(),
-                url: start.repo.clone(),
+            self.code_form.plain = start.repo_url().is_none();
+            self.cloud_ui.repo = start.repo_url().map(|repo| crate::cloud::CloudRepo {
+                name: repo.to_string(),
+                url: repo.to_string(),
                 private: false,
                 pushed_at: None,
             });
+            // A project start goes back to its project, as the person had it.
+            if let Some(run) = &start.project {
+                self.cloud_ui.project = self
+                    .gateway_view(cx)
+                    .and_then(|view| view.in_project(None, Some(&run.id)));
+                self.cloud_ui.run_picked = true;
+            }
         } else {
             self.code_form.project = Some(pending.new.project_id);
         }
-        // The text goes back into its project's draft, not the one open_new_code showed.
-        self.sync_draft(window, cx);
+        // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
         let text = pending.new.text;
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
         cx.notify();
     }
 
     /// The session was made: the draft view takes its id in place, so nothing reopens.
-    pub(super) fn pending_created(&mut self, draft: &str, id: &str) -> bool {
+    pub(super) fn pending_created(&mut self, draft: &str, id: &str, cx: &App) -> bool {
         let View::Code(view) = &mut self.view else {
             return false;
         };
         if !view.is_draft() || view.id != draft {
             return false;
+        }
+        if let Some(pending) = &view.pending
+            && pending.cloud.is_none()
+        {
+            self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
         }
         view.id = id.to_string();
         // A session started here: its first output counts, as the Nexus app's launched session.
@@ -1008,7 +1233,7 @@ impl Workspace {
                 }
             }
         }
-        self.visit(Place::Code(id.to_string()));
+        self.visit(Place::Code(id.to_string()), cx);
         true
     }
 
@@ -1041,7 +1266,7 @@ impl Workspace {
 
     /// Keep the working line's start: set while the session starts or its agent works, cleared once it stops.
     pub(super) fn sync_working(&mut self) {
-        self.working_times.retain(|id| {
+        self.code_state.working_times.retain(|id| {
             self.projects
                 .iter()
                 .flat_map(|project| &project.sessions)
@@ -1063,7 +1288,7 @@ impl Workspace {
                     _ => None,
                 })
                 .or_else(|| (view.loaded && !view.more).then_some(0));
-            view.working_since = Some(self.working_times.since(
+            view.working_since = Some(self.code_state.working_times.since(
                 &view.id,
                 previous_turn,
                 view.working_since.unwrap_or_else(Instant::now),
@@ -1086,6 +1311,19 @@ impl Workspace {
     }
 
     pub(super) fn render_code(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.render_code_framed(view, None, None, palette, cx)
+    }
+
+    /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
+    /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
+    pub(super) fn render_code_framed(
+        &self,
+        view: &CodeView,
+        header: Option<AnyElement>,
+        dock: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.code_error.is_some()
             && self.code.is_none()
             && !view.is_draft()
@@ -1135,7 +1373,7 @@ impl Workspace {
             .relative()
             // The home leaving under a session just started (`launch_motion.rs`).
             .children(self.render_launch_exit(palette, cx))
-            .child(view.dock.tray_layout.measure(false, cx))
+            .child(self.code_pane.measure(cx))
             .capture_any_mouse_down(cx.listener(|this, event, window, cx| this.cite_pointer_down(event, window, cx)))
             .capture_any_mouse_up(cx.listener(|this, event, window, cx| this.cite_pointer_up(event, window, cx)))
             .on_mouse_up_out(
@@ -1150,18 +1388,21 @@ impl Workspace {
             .min_w(px(0.))
             .min_h(px(0.))
             .h_full()
+            .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the fill the
+            // transcript's foot fades into (`transcript::bottom_fade`), across the pane's width.
             .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .max_w(px(self.composer_width()))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .child(self.render_code_dock(view, palette, cx)),
+                div().flex_shrink_0().w_full().bg(crate::frost::cover(&palette)).child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.composer_width()))
+                        .mx_auto()
+                        .px(px(24.))
+                        .pb(px(28.))
+                        .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1172,24 +1413,22 @@ impl Workspace {
                             .inset_0()
                             .bg(crate::frost::cover(&palette))
                             .p(px(12.))
-                            .children(self.render_permission_queue(
-                                view,
-                                palette,
-                                view.dock.tray_layout.pane_height() - 24.,
-                                cx,
-                            )),
+                            .children(self.render_permission_queue(view, palette, self.code_pane.height() - 24., cx)),
                     )
                 },
             )
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fade under the title, the minimap, the find bar and the jump to the
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and the jump to the
     /// latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
-        let state = view.list.clone();
+        let unseen = view.scrollback.unseen();
+        // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
+        let pinned = super::code_scrollback::pinned_prompt(view);
+        let column = self.column_width();
         div()
             .relative()
             .flex_1()
@@ -1206,18 +1445,44 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .child(transcript::bottom_fade(palette))
+            .when_some(pinned, |area, (ix, line)| {
+                let pin = super::code_scrollback::render_pinned(line, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
+                area.child(super::code_scrollback::pinned_row(
+                    motion::fade_in(pin, "code-pinned-in"),
+                    column,
+                ))
+            })
+            .when(view.nav.loading_top(), |area| {
+                area.child(super::code_nav::loading_earlier(palette))
+            })
             .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))
             })
             .when_some(motion::presence("code-jump", away, cx), |area, phase| {
-                area.child(transcript::over_dock(px(0.), render_jump(state, phase, palette, cx)))
+                area.child(transcript::over_dock(px(0.), render_jump(unseen, phase, palette, cx)))
             })
             .into_any_element()
     }
 
     /// The minimap beside the transcript (`minimap.rs`): a tick per message and per answer.
     fn render_code_minimap(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // In a sub-agent's view, a tick per message from the lead and per run of its answer.
+        if view.focus.is_some() {
+            let rows = focused_minimap_rows(view);
+            let map = Minimap {
+                id: "code-minimap",
+                list: view.list.clone(),
+                rows: rows.clone(),
+                end: view.blocks.len(),
+                column: self.column_width(),
+                state: &view.minimap,
+                slot: code_minimap,
+            };
+            return self.render_minimap(map, &|row| focused_minimap_preview(view, &rows, row), palette, cx);
+        }
         let rows = minimap_rows(&view.blocks);
         let map = Minimap {
             id: "code-minimap",
@@ -1247,21 +1512,49 @@ impl Workspace {
             && text.is_none()
         {
             let entity = cx.new(|cx| TextViewState::markdown(markdown, cx));
-            view.cite
-                .observers
-                .push(cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)));
+            view.cite.observers.insert(
+                entity.entity_id(),
+                cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),
+            );
             *text = Some(entity);
         }
         self.mark_code_text(ix, cx);
-        let media = self.code_item_media(ix, palette, cx);
+        let mut media = self.code_item_media(ix, palette, cx);
         let images = self.code_user_images(ix, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let entry = view.blocks.get(ix);
-        // A folded sub-agent hides all its nested rows, including work-fold headers.
-        if entry.is_some_and(|block| !view.shows(block)) {
+        // A folded sub-agent hides all its nested rows, including work-fold headers. In a sub-agent's view, only its part
+        // draws.
+        let Some(agent_depth) = entry.map_or(Some(0), |block| view.place_in_view(block)) else {
             return div().into_any_element();
+        };
+        let row_seq = super::code_folds::event_seq(&view.starts, ix);
+        let row_id = sync::row_element_id(entry, row_seq, ix);
+        // A row of an edited message's version not shown takes no room (`message_versions.rs`).
+        let version = view.versions.row(ix);
+        if version.hidden {
+            return div().id(row_id).w_full().into_any_element();
         }
-        let agent_depth = entry.map_or(0, |block| block.path().len());
+        // What answered an earlier version shown read-only dims, unless it dims itself already.
+        let dim = version.dim
+            && !matches!(
+                entry.map(Block::inner),
+                Some(Block::User { rewound: true, .. } | Block::Turn { reverted: true, .. })
+            );
+        // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
+        if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
+            let block = block.inner().clone();
+            let width = self.column_width();
+            return v_flex()
+                .id(row_id)
+                .w_full()
+                .max_w(px(width))
+                .mx_auto()
+                .px(px(24.))
+                .pt(px(if ix == 0 { 28. } else { 14. }))
+                .child(self.render_agent_words(ix, &block, palette, cx))
+                .into_any_element();
+        }
         let width = self.column_width();
         let make_column = || v_flex().w_full().max_w(px(width)).mx_auto().px(px(24.));
         // Its run's card header and fold row, then its own row unless its card or fold is closed (`code_folds.rs`).
@@ -1269,16 +1562,45 @@ impl Workspace {
         let lead = self.fold_lead(&place, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let lead = (!lead.is_empty()).then(|| make_column().pt(px(if ix == 0 { 28. } else { 14. })).children(lead));
-        if place.hidden {
-            return match lead {
-                Some(lead) => div().w_full().child(lead).into_any_element(),
-                None => div().into_any_element(),
-            };
+        // A row in a card or fold eases open and closed (`motion::reveal`). Closed at rest it builds nothing, but its
+        // area still draws, so it keeps its state and eases open next time. Both the outer row container (`row_id`)
+        // and the reveal (`fold_id`) are keyed by event seq so mid-list subagent insertions keep in-flight animations
+        // attached to their block and never shift a visible block onto a closed fold's Reveal state.
+        let moving = row_seq.and_then(|seq| view.fold_motion(seq));
+        let in_fold = place.hidden || place.depth > 0 || moving.is_some();
+        let fold_id = match row_seq {
+            Some(seq) => ("fold-row", seq as u64),
+            None => ("fold-row-syn", ix as u64),
+        };
+        // Every row of a turn, a closed fold's header row among them, shows the turn's hover footer.
+        let turn = turn_of(&view.blocks, ix);
+        let track_turn = |row: Stateful<Div>, cx: &mut Context<Self>| {
+            row.when_some(turn, |row, seq| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if let View::Code(view) = &mut this.view {
+                        if *hovered {
+                            view.hovered_turn = Some((ix, seq));
+                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
+                            view.hovered_turn = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+            })
+        };
+        if place.hidden && moving.is_none() {
+            // A closed fold draws its header ("Used 7 tools") here, as the lead of its first hidden row.
+            return track_turn(div().id(row_id).w_full(), cx)
+                .children(lead)
+                .child(crate::motion::reveal(fold_id, false, None))
+                .into_any_element();
         }
+        // A row its card just closed keeps its place on the rail while it folds away.
+        let fold_depth = place.depth.max(moving.unwrap_or(0));
         // Under a header the row follows closely; in an open card or fold it sits in.
         let first = ix == 0 && lead.is_none();
         // Steps in an open card stack on its rail with no gap between them.
-        let rail = place.depth > 0;
+        let rail = fold_depth > 0;
         let top = px(match (lead.is_some(), first) {
             (true, _) => 4.,
             (false, true) => 28.,
@@ -1288,12 +1610,11 @@ impl Workspace {
         });
         let indent = super::code_folds::INDENT;
         let column = if rail {
-            // The rail: a 1px line 6.5 in from the head's chevron, the rows 15 past it.
-            let depth = agent_depth + usize::from(place.depth) - 1;
+            // The rail: a 1px line 7 in from the head's chevron, the rows 14 past it (22 with the line, `INDENT`).
+            let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(indent * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(indent * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(palette.border)
         } else {
@@ -1309,9 +1630,18 @@ impl Workspace {
             // Plumbing (the agent loading a tool) takes no row, and no gap.
             Some(Block::Tool { name, .. }) if hidden_tool(name) => return div().into_any_element(),
             Some(Block::Agent(row)) => {
+                // The group card sits above the first sub-agent's row.
+                let first_agent = !view.blocks[..ix].iter().any(|block| matches!(block, Block::Agent(_)));
+                let show_group = first_agent && agent_depth == 0 && crate::canon_preview::transcript_actions();
                 column
                     .pt(top)
-                    .child(self.render_agent(ix, row, view.agent_open(&row.call_id), palette, cx))
+                    .when(show_group, |column| {
+                        column.children(
+                            self.render_agent_group(&view.blocks, self.column_width(), palette, cx)
+                                .map(|card| div().w_full().pb(px(8.)).child(card)),
+                        )
+                    })
+                    .child(self.render_agent(row, view.agent_open(&row.call_id), palette, cx))
             }
             Some(Block::AgentEnd(end)) => {
                 column
@@ -1319,17 +1649,23 @@ impl Workspace {
                     .child(render_agent_end(end, view.agent_draft(&end.call_id), palette))
             }
             // A linked session's message: attributed to it, never drawn as the person's (`session-message.tsx`).
+            // Its images fold with it, under its text (`session_message.rs`).
             Some(Block::User {
                 seq,
+                at,
                 text,
+                images,
                 from: Some(from),
                 ..
             }) => column
                 .pt(px(if first { 28. } else { 14. }))
-                .child(self.render_session_message(*seq, text, from, palette, cx)),
+                .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
             Some(Block::Thinking(text, ms)) => {
-                let open = view.thoughts_open.contains(&(ix as isize - view.shifted as isize));
-                column.pt(top).child(self.thought_row(ix, text, *ms, open, palette, cx))
+                let key = super::code_folds::stable_key(&view.starts, ix);
+                let open = view.thoughts_open.contains(&key);
+                column
+                    .pt(top)
+                    .child(self.thought_row(ix, key, text, *ms, open, palette, cx))
             }
             // Sent into the turn and not read yet, the message waits on the composer, "On queue" (`code_dock.rs`).
             Some(Block::User { seq, from: None, .. }) if self.waits_on_composer(*seq) => {
@@ -1352,6 +1688,7 @@ impl Workspace {
                             linked: false,
                             rewound: *rewound,
                             marks: view.find_marks(ix, text),
+                            version,
                         },
                         images,
                         palette,
@@ -1424,6 +1761,10 @@ impl Workspace {
                 let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
+            // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
+            Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
+                column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
+            }
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -1436,10 +1777,12 @@ impl Workspace {
                 self.context_link_handler(|href, _, _, cx| crate::external_link::open(href, cx), cx),
                 self.file_chips(palette, cx),
             )),
+            // In a sub-agent's view the tail (the lead's working line) stays out: only the room above the dock.
+            None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(36.)).child(tail),
-                None => column.pb(px(36.)),
+                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                None => column.pb(px(32.)),
             },
         };
         // Under a message, the row of links to what its answer made (`answer_links.rs`).
@@ -1447,25 +1790,23 @@ impl Workspace {
         let item = if rail { make_column().child(item) } else { item };
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
-        let turn = turn_of(&view.blocks, ix);
-        div()
-            .id(("code-row", ix))
-            .w_full()
-            .when_some(turn, |row, seq| {
-                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if let View::Code(view) = &mut this.view {
-                        if *hovered {
-                            view.hovered_turn = Some((ix, seq));
-                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
-                            view.hovered_turn = None;
-                        }
-                        cx.notify();
-                    }
-                }))
-            })
+        // While a message is edited, what Send would replace (every row after it) dims under the editor's line.
+        let replaced = view
+            .editing
+            .as_ref()
+            .is_some_and(|editing| row_seq.is_some_and(|seq| seq > editing.seq));
+        let body = item.children(media);
+        let body = if in_fold {
+            crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
+        } else {
+            body.into_any_element()
+        };
+        track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
+            .when(replaced, |row| row.opacity(message_editor::REPLACED_OPACITY))
+            .when(dim, |row| row.opacity(REWOUND_OPACITY))
             .children(lead)
-            .child(item.children(media))
+            .child(body)
             .into_any_element()
     }
 
@@ -1488,6 +1829,7 @@ impl Workspace {
             linked,
             rewound,
             marks,
+            version,
         } = message;
         let copied = view.copied == Some(seq);
         let asking = view.rewinding.as_ref().filter(|rewinding| rewinding.seq == seq);
@@ -1512,7 +1854,7 @@ impl Workspace {
                 .active(|style| style.opacity(0.7))
         };
         let copy = {
-            let text = text.to_string();
+            let text = shown_text(text);
             live(action(
                 ("user-copy", seq as u64),
                 if copied { Lucide::Check } else { Lucide::Copy },
@@ -1521,53 +1863,46 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message(seq, text.clone(), cx)))
         };
         let rewind = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-rewind", seq as u64),
-                Lucide::Undo2,
-                if running {
-                    "Stop the agent before rewinding"
-                } else {
-                    "Rewind to this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Rewind, running);
+            let button = action(("user-rewind", seq as u64), Lucide::Undo2, tip);
+            if now {
                 live(button).on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
+        // Edit does not wait for the agent: its editor's primary stops the turn first (Stop and send).
         let edit = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-edit", seq as u64),
-                Lucide::Pencil,
-                if running {
-                    "Stop the agent before editing"
-                } else {
-                    "Edit this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Edit, running);
+            let button = action(("user-edit", seq as u64), Lucide::Pencil, tip);
+            if now {
                 let text = text.to_string();
                 live(button)
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
-        // The time and the actions show on hover, and stay while "Copied" or the confirmation shows. The time keeps its
-        // place while hidden, so the actions do not move when it shows.
+        // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
+        // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
         let shown = view.hovered_message == Some(seq) || keep;
+        let frame =
+            view.message_actions
+                .borrow_mut()
+                .entry(seq)
+                .or_default()
+                .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!shown, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            super::message_actions::fade("user-time-fade", time, frame)
         });
         let agent = self
             .code_session()
@@ -1576,15 +1911,24 @@ impl Workspace {
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
-            .map(|receipt| render_receipt(seq, receipt, agent, shown, palette));
-        let frame =
-            view.message_actions
-                .borrow_mut()
-                .entry(seq)
-                .or_default()
-                .update(shown, Instant::now(), cx.reduce_motion());
+            .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
+        let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
+            Box::new(cx.listener(move |this, _, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    view.show_version(key, to);
+                    cx.notify();
+                }
+            }))
+        };
+        let switcher = version.switch.filter(|_| editing.is_none()).map(|switch| {
+            super::message_versions::switcher("session", seq, switch, palette, |to| pick(switch.key, Some(to)))
+        });
+        let earlier_note = version.switch.filter(|_| version.earlier).map(|switch| {
+            super::message_versions::earlier_note("version-back", seq, switch, palette, pick(switch.key, None))
+        });
         v_flex()
             .id(("user-message", seq as u64))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1603,24 +1947,47 @@ impl Workspace {
             .pt(px(10.))
             .map(|column| {
                 let content = match editing {
+                    // The message's images are the editor's chips now.
                     Some(editing) => v_flex()
                         .w_full()
+                        .items_end()
                         .gap(px(8.))
-                        .children(images)
-                        .child(render_editor(editing, running, palette, cx)),
-                    None => user_prompt(text.to_string(), marks, images, palette, Some(self.artifact_opener(cx))),
+                        .child(render_editor(self, editing, running, palette, cx))
+                        .child(message_editor::replaced_line(
+                            message_editor::replies_after(&view.blocks, seq),
+                            palette,
+                        )),
+                    None => user_prompt(
+                        text.to_string(),
+                        marks,
+                        images,
+                        palette,
+                        Some(self.artifact_actions(cx)),
+                        Some(self.sent_file_opener(cx)),
+                    ),
                 };
-                column.child(div().w_full().when(rewound, |row| row.opacity(0.5)).child(content))
+                // An earlier version being read shows as it was sent: what answered it dims instead.
+                let faded = rewound && !version.earlier;
+                column.child(
+                    div()
+                        .w_full()
+                        .when(faded, |row| row.opacity(REWOUND_OPACITY))
+                        .child(content),
+                )
             })
-            .child(
-                // Keep the footer's height stable while its hidden actions take no horizontal space.
-                h_flex()
-                    .h(px(24.))
-                    .items_center()
-                    .children(time)
-                    .child(super::message_actions::render(seq, actions, count, at > 0, frame))
-                    .children(receipt),
-            )
+            // Keep the footer's height stable while its hidden actions take no horizontal space. While the message is
+            // edited, its time and actions step aside: the editor's own row is the only one.
+            .when(editing.is_none(), |column| {
+                column.child(
+                    h_flex()
+                        .h(px(24.))
+                        .items_center()
+                        .children(switcher)
+                        .children(time)
+                        .child(super::message_actions::render(seq, actions, count, at > 0, frame))
+                        .children(receipt),
+                )
+            })
             // Not sent: the turn stopped before the agent read it. Waiting or on its way, it is on the composer instead.
             .when(
                 matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped)) && !rewound && !linked,
@@ -1636,6 +2003,7 @@ impl Workspace {
             .when_some(asking, |column, rewinding| {
                 column.child(render_rewind_confirm(rewinding, palette, cx))
             })
+            .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
             .into_any_element()
     }
 
@@ -1743,10 +2111,16 @@ impl Workspace {
                 match answer {
                     Ok(()) => {
                         view.rewinding = None;
-                        this.put_back(&prompt.0, window, cx);
+                        // As Edit: the files come back as the composer's cards when they are all still here.
+                        let (text, files) = super::attached_files::restorable(&prompt.0, std::path::Path::is_file);
+                        this.put_back(&text, window, cx);
                         crate::attachments::append_restored(
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
+                        );
+                        this.attach(
+                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
+                            cx,
                         );
                         this.refresh_code(cx);
                     }
@@ -1766,27 +2140,29 @@ impl Workspace {
 
     /// Put a message back in the composer, under anything already typed (`edit-prompt.ts`'s `withRestored`).
     pub(super) fn put_back(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer.text.read(cx).value().to_string();
         let text = restored_draft(&draft, prompt);
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
     }
 
-    /// Edit message `seq` in place: its text goes in an editor where the message was.
+    /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
+    /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code_running() {
-            return;
-        }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12));
+        // The files it carried come back as the edit's own cards when they are all still here, not as their paths.
+        let (text, files) = super::attached_files::restorable(&text, std::path::Path::is_file);
+        let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        // Ctrl+Enter (Cmd+Enter on a Mac) sends, as the Nexus app's editor; Enter is a new line.
+        // Enter sends and Shift+Enter is a new line, as in the composer.
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.send_edit(window, cx);
             }
         });
@@ -1803,49 +2179,78 @@ impl Workspace {
                 _ => None,
             })
             .unwrap_or_default();
+        let attachments = message_editor::EditAttachments::new(
+            crate::attachments::restored_images(&view.id, seq, &images),
+            crate::attachments::Target::Code,
+        );
         view.rewinding = None;
         view.editing = Some(Editing {
             seq,
             input,
-            images,
-            busy: false,
+            attachments,
+            phase: message_editor::Phase::Open,
             error: None,
             _subscription: subscription,
+            _stop: None,
         });
+        // A dictation that writes into an earlier editor goes with it.
+        self.cancel_edit_dictation();
+        self.quiet_composer_dictation(cx);
+        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view
-            && !view.editing.as_ref().is_some_and(|editing| editing.busy)
+            && view.editing.as_ref().is_none_or(|editing| editing.phase.cancellable())
         {
             view.editing = None;
+            self.cancel_edit_dictation();
             self.focus_composer(window, cx);
             cx.notify();
         }
     }
 
-    /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text.
-    /// The later messages stay, dimmed; files stay as they are. A failed rewind keeps the editor open with the error.
+    /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text with
+    /// the editor's attachments. The later messages stay, dimmed; files stay as they are. A failed rewind keeps the
+    /// editor open with the error. While the agent runs, it stops the turn first (`stop_and_send`).
     fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_running() {
+            self.stop_and_send(window, cx);
             return;
         }
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let Some(editing) = view.editing.as_mut().filter(|editing| !editing.busy) else {
-            return;
-        };
-        let text = editing.input.read(cx).value().to_string();
-        let images = editing.images.clone();
-        let Some([EditCall::Rewind { thread, seq }, EditCall::Send { text, .. }]) =
-            edit_calls(&view.id, editing.seq, &text, images.len())
+        let Some(editing) = view
+            .editing
+            .as_mut()
+            .filter(|editing| editing.phase != message_editor::Phase::Sending)
         else {
             return;
         };
-        editing.busy = true;
+        if editing.attachments.attaching > 0 {
+            // An attach is still being read, perhaps one added while the turn stopped: nothing goes yet, and the
+            // editor takes keys again.
+            editing.phase = message_editor::Phase::Open;
+            cx.notify();
+            return;
+        }
+        let text = editing.input.read(cx).value().to_string();
+        let draft = editing.attachments.draft.clone();
+        let Some([EditCall::Rewind { thread, seq }, EditCall::Send { text, .. }]) =
+            edit_calls(&view.id, editing.seq, &text, editing.attachments.count())
+        else {
+            // Emptied while the turn stopped: nothing goes, and the editor takes keys again.
+            editing.phase = message_editor::Phase::Open;
+            cx.notify();
+            return;
+        };
+        editing.phase = message_editor::Phase::Sending;
         editing.error = None;
+        // Send ends the editor's dictation first: the words in the field go, and none land after.
+        self.cancel_edit_dictation();
         let Some(runs) = self.runs(&thread) else {
             return;
         };
@@ -1854,13 +2259,7 @@ impl Workspace {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
             let rewound = rewind.is_ok();
             let answer = match rewind {
-                Ok(_) => runs
-                    .call(
-                        "wb_send",
-                        serde_json::json!({"threadId": thread, "text": text, "images": images}),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into())),
+                Ok(_) => message_editor::send_edited(runs, thread.clone(), text.clone(), draft.clone()).await,
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1878,17 +2277,13 @@ impl Workspace {
                     }
                     Err(error) if rewound => {
                         view.editing = None;
-                        this.put_back(&text, window, cx);
-                        crate::attachments::append_restored(
-                            &mut this.draft,
-                            crate::attachments::restored_images(&thread, seq, &images),
-                        );
-                        this.composer_note = Some(error.into());
+                        this.put_back_prompt(&text, draft, window, cx);
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                         this.refresh_code(cx);
                     }
                     Err(error) => {
                         if let Some(editing) = &mut view.editing {
-                            editing.busy = false;
+                            editing.phase = message_editor::Phase::Open;
                             editing.error = Some(error.into());
                         }
                     }
@@ -1898,6 +2293,77 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Stop and send: stop the running turn as the composer's Stop does (`stop`), wait until the session no longer
+    /// runs, then send the edit as usual (`send_edit`). A turn that has not ended after `STOP_CHECKS` looks leaves the
+    /// editor open with why, nothing replaced. Cancel drops the wait with the editor.
+    fn stop_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let thread = view.id.clone();
+        let Some(seq) = view
+            .editing
+            .as_ref()
+            .filter(|editing| editing.phase == message_editor::Phase::Open)
+            .filter(|editing| !editing.empty(cx))
+            .map(|editing| editing.seq)
+        else {
+            return;
+        };
+        let Some(runs) = self.runs(&thread) else {
+            return;
+        };
+        runs.interrupt(thread.clone());
+        let wait = cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..message_editor::STOP_CHECKS {
+                cx.background_executor().timer(message_editor::STOP_CHECK).await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.stopping_edit(&thread, seq).is_none() {
+                        return true;
+                    }
+                    if this.code_running() {
+                        return false;
+                    }
+                    this.send_edit(window, cx);
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+            if let Err(error) = this.update(cx, |this, cx| {
+                if let Some(editing) = this.stopping_edit(&thread, seq) {
+                    editing.phase = message_editor::Phase::Open;
+                    editing.error = Some(message_editor::STOP_FAILED.into());
+                    cx.notify();
+                }
+            }) {
+                log::debug!("Stop and send outlived its window: {error}");
+            }
+        });
+        if let View::Code(view) = &mut self.view
+            && let Some(editing) = &mut view.editing
+        {
+            editing.phase = message_editor::Phase::Stopping;
+            editing.error = None;
+            editing._stop = Some(wait);
+        }
+        cx.notify();
+    }
+
+    /// The editor on message `seq` of session `thread`, while Stop and send waits for its turn to end.
+    fn stopping_edit(&mut self, thread: &str, seq: i64) -> Option<&mut Editing> {
+        let View::Code(view) = &mut self.view else {
+            return None;
+        };
+        if view.id != thread {
+            return None;
+        }
+        view.editing
+            .as_mut()
+            .filter(|editing| editing.seq == seq && editing.phase == message_editor::Phase::Stopping)
     }
 
     /// Whether "Restore to here" shows on the open session's turns (`session.tsx`'s `revertable`): this build runs
@@ -2047,7 +2513,6 @@ impl Workspace {
     /// and its steps. A click opens it to what it did, or folds it to this one line.
     fn render_agent(
         &self,
-        ix: usize,
         row: &AgentRow,
         open: bool,
         palette: Palette,
@@ -2062,13 +2527,17 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("\n")
             .into();
-        let title = if row.title.is_empty() {
-            "Sub-agent".to_string()
-        } else {
-            row.title.clone()
-        };
+        let title = row
+            .title
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("Sub-agent")
+            .to_string();
+        let row_id: SharedString = format!("agent-{}", row.call_id).into();
+        let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
         h_flex()
-            .id(("agent", ix))
+            .id(row_id)
             .w_full()
             .min_h(px(28.))
             .px(px(8.))
@@ -2081,17 +2550,41 @@ impl Workspace {
             .child(if row.policy.is_some() {
                 glyph(Lucide::ShieldOff, palette.faint).into_any_element()
             } else {
-                agent_mark(ix, row.status, palette)
+                super::crew_line::mark_view(row.mark(), palette)
             })
             .when(row.policy.is_some(), |line| {
-                line.child(div().text_color(palette.faint).child("Blocked"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child("Blocked"),
+                )
             })
-            .child(div().flex_none().text_color(palette.foreground).child(title))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(palette.foreground)
+                    .child(title),
+            )
             .when(row.status == AgentStatus::Needs, |line| {
-                line.child(div().flex_none().text_color(palette.foreground).child("Needs you"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.foreground)
+                        .child(row.state_word()),
+                )
             })
             .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(div().flex_none().text_color(palette.faint).child("Stopped"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()
@@ -2102,14 +2595,28 @@ impl Workspace {
                     .child(row.aside().unwrap_or_default().to_string()),
             )
             .when_some(row.meta(), |line, meta| {
-                line.child(div().flex_none().text_color(palette.faint).child(meta))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child(meta),
+                )
             })
             .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
-                line.child(div().flex_none().text_color(palette.destructive).child("Failed"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.status_failed)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()
-                    .id(("inspect-agent", ix))
+                    .id(inspect_id)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(8.))
@@ -2132,8 +2639,9 @@ impl Workspace {
             }))
     }
 
-    /// A tool call that failed: a red ✕ in place of its icon, its words as any call's, and "Failed" after them.
-    /// A click opens the error under the row (`tool-row.tsx` expands a call to its output).
+    /// A tool call that failed: a red ✕ in place of its icon, its words as any call's, and "Failed" after them in the
+    /// row's tone (red is only the ✕, TR-W8). A click opens the error under the row (`tool-row.tsx` expands a call to
+    /// its output), with the canon's ways on: Ask the agent to fix it, and Copy error (TR-M4).
     #[allow(clippy::too_many_arguments)]
     fn render_failed_tool(
         &self,
@@ -2148,7 +2656,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let row = tool_row(
             ("tool", ix),
-            glyph(Lucide::CircleX, palette.destructive),
+            glyph(Lucide::CircleX, palette.status_failed),
             name,
             summary,
             false,
@@ -2158,9 +2666,11 @@ impl Workspace {
             div()
                 .flex_none()
                 .text_size(px(13.))
-                .text_color(palette.destructive)
+                .text_color(palette.muted)
                 .child("Failed"),
         );
+        let fix = fix_request(name, summary, error);
+        let area = SharedString::from(format!("tool-error-{call_id}"));
         // With no error text there is nothing to open: no chevron, no pointer.
         let call_id = call_id.to_string();
         let row = if error.is_empty() {
@@ -2178,17 +2688,50 @@ impl Workspace {
                 }))
                 .into_any_element()
         };
+        let shown = open && !error.is_empty();
+        let body = shown.then(|| {
+            let copy = error.to_string();
+            v_flex()
+                .w_full()
+                .pt(px(4.))
+                .gap(px(4.))
+                .child(output_box(palette).child(error.to_string()))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .when(crate::canon_preview::transcript_actions(), |row| {
+                            row.child(
+                                super::code_dock::action_button(("fix-step", ix), None, ASK_TO_FIX, false, palette)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.ask_to_fix(fix.clone(), cx))),
+                            )
+                        })
+                        .child(
+                            super::code_dock::action_button(("copy-error", ix), None, "Copy error", false, palette)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                }),
+                        ),
+                )
+                .into_any_element()
+        });
+        // The error unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
         v_flex()
             .w_full()
-            .gap(px(4.))
             .child(row)
-            .when(open && !error.is_empty(), |column| {
-                column.child(with_copy(
-                    output_box(palette).child(error.to_string()),
-                    error.to_string().into(),
-                    palette,
-                ))
-            })
+            .child(crate::motion::reveal(area, shown, body))
+    }
+
+    /// Ask the agent to fix a failed step: a message to the session, which waits behind a running turn.
+    fn ask_to_fix(&mut self, message: String, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else { return };
+        let id = view.id.clone();
+        match self.runs(&id) {
+            Some(runs) => runs.send(id, message, Default::default(), true),
+            None => self.composer.set_note(Some(self.read_only_note()), cx),
+        }
+        cx.notify();
     }
 
     /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). Only the maker's mark shows,
@@ -2198,6 +2741,8 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        /// The gap between a turn footer's parts.
+        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
@@ -2219,6 +2764,12 @@ impl Workspace {
         let forking = view.forking == Some(seq);
         let keep = asking.is_some() || copied || forking;
         let hovered = view.hovered_turn.is_some_and(|(_, turn)| turn == seq);
+        // The time, the model and cost line and the actions fade as one, on the same motion as a message's footer.
+        let frame = view.message_actions.borrow_mut().entry(copy_key).or_default().update(
+            keep || hovered,
+            Instant::now(),
+            cx.reduce_motion(),
+        );
         let restore = (!reverted && self.can_restore()).then(|| {
             super::answer_footer::hover_button(
                 ("turn-restore", seq as u64),
@@ -2238,7 +2789,7 @@ impl Workspace {
                 palette,
             );
             // One fork at a time: a second click while the worktree is made would make a second session.
-            if view.forking.is_some() || self.forking.is_some() {
+            if view.forking.is_some() || self.code_state.forking.is_some() {
                 return button.opacity(0.4).cursor_default();
             }
             button.on_click(cx.listener(move |this, _, window, cx| {
@@ -2265,26 +2816,32 @@ impl Workspace {
         let name = model.as_deref().map(code::model_label);
         let about = [
             Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        // Hidden, it keeps its place, as the person's time does, so nothing moves when it shows.
+        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
+        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
+                .pr(px(TURN_GAP))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!keep && !hovered, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
+                ("turn-time-slot", seq as u64),
+                keep || hovered,
+                Some(super::message_actions::fade("turn-time-fade", time, frame)),
+            ))
         });
         v_flex()
             .w_full()
@@ -2293,7 +2850,7 @@ impl Workspace {
                 h_flex()
                     .w_full()
                     .h(px(28.))
-                    .gap(px(8.))
+                    .gap(px(TURN_GAP))
                     .when(reverted, |row| row.opacity(0.5))
                     .children(time)
                     .child(super::answer_footer::line(
@@ -2301,19 +2858,20 @@ impl Workspace {
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
                         status == TurnStatus::Error,
-                        keep || hovered,
+                        frame,
                         palette,
                     ))
                     .child(div().flex_1())
-                    .child(
+                    .child(super::message_actions::fade(
+                        "turn-actions-fade",
                         h_flex()
                             .flex_none()
                             .gap(px(2.))
-                            .when(!keep && !hovered, |row| row.opacity(0.))
                             .children(restore)
                             .children(fork)
                             .children(copy),
-                    ),
+                        frame,
+                    )),
             )
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
@@ -2333,7 +2891,9 @@ impl Workspace {
             return;
         }
         if self.code_form.starting.is_some() {
-            self.composer_note = Some("The last session is still starting.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("The last session is still starting.".into())
+            });
             cx.notify();
             return;
         }
@@ -2357,7 +2917,7 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.title = moved.title.clone().into();
+        self.open_chat.set_title(moved.title.clone().into());
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {
@@ -2430,7 +2990,8 @@ impl Workspace {
                         )
                     }),
                     palette,
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
+                    Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
                     message.child(
@@ -2456,7 +3017,7 @@ impl Workspace {
                 .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
             let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette)
+                self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());
@@ -2644,7 +3205,7 @@ impl Workspace {
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
         let groups = usize::from(activity.is_some()) + usize::from(permissions);
-        let limit = view.dock.tray_layout.budget(groups);
+        let limit = view.dock.tray_layout.budget(&self.code_pane, groups);
         if let Some(activity) = &activity {
             activity.update(cx, |activity, cx| {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
@@ -2658,13 +3219,13 @@ impl Workspace {
                 .id("code-primary-dock")
                 .debug_selector(|| "code-primary-dock".into())
                 .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(groups) + room))
+                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
                 .overflow_y_scroll(),
         )
         .child(
             div()
                 .relative()
-                .child(view.dock.tray_layout.measure(true, cx))
+                .child(view.dock.tray_layout.measure_composer(cx))
                 .child(self.render_dock(view, palette, cx)),
         );
         let dock = v_flex()
@@ -2694,6 +3255,10 @@ impl Workspace {
         let dock = self.render_code_dock_card(view, palette, cx);
         // Taken over: the composer brightens in place while the line leaves.
         let dock = self.render_owned_dock(false, dock, palette, cx);
+        // While a message is edited, the editor is the one place to type.
+        if view.editing.is_some() {
+            return message_editor::quiet(dock);
+        }
         // Over a question or an approval too: a sub-agent's question outlives the Interrupt.
         match self.render_still_running(view, palette, cx) {
             Some(still) => v_flex()
@@ -2803,6 +3368,50 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
     ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
 }
 
+/// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
+pub(super) fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut answering = false;
+    for (item, block) in view.blocks.iter().enumerate() {
+        if view.place_in_view(block).is_none() {
+            continue;
+        }
+        match block.inner() {
+            Block::Agent(_) | Block::User { .. } if view.focus_edge(block) => {
+                rows.push(Row { item, user: true });
+                answering = false;
+            }
+            Block::Tool { name, .. } if hidden_tool(name) => {}
+            _ => {
+                if !answering {
+                    rows.push(Row { item, user: false });
+                }
+                answering = true;
+            }
+        }
+    }
+    rows
+}
+
+/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
+fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
+    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
+        .iter()
+        .filter(|block| view.place_in_view(block).is_some())
+        .map(|block| block.inner().clone())
+        .collect();
+    if rows[row].user {
+        let text = shown
+            .first()
+            .and_then(|block| super::code_find::focused_text(block, Some(0)))
+            .unwrap_or_default();
+        return ("Lead", first_line(text, PREVIEW));
+    }
+    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
+}
+
 /// The transcript's list: it starts at the end, and follows it while the end shows.
 /// What the agent is doing right now, from the last block of its work (`code::work_tail`): a call still waiting on its
 /// result reads as its verb and target ("Running", `cargo bench`); a thought, or anything else, as None (the line says
@@ -2849,10 +3458,9 @@ struct TurnFooter {
     answer: Option<String>,
 }
 
-/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 /// The turn a row belongs to: the seq of the turn's end at or after it, before the next message. None for a message,
 /// or for a turn still running, which has no footer yet.
-fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
+pub(super) fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     blocks.get(ix..)?.iter().find_map(|block| match block {
         Block::User { .. } => Some(None),
         Block::Turn { seq, .. } => Some(Some(*seq)),
@@ -2860,6 +3468,7 @@ fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     })?
 }
 
+/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 pub(super) fn turn_answer(blocks: &[Block], end: usize) -> Option<String> {
     let start = blocks[..end.min(blocks.len())]
         .iter()
@@ -2881,17 +3490,11 @@ fn transcript_list() -> ListState {
     list
 }
 
-/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list).
-fn render_jump(
-    list: ListState,
-    phase: motion::Phase,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let button = jump_circle("jump-to-latest", palette).on_click(cx.listener(move |_, _, _, cx| {
-        list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-    }));
+/// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as
+/// Mod+End does. With `unseen` blocks arrived since the reader left the end, it says "N new" (`code_scrollback.rs`).
+fn render_jump(unseen: usize, phase: motion::Phase, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let button = super::code_scrollback::jump_face(jump_circle("jump-to-latest", palette), unseen, palette)
+        .on_click(cx.listener(|this, _, _, cx| this.move_code(CodeView::go_latest, cx)));
     h_flex()
         .absolute()
         .bottom(px(12.))
@@ -3081,7 +3684,7 @@ pub(super) fn working_line(
                 .flex_none()
                 .text_size(px(13.))
                 .text_color(palette.faint)
-                .child(format!("· {}", elapsed(since.elapsed()))),
+                .child(format!("· {}", format::elapsed_clock(since.elapsed()))),
         )
         .child(div().flex_1())
         .when(stoppable, |line| {
@@ -3109,33 +3712,41 @@ pub(super) fn working_line(
         .into_any_element()
 }
 
+/// The jump button's corner: half its 32 px height, so the circle and the wider "N new" pill share it.
+const JUMP_RADIUS: f32 = 16.;
+
 /// The round arrow that brings a transcript back to its end.
+///
+/// It floats over the transcript, so it lies on the floating ground (`glass::FloatingGround`): solid on an opaque
+/// window, a backdrop blur at the Transparency setting's Blur on Frost and Glass. Its tint is the card tier
+/// (`palette.raised`, the composer's fill), clear enough that the blurred text under it shows. A hover adds the hover
+/// ink on a layer of its own, over the ground: setting the box's own `bg` on hover put the 5% ink in place of the
+/// ground, and the text under the button read through it, sharp.
 pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
+        .group(id)
+        .relative()
         .size(px(32.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .bg(palette.pop)
         .border_1()
         .border_color(palette.border)
         .shadow_md()
+        .floating_ground(JUMP_RADIUS, palette.raised, true, &palette)
+        .child(
+            div()
+                .debug_selector(|| "jump-hover-tint".into())
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .group_hover(id, |style| style.bg(palette.hover)),
+        )
         .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
-}
-
-/// An elapsed time as the working line shows it: `8s`, `2m 05s`, `1h 03m`.
-pub(super) fn elapsed(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 /// What the agent asks to do, as the card's title says it (`askVerb`).
@@ -3243,20 +3854,54 @@ pub(super) fn render_block(
                 }))
                 .into_any_element()
         }
+        // An answered tool request folds to the canon's one line: a mark, what was said, the command (TR-W1). Only a
+        // denial's ✕ is red; its words keep the row's tone (TR-W8).
+        Block::Approval {
+            tool,
+            answer: Some(answer @ (Decision::Allow | Decision::AllowSession | Decision::Deny)),
+            summary,
+            ..
+        } if tool != QUESTION_TOOL && tool != PLAN_TOOL => {
+            let mark = match answer {
+                Decision::Deny => glyph(Lucide::CircleX, palette.status_failed),
+                _ => glyph(Lucide::Check, palette.muted),
+            };
+            h_flex()
+                .id(("approval", ix))
+                .w_full()
+                .min_h(px(28.))
+                .gap(px(8.))
+                .text_size(px(13.))
+                .child(mark)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.muted)
+                        .child(answered_label(tool, Some(*answer), false)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_family("Geist Mono")
+                        .text_color(palette.faint)
+                        .child(if summary.is_empty() {
+                            tool.clone()
+                        } else {
+                            summary.clone()
+                        }),
+                )
+                .into_any_element()
+        }
         Block::Approval {
             tool, answer, moved, ..
         } => {
-            let (said, color) = match answer {
-                None => ("Waiting for you", palette.foreground),
-                Some(Decision::Deny) if tool == PLAN_TOOL && *moved => ("Moved to a new session", palette.faint),
-                Some(Decision::Allow) if tool == QUESTION_TOOL => ("Answered", palette.faint),
-                Some(Decision::Deny) if tool == QUESTION_TOOL => ("Skipped", palette.faint),
-                Some(Decision::Allow | Decision::AllowSession) if tool == PLAN_TOOL => ("Approved", palette.faint),
-                Some(Decision::Deny) if tool == PLAN_TOOL => ("Not approved", palette.faint),
-                Some(Decision::Allow) => ("Allowed", palette.faint),
-                Some(Decision::AllowSession) => ("Allowed for this session", palette.faint),
-                Some(Decision::Deny) => ("Denied", palette.destructive),
-                Some(Decision::Expired) => ("Not answered", palette.faint),
+            let said = answered_label(tool, *answer, *moved);
+            let color = if answer.is_none() {
+                palette.foreground
+            } else {
+                palette.faint
             };
             h_flex()
                 .id(("approval", ix))
@@ -3294,10 +3939,10 @@ fn output_box(palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
 }
@@ -3415,12 +4060,15 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
                     .w_full()
                     .gap(px(4.))
                     .pt(px(4.))
-                    .child(div().text_size(px(11.5)).text_color(palette.faint).child("Result"))
+                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
                     .child(div().text_color(palette.muted).child(outcome.to_string())),
             )
         })
         .into_any_element()
 }
+
+/// The corners of a step row and of its hover fill.
+const STEP_RADIUS: f32 = 6.;
 
 /// A tool call's step row: its icon 14, its verb in muted words ("Ran" once `done`, "Run"
 /// before), and what it was called on in mono 13; facts the caller adds sit at the right edge, faint and tabular.
@@ -3441,16 +4089,30 @@ pub(super) fn tool_row(
             .child(tool_done_verb(name))
             .into_any_element()
     };
+    step_row(id, icon, verb, summary, palette)
+}
+
+/// A step's row, a tool call's or another (a watched command ending): its icon 14, its words, then `summary` in mono
+/// 13. Its fill fades in under the pointer; facts the caller adds sit at the right edge.
+pub(super) fn step_row(
+    id: (&'static str, usize),
+    icon: impl IntoElement,
+    verb: AnyElement,
+    summary: &str,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .relative()
         .w_full()
         .min_h(px(28.))
         .px(px(8.))
         .mx(px(-8.))
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(px(STEP_RADIUS))
         .text_size(px(14.))
-        .hover(|style| style.bg(palette.hover))
+        // The fill fades in and out over `motion::HOVER`, under the row's content (`motion/hover.rs`).
+        .child(crate::motion::hover_fill("hover", palette.hover, STEP_RADIUS))
         .child(
             div()
                 .size(px(14.))
@@ -3496,6 +4158,35 @@ pub(super) fn ask_line(tool: &str) -> String {
     match tool {
         QUESTION_TOOL => "Asked you a question".into(),
         tool => format!("Asked to {}", ask_verb(tool)),
+    }
+}
+
+/// A failed step's first way on (canon `canon_transcript.py`, "Failed: the last lines").
+pub(super) const ASK_TO_FIX: &str = "Ask the agent to fix it";
+
+/// What Ask the agent to fix it sends: the step, and its error as the agent printed it.
+pub(super) fn fix_request(name: &str, summary: &str, error: &str) -> String {
+    let step = match summary.trim() {
+        "" => tool_done_verb(name).to_string(),
+        summary => format!("{} {summary}", tool_done_verb(name)),
+    };
+    format!("This step failed: {step}\n\n```\n{}\n```\n\nFix it.", error.trim_end())
+}
+
+/// What a request's line says once answered: the canon's words for a tool request, from the answered approvals in
+/// `canon_transcript.py`; a question and a plan keep their own.
+pub(super) fn answered_label(tool: &str, answer: Option<Decision>, moved: bool) -> &'static str {
+    match answer {
+        None => "Waiting for you",
+        Some(Decision::Deny) if tool == PLAN_TOOL && moved => "Moved to a new session",
+        Some(Decision::Allow) if tool == QUESTION_TOOL => "Answered",
+        Some(Decision::Deny) if tool == QUESTION_TOOL => "Skipped",
+        Some(Decision::Allow | Decision::AllowSession) if tool == PLAN_TOOL => "Approved",
+        Some(Decision::Deny) if tool == PLAN_TOOL => "Not approved",
+        Some(Decision::Allow) => "Allowed once",
+        Some(Decision::AllowSession) => "Allowed for this session",
+        Some(Decision::Deny) => "Denied",
+        Some(Decision::Expired) => "Not answered",
     }
 }
 
@@ -3713,16 +4404,29 @@ fn words_of(tool: &str) -> String {
     words.trim_end().to_string()
 }
 
-/// The opening prompt and the stored message share the same image and bubble layout. The artifacts it referenced
-/// (`artifact_refs.rs`) show as chips over the bubble, not as the block the agent read; `on_artifact` opens one.
+/// What a sent message shows as its text: without the files list and the artifacts block the agent read
+/// (`attached_files.rs`, `artifact_refs.rs`), which show as cards and chips. Copy copies this.
+pub(super) fn shown_text(text: &str) -> String {
+    crate::artifact_refs::split(&super::attached_files::split(text).0).0
+}
+
+/// The opening prompt and the stored message share the same image and bubble layout. The files it carried
+/// (`attached_files.rs`) show as cards and the artifacts it referenced (`artifact_refs.rs`) as chips over the bubble,
+/// not as the lists the agent read; `on_artifact` opens an artifact, and `on_file` a file in the Workbench.
 pub(super) fn user_prompt(
     text: String,
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
-    on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<super::artifact_chip_menu::ArtifactActions>,
+    on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
-    let (body, refs) = crate::artifact_refs::split(&text);
+    // The files list is the text's end, after the artifacts block: it comes off first.
+    let files_at = super::attached_files::block_start(&text);
+    let (rest, files) = super::attached_files::split(&text);
+    let (body, refs) = crate::artifact_refs::split(&rest);
+    let files = super::attached_files::without_artifact_sources(files, &refs);
+    let cards = (!files.is_empty()).then(|| super::sent_files::sent_files("code-sent", &files, palette, on_file));
     let chips = (!refs.is_empty()).then(|| {
         let mut draft = crate::attachments::Draft::default();
         let _ = draft.add_artifacts(
@@ -3740,17 +4444,20 @@ pub(super) fn user_prompt(
             on_artifact,
         ))
     });
-    // Find's marks hold only before the block: the block shows as chips, and text after it moved up.
-    let end = crate::artifact_refs::block_start(&text).unwrap_or(text.len());
+    // Find's marks hold only before the lists: they show as cards and chips, and text after them moved up.
+    let end = crate::artifact_refs::block_start(&rest)
+        .or(files_at)
+        .unwrap_or(text.len());
     let marks: Vec<_> = marks.into_iter().filter(|(range, _)| range.end <= end).collect();
     let text = body;
-    // A message of images only has no bubble.
+    // A message of images or files only has no bubble.
     let bubble = (!text.is_empty()).then(|| user_bubble(text, marks, palette));
     v_flex()
         .w_full()
         .items_end()
         .gap(px(8.))
         .children(images)
+        .children(cards)
         .children(chips)
         .children(bubble)
 }
@@ -3853,8 +4560,15 @@ pub(super) fn receipt_of(seq: i64, reads: &std::collections::BTreeMap<i64, i64>,
 }
 
 /// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
-/// `hovered` the words show beside them ("Read 14:02", "Sent"); hidden, they keep their place, so nothing moves.
-fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool, palette: Palette) -> AnyElement {
+/// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
+/// keep their place, so nothing moves.
+fn render_receipt(
+    seq: i64,
+    receipt: Receipt,
+    agent: &'static str,
+    frame: Option<super::message_actions::Frame>,
+    palette: Palette,
+) -> AnyElement {
     let clock = |at: i64| {
         chrono::DateTime::from_timestamp_millis(at)
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -3879,12 +4593,11 @@ fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool
         .text_size(px(12.))
         .text_color(palette.faint)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .when(!hovered, |words| words.invisible())
-                .child(words),
-        )
+        .child(super::message_actions::fade(
+            "user-read-words",
+            div().whitespace_nowrap().child(words),
+            frame,
+        ))
         .child(
             h_flex()
                 .debug_selector(|| "user-read-checks".into())
@@ -3950,12 +4663,32 @@ struct UserMessage<'a> {
     rewound: bool,
     /// Find's matches in the text.
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    /// Its place among an edited message's versions: the switcher, and whether it is an earlier one being read.
+    version: super::message_versions::Row,
 }
 
 /// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the
-/// conversation, in a session this build runs and has made. While the agent runs they show, but disabled.
+/// conversation, in a session this build runs and has made. Whether each takes a click now is `action_now`.
 pub(super) fn can_act_on(runs_here: bool, linked: bool, rewound: bool, pending: bool) -> bool {
     runs_here && !linked && !rewound && !pending
+}
+
+/// An action beside a sent message's Copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MessageAction {
+    Rewind,
+    Edit,
+}
+
+/// Whether `action` takes a click now on a message that takes it (`can_act_on`), and its tooltip. Rewind waits for the
+/// agent: while it runs, Rewind shows disabled with why. Edit does not wait: the editor opens, and its primary stops
+/// the turn before it sends (Stop and send, `message_editor.rs`). A session's and a side chat's messages share it.
+pub(super) fn action_now(action: MessageAction, running: bool) -> (bool, &'static str) {
+    match action {
+        MessageAction::Rewind if running => (false, "Stop the agent before rewinding"),
+        MessageAction::Rewind => (true, "Rewind to this message"),
+        MessageAction::Edit => (true, "Edit this message"),
+    }
 }
 
 /// What an edit asks the runner for, in order (`user-message.tsx`'s `rewind(true)`).
@@ -3967,9 +4700,9 @@ pub(super) enum EditCall {
     Send { thread: String, text: String },
 }
 
-/// The calls that send `text` in place of message `seq`; none for an empty edit.
-pub(super) fn edit_calls(thread: &str, seq: i64, text: &str, images: usize) -> Option<[EditCall; 2]> {
-    if text.trim().is_empty() && images == 0 {
+/// The calls that send `text` and its `attachments` (how many) in place of message `seq`; none for an edit with neither.
+pub(super) fn edit_calls(thread: &str, seq: i64, text: &str, attachments: usize) -> Option<[EditCall; 2]> {
+    if text.trim().is_empty() && attachments == 0 {
         return None;
     }
     Some([
@@ -4030,57 +4763,54 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`user-message.tsx`): the text, what sending does, then Cancel and Save & send.
-fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let busy = editing.busy;
-    let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
-    v_flex()
-        .w(relative(0.8))
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(12.))
-        .bg(palette.bubble)
-        // Esc leaves the editor, as the Nexus app's.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_edit(window, cx);
-            }
-        }))
-        .child(
-            div()
-                .text_size(px(14.))
-                .line_height(px(22.))
-                // The field pads its own text; pulled out by that much, it lines up with the note under it.
-                .mx(px(-10.))
-                .child(Textarea::new(&editing.input).appearance(false)),
-        )
-        .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(palette.muted).child(
-            "Sending replaces this message and later replies. Files, past commands, connector changes, and pushes stay \
-             unchanged.",
-        ))
-        .when_some(editing.error.clone(), |card, error| {
-            card.child(div().text_size(px(12.5)).text_color(palette.destructive).child(error))
-        })
-        .child(
-            h_flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                )
-                .child(
-                    super::code_dock::answer_button(
-                        "edit-send",
-                        if busy { "Sending…" } else { "Save & send" },
-                        true,
-                        !busy && !empty && !running,
-                        palette,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx))),
-                ),
-        )
+/// Where the open session holds the attachments of the message being edited ([`message_editor::Slot`]).
+pub(super) fn edit_attachments(this: &mut Workspace) -> Option<&mut message_editor::EditAttachments> {
+    match &mut this.view {
+        View::Code(view) => view.editing.as_mut().map(|editing| &mut editing.attachments),
+        _ => None,
+    }
+}
+
+/// The editor in a message's place (`message_editor.rs`): the composer's field with the message's attachments, then
+/// the + that attaches, the mic, Esc, Cancel and Send, or, while the agent runs, why it waits, the mic and Stop and
+/// send.
+fn render_editor(
+    this: &Workspace,
+    editing: &Editing,
+    running: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let phase = editing.phase;
+    let empty = editing.empty(cx);
+    let parts = editing.attachments.parts(edit_attachments, palette, cx);
+    let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, phase.cancellable(), palette)
+        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
+    let send = message_editor::send_button("edit-send", phase, running, editing.error.is_some(), empty, palette)
+        .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+    let dictation = this.render_edit_dictation(&editing.input, palette, cx);
+    message_editor::render(
+        &editing.input,
+        Some(parts),
+        None,
+        editing.error.clone(),
+        Some(dictation),
+        running,
+        cancel,
+        send,
+        palette,
+    )
+    // Esc stops the editor's dictation, then leaves the editor, as the Nexus app's.
+    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        cx.stop_propagation();
+        match message_editor::escape(this.dictation.listening_in(None, Field::Editor)) {
+            message_editor::Escape::StopDictation => this.stop_dictation(cx),
+            message_editor::Escape::Cancel => this.cancel_edit(window, cx),
+        }
+    }))
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and
@@ -4214,8 +4944,54 @@ pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
     ]
 }
 
+impl Workspace {
+    /// The transcript's view, cached, where the transcript's area was.
+    pub(in crate::workspace) fn render_code_transcript(&self) -> AnyElement {
+        self.code_state
+            .transcript
+            .clone()
+            .cached(super::pane::transcript_style())
+            .into_any_element()
+    }
+
+    /// Draw the open Code session's transcript again, and not the views that observe the Workspace.
+    pub(in crate::workspace) fn notify_code_view(&self, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Send `event` as the Code view does. The Workspace answers it in [`Workspace::on_code_view_event`].
+    pub(in crate::workspace) fn emit_code_view(&self, event: CodeViewEvent, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.emit(event));
+    }
+
+    pub(in crate::workspace) fn on_code_view_event(&mut self, event: &CodeViewEvent, cx: &mut Context<Self>) {
+        match event.clone() {
+            CodeViewEvent::OpenFile { call, path, line } => self.open_tool_file(call, path, line, cx),
+            CodeViewEvent::Approve { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Allow, None, cx)
+            }
+            CodeViewEvent::Deny { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Deny, None, cx)
+            }
+            CodeViewEvent::Stop { thread } => {
+                if let Some(runs) = self.runs(&thread) {
+                    runs.stop(thread);
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
+mod sync;
+mod transcript_view;
+pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod jump_tests;
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the
 /// organization, or a session from before it was kept) and its machine has not been read.
@@ -4260,12 +5036,22 @@ mod missing_tests {
 }
 
 #[cfg(test)]
+#[path = "code_focus_tests.rs"]
+mod focus_tests;
+#[cfg(test)]
 #[path = "tool_row_editor_tests.rs"]
 mod tool_row_editor_tests;
+#[cfg(test)]
+#[path = "watched_row_tests.rs"]
+mod watched_row_tests;
 
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]
 mod scroll_tests;
+
+#[cfg(test)]
+#[path = "code_view/transcript_view_tests.rs"]
+mod transcript_view_tests;
 
 #[cfg(test)]
 mod notice_tests {

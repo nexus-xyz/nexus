@@ -67,7 +67,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Browser>> {
-        if self.browser_detach_key(&key.session).as_ref() != Some(key) {
+        // Only returning pages restore (`take_return`): without them, skip the source reads.
+        if !detach::returning(cx) || self.browser_detach_key(&key.session, cx).as_ref() != Some(key) {
             return None;
         }
         let (_, retained) = detach::take_return(key, cx)?;
@@ -80,6 +81,10 @@ impl Workspace {
     }
     /// Deliberately opening the exact session adopts its waiting pages without changing the selected pane.
     pub(super) fn sync_returned_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without returning pages nothing can restore (`restore_returned_browser`): skip the key's source reads.
+        if !detach::returning(cx) {
+            return;
+        }
         let super::super::View::Code(view) = &self.view else {
             return;
         };
@@ -87,7 +92,7 @@ impl Workspace {
         if self.side.browsers.contains_key(&session) {
             return;
         }
-        let Some(key) = self.browser_detach_key(&session) else {
+        let Some(key) = self.browser_detach_key(&session, cx) else {
             return;
         };
         self.restore_returned_browser(&key, window, cx);
@@ -104,13 +109,13 @@ impl Workspace {
         self.restore_returned_browser(key, window, cx);
         cx.notify();
     }
-    pub(crate) fn browser_matches_key(&self, key: &detach::Key) -> bool {
-        self.browser_detach_key(&key.session).as_ref() == Some(key)
+    pub(crate) fn browser_matches_key(&self, key: &detach::Key, cx: &App) -> bool {
+        self.browser_detach_key(&key.session, cx).as_ref() == Some(key)
     }
     /// The side pane's "Retry output". Deferred: the retry reads every window's workspace (`windows.rs`'s
     /// `browser_output_conflict`), and this one is being updated now, so a read in place panics.
     pub(in crate::workspace) fn retry_browser_output(&mut self, key: &detach::Key, owner: u64, cx: &mut Context<Self>) {
-        if self.browser_matches_key(key) {
+        if self.browser_matches_key(key, cx) {
             cx.defer(move |cx| detach::retry(owner, cx));
         }
     }
@@ -124,7 +129,7 @@ impl Workspace {
         }) {
             return true;
         }
-        self.browser_matches_key(key)
+        self.browser_matches_key(key, cx)
             && self
                 .side
                 .browsers
@@ -134,7 +139,7 @@ impl Workspace {
     /// The Workbench header's "Move to window" button for the Browser, when it can move.
     pub(super) fn browser_move_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let move_key = match self.side.scope.as_ref() {
-            Some(Scope::Session(session)) => self.browser_detach_key(session),
+            Some(Scope::Session(session)) => self.browser_detach_key(session, cx),
             _ => None,
         }?;
         let browser = self.side.browser()?;
@@ -145,14 +150,14 @@ impl Workspace {
         Some(
             super::move_window_button("move-browser-window", palette).on_click(cx.listener(
                 move |this, _, window, cx| {
-                    if !(this.browser_matches_key(&move_key)
+                    if !(this.browser_matches_key(&move_key, cx)
                         && this.side.browsers.get(&move_key.session).map(Entity::entity_id) == Some(move_browser)
                         && matches!(&this.view, super::super::View::Code(view) if view.id == move_key.session))
                     {
                         return;
                     }
                     if let Err(error) = this.detach_browser(window, cx) {
-                        this.composer_note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },
@@ -162,7 +167,7 @@ impl Workspace {
 
     pub(super) fn render_browser_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let key = match self.side.scope.as_ref() {
-            Some(Scope::Session(session)) => self.browser_detach_key(session),
+            Some(Scope::Session(session)) => self.browser_detach_key(session, cx),
             _ => None,
         };
         let browser = self.side.browser().cloned();
@@ -198,7 +203,7 @@ impl Workspace {
             .child(
                 crate::side::chip("focus-session-browser", "Show Browser", false, palette).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if this.browser_matches_key(&focus)
+                        if this.browser_matches_key(&focus, cx)
                             && matches!(&this.view, super::super::View::Code(view) if view.id == focus.session)
                         {
                             detach::focus_key(&focus, cx);
@@ -211,7 +216,7 @@ impl Workspace {
                     .debug_selector(|| "restore-session-browser".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if matches!(&this.view, super::super::View::Code(view) if view.id == restore.session)
-                            && this.browser_matches_key(&restore)
+                            && this.browser_matches_key(&restore, cx)
                         {
                             if detach::is_detached(&restore, cx) {
                                 detach::return_to_session(&restore, cx);

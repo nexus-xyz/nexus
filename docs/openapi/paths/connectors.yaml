@@ -87,7 +87,7 @@
       "403":
         description: >-
           The organization's needs an owner or admin (`role_required`); the connector is no longer available to you
-          (`connector_disabled`)
+          (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)
         content:
           application/json:
             schema:
@@ -168,7 +168,7 @@
       "403":
         description: >-
           The organization's needs an owner or admin (`role_required`); the connector is not available to you
-          (`connector_disabled`)
+          (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)
         content:
           application/json:
             schema:
@@ -260,7 +260,7 @@
       "403":
         description: >-
           The organization's needs an owner or admin (`role_required`); the connector is not available to you
-          (`connector_disabled`)
+          (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)
         content:
           application/json:
             schema:
@@ -389,8 +389,14 @@
                           - boolean
                           - "null"
                         description: >-
-                          Whether the organization made it available to the caller (GET /v1/policies/connectors); null
+                          Whether the organization made it available to the caller (GET /v1/policies/connectors), or,
+                          for a personal account's connector, whether the caller's own account serves them here; null
                           when it could not be read; false for one this Gateway does not offer
+                      personal:
+                        type: boolean
+                        description: >-
+                          A personal account's connector: a person's own connection to it belongs to the person and
+                          serves only them and their own agents, in every organization, with no owner or admin step
                       connects:
                         type: array
                         items:
@@ -475,8 +481,14 @@
                     - boolean
                     - "null"
                   description: >-
-                    Whether the organization made it available to the caller (GET /v1/policies/connectors); null when it
-                    could not be read; false for one this Gateway does not offer
+                    Whether the organization made it available to the caller (GET /v1/policies/connectors), or, for a
+                    personal account's connector, whether the caller's own account serves them here; null when it could
+                    not be read; false for one this Gateway does not offer
+                personal:
+                  type: boolean
+                  description: >-
+                    A personal account's connector: a person's own connection to it belongs to the person and serves
+                    only them and their own agents, in every organization, with no owner or admin step
                 connects:
                   type: array
                   items:
@@ -632,8 +644,10 @@
     summary: >-
       Run one connector operation that only reads, as the caller, with the credential the connector resolves for the
       call. 403 `not_a_read` when the operation changes something (use writeConnector), and 403 `connector_disabled`
-      when the organization has not made the connector available to the caller. A scoped read is audited as
-      `connector.write`. A repeat is safe, so it takes no idempotency key.
+      when the organization has not made the connector available to the caller. A personal account's connector (Gmail,
+      Drive…) serves only the person's own call and their own agent's: 403 `personal_connection_only` for a module or a
+      service account, and 403 `personal_connectors_blocked` where the organization blocks personal accounts. A scoped
+      read is audited as `connector.write`. A repeat is safe, so it takes no idempotency key.
     parameters:
       - name: name
         in: path

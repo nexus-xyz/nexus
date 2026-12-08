@@ -355,3 +355,71 @@ fn folding_a_branch_hides_its_descendants_but_keeps_its_row() {
     let open = super::model::folded_rows(&crew, true, None, &Default::default());
     assert!(open.agents.iter().any(|node| node.id == "child"));
 }
+
+#[test]
+fn commands_past_the_cut_fold_but_the_cursor_keeps_its_own() {
+    use super::model::{COMMANDS_SHOWN, shown_commands};
+    let nodes: Vec<_> = (0..COMMANDS_SHOWN + 3)
+        .map(|ix| {
+            let mut node = shell_node(&format!("serve {ix}"), &[], None);
+            node.id = format!("sh{ix}");
+            node
+        })
+        .collect();
+    let refs: Vec<_> = nodes.iter().collect();
+    let few = shown_commands(&refs[..COMMANDS_SHOWN], false, None);
+    assert_eq!(
+        (few.shown.len(), few.hidden),
+        (COMMANDS_SHOWN, 0),
+        "at the cut nothing folds"
+    );
+    let folded = shown_commands(&refs, false, None);
+    assert_eq!((folded.shown.len(), folded.hidden), (COMMANDS_SHOWN, 3));
+    let last = format!("sh{}", COMMANDS_SHOWN + 2);
+    let kept = shown_commands(&refs, false, Some(&last));
+    assert_eq!(kept.hidden, 2);
+    assert_eq!(kept.shown.last().map(|node| node.id.as_str()), Some(last.as_str()));
+    let all = shown_commands(&refs, true, None);
+    assert_eq!((all.shown.len(), all.hidden), (refs.len(), 0));
+}
+
+#[test]
+fn a_waiting_agent_says_what_it_asks() {
+    use super::model::need_line;
+    use nexus_workbench::crew_fold::NeedRef;
+    let mut node = shell_node("x", &[], None);
+    assert_eq!(need_line(&node), "Waiting on you, in the conversation");
+    let need = |tool: &str, input: serde_json::Value, description: Option<&str>| NeedRef {
+        request_id: "r".into(),
+        tool_use_id: None,
+        tool: tool.into(),
+        input,
+        description: description.map(str::to_string),
+        at: 0,
+    };
+    node.needs = vec![need("Bash", json!({"command": "cargo test\nmore"}), None)];
+    assert_eq!(need_line(&node), "Asks to run cargo test");
+    node.needs = vec![need("Edit", json!({"file_path": "src/main.rs"}), None)];
+    assert_eq!(need_line(&node), "Asks to use Edit on src/main.rs");
+    node.needs = vec![need("WebFetch", json!({}), Some("Read the docs page"))];
+    assert_eq!(need_line(&node), "Read the docs page");
+    node.needs = vec![need("Mystery", json!({}), Some("  "))];
+    assert_eq!(need_line(&node), "Asks to use Mystery");
+}
+
+#[test]
+fn the_crew_is_read_slowly_only_while_its_tab_hides_and_nothing_works() {
+    use std::time::Duration;
+    assert_eq!(super::crew_poll(true, false), Duration::from_secs(3), "the tab shows");
+    assert_eq!(super::crew_poll(true, true), Duration::from_secs(3));
+    assert_eq!(
+        super::crew_poll(false, true),
+        Duration::from_secs(5),
+        "the badge follows a working crew"
+    );
+    assert_eq!(
+        super::crew_poll(false, false),
+        Duration::from_secs(60),
+        "hidden and idle"
+    );
+}

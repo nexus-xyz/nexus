@@ -44,8 +44,8 @@ pub(super) fn connect_words(gap: Gap) -> (&'static str, &'static str, &'static s
 }
 
 impl Workspace {
-    fn issues_org_words(&self) -> String {
-        match self.account.as_ref().map(|account| account.org_name.trim()) {
+    fn issues_org_words(&self, cx: &App) -> String {
+        match self.org_scope.account(cx).map(|account| account.org_name.trim()) {
             Some(name) if !name.is_empty() => name.to_string(),
             _ => "your organization".into(),
         }
@@ -96,7 +96,7 @@ impl Workspace {
 
     /// The setup line for who can't connect Linear here, a Linear kept off, or one this Gateway doesn't offer.
     fn issues_missing_line(&self, gap: Gap, cx: &mut Context<Self>) -> SetupLine {
-        let org = self.issues_org_words();
+        let org = self.issues_org_words(cx);
         let this = cx.entity().downgrade();
         let connect = Fix::act(move |window, cx| {
             if let Err(error) = this.update(cx, |this, cx| this.connect_linear(window, cx)) {
@@ -218,7 +218,7 @@ impl Workspace {
                 // A sign-out while waiting ends the wait: the account Linear would join is gone.
                 let Ok(Some(read)) = this.update(cx, |this, _| {
                     this.account_gateway()
-                        .map(|gateway| gateway.request(Verb::Get, "/v1/connections".into(), None))
+                        .map(|gateway| gateway.request(Verb::Get, nexus_client::connectors::CONNECTIONS.into(), None))
                 }) else {
                     return;
                 };

@@ -36,9 +36,12 @@ impl Workspace {
         if !self.assistant_available() {
             return;
         }
-        let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, Call::Errands);
-        let scope = self.assistant_scope();
+        let scope = self.assistant_scope(cx);
         self.assistant._errands_read = Some(cx.spawn(async move |this, cx| {
             let _stop = _stop;
             let mut gather = Gather::default();
@@ -52,7 +55,7 @@ impl Workspace {
             let Some(reply) = reply else { return };
             this.update(cx, |workspace, cx| {
                 // Another account since: its own read lists its errands.
-                if workspace.assistant_scope() != scope {
+                if workspace.assistant_scope(cx) != scope {
                     return;
                 }
                 if reply.ok() {
@@ -75,7 +78,7 @@ impl Workspace {
                 }
                 // "Not turned on" in the switcher: errands are off for this account.
                 workspace.accounts.off = words::errands_off(reply.status, reply.body.as_ref());
-                workspace.note_account_state();
+                workspace.note_account_state(cx);
             })
             .ok();
         }));
@@ -97,7 +100,7 @@ impl Workspace {
             })
             .collect();
         self.assistant.errands = errands;
-        self.note_account_state();
+        self.note_account_state(cx);
         if let Some(page) = self.assistant_kept_page() {
             self.give_errands(&page, cx);
         }

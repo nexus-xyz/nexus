@@ -7,6 +7,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::agent_models::Model;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::SessionAgent;
 
@@ -37,14 +38,50 @@ impl MissingRow {
     }
 }
 
-/// The rows under the models: none when every agent runs. A search lists the agents whose name matches, with no
-/// fold. Otherwise the fold comes first, and each agent follows it while it is open.
-pub(super) fn missing_rows(missing: &[SessionAgent], open: bool, query: &str) -> Vec<MissingRow> {
+/// The models each agent that can't run here would run once it can, so a search finds it by one. Only OpenCode has
+/// them: Gateway's usable models, which it reaches through its injected `nexus` provider while the person is signed
+/// in.
+#[derive(Debug, Default)]
+pub(super) struct Runs {
+    pub(super) opencode: Vec<Model>,
+}
+
+impl Runs {
+    fn of(&self, agent: SessionAgent) -> &[Model] {
+        match agent {
+            SessionAgent::Opencode => &self.opencode,
+            _ => &[],
+        }
+    }
+}
+
+/// The model a search finds for `agent`: the first one it would run whose name or id holds the query. The row stays
+/// the agent's Install row, and [`runs_label`] names that model on its quiet line.
+pub(super) fn matched_model<'a>(agent: SessionAgent, query: &str, runs: &'a Runs) -> Option<&'a Model> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    runs.of(agent)
+        .iter()
+        .find(|model| model.name.to_lowercase().contains(&query) || model.id.to_lowercase().contains(&query))
+}
+
+/// The quiet line of a row a search found by a model it would run: names the model.
+pub(super) fn runs_label(model: &Model) -> String {
+    format!("Runs {}", if model.name.is_empty() { &model.id } else { &model.name })
+}
+
+/// The rows under the models: none when every agent runs. A search lists the agents whose name matches, or whose
+/// model it would run does, with no fold. Otherwise the fold comes first, and each agent follows it while it is open.
+pub(super) fn missing_rows(missing: &[SessionAgent], open: bool, query: &str, runs: &Runs) -> Vec<MissingRow> {
     let query = query.trim().to_lowercase();
     if !query.is_empty() {
         return missing
             .iter()
-            .filter(|agent| label(**agent).to_lowercase().contains(&query))
+            .filter(|agent| {
+                label(**agent).to_lowercase().contains(&query) || matched_model(**agent, &query, runs).is_some()
+            })
             .map(|agent| MissingRow::Agent(*agent))
             .collect();
     }
@@ -110,15 +147,38 @@ impl Workspace {
             .collect()
     }
 
-    /// The rows under the models. The fold opens by itself when no model can be picked.
-    pub(super) fn missing_panel_rows(&self) -> Vec<MissingRow> {
-        let open = self.code_form.missing_open || self.launch_rows().is_empty();
-        missing_rows(&self.missing_agents(), open, &self.model_query)
+    /// The rows under the models. The fold opens by itself when no model can be picked. A session with no project
+    /// installs nothing, and a calm panel shows only the favorites and "More models".
+    pub(super) fn missing_panel_rows(&self, cx: &App) -> Vec<MissingRow> {
+        if self.chat_picker() || self.launch_panel(cx).calm {
+            return Vec::new();
+        }
+        let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
+        missing_rows(
+            &self.missing_agents(),
+            open,
+            &self.composer.state(cx).picker.query,
+            &self.missing_runs(),
+        )
+    }
+
+    /// The models the agents that can't run here would run once they do. OpenCode's are Gateway's usable models, and
+    /// only while the person is signed in: that is the subscription OpenCode reaches them through.
+    fn missing_runs(&self) -> Runs {
+        let opencode = if matches!(self.auth, super::Auth::SignedIn) {
+            super::opencode_rows::gateway_models(&self.models)
+        } else {
+            Vec::new()
+        };
+        Runs { opencode }
     }
 
     /// The row under the models at the cursor, when the cursor is past the model rows.
-    pub(super) fn missing_at_cursor(&self, model_rows: usize, missing: &[MissingRow]) -> Option<MissingRow> {
-        self.model_cursor
+    pub(super) fn missing_at_cursor(&self, model_rows: usize, missing: &[MissingRow], cx: &App) -> Option<MissingRow> {
+        self.composer
+            .state(cx)
+            .picker
+            .cursor
             .checked_sub(model_rows)
             .and_then(|ix| missing.get(ix))
             .copied()
@@ -162,7 +222,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let place = self.missing_server().map(|server| server.name.to_string());
-        let open = self.code_form.missing_open || self.launch_rows().is_empty();
+        let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
+        let runs = self.missing_runs();
         let mut out = Vec::with_capacity(rows.len() + 1);
         for (offset, row) in rows.iter().copied().enumerate() {
             let ix = first + offset;
@@ -175,10 +236,12 @@ impl Workspace {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(px(13.))
-                .when(ix == self.model_cursor, |item| item.bg(palette.menu_hover))
+                .when(ix == self.composer.state(cx).picker.cursor, |item| {
+                    item.bg(palette.menu_hover)
+                })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.model_cursor != ix {
-                        this.model_cursor = ix;
+                    if this.composer.state(cx).picker.cursor != ix {
+                        this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
                         cx.notify();
                     }
                 }))
@@ -216,6 +279,7 @@ impl Workspace {
                         let installed = self
                             .launch_harness_info(agent)
                             .is_some_and(|info| info.problem.is_some());
+                        let model = matched_model(agent, &self.composer.state(cx).picker.query, &runs);
                         frame
                             .child(
                                 div()
@@ -224,6 +288,15 @@ impl Workspace {
                                     .child(maker_mark(agent_maker(agent), 13., palette)),
                             )
                             .child(div().flex_1().min_w(px(0.)).truncate().opacity(DIM).child(label(agent)))
+                            .when_some(model, |item, model| {
+                                item.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.faint)
+                                        .child(runs_label(model)),
+                                )
+                            })
                             .child(
                                 h_flex()
                                     .flex_none()
@@ -237,7 +310,7 @@ impl Workspace {
                 };
             out.push(element.into_any_element());
         }
-        if self.model_query.trim().is_empty() {
+        if self.composer.state(cx).picker.query.trim().is_empty() {
             out.push(
                 div()
                     .id("missing-agents-settings")

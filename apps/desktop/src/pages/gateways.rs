@@ -150,7 +150,7 @@ impl GatewaysPage {
                 Lucide::Lock,
                 "Your organization manages this computer: it sets the gateway.",
             ))
-        } else if std::env::var("NEXUS_URL").is_ok_and(|url| !url.is_empty()) {
+        } else if crate::services::config::gateway_url().is_some() {
             Some((
                 Lucide::SquareTerminal,
                 "Set by NEXUS_URL when this build started, until you switch.",
@@ -183,7 +183,12 @@ impl GatewaysPage {
             end,
             palette,
         );
-        flush(self.ctx.settings_fields.field("gateway-address", row, None, cx)).into_any_element()
+        // The card's first row; locked, its only one.
+        let edge = if locked { ui::CardEdge::ONLY } else { ui::CardEdge::TOP };
+        self.ctx
+            .settings_fields
+            .card_field("gateway-address", row, None, edge, cx)
+            .into_any_element()
     }
 
     /// A Gateway signed in to before, with Switch, or why its last switch failed.
@@ -219,7 +224,9 @@ impl GatewaysPage {
 
     /// The list's last row: "Add a gateway", which unfolds into the address field and Add and switch.
     fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let head = ui::focusable(ui::card_row().id("gateway-add-toggle"), palette)
+        // The card's last row: its head meets the card's bottom edge while the form is folded.
+        let edge = ui::CardEdge::BOTTOM.above(self.adding);
+        let head = ui::card_focusable(ui::card_edge(ui::card_row(), edge).id("gateway-add-toggle"), palette)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_adding(window, cx)))
@@ -247,7 +254,10 @@ impl GatewaysPage {
             .child(head)
             .child(crate::motion::reveal("gateway-add-form", self.adding, form));
         let focus = self.address.read(cx).focus_handle(cx);
-        flush(self.ctx.settings_fields.field("add-gateway", body, Some(focus), cx)).into_any_element()
+        self.ctx
+            .settings_fields
+            .card_field("add-gateway", body, Some(focus), ui::CardEdge::BOTTOM, cx)
+            .into_any_element()
     }
 
     fn render_add_form(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -394,12 +404,6 @@ fn gateway_row(
         .children(end)
 }
 
-/// A search target (`SettingsFields::field`) drawn flush with its neighbours: the field's 2px highlight ring sits
-/// outside its content, so the heading and the rows line up with the ones that are not search targets.
-fn flush(field: Div) -> Div {
-    field.w_auto().mx(px(-2.)).my(px(-2.))
-}
-
 /// How a row writes a Gateway's address: its host, with `https://` left out, and a faint `http://` kept, so a Gateway
 /// reached without TLS still stands out.
 fn host_label(url: &str) -> (Option<&'static str>, &str) {
@@ -417,12 +421,12 @@ impl Render for GatewaysPage {
         let palette = palette(cx);
         let locked = locked();
         let current = self.render_current(locked, palette, cx);
-        let head = flush(self.ctx.settings_fields.field(
+        let head = self.ctx.settings_fields.field(
             "gateways",
             ui::group_head(if locked { "Gateway" } else { "Gateways" }, palette),
             None,
             cx,
-        ));
+        );
         let mut rows = vec![Some(current)];
         if !locked {
             // The Nexus app shows no list while the organization sets the Gateway (`gateway-settings.tsx`).
@@ -474,6 +478,7 @@ impl Render for GatewaysPage {
                     "Coding agent routing",
                     "Send coding agents through the gateway or your own AI plan.",
                     false,
+                    ui::CardEdge::ONLY,
                     palette,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {

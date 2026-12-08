@@ -7,6 +7,34 @@ use crate::pages::subscriptions::login::Mode;
 pub(super) struct Claude;
 
 impl AgentUi for Claude {
+    fn brand_slug(&self) -> &'static str {
+        "anthropic"
+    }
+
+    fn settings_anchor(&self) -> &'static str {
+        "agent-claude"
+    }
+
+    fn plan_usage_section_title(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_starts_open(&self) -> bool {
+        false
+    }
+
+    fn plan_sign_in_note(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_details(
+        &self,
+        _plan: &nexus_workbench::plans::PlanUsage,
+        _now: i64,
+    ) -> Option<super::PlanUsageDetails> {
+        None
+    }
+
     fn short_name(&self) -> &'static str {
         "Claude"
     }
@@ -15,12 +43,8 @@ impl AgentUi for Claude {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    fn fast_mode(&self) -> bool {
-        true
-    }
-
-    fn reads_plan(&self) -> bool {
-        true
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        None
     }
 
     fn sign_in_hint(&self) -> &'static str {

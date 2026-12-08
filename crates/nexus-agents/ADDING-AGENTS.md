@@ -48,7 +48,8 @@ Work from top to bottom. After step 1, the compiler names most of the places tha
 3. Where a value comes from the vendor's documentation, link that page in a comment.
 4. Add the module to `src/agents.rs`, and the name to the `agents!` list in `src/lib.rs`.
 5. Update the tests in `src/lib.rs` that pin the catalog's order, ids and agent files.
-6. Set `Session::cli_launcher` for published Rust CLI launchers. Keep `Session::legacy_access` false for new agents.
+6. Set `Session::cli_launcher` to register the executable for Gateway setup.
+   The Rust CLI publishes it when `session.platforms` names a supported platform. Keep `Session::legacy_access` false for new agents.
 
 Set `session.platforms` to an empty list when the agent cannot start locally.
 The Desktop picker, local launchers and self-hosted servers use this list.
@@ -86,7 +87,29 @@ In `nexus-workbench`:
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
+#### Nexus tools
+
+Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`.
+Return `None` from `mcp_launcher`.
+Return `AppTools::NotOffered` from `app_tools`.
+
+- Set `Harness::mcp_servers` to choose how configured MCP servers reach the agent.
+- Set `Harness::mcp_launcher` when the agent needs arguments and variables for the shared launcher.
+- Set `Harness::app_tools` to choose whether the agent receives the app's session tools.
+- For ACP agents that receive servers in the session, use the shared `mcp_servers::session_servers` helper.
+- Set `AppTools::AcpHttp` and the ACP profile's app HTTP settings for an authenticated loopback server.
+- Give the harness a pre-launch check. Reuse the cached ACP initialize probe for agents that advertise HTTP support.
+- Supply the agent's native shell tool name for startup notices.
+- Pass the native session fence in the built-in server's launchable environment.
+- Use the agent's permission settings for Nexus tools. Derive read-only exceptions from the tool catalog.
+- Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
+- Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
+  Pass `ToolNames::Bare` when the agent uses the tool's own name.
+- Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
+
 ### 4. Cloud and desktop
+
+Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a cloud machine.
 
 1. Implement `CloudAgent` in `nexus-workbench`'s `src/cloud_agent/<agent>.rs`, and add its dispatch.
    Return a reason from `CloudAgent::refused` for each unsupported route. Set `SessionFeatures::local_only` when

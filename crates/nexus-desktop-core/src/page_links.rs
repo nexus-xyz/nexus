@@ -1,5 +1,6 @@
 //! Which Nexus pages a session published, for a shell that is not a webview (Nexus GPUI). A page comes from the
-//! agent's answer, as the viewer link `nexus pages publish` prints on its `View it:` line (`<Nexus UI>/app/<org>/pages/<page-id>`, or `/app?next=/pages/<page-id>` before an
+//! agent's answer, as the viewer link `nexus pages publish` prints on its `View it:` line (`<Nexus UI's origin>/a/<page-id>`;
+//! older CLIs print `<Nexus UI>/app/<org>/pages/<page-id>`, or `/app?next=/pages/<page-id>` before an
 //! organization is saved), or from a call of the built-in Nexus MCP server's `createPage` or `writePageVersion`,
 //! whose answer names the page. Pure, so the rules are tested on their own.
 
@@ -34,6 +35,8 @@ pub fn page_link(href: &str) -> Option<String> {
     let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     let own = match segments.as_slice() {
         ["app", org, "pages", id] | ["app", org, "pages", id, ""] if !org.is_empty() && !id.is_empty() => Some(*id),
+        // The fast viewer's link by the page's own id, which the CLI prints.
+        ["a", id] | ["a", id, ""] if !id.is_empty() => Some(*id),
         _ => None,
     };
     let id = match own {
@@ -151,9 +154,14 @@ pub fn page_in_result(tool: &str, output: &str) -> Option<PageRef> {
 }
 
 /// The tool's answer as a JSON object: the text itself, or the text of its first block when the agent kept the
-/// protocol's content blocks.
+/// protocol's content blocks. Only the leading JSON value counts: an agent that joins the blocks' texts (Claude Code)
+/// leaves the `View it:` line after it.
 fn answer(output: &str) -> Option<serde_json::Map<String, Value>> {
-    match serde_json::from_str::<Value>(output.trim()).ok()? {
+    let first = serde_json::Deserializer::from_str(output.trim())
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    match first {
         Value::Array(blocks) => {
             let text = blocks.iter().find_map(|block| block.get("text")?.as_str())?;
             match serde_json::from_str::<Value>(text.trim()).ok()? {
@@ -292,6 +300,11 @@ mod tests {
             page_link("https://gw.example.com/app?next=%2Fpages%2Fpag_2").as_deref(),
             Some("pag_2")
         );
+        // The fast viewer by the page's id; a share's `/a/art_…` is not a page's own link.
+        assert_eq!(page_link("https://nexus.inc/a/pag_3").as_deref(), Some("pag_3"));
+        assert_eq!(page_link("http://localhost:3000/a/pag_3/").as_deref(), Some("pag_3"));
+        assert_eq!(page_link("https://nexus.inc/a/art_3"), None);
+        assert_eq!(page_link("https://nexus.inc/a/pag_3/frame"), None);
     }
 
     #[test]
@@ -393,6 +406,20 @@ mod tests {
         );
     }
 
+    /// Claude Code joins an answer's blocks: the page's JSON, then the `View it:` line the built-in server adds. The
+    /// card keeps the title from the JSON, not only the id from the link.
+    #[test]
+    fn a_joined_answer_keeps_its_title_beside_the_view_it_line() {
+        let joined = format!(
+            "{}\nView it: https://app.nexus.test/app?next=/pages/pag_1",
+            written("pag_1", "Plan")
+        );
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", &joined),
+            Some(page("pag_1", Some("Plan")))
+        );
+    }
+
     #[test]
     fn a_run_keeps_one_card_per_page_with_its_latest_title() {
         let (draft, last, other) = (
@@ -430,6 +457,26 @@ mod tests {
         assert_eq!(
             page_in_result("mcp__nexus__createPage", &written("pag_1", "Plan")),
             Some(page("pag_1", Some("Plan")))
+        );
+    }
+
+    #[test]
+    fn a_json_line_in_tool_prose_does_not_publish_a_page_card() {
+        let page_json = r#"{"page":{"id":"pag_draft","title":"Draft"}}"#;
+        let output = format!("Example response:\n{page_json}");
+        assert_eq!(page_in_result("mcp__nexus__createPage", &output), None);
+    }
+
+    #[test]
+    fn groks_mcp_text_can_link_or_name_a_written_page() {
+        let output = "Published Draft.\nView it: https://example.invalid/a/pag_draft";
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", output),
+            Some(page("pag_draft", None))
+        );
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", &written("pag_draft", "Draft")),
+            Some(page("pag_draft", Some("Draft")))
         );
     }
 }

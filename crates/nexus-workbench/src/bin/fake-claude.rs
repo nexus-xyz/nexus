@@ -60,6 +60,9 @@
 //! - `background`: leaves a background shell running past the turn (`task_started`), which ends
 //!   `FAKE_CLAUDE_BACKGROUND_MS` later (default 1000; `task_notification`).
 //! - `recall`: repeats the whole message it was given, after `Heard:`.
+//! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
+//!   CI run") and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
+//!   by itself: `autoturn` begins the turn a wake-up would.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
@@ -83,6 +86,7 @@
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
 //!
 //! `FAKE_CLAUDE_FAIL_START`: exits with code 1 before it reads anything, as a Claude Code that can't start does.
+//! `FAKE_CLAUDE_INIT_ONLY`: emits initialization and leaves prompts unacknowledged.
 //!
 //! `/rename <name>` renames the session with no model turn, as Claude Code 2.1.312 does: the line comes back, then a
 //! `session_title_changed`, a `<synthetic>` assistant message ("Session renamed to: <name>") and a result with
@@ -558,6 +562,7 @@ fn main() {
                     );
                 }
             }
+            Some("user") if std::env::var_os("FAKE_CLAUDE_INIT_ONLY").is_some() => {}
             Some("user") => {
                 let text = message
                     .pointer("/message/content")
@@ -805,6 +810,36 @@ fn main() {
                         "status": "completed", "summary": "Command \"make\" completed", "output_file": ""}),
                     );
                 }
+                if text == "review in background" {
+                    let parent = format!("toolu_review_{count}");
+                    let call = format!("toolu_review_terminal_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("review-{count}"), "content": [{"type": "tool_use",
+                        "id": parent, "name": "Agent", "input": {"description": "Review PR",
+                        "prompt": "Review the pull request", "run_in_background": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "system", "subtype": "task_started", "task_id": "review-agent",
+                        "tool_use_id": parent, "task_type": "local_agent", "is_backgrounded": true,
+                        "description": "Review PR"}),
+                    );
+                    let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                    let called = server.call(
+                        "terminal_run",
+                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                    );
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"id": format!("review-terminal-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "mcp__nexus_app__terminal_run", "input": called.args}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": parent, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": [{"type": "text", "text": called.text}], "is_error": called.is_error}]}}),
+                    );
+                }
                 if text.contains("team") {
                     let started = |task: &str,
                                    run: &str,
@@ -941,6 +976,23 @@ fn main() {
                             "summary": "sleep finished", "session_id": session}),
                         );
                     });
+                }
+                if text.contains("wakeup") {
+                    let call = format!("toolu_wake_{count}");
+                    let refused = text.contains("wakeup-refused");
+                    let delay: f64 = std::env::var("FAKE_CLAUDE_WAKE_SECONDS")
+                        .ok()
+                        .and_then(|seconds| seconds.parse().ok())
+                        .unwrap_or(600.);
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("wake-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": "check CI"}}]}}),
+                    );
+                    let result = if refused { "denied" } else { "Wake-up scheduled." };
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": call, "content": result, "is_error": refused}]}}),
+                    );
                 }
                 // Title tests provide the model's metadata response, without making a model call. A gate lets a
                 // manual rename finish before that response, so the race is deterministic.

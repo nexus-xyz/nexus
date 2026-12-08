@@ -1,10 +1,7 @@
 //! Installed native close callbacks and constructor rollback around real source-qualified Files views.
 use super::source_ingress::{click, draw};
 use super::*;
-use crate::side::{
-    file_view::{FileView, FileViewState},
-    files::FilesState,
-};
+use crate::side::{file_view::FileView, files::FilesState};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub(super) fn isolate_navigation(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -22,35 +19,34 @@ pub(super) fn selection(
     std::fs::create_dir_all(source.folder.join("src/expanded")).expect("real nested folder");
     std::fs::write(source.folder.join("src/expanded/code.rs"), "first line\nsecond line\n")
         .expect("real selected file");
-    let state = FilesState {
-        query: "src".into(),
-        all: true,
-        expanded: HashSet::from(["src".into(), "src/expanded".into()]),
-        scroll_top: 1,
-        open: Some(FileViewState {
-            path: "src/expanded/code.rs".into(),
-            line: Some(2),
-            source: true,
-            zoom: false,
-            pdf_page: None,
-        }),
-    };
-    let (_, place, guard) = workspace.read_with(cx, |workspace, _| {
-        workspace.files_attached_source(THREAD).expect("actual accepted source")
+    let mut state = FilesState::default();
+    state.query.push_str("src");
+    state.all = true;
+    state.expanded = HashSet::from(["src".into(), "src/expanded".into()]);
+    state.scroll_top = 1;
+    let (_, place, guard) = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .files_attached_source(THREAD, cx)
+            .expect("actual accepted source")
     });
     files.update_in(cx, |files, window, cx| {
         files.retire(cx);
-        *files = Files::restore(place, state.clone(), guard, window, cx);
+        *files = Files::restore(place, state, guard, window, cx);
+        files.open_at("src/expanded/code.rs".into(), Some(2), window, cx);
     });
     cx.run_until_parked();
     files.read_with(cx, |files, cx| {
-        assert_eq!(files.snapshot(cx), state);
+        let state = files.snapshot(cx);
+        assert_eq!(state.query, "src");
+        assert!(state.all);
+        assert_eq!(state.expanded, HashSet::from(["src".into(), "src/expanded".into()]));
+        assert_eq!(state.scroll_top, 1);
         assert_eq!(
             files.fixture_preview_text(cx).as_deref(),
             Some("first line\nsecond line\n")
         );
-    });
-    state
+        state
+    })
 }
 #[gpui_kit::test]
 fn actual_move_chip_preserves_nondefault_state_and_repeat_reuses_the_native_owner(cx: &mut TestAppContext) {
@@ -213,7 +209,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
             .fixture_local_files(THREAD, window, cx)
             .expect("initial reader-only Files");
         let (_, place, guard) = workspace
-            .files_attached_source(THREAD)
+            .files_attached_source(THREAD, cx)
             .expect("accepted original reader");
         (window.window_handle(), files, place, guard)
     });

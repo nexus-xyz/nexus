@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """The leak gate (see .github/oss-leak-gate/README.md). Standard library only.
 
-  leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist
+  leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist,
+                                                   and the permissive-default rules (permissive.yml)
   leak_gate.py commits BASE HEAD [--summary FILE]  gitleaks and the blocklist on the lines each commit in BASE..HEAD adds,
                                                    and on each commit's message, author, committer and trailers
   leak_gate.py text LABEL [--summary FILE]         gitleaks and the blocklist on stdin (a pull request's title and body)
   leak_gate.py staged                              gitleaks on the staged changes only (the pre-commit hook)
 
 Exit 0 when clean, 1 on a finding that fails, 2 when a tool is missing or fails. Values are never printed.
-In commit metadata and in text, an email address only warns: a contributor's own address is theirs to publish.
+In commit metadata and in text, a personal email address only warns (an outside contributor's own address is theirs
+to publish); a staff address fails, since staff commit with their GitHub noreply address.
 """
 
 from __future__ import annotations
@@ -24,12 +26,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".github" / "oss-leak-gate"
-# The gate's own config and the semgrep rules' test cases (synthetic secrets): the only files the scan skips. Named one
-# by one, so a file someone adds to the folder is scanned like any other.
+# The gate's own config and the semgrep rules' test cases (synthetic secrets, permissive defaults): the only files the
+# scan skips. Named one by one, so a file someone adds to the folder is scanned like any other.
 OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
-             ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts")}
+             ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts", "permissive.yml",
+              "permissive.rs", "permissive.ts")}
 # Blocklist rules that only warn when they match commit metadata or text (see the module docstring).
-WARN_RULES = {"staff-email", "personal-email"}
+WARN_RULES = {"personal-email"}
 
 
 def need(*tools: str) -> None:
@@ -69,8 +72,8 @@ def gitleaks(source: Path, config: Path, report: Path) -> list[dict]:
             for f in json.loads(report.read_text() or "[]")]
 
 
-def semgrep(source: Path) -> list[dict]:
-    out = run(["semgrep", "scan", "--config", str(CONFIG / "semgrep.yml"), "--json", "--quiet", "--metrics=off",
+def semgrep(source: Path, rules: str = "semgrep.yml") -> list[dict]:
+    out = run(["semgrep", "scan", "--config", str(CONFIG / rules), "--json", "--quiet", "--metrics=off",
                "--disable-version-check", "--no-git-ignore", str(source)], ok=(0, 1))
     data = json.loads(out or "{}")
     # An error-level problem (a rule that does not load, a config semgrep refuses) means the scan did not happen: fail.
@@ -117,37 +120,43 @@ def tree(summary: str | None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "tree"
         snapshot(source)
-        secrets = relative(gitleaks(source, CONFIG / "gitleaks.toml", Path(tmp) / "g.json"), source)
-        secrets += relative(semgrep(source), source)
-        secrets += relative(trufflehog(source), source)
+        leaks = relative(gitleaks(source, CONFIG / "gitleaks.toml", Path(tmp) / "g.json"), source)
+        leaks += relative(semgrep(source), source)
+        leaks += relative(trufflehog(source), source)
         refs = relative(gitleaks(source, CONFIG / "blocklist.toml", Path(tmp) / "b.json"), source)
-    return report(secrets, refs, summary)
+        permissive = relative(semgrep(source, "permissive.yml"), source)
+    return report(leaks, refs, summary, permissive)
 
 
-def report(secrets: list[dict], refs: list[dict], summary: str | None, warns: list[dict] = ()) -> int:
-    text = table("Secrets (fail)", secrets) + "\n" + table("Internal references (fail)", refs)
+def report(leaks: list[dict], refs: list[dict], summary: str | None, permissive: list[dict] | None = None,
+           warns: list[dict] | None = None) -> int:
+    text = table("Secrets (fail)", leaks) + "\n" + table("Internal references (fail)", refs)
+    if permissive is not None:
+        text += "\n" + table("Permissive defaults (fail)", permissive)
     if warns:
-        text += "\n" + table("Email addresses (warning)", warns)
+        text += "\n" + table("Personal email addresses (warning)", warns)
     print(text)
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text + "\n")
     if refs:
         print(f"::error::{len(refs)} internal references (see the summary)")
+    if permissive:
+        print(f"::error::{len(permissive)} permissive defaults (see the summary and permissive.yml)")
     if warns:
-        print(f"::warning::{len(warns)} email addresses in commit metadata or text (see the summary)")
-    return 1 if secrets or refs else 0
+        print(f"::warning::{len(warns)} personal email addresses in commit metadata or text (see the summary)")
+    return 1 if leaks or refs or permissive else 0
 
 
 def scan_texts(texts: dict[str, str], tmp: Path) -> tuple[list[dict], list[dict], list[dict]]:
-    """gitleaks and the blocklist on free text, one file per name. Returns (secrets, refs, warns)."""
+    """gitleaks and the blocklist on free text, one file per name. Returns (leaks, refs, warns)."""
     source = tmp / "text"
     source.mkdir()
     for name, body in texts.items():
         (source / name).write_text(body, encoding="utf-8")
-    secrets = relative(gitleaks(source, CONFIG / "gitleaks.toml", tmp / "tg.json"), source)
+    leaks = relative(gitleaks(source, CONFIG / "gitleaks.toml", tmp / "tg.json"), source)
     found = relative(gitleaks(source, CONFIG / "blocklist.toml", tmp / "tb.json"), source)
-    return (secrets, [f for f in found if f["rule"] not in WARN_RULES], [f for f in found if f["rule"] in WARN_RULES])
+    return (leaks, [f for f in found if f["rule"] not in WARN_RULES], [f for f in found if f["rule"] in WARN_RULES])
 
 
 def metadata(base: str, head: str) -> dict[str, str]:
@@ -177,10 +186,10 @@ def commits(base: str, head: str, summary: str | None) -> int:
         print("leak gate: BASE and HEAD must be full commit shas", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory() as tmp:
-        secrets = history(CONFIG / "gitleaks.toml", f"{base}..{head}", Path(tmp) / "g.json")
+        leaks = history(CONFIG / "gitleaks.toml", f"{base}..{head}", Path(tmp) / "g.json")
         refs = history(CONFIG / "blocklist.toml", f"{base}..{head}", Path(tmp) / "b.json")
-        meta_secrets, meta_refs, warns = scan_texts(metadata(base, head), Path(tmp))
-    return report(secrets + meta_secrets, refs + meta_refs, summary, warns)
+        meta_leaks, meta_refs, warns = scan_texts(metadata(base, head), Path(tmp))
+    return report(leaks + meta_leaks, refs + meta_refs, summary, warns=warns)
 
 
 def text(label: str, summary: str | None) -> int:
@@ -190,8 +199,8 @@ def text(label: str, summary: str | None) -> int:
         print("leak gate: LABEL must be lowercase letters, digits and dashes", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory() as tmp:
-        secrets, refs, warns = scan_texts({f"{label}.txt": sys.stdin.read()}, Path(tmp))
-    return report(secrets, refs, summary, warns)
+        leaks, refs, warns = scan_texts({f"{label}.txt": sys.stdin.read()}, Path(tmp))
+    return report(leaks, refs, summary, warns=warns)
 
 
 def staged() -> int:

@@ -170,7 +170,7 @@ pub(super) fn notify(key: &super::Key, cx: &mut App) {
     let key = key.clone();
     cx.defer(move |cx| {
         for (window, workspace) in crate::windows::windows(cx) {
-            if workspace.read(cx).browser_detach_key(&key.session).as_ref() != Some(&key) {
+            if workspace.read(cx).browser_detach_key(&key.session, cx).as_ref() != Some(&key) {
                 continue;
             }
             let _ = window.update(cx, |_, _, cx| workspace.update(cx, |_, cx| cx.notify()));
@@ -182,7 +182,7 @@ pub(super) fn notify(key: &super::Key, cx: &mut App) {
 fn presentation_event(key: super::Key, activity: Option<String>, cx: &mut App) {
     cx.defer(move |cx| {
         for (window, workspace) in crate::windows::windows(cx) {
-            if workspace.read(cx).browser_detach_key(&key.session).as_ref() != Some(&key) {
+            if workspace.read(cx).browser_detach_key(&key.session, cx).as_ref() != Some(&key) {
                 continue;
             }
             let _ = window.update(cx, |_, _, cx| {

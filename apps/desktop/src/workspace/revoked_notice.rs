@@ -1,4 +1,4 @@
-//! The notice for a withdrawn build (`revoked.rs`), as the Nexus app's `desktop/src/revoked-notice.tsx`: one card at
+//! The notice for a withdrawn build (`services/revoked.rs`), as the Nexus app's `desktop/src/revoked-notice.tsx`: one card at
 //! the bottom center of each app window, over every page, until the app restarts. It has no Close: the build stays
 //! withdrawn. It says Gateway's words, follows the update check that the refusal started, and offers the way out:
 //! Restart to update when a verified update is ready, else the download page (`nexus_desktop_updates::DOWNLOAD_PAGE`,
@@ -134,7 +134,7 @@ impl RevokedNotice {
             while changes.changed().await.is_ok() {
                 let revoked = changes.borrow_and_update().clone();
                 let updated = this.update(cx, |workspace, cx| {
-                    if workspace.revoked_notice.accept(revoked) {
+                    if workspace.prompts.revoked_notice.accept(revoked) {
                         cx.notify();
                     }
                 });
@@ -163,23 +163,23 @@ impl RevokedNotice {
 
 impl Workspace {
     fn restart_from_revoked_notice(&mut self, cx: &mut Context<Self>) {
-        self.revoked_notice.problem = None;
+        self.prompts.revoked_notice.problem = None;
         if let Err(message) = self.restart_for_update(cx) {
-            self.revoked_notice.problem = Some(message.into());
+            self.prompts.revoked_notice.problem = Some(message.into());
         }
         cx.notify();
     }
 
     /// The notice at the window's bottom center, over everything but the dialogs.
     pub(super) fn render_revoked_notice(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let revoked = self.revoked_notice.revoked.as_ref()?;
-        let snapshot = self.update_toast.snapshot();
+        let revoked = self.prompts.revoked_notice.revoked.as_ref()?;
+        let snapshot = self.prompts.update_toast.snapshot();
         let content = content(
             revoked,
             snapshot,
             crate::updates::offered().is_some(),
             crate::updates::download_url(),
-            self.revoked_notice.problem.as_deref(),
+            self.prompts.revoked_notice.problem.as_deref(),
         );
         let action = match &content.offer {
             Offer::Restart => ui::primary_button("revoked-restart", "Restart to update", palette)
@@ -193,14 +193,14 @@ impl Workspace {
             }
             Offer::Command(command) => {
                 let command = command.clone();
-                let label = if self.revoked_notice.copied {
+                let label = if self.prompts.revoked_notice.copied {
                     "Copied"
                 } else {
                     "Copy install command"
                 };
                 ui::primary_button("revoked-command", label, palette).on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                    this.revoked_notice.copied = true;
+                    this.prompts.revoked_notice.copied = true;
                     cx.notify();
                 }))
             }

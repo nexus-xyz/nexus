@@ -1,8 +1,8 @@
 //! A local session's row, read from the store as the sidebar reads it, shows the work its agent left running: the
-//! workbench's `wb:thread` push carries it, and the store never holds it (`live_fields.rs`).
+//! workbench's `wb:thread` push carries it, and the store never holds it (`services/live_fields.rs`).
 
 use nexus_workbench::attention;
-use nexus_workbench::event::{BackgroundKind, BackgroundWork, ThreadSummary};
+use nexus_workbench::event::{AgentCapabilities, BackgroundKind, BackgroundWork, PermissionMode, ThreadSummary};
 use nexus_workbench::store::{Store, ThreadRecord};
 
 use super::seen::status_of;
@@ -94,5 +94,50 @@ fn a_pushed_background_command_shows_on_the_stored_row_until_an_empty_push() {
     let (session, status) = row(&data, &stored.id);
     assert_eq!(status, Status::Idle);
     assert_eq!(state_text(status, session.background_count()), None);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn a_local_session_row_reads_the_running_agents_launch_mode() {
+    let (data, stored) = store_with_a_session("mode");
+    let mut pushed = stored.clone();
+    pushed.started_mode = Some(PermissionMode::AcceptEdits);
+    pushed.capabilities = Some(Box::new(AgentCapabilities {
+        compact: true,
+        background: vec!["shell".into()],
+        connection: Some(Box::default()),
+        ..AgentCapabilities::default()
+    }));
+    crate::code_run::push_thread_for_test(pushed);
+
+    let (session, _) = row(&data, &stored.id);
+    assert_eq!(session.mode, PermissionMode::Default);
+    assert_eq!(session.started_mode, Some(PermissionMode::AcceptEdits));
+    assert!(!session.live);
+    assert!(!session.agent_started);
+    assert!(!session.compact);
+    assert!(!session.background);
+    assert!(session.connection.is_none());
+
+    crate::code_run::push_thread_for_test(stored.clone());
+    assert_eq!(row(&data, &stored.id).0.started_mode, None);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn a_running_session_from_an_older_host_has_no_launch_mode() {
+    let (data, mut summary) = store_with_a_session("older-host");
+    summary.agent = nexus_workbench::event::SessionAgent::Opencode;
+    summary.permission_mode = PermissionMode::Plan;
+    summary.capabilities = Some(Box::default());
+
+    let session = CodeSession::of(summary);
+    assert!(session.live);
+    assert_eq!(session.mode, PermissionMode::Plan);
+    assert_eq!(session.started_mode, None);
+    assert_eq!(
+        nexus_workbench::cycle::next_session_mode(session.agent, session.mode, session.started_mode),
+        Ok(Some(PermissionMode::Default))
+    );
     let _ = std::fs::remove_dir_all(data);
 }

@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Workspace;
 use super::session_drop::{Place, Target};
+use super::sidebar::{Sidebar, SidebarEvent};
 use crate::motion;
 
 /// How long a dragged session must rest over a folded group before it opens: long enough not to open every group
@@ -53,11 +53,12 @@ pub(super) fn spring(target: &Target, folded: impl Fn(&Place) -> bool) -> Option
     (folded(&place) || place == Place::Aside(crate::code::Aside::Snoozed)).then_some(place)
 }
 
-impl Workspace {
-    /// Whether `place` is folded now: a project folded by hand, or a group closed.
+impl Sidebar {
+    /// Whether `place` is folded now: a project or section folded by hand, or a group closed.
     fn folded(&self, place: &Place) -> bool {
         match place {
             Place::Project(lead) => self.folded_projects.contains(lead),
+            Place::Section(id) => self.folded_sections.contains(id),
             Place::Aside(group) => !self.open_aside.contains(group),
             Place::Archived => !self.archived_open,
         }
@@ -103,6 +104,13 @@ impl Workspace {
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
+            Place::Section(id) => {
+                self.folded_sections.remove(id);
+                self.section_fold_motion
+                    .entry(id.clone())
+                    .or_insert_with(|| super::folder_motion::Transition::settled(0.))
+                    .retarget(1., motion::UI_LONG);
+            }
             Place::Aside(group) => {
                 self.open_aside.insert(*group);
                 self.aside_fold_motion
@@ -112,7 +120,8 @@ impl Workspace {
             }
             Place::Archived => {
                 self.archived_open = true;
-                self.load_archived(cx);
+                // The archived rows are the window's to read.
+                cx.emit(SidebarEvent::LoadArchived);
                 self.archived_fold_motion.retarget(1., motion::UI_LONG);
             }
         }
@@ -148,7 +157,7 @@ impl Workspace {
                         this.session_drag.scroll = None;
                         return false;
                     }
-                    let handle = &this.sidebar_filter.scroll;
+                    let handle = &this.filter.scroll;
                     let offset = handle.offset();
                     let max = f32::from(handle.max_offset().y);
                     let next = scrolled(f32::from(offset.y), speed, max);
@@ -224,6 +233,7 @@ mod tests {
         );
         let row = Target::Row(super::super::session_drop::Spot {
             project: "p".into(),
+            section: None,
             members: ["p".to_string()].into_iter().collect(),
             listed: ["a".to_string()].into_iter().collect(),
             id: "a".into(),

@@ -1,4 +1,5 @@
 use super::*;
+use nexus_client::billing as wire;
 
 pub(super) struct BillingPage {
     pub(super) ctx: Ctx,
@@ -6,7 +7,16 @@ pub(super) struct BillingPage {
     /// `None`: billing is off on this Gateway.
     pub(super) billing: Load<Option<Billing>>,
     pub(super) receipts: Load<Vec<Receipt>>,
-    pub(super) offers_plans: bool,
+    /// The plans Stripe prices for this organization; `None` until read, or when this Gateway sells none.
+    pub(super) catalogue: Option<plans::Catalogue>,
+    pub(super) picker: PlanPicker,
+    pub(super) seats: SeatDesk,
+    pub(super) trial_desk: TrialDesk,
+    /// A member who is not an owner: billing as Gateway lets them read it, for the free period's card.
+    pub(super) member_billing: Option<Billing>,
+    /// The confirm before the backup card goes.
+    pub(super) removing_backup: bool,
+    pub(super) methods_note: Option<Outcome>,
     pub(super) panel: Option<Panel>,
     pub(super) setup_credits: bool,
     pub(super) setup_after: bool,
@@ -48,12 +58,18 @@ impl BillingPage {
                 }
             }),
         ];
-        let page = BillingPage {
+        let mut page = BillingPage {
             ctx,
             me: Load::Loading,
             billing: Load::Loading,
             receipts: Load::Loading,
-            offers_plans: false,
+            catalogue: None,
+            picker: PlanPicker::default(),
+            seats: SeatDesk::default(),
+            trial_desk: TrialDesk::default(),
+            member_billing: None,
+            removing_backup: false,
+            methods_note: None,
             panel: None,
             setup_credits: true,
             setup_after: false,
@@ -73,21 +89,32 @@ impl BillingPage {
             _watch: None,
             _subscriptions: subscriptions,
         };
+        page.read_me(cx);
+        page
+    }
+
+    /// Who the person is here, then what they may read: billing for an owner; the seats, and the free period when
+    /// Gateway lets them read it, for everyone else.
+    pub(super) fn read_me(&mut self, cx: &mut Context<Self>) {
         super::super::read(
             cx,
-            page.ctx.gateway.query("/v1/tenants/me".into()),
+            self.ctx.gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, cx| {
                 this.me = match answer {
                     Ok(answer) => Load::Ready(parse_me(&answer)),
                     Err(error) => Load::Failed(error.into()),
                 };
-                // Only owners read billing: Gateway refuses everyone else.
-                if matches!(&this.me, Load::Ready(me) if me.owner) {
-                    this.reload(cx);
+                match &this.me {
+                    // Only owners read billing: Gateway refuses most others.
+                    Load::Ready(me) if me.owner => this.reload(cx),
+                    Load::Ready(_) => {
+                        this.read_seats(cx);
+                        this.read_member_billing(cx);
+                    }
+                    _ => {}
                 }
             },
         );
-        page
     }
 
     pub(super) fn billing(&self) -> Option<&Billing> {
@@ -97,19 +124,29 @@ impl BillingPage {
         }
     }
 
+    /// This Gateway sells Pricing v3 plans to this organization.
+    pub(super) fn offers_plans(&self) -> bool {
+        self.catalogue
+            .as_ref()
+            .is_some_and(|catalogue| !catalogue.cards().is_empty())
+    }
+
+    /// A member's read of billing: only its free period shows, and a refusal shows nothing.
+    fn read_member_billing(&mut self, cx: &mut Context<Self>) {
+        super::super::read(cx, self.ctx.gateway.query(wire::SUMMARY.into()), |this, answer, _| {
+            this.member_billing = answer.ok().and_then(|answer| parse_billing(&answer));
+        });
+    }
+
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
-        super::super::read(cx, gateway.query("/v1/billing/plans".into()), |this, answer, _| {
-            this.offers_plans = answer.ok().is_some_and(|catalogue| {
-                catalogue["plans"].as_array().is_some_and(|plans| {
-                    plans.iter().any(|plan| {
-                        matches!(plan["plan"].as_str(), Some("plus" | "pro" | "teams_plus" | "teams_pro"))
-                            && plan["includedHours"].as_u64().is_some_and(|hours| hours > 0)
-                    })
-                })
-            });
+        super::super::read(cx, gateway.query(wire::PLANS.into()), |this, answer, _| {
+            this.catalogue = answer
+                .ok()
+                .map(|answer| plans::Catalogue::read(&wire::read::<wire::Plans>(&answer)));
         });
-        super::super::read(cx, gateway.query("/v1/billing".into()), |this, answer, cx| {
+        self.read_seats(cx);
+        super::super::read(cx, gateway.query(wire::SUMMARY.into()), |this, answer, cx| {
             let first = !matches!(this.billing, Load::Ready(_));
             this.stale = match &answer {
                 Err(error) if !first && !billing_off(error) => Some(error.to_string()),
@@ -137,18 +174,14 @@ impl BillingPage {
     }
 
     pub(super) fn read_receipts(&mut self, cx: &mut Context<Self>) {
-        super::super::read(
-            cx,
-            self.ctx.gateway.query("/v1/billing/receipts".into()),
-            |this, answer, _| {
-                this.receipts = match answer {
-                    Ok(answer) => parse_receipts(&answer)
-                        .map(Load::Ready)
-                        .unwrap_or_else(|| Load::Failed("Nexus sent receipts this app cannot read.".into())),
-                    Err(error) => Load::Failed(error.into()),
-                };
-            },
-        );
+        super::super::read(cx, self.ctx.gateway.query(wire::RECEIPTS.into()), |this, answer, _| {
+            this.receipts = match answer {
+                Ok(answer) => parse_receipts(&answer)
+                    .map(Load::Ready)
+                    .unwrap_or_else(|| Load::Failed("Nexus sent receipts this app cannot read.".into())),
+                Err(error) => Load::Failed(error.into()),
+            };
+        });
     }
 
     /// Run Gateway calls one after another; `then` gets the first failure, if any.
@@ -180,13 +213,24 @@ impl BillingPage {
 
     /// Stripe's card page, in the browser. What `deferred` holds turns on once the card reaches Gateway.
     pub(super) fn card_setup(&mut self, deferred: Deferred, cx: &mut Context<Self>) {
+        self.card_page(WaitKind::Card, deferred, cx);
+    }
+
+    /// Stripe's card page for the primary card (`WaitKind::Card`) or the backup card (`WaitKind::Backup`), which
+    /// keeps the primary on file.
+    pub(super) fn card_page(&mut self, kind: WaitKind, deferred: Deferred, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
         let Some(billing) = self.billing() else {
             return;
         };
-        let before = Card::key(billing.card.as_ref());
+        let before = watched_key(kind, billing);
+        let body = if kind == WaitKind::Backup {
+            json!({ "role": "additional" })
+        } else {
+            json!({})
+        };
         self.busy = Some(Busy::Stripe);
         self.top_note = None;
         cx.notify();
@@ -194,13 +238,13 @@ impl BillingPage {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Post, "/v1/billing/payment-method".into(), Some(json!({}))),
+                .request(Verb::Post, wire::PAYMENT_METHOD.into(), Some(body)),
             move |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => {
                         crate::external_link::open(&url, cx);
-                        this.watch(WaitKind::Card, before, deferred, cx);
+                        this.watch(kind, before, deferred, cx);
                     }
                     Ok(_) => this.top_note = failed("Stripe's page didn't open: Nexus sent no link."),
                     Err(error) => {
@@ -228,12 +272,15 @@ impl BillingPage {
             // The typed call keeps Gateway's error code (`nothing_to_confirm`), not only its words, and the write guards.
             self.ctx
                 .gateway
-                .request_typed(Verb::Post, "/v1/billing/confirm-payment".into(), Some(json!({}))),
+                .request_typed(Verb::Post, wire::CONFIRM_PAYMENT.into(), Some(json!({}))),
             move |this, answer, cx| {
                 this.busy = None;
-                match answer {
-                    Ok(answer) if ui::text(&answer, "status") == "redirect" && !ui::text(&answer, "url").is_empty() => {
-                        crate::external_link::open(ui::text(&answer, "url"), cx);
+                match answer.map(|answer| wire::read::<wire::Confirmation>(&answer)) {
+                    Ok(answer)
+                        if answer.status.as_deref() == Some("redirect")
+                            && answer.url.as_deref().is_some_and(|url| !url.is_empty()) =>
+                    {
+                        crate::external_link::open(answer.url.as_deref().unwrap_or(""), cx);
                         this.top_note = done(
                             "Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.",
                         );
@@ -266,10 +313,10 @@ impl BillingPage {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Post, "/v1/billing/portal".into(), Some(json!({}))),
+                .request(Verb::Post, wire::PORTAL.into(), Some(json!({}))),
             |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => {
                         crate::external_link::open(&url, cx);
                         this.top_note = done("Stripe's page is open in your browser. Come back here when you're done.");
@@ -288,18 +335,13 @@ impl BillingPage {
 
     /// Ask for billing every few seconds until what `kind` watches changes, then turn on what was chosen with it.
     pub(super) fn watch(&mut self, kind: WaitKind, before: String, deferred: Deferred, cx: &mut Context<Self>) {
-        self.top_note = done(match kind {
-            WaitKind::Card => "Finish on Stripe's page in your browser. The card shows here once Stripe sends it.",
-            WaitKind::Credits => {
-                "Pay on Stripe's page in your browser. The credits show here once Stripe sends the payment."
-            }
-        });
+        self.top_note = done(kind.words()[0]);
         let gateway = self.ctx.gateway.clone();
         let started = Instant::now();
         self._watch = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let answer = gateway.query("/v1/billing".into()).await;
+                let answer = gateway.query(wire::SUMMARY.into()).await;
                 let late = started.elapsed() > HANDOFF_WAIT;
                 let keep = this.update(cx, |this, cx| {
                     let keep = this.on_watch(kind, &before, &deferred, answer, late, cx);
@@ -330,12 +372,12 @@ impl BillingPage {
             let after_on = billing.after.as_ref().is_some_and(|after| after.enabled);
             self.billing = Load::Ready(Some(billing));
             if now != before {
-                self.top_note = done(match kind {
-                    WaitKind::Card => "The card is saved.",
-                    WaitKind::Credits => "Your Nexus credits are added.",
-                });
+                self.top_note = done(kind.words()[1]);
                 let steps = deferred.steps(after_on);
-                if steps.is_empty() {
+                if kind == WaitKind::Plan {
+                    // A new plan changes the seats and what the cards offer.
+                    self.reload(cx);
+                } else if steps.is_empty() {
                     self.read_receipts(cx);
                 } else {
                     self.steps(steps, cx, |this, failure, cx| {
@@ -353,14 +395,7 @@ impl BillingPage {
             }
         }
         if late {
-            self.top_note = done(match kind {
-                WaitKind::Card => {
-                    "Stripe hasn't sent the card yet. It shows here within a few minutes; open this page again to check."
-                }
-                WaitKind::Credits => {
-                    "Stripe hasn't sent the payment yet. The credits show here within a few minutes; open this page again to check."
-                }
-            });
+            self.top_note = done(kind.words()[2]);
             self._watch = None;
             return false;
         }
@@ -378,13 +413,13 @@ impl BillingPage {
         self.busy = Some(Busy::Receipt(receipt.id.clone()));
         self.receipts_note = None;
         cx.notify();
-        let path = format!("/v1/billing/receipts/{}", encode(&receipt.id));
+        let path = wire::receipt(&receipt.id);
         fetch(
             cx,
             self.ctx.gateway.request(Verb::Get, path, None),
             |this, answer, cx| {
                 this.busy = None;
-                match answer.map(|answer| ui::text(&answer, "url").to_string()) {
+                match answer.map(|answer| wire::read::<wire::Link>(&answer).url.unwrap_or_default()) {
                     Ok(url) if !url.is_empty() => crate::external_link::open(&url, cx),
                     Ok(_) => this.receipts_note = failed("Stripe's receipt didn't open: Nexus sent no link."),
                     Err(error) => {

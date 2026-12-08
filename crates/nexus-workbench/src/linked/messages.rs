@@ -102,10 +102,7 @@ impl Workbench {
             return refuse(OrchCode::BadInput, FORGED);
         }
         if self.busy(target_id)? {
-            return refuse(
-                OrchCode::Busy,
-                "That session is at work. Wait for it to finish, then message it.",
-            );
+            return refuse(OrchCode::Busy, super::steer::PEER_BUSY);
         }
         let roots = self.count_turn(&[&caller, &target])?;
         let s = &caller.summary;
@@ -127,12 +124,26 @@ impl Workbench {
     /// The sessions `caller_id` may message (`list_sessions` with `all`): every one in this organization, archived
     /// ones and side chats left out, newest first.
     pub fn list_sessions_all(&self, caller_id: &str) -> Result<Vec<SessionInfo>, OrchError> {
-        self.orchestrating_parent(caller_id)?;
+        let caller = self.orchestrating_parent(caller_id)?;
         if !self.peer_owned(caller_id)? {
             return refuse(OrchCode::OrgMismatch, "The caller is unavailable in this account.");
         }
+        let confined_root = if self.tree_limit(&caller).is_some() {
+            Some(self.root_of(&caller)?)
+        } else {
+            None
+        };
         let mut sessions = Vec::new();
         for thread in self.threads()? {
+            if let Some(root) = &confined_root {
+                let in_tree = match self.reader().thread(&thread.id)? {
+                    Some(record) => self.root_of(&record)? == *root,
+                    None => false,
+                };
+                if !in_tree {
+                    continue;
+                }
+            }
             if thread.id != caller_id
                 && !thread.side_chat
                 && !thread.archived
@@ -158,7 +169,8 @@ impl Workbench {
     }
 
     /// Subscribes `caller_id` to session `target_id`'s next result (`subscribe_session`): when it finishes a turn, its
-    /// last message goes to the caller as a message from it. Once: subscribe again for the one after.
+    /// last message goes to the caller. A direct child's next finished turn uses the linked result path.
+    /// A peer's result arrives as a message once the caller is idle. Subscribe again for another result.
     ///
     /// Refused: the caller's own checks (`org_mismatch`, `off`); the caller itself, an unknown or archived session
     /// (`bad_input`).
@@ -168,8 +180,11 @@ impl Workbench {
             return refuse(OrchCode::Halted, "This session is stopped.");
         }
         if self.direct_child(caller_id, target_id).is_ok() {
-            // The existing result channel already reports children to their lead.
-            return Ok(());
+            return if self.store().subscribe_to_child(caller_id, target_id)? {
+                Ok(())
+            } else {
+                refuse(OrchCode::NotYourSession, "That session is no longer a direct child.")
+            };
         }
         let target = self.other_session(&caller, target_id)?;
         let mut subs = self.subscriptions();
@@ -338,6 +353,11 @@ impl Workbench {
             && self.peer_owned(&caller.summary.id)?
             && self.peer_owned(target_id)?
         {
+            if let Some(limit) = self.tree_limit(caller)
+                && self.root_of(&target)? != self.root_of(caller)?
+            {
+                return refuse(OrchCode::ProjectUntrusted, limit);
+            }
             return Ok(target);
         }
         refuse(
@@ -348,16 +368,7 @@ impl Workbench {
 
     /// Whether session `thread_id` is at work: in a turn, with a message waiting, stopping, or starting.
     fn busy(&self, thread_id: &str) -> Result<bool, OrchError> {
-        Ok(match self.live(thread_id) {
-            Some(live) => {
-                let state = live.state();
-                state.done || state.stop.is_some() || !state.turns.is_empty() || !state.unsent.is_empty()
-            }
-            None => self
-                .reader()
-                .thread(thread_id)?
-                .is_some_and(|record| record.summary.status == ThreadStatus::Starting),
-        })
+        Ok(!matches!(self.busy_state(thread_id)?, super::steer::BusyState::Idle))
     }
 
     /// Counts one automatic turn in the tree of each of `sessions` (once per tree), refused when any of them is

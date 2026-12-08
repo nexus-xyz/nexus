@@ -22,6 +22,11 @@ impl LocalAgentT for Cursor {
         Box::pin(async { None })
     }
 
+    /// Cursor accepts a model flag and exposes no catalog through this query.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
+    }
+
     fn models<'a>(
         &self,
         _program: &'a Path,

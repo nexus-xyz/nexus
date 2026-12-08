@@ -50,8 +50,29 @@ struct FakeBackend {
     /// Phone control: inbox reads, and the control loop's wake-up while its live stream is open.
     inbox_reads: AtomicUsize,
     watch_wake: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    watch_sessions: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The device list names Gateway's trust.
     gateway_trust: AtomicBool,
+    /// The commands in this device's inbox, the ones it refuses, and the threads of the commands claimed (each claim
+    /// is refused).
+    inbox: Mutex<Vec<super::control::Command>>,
+    refused: Mutex<Vec<super::control::Refused>>,
+    claims: Mutex<Vec<String>>,
+    /// `holders_gained`, and the synced threads whose keys a trusted device lacks.
+    gained: AtomicU64,
+    lacking: Mutex<Vec<String>>,
+    /// Why the last directory read refused this device.
+    hindrance: Mutex<Option<super::control::Hindrance>>,
+    /// The other trusted devices whose commands this computer opens.
+    controllers: Mutex<Vec<String>>,
+    /// Gateway's archive of each synced thread it lists, by synced id. None: a Gateway before archives.
+    archives: Mutex<Option<HashMap<String, bool>>>,
+    /// The archive calls made, and whether the next one fails.
+    archive_calls: Mutex<Vec<(String, bool)>>,
+    archive_failure: AtomicBool,
+    /// Each thread made private, with how many uploads were tried before it, and whether the next one fails.
+    private_calls: Mutex<Vec<(String, usize)>>,
+    private_failure: AtomicBool,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -77,7 +98,20 @@ impl FakeBackend {
             key_resume: tokio::sync::Notify::new(),
             inbox_reads: AtomicUsize::new(0),
             watch_wake: Mutex::new(None),
+            watch_sessions: Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
+            inbox: Mutex::new(Vec::new()),
+            refused: Mutex::new(Vec::new()),
+            claims: Mutex::new(Vec::new()),
+            gained: AtomicU64::new(0),
+            lacking: Mutex::new(Vec::new()),
+            hindrance: Mutex::new(None),
+            controllers: Mutex::new(Vec::new()),
+            archives: Mutex::new(None),
+            archive_calls: Mutex::new(Vec::new()),
+            archive_failure: AtomicBool::new(false),
+            private_calls: Mutex::new(Vec::new()),
+            private_failure: AtomicBool::new(false),
         })
     }
     async fn delay(&self) {
@@ -106,14 +140,45 @@ impl Backend for FakeBackend {
     }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         self.inbox_reads.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(Vec::new()) })
+        let inbox = self.inbox.lock().expect("inbox").clone();
+        Box::pin(async { Ok(inbox) })
     }
-    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
-        *self.watch_wake.lock().expect("wake") = Some(wake);
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async {
+            Ok(super::control::Inbox {
+                commands: self.control_commands().await?,
+                refused: self.refused.lock().expect("refused").clone(),
+            })
+        })
+    }
+    fn control_claim(&self, thread: &str, _: &str) -> BoxFuture<'_, Result<bool>> {
+        self.claims.lock().expect("claims").push(thread.to_string());
+        Box::pin(async { Ok(false) })
+    }
+    fn control_watch(&self, wakes: super::Wakes) -> BoxFuture<'_, Result<()>> {
+        *self.watch_wake.lock().expect("wake") = Some(wakes.commands);
+        *self.watch_sessions.lock().expect("sessions") = Some(wakes.sessions);
         Box::pin(futures::future::pending())
     }
     fn identity(&self) -> &Identity {
         &self.identity
+    }
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        *self.hindrance.lock().expect("hindrance")
+    }
+    fn controllers(&self) -> Vec<String> {
+        self.controllers.lock().expect("controllers").clone()
+    }
+    fn holders_gained(&self) -> u64 {
+        self.gained.load(Ordering::SeqCst)
+    }
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        let lacking = self.lacking.lock().expect("lacking");
+        threads
+            .iter()
+            .filter(|thread| lacking.contains(thread))
+            .cloned()
+            .collect()
     }
     fn allow_local_cache(&self) -> bool {
         self.allowed.load(Ordering::SeqCst)
@@ -203,6 +268,44 @@ impl Backend for FakeBackend {
             }
         })
     }
+    fn archives(&self) -> BoxFuture<'_, Result<Option<HashMap<String, bool>>>> {
+        let archives = self.archives.lock().expect("archives").clone();
+        Box::pin(async { Ok(archives) })
+    }
+    fn set_archived(&self, thread: &str, archived: bool) -> BoxFuture<'_, Result<()>> {
+        self.archive_calls
+            .lock()
+            .expect("calls")
+            .push((thread.to_string(), archived));
+        if self.archive_failure.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("offline archive".into()) });
+        }
+        if let Some(archives) = self.archives.lock().expect("archives").as_mut() {
+            archives.insert(thread.to_string(), archived);
+        }
+        Box::pin(async { Ok(()) })
+    }
+    fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
+        let tried = self.attempts().len();
+        self.private_calls
+            .lock()
+            .expect("calls")
+            .push((thread.to_string(), tried));
+        if self.private_failure.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("offline private".into()) });
+        }
+        Box::pin(async { Ok(()) })
+    }
+    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let deleted = self
+            .server
+            .lock()
+            .expect("server")
+            .deleted
+            .iter()
+            .any(|gone| gone == thread);
+        Box::pin(async move { Ok(deleted) })
+    }
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut server = self.server.lock().expect("server");
@@ -268,13 +371,56 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
         .map_err(|_| "cannot open".to_string())?;
     serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
 }
+#[path = "tests/archive.rs"]
+mod archive;
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
+#[path = "tests/policy_grace.rs"]
+mod policy_grace;
+#[path = "tests/presence.rs"]
+mod presence;
+#[path = "tests/shared_inbox.rs"]
+mod shared_inbox;
 
 struct TestHost(Mutex<Option<Arc<FakeBackend>>>);
+
+/// The local-children queue as every fixture's host gives it: empty, counting its reads.
+#[derive(Default)]
+struct QueueReads(AtomicUsize);
+static QUEUE_READS: std::sync::LazyLock<Arc<QueueReads>> = std::sync::LazyLock::new(Arc::default);
+impl crate::linked::local_child::LocalChildren for QueueReads {
+    fn queue(
+        &self,
+        _: String,
+    ) -> BoxFuture<'static, std::result::Result<Vec<crate::linked::local_child::Queued>, CloudRefusal>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn take(&self, _: String, _: String) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
+        Box::pin(async { Ok(1) })
+    }
+    fn delivered(
+        &self,
+        _: String,
+        _: crate::linked::local_child::Delivered,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn turn(
+        &self,
+        _: String,
+        _: crate::linked::local_child::Turn,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+use crate::linked::cloud::CloudRefusal;
 impl Host for TestHost {
     fn session_sync(&self) -> Option<Arc<dyn Backend>> {
         self.0.lock().expect("backend").clone().map(|b| b as Arc<dyn Backend>)
+    }
+    fn local_children(&self) -> Option<Arc<dyn crate::linked::local_child::LocalChildren>> {
+        Some(QUEUE_READS.clone())
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         Box::pin(async { Err("no process".into()) })
@@ -332,6 +478,12 @@ impl Fixture {
             .store()
             .insert_thread(&record(id, &self.backend.identity.scope))
             .expect("thread");
+        self.wb.register_session_sync(id, Some(&self.backend.identity));
+    }
+    fn side_chat(&self, id: &str) {
+        let mut side = record(id, &self.backend.identity.scope);
+        side.summary.side_chat = true;
+        self.wb.store().insert_thread(&side).expect("side chat");
         self.wb.register_session_sync(id, Some(&self.backend.identity));
     }
     fn event(&self, id: &str, text: &str) {
@@ -538,12 +690,14 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             pull_requests: Vec::new(),
             pending: None,
             capabilities: None,
+            started_mode: None,
             parent_thread_id: None,
             source_thread_id: None,
             side_chat: false,
             spawned_by: None,
             group_id: None,
             depth: 0,
+            cross_project: false,
             orchestration: false,
             waits_on: vec![],
             pending_results: 0,
@@ -555,7 +709,9 @@ pub(super) fn record(id: &str, scope: &str) -> ThreadRecord {
             in_background: false,
             background: vec![],
             background_total: 0,
+            wake: None,
             at_depth_limit: false,
+            opencode_mcp_reads: None,
             handoff_from: None,
             limited: None,
             aside: Default::default(),
@@ -596,6 +752,130 @@ async fn encrypted_copy_opens_on_a_separate_test_reader_without_plaintext_leaks(
     assert!(f.wb.sync_sessions_once().await.failures.is_empty());
     assert_eq!(f.backend.attempts().len(), 1);
 }
+#[tokio::test]
+async fn a_side_chat_turns_private_before_its_first_upload_and_a_session_does_not() {
+    let f = Fixture::new();
+    f.thread("session");
+    f.event("session", "shared with the team");
+    f.side_chat("side");
+    f.event("side", "only mine");
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let side = f
+        .backend
+        .attempts()
+        .into_iter()
+        .find(|batch| open(&batch.thread, &batch.events[0]).is_ok_and(|o| o.event_json.contains("only mine")))
+        .expect("side chat uploaded")
+        .thread;
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, side);
+    // Made private before its own upload: at most the session's upload came first.
+    assert!(calls[0].1 <= 1, "{calls:?}");
+    assert!(
+        f.backend
+            .attempts()
+            .iter()
+            .take(calls[0].1)
+            .all(|batch| batch.thread != side)
+    );
+}
+#[tokio::test]
+async fn a_side_chat_that_cannot_turn_private_uploads_nothing_until_it_can() {
+    let f = Fixture::new();
+    f.side_chat("side");
+    f.event("side", "only mine");
+    f.backend.private_failure.store(true, Ordering::SeqCst);
+    assert!(!f.wb.sync_sessions_once().await.failures.is_empty());
+    assert!(f.backend.attempts().is_empty());
+    let report = f.reopen().sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(f.backend.attempts().len(), 1);
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls.iter().map(|call| call.1).collect::<Vec<_>>(), [0, 0]);
+}
+#[tokio::test]
+async fn a_listed_side_chat_turns_private_once_and_a_session_never() {
+    let f = Fixture::new();
+    f.thread("session");
+    f.event("session", "shared with the team");
+    f.side_chat("side");
+    f.event("side", "only mine");
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    let listed: HashMap<String, bool> = f
+        .backend
+        .attempts()
+        .into_iter()
+        .map(|batch| (batch.thread, false))
+        .collect();
+    *f.backend.archives.lock().expect("archives") = Some(listed);
+    let side = f.backend.private_calls.lock().expect("calls")[0].0.clone();
+    f.backend.private_calls.lock().expect("calls").clear();
+    f.backend.private_failure.store(true, Ordering::SeqCst);
+    f.wb.sync_archives_once().await;
+    f.wb.sync_archives_once().await;
+    f.wb.sync_archives_once().await;
+    let calls: Vec<String> = f
+        .backend
+        .private_calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|call| call.0.clone())
+        .collect();
+    // The first try failed, the second made it private, the third had nothing left to do.
+    assert_eq!(calls, [side.clone(), side]);
+}
+#[tokio::test]
+async fn a_side_chat_whose_content_never_leaves_turns_private_after_its_first_upload() {
+    let f = Fixture::new();
+    *f.backend.policy.lock().expect("policy") = ContentPolicy::NeverLeaves;
+    f.side_chat("side");
+    f.event("side", "only mine");
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let calls = f.backend.private_calls.lock().expect("calls").clone();
+    assert_eq!(calls, [(f.backend.attempts()[0].thread.clone(), 1)]);
+}
+#[tokio::test]
+async fn a_device_that_joins_gets_every_idle_threads_keys_at_once() {
+    let f = Fixture::new();
+    let ids: Vec<String> = (0..20).map(|n| format!("idle-{n}")).collect();
+    for id in &ids {
+        f.thread(id);
+        f.event(id, "history");
+    }
+    while f.wb.sync_sessions_once().await.confirmed_events > 0 {}
+    assert!(ids.iter().all(|id| f.target(id).confirmed == 1));
+    let uploads = f.backend.attempts().len();
+    let keyed = f.backend.key_calls.load(Ordering::SeqCst);
+    // A pass with no new holder gives no keys: the idle wave waits 30 seconds after a thread's last attempt.
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), keyed);
+
+    // A phone joins. Every thread but one lacks its copies.
+    *f.backend.lacking.lock().expect("lacking") = ids[1..].iter().map(|id| f.target(id).sync_id).collect();
+    f.backend.gained.fetch_add(1, Ordering::SeqCst);
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(
+        f.backend.key_calls.load(Ordering::SeqCst),
+        keyed + MAX_THREADS,
+        "a whole pass of threads"
+    );
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(
+        f.backend.key_calls.load(Ordering::SeqCst),
+        keyed + ids.len() - 1,
+        "the rest at the next pass, and not the thread that lacked nothing"
+    );
+    assert_eq!(f.backend.attempts().len(), uploads, "no synthetic event");
+    // Each thread's keys are given once for one new holder.
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), keyed + ids.len() - 1);
+}
+
 #[tokio::test]
 async fn offline_retry_reuses_durable_ciphertext_across_restart() {
     let f = Fixture::new();
@@ -707,6 +987,7 @@ async fn never_leaves_sends_only_allowlisted_observations_and_no_keys() {
                 output_tokens: 3,
                 cache_read_tokens: 4,
                 cache_write_tokens: 5,
+                cache_writes: None,
                 cost_usd: 0.0000001,
                 parent: Some("secret-parent".into()),
             },
@@ -833,6 +1114,46 @@ async fn deletion_retries_durably_without_resurrecting_the_outbox() {
     assert!(!server.logs.contains_key(&sync_id));
     assert_eq!(server.attempts.len(), 1);
 }
+/// A local session announced live starts a local-children pass at once, well before its poll.
+#[tokio::test(start_paused = true)]
+async fn a_live_session_event_reads_the_local_children_queue_before_its_poll() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.wb.set_code_control(true).expect("phone control on");
+    let wb = f.wb.clone();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(async move { wb.run_session_sync(stopped).await });
+    async fn until(done: impl Fn() -> bool) {
+        for _ in 0..100_000 {
+            if done() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the local-children pass did not run");
+    }
+    let reads = || QUEUE_READS.0.load(Ordering::SeqCst);
+    until(|| f.backend.watch_sessions.lock().expect("sessions").is_some() && reads() > 0).await;
+    let sessions = f
+        .backend
+        .watch_sessions
+        .lock()
+        .expect("sessions")
+        .clone()
+        .expect("the live stream is open");
+    let before = reads();
+    let started = tokio::time::Instant::now();
+    sessions.notify_one();
+    until(|| reads() > before).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    stop.send(true).expect("stop");
+    worker.await.expect("worker stopped");
+}
+
 /// A command announced live wakes the phone control loop at once, well before its 2 s poll.
 #[tokio::test(start_paused = true)]
 async fn a_live_command_wakes_the_control_loop_before_its_poll() {

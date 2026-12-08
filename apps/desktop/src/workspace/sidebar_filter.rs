@@ -16,6 +16,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT};
 use super::{Workspace, glyph};
 use crate::code::{CodeProject, CodeSession, CodeStore};
@@ -66,7 +67,7 @@ impl MessageHit {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(super) enum Scope {
     #[default]
     Sidebar,
     Projects,
@@ -112,6 +113,16 @@ pub(super) fn matches(query: &str, fields: &[&str]) -> bool {
         .all(|word| fields.iter().any(|field| field.contains(word.as_str())))
 }
 
+/// What the field's X (and Esc) does: with words typed it empties the field, with none it closes it.
+pub(super) fn dismiss_clears(query: &str) -> bool {
+    !query.is_empty()
+}
+
+/// Whether the sidebar-wide field shows above the lists (Projects search has its own input in that head).
+pub(super) fn shows_filter_field(sb: &Sidebar) -> bool {
+    sb.filter.open && sb.filter.scope == Scope::Sidebar
+}
+
 /// Message search runs from this many characters typed.
 pub(super) fn searches_messages(query: &str) -> bool {
     query.trim().chars().count() >= MIN_MESSAGE_QUERY
@@ -155,40 +166,151 @@ fn session_matches(query: &str, session: &CodeSession, project: &CodeProject) ->
 /// The sidebar rows the filter keeps, in the order they are drawn.
 pub(super) struct Kept<'a> {
     pub chats: Vec<&'a SessionSummary>,
+    /// Matching sessions in the empty workspace (a session with no project): Recent lists them with the chats.
+    pub loose: Vec<&'a CodeSession>,
     pub projects: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>,
 }
 
+impl Sidebar {
+    /// Opens the field with focus in it, in `scope` (its text selected when it was open already).
+    pub(super) fn open_filter_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.filter.open {
+            self.filter.saved_scroll = Some(self.filter.scroll.offset());
+        }
+        if self.filter.scope != scope {
+            self.filter.query.clear();
+            self.filter.hits.clear();
+            self.filter.cursor = None;
+            self.filter.pause = None;
+            self.filter.seq += 1;
+            if let Some(input) = self.filter.input.clone() {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        self.filter.scope = scope;
+        if scope == Scope::Projects && self.filter.project_trigger.is_none() {
+            self.filter.project_trigger = Some(cx.focus_handle());
+        }
+        let input = match self.filter.input.clone() {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a session")));
+                self.filter._subscription =
+                    Some(
+                        cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
+                            if let InputEvent::Change = event {
+                                let query = state.read(cx).value().to_string();
+                                if query != this.filter.query {
+                                    this.typed(query, cx);
+                                }
+                            }
+                        }),
+                    );
+                self.filter.input = Some(input.clone());
+                input
+            }
+        };
+        self.filter.open = true;
+        input.update(cx, |state, cx| {
+            state.set_placeholder(
+                if scope == Scope::Projects {
+                    tr("Search projects…")
+                } else {
+                    tr("Find a session")
+                },
+                window,
+                cx,
+            );
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Clears the words and closes the field, with the scroll where it was. Whether focus went back to the project
+    /// head's trigger: otherwise it is the window's to give to the composer.
+    pub(super) fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.filter.open = false;
+        self.filter.query.clear();
+        self.filter.hits.clear();
+        self.filter.cursor = None;
+        self.filter.pause = None;
+        self.filter.seq += 1;
+        if let Some(input) = self.filter.input.clone() {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        if let Some(offset) = self.filter.saved_scroll.take() {
+            self.filter.scroll.set_offset(offset);
+        }
+        let to_trigger = self.filter.scope == Scope::Projects;
+        if to_trigger && let Some(focus) = &self.filter.project_trigger {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+        to_trigger
+    }
+
+    /// Empties the field, keeping focus in it.
+    pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.filter.input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        }
+        self.typed(String::new(), cx);
+    }
+
+    /// The words changed: rows narrow at once, and the window searches the messages (`SidebarEvent::FilterTyped`).
+    pub(super) fn typed(&mut self, query: String, cx: &mut Context<Self>) {
+        self.filter.query = query;
+        self.filter.cursor = None;
+        self.filter.seq += 1;
+        cx.emit(super::sidebar::SidebarEvent::FilterTyped);
+        cx.notify();
+    }
+}
+
 impl Workspace {
-    pub(super) fn project_filter_open(&self) -> bool {
-        self.sidebar_filter.open && self.sidebar_filter.scope == Scope::Projects
+    pub(super) fn project_filter_open(&self, sb: &Sidebar) -> bool {
+        sb.filter.open && sb.filter.scope == Scope::Projects
     }
 
     /// The Projects head no longer has a search button (the window head's search finds projects); the tests still drive the scope.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn toggle_project_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_filter_open() {
+        if self.project_filter_open(self.sidebar.state(cx)) {
             self.close_filter(window, cx);
         } else {
             self.open_filter_scope(Scope::Projects, window, cx);
         }
     }
 
-    pub(super) fn filtering(&self) -> bool {
-        self.sidebar_filter.active()
+    pub(super) fn filtering(&self, sb: &Sidebar) -> bool {
+        sb.filter.active()
     }
 
     /// Chats and projects narrowed by the query. A project stays when its own name or branch matches (with all its
     /// sessions that match), or when a session does; one with no sessions stays when its name matches.
-    pub(super) fn filter_kept(&self) -> Kept<'_> {
-        let query = self.sidebar_filter.query.as_str();
+    pub(super) fn filter_kept(&self, sb: &Sidebar) -> Kept<'_> {
+        let query = sb.filter.query.as_str();
         let chats = self
-            .sessions
+            .chat_sessions
+            .list()
             .iter()
-            .filter(|chat| self.sidebar_filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
+            .filter(|chat| sb.filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
+            .collect();
+        // A session with no project is found as a chat is, by its own words: the workspace's name is not its project.
+        let loose = self
+            .projects
+            .iter()
+            .filter(|project| project.empty_workspace && sb.filter.scope == Scope::Sidebar)
+            .flat_map(|project| project.sessions.iter())
+            .filter(|session| matches(query, &[&session.title, session.branch.as_deref().unwrap_or("")]))
             .collect();
         let projects = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .filter_map(|project| {
                 let sessions: Vec<&CodeSession> = project
                     .sessions
@@ -200,16 +322,15 @@ impl Workspace {
                 (!sessions.is_empty() || own).then_some((project, sessions))
             })
             .collect();
-        Kept { chats, projects }
+        Kept { chats, loose, projects }
     }
 
     /// Every row in the order drawn: chats, project sessions, then message hits.
-    fn filter_targets(&self) -> Vec<(Open, bool)> {
-        let kept = self.filter_kept();
-        let mut targets: Vec<(Open, bool)> = kept
-            .chats
+    fn filter_targets(&self, sb: &Sidebar) -> Vec<(Open, bool)> {
+        let kept = self.filter_kept(sb);
+        let mut targets: Vec<(Open, bool)> = super::sidebar::recent_rows(kept.chats, kept.loose)
             .iter()
-            .map(|chat| (Open::Chat(chat.id.clone()), false))
+            .map(|row| (row.open(), false))
             .collect();
         targets.extend(
             kept.projects
@@ -217,20 +338,20 @@ impl Workspace {
                 .flat_map(|(_, sessions)| super::session_tree::tree(sessions))
                 .map(|(session, _)| (Open::Code(session.id.clone()), false)),
         );
-        targets.extend(self.filter_hits().iter().map(|hit| (hit.open(), true)));
+        targets.extend(self.filter_hits(sb).iter().map(|hit| (hit.open(), true)));
         targets
     }
 
     /// The message hits to show: the answers of the current words,
-    pub(super) fn filter_hits(&self) -> Vec<&MessageHit> {
-        if self.sidebar_filter.scope == Scope::Projects || !searches_messages(&self.sidebar_filter.query) {
+    pub(super) fn filter_hits<'a>(&self, sb: &'a Sidebar) -> Vec<&'a MessageHit> {
+        if sb.filter.scope == Scope::Projects || !searches_messages(&sb.filter.query) {
             return Vec::new();
         }
-        self.sidebar_filter.hits.iter().collect()
+        sb.filter.hits.iter().collect()
     }
 
-    pub(super) fn filter_cursor(&self) -> Option<&(Open, bool)> {
-        self.sidebar_filter.cursor.as_ref()
+    pub(super) fn filter_cursor<'a>(&self, sb: &'a Sidebar) -> Option<&'a (Open, bool)> {
+        sb.filter.cursor.as_ref()
     }
 
     /// Opens the field with focus in it (its text selected when it was open already).
@@ -239,146 +360,89 @@ impl Workspace {
     }
 
     fn open_filter_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sidebar_filter.open {
-            self.sidebar_filter.saved_scroll = Some(self.sidebar_filter.scroll.offset());
-        }
-        if self.sidebar_filter.scope != scope {
-            self.sidebar_filter.query.clear();
-            self.sidebar_filter.hits.clear();
-            self.sidebar_filter.cursor = None;
-            self.sidebar_filter.pause = None;
-            self.sidebar_filter.seq += 1;
-            if let Some(input) = self.sidebar_filter.input.clone() {
-                input.update(cx, |state, cx| state.set_value("", window, cx));
-            }
-        }
-        self.sidebar_filter.scope = scope;
-        if scope == Scope::Projects && self.sidebar_filter.project_trigger.is_none() {
-            self.sidebar_filter.project_trigger = Some(cx.focus_handle());
-        }
-        if !self.sidebar_open {
+        if !self.sidebar.open {
             self.toggle_sidebar(cx);
         }
-        let input = match self.sidebar_filter.input.clone() {
-            Some(input) => input,
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search sessions")));
-                self.sidebar_filter._subscription =
-                    Some(
-                        cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
-                            if let InputEvent::Change = event {
-                                let query = state.read(cx).value().to_string();
-                                if query != this.sidebar_filter.query {
-                                    this.filter_typed(query, cx);
-                                }
-                            }
-                        }),
-                    );
-                self.sidebar_filter.input = Some(input.clone());
-                input
-            }
-        };
-        self.sidebar_filter.open = true;
-        input.update(cx, |state, cx| {
-            state.set_placeholder(
-                if scope == Scope::Projects {
-                    tr("Search projects…")
-                } else {
-                    tr("Search sessions")
-                },
-                window,
-                cx,
-            );
-            state.focus(window, cx);
-        });
-        cx.notify();
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.open_filter_scope(scope, window, cx));
     }
 
     /// Clears search and restores focus to its trigger, or the composer for sidebar-wide search.
     pub(super) fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_filter.open = false;
-        self.sidebar_filter.query.clear();
-        self.sidebar_filter.hits.clear();
-        self.sidebar_filter.cursor = None;
-        self.sidebar_filter.pause = None;
-        self.sidebar_filter.seq += 1;
-        if let Some(input) = self.sidebar_filter.input.clone() {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
-        if let Some(offset) = self.sidebar_filter.saved_scroll.take() {
-            self.sidebar_filter.scroll.set_offset(offset);
-        }
-        if self.sidebar_filter.scope == Scope::Projects {
-            if let Some(focus) = &self.sidebar_filter.project_trigger {
-                focus.focus(window, cx);
-            }
-        } else {
+        let focused = self.sidebar.edit(cx, |sidebar, cx| sidebar.close_filter(window, cx));
+        if !focused {
             self.focus_composer(window, cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = self.sidebar_filter.input.clone() {
-            input.update(cx, |state, cx| {
-                state.set_value("", window, cx);
-                state.focus(window, cx);
-            });
-        }
-        self.filter_typed(String::new(), cx);
+        self.sidebar.edit(cx, |sidebar, cx| sidebar.clear_filter(window, cx));
     }
 
-    /// The query changed: rows narrow at once, messages are searched once typing pauses.
-    fn filter_typed(&mut self, query: String, cx: &mut Context<Self>) {
-        self.sidebar_filter.query = query;
-        self.sidebar_filter.cursor = None;
-        self.sidebar_filter.seq += 1;
-        let seq = self.sidebar_filter.seq;
-        let typed = self.sidebar_filter.query.trim().to_string();
-        if self.account_gateway().is_none()
-            || self.sidebar_filter.scope == Scope::Projects
-            || !searches_messages(&typed)
-        {
-            self.sidebar_filter.hits.clear();
-            self.sidebar_filter.pause = None;
-        } else {
-            let reader = self.code.as_ref().map(CodeStore::reader);
-            self.sidebar_filter.pause = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(PAUSE).await;
-                // The full-text search scans the whole history: run it on the background executor.
-                let query = typed.clone();
-                let code = cx
-                    .background_executor()
-                    .spawn(async move { reader.and_then(|reader| reader.search(&query, HITS).ok()) })
-                    .await
-                    .unwrap_or_default();
-                let _ = this.update(cx, |this, cx| {
-                    if this.sidebar_filter.seq != seq {
-                        return;
-                    }
-                    // Code sessions are in the local store, chats are Gateway's: they land one after the other.
-                    let hits: Vec<MessageHit> = code
-                        .into_iter()
-                        .filter_map(|(id, seq, snippet)| {
-                            let title = this.session_by_id(&id)?.title.clone();
-                            Some(MessageHit {
-                                id,
-                                chat: false,
-                                title,
-                                snippet,
-                                seq: Some(seq),
-                            })
+    /// The words typed changed (`SidebarEvent::FilterTyped`): rows narrow at once, messages are searched once typing
+    /// pauses.
+    pub(super) fn filter_search(&mut self, cx: &mut Context<Self>) {
+        let (seq, typed, scope) = {
+            let filter = &self.sidebar.state(cx).filter;
+            (filter.seq, filter.query.trim().to_string(), filter.scope)
+        };
+        if self.account_gateway().is_none() || scope == Scope::Projects || !searches_messages(&typed) {
+            self.sidebar.edit(cx, |sidebar, cx| {
+                sidebar.filter.hits.clear();
+                sidebar.filter.pause = None;
+                cx.notify();
+            });
+            return;
+        }
+        let reader = self.code.as_ref().map(CodeStore::reader);
+        let pause = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            // The full-text search scans the whole history: run it on the background executor.
+            let query = typed.clone();
+            let code = cx
+                .background_executor()
+                .spawn(async move { reader.and_then(|reader| reader.search(&query, HITS).ok()) })
+                .await
+                .unwrap_or_default();
+            let searched = this.update(cx, |this, cx| {
+                if this.sidebar.state(cx).filter.seq != seq {
+                    return;
+                }
+                // Code sessions are in the local store, chats are Gateway's: they land one after the other.
+                let hits: Vec<MessageHit> = code
+                    .into_iter()
+                    .filter_map(|(id, seq, snippet)| {
+                        let title = this.session_by_id(&id)?.title.clone();
+                        Some(MessageHit {
+                            id,
+                            chat: false,
+                            title,
+                            snippet,
+                            seq: Some(seq),
                         })
-                        .collect();
-                    this.sidebar_filter.hits = hits;
-                    if let Some(account) = this.account_gateway() {
-                        account.search(seq | SEQ_BIT, typed);
-                    }
+                    })
+                    .collect();
+                this.sidebar.edit(cx, |sidebar, cx| {
+                    sidebar.filter.hits = hits;
                     cx.notify();
                 });
-            }));
-        }
-        cx.notify();
+                if let Some(account) = this.account_gateway() {
+                    account.search(seq | SEQ_BIT, typed);
+                }
+            });
+            if let Err(error) = searched {
+                eprintln!("nexus-desktop-gpui: the sidebar's message search had no window: {error}");
+            }
+        });
+        self.sidebar.edit(cx, |sidebar, _| sidebar.filter.pause = Some(pause));
+    }
+
+    /// The words typed, as the field's change event does it, with the search it asks for.
+    #[cfg(test)]
+    pub(super) fn filter_typed(&mut self, query: String, cx: &mut Context<Self>) {
+        self.sidebar.edit(cx, |sidebar, cx| sidebar.typed(query, cx));
+        self.filter_search(cx);
     }
 
     /// Gateway's answer for the filter: its chats join "In messages".
@@ -388,13 +452,19 @@ impl Workspace {
         results: Result<Vec<SearchHit>, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar_filter.scope != Scope::Sidebar || seq & !SEQ_BIT != self.sidebar_filter.seq {
+        let sidebar = self.sidebar.state(cx);
+        if sidebar.filter.scope != Scope::Sidebar || seq & !SEQ_BIT != sidebar.filter.seq {
             return;
         }
         let Ok(hits) = results else {
             return;
         };
-        let titled: Vec<String> = self.filter_kept().chats.iter().map(|chat| chat.id.clone()).collect();
+        let titled: Vec<String> = self
+            .filter_kept(sidebar)
+            .chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .collect();
         let chats: Vec<MessageHit> = hits
             .into_iter()
             .filter(|hit| hit.entity == "session" && !titled.contains(&hit.id))
@@ -407,17 +477,25 @@ impl Workspace {
                 seq: None,
             })
             .collect();
-        self.sidebar_filter.hits.retain(|hit| !hit.chat);
-        self.sidebar_filter.hits.extend(chats);
-        cx.notify();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.filter.hits.retain(|hit| !hit.chat);
+            sidebar.filter.hits.extend(chats);
+            cx.notify();
+        });
     }
 
     /// Opens what a filter row names; the filter stays, so the next one is a Down away.
     pub(super) fn filter_open_row(&mut self, target: &Open, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Open::Chat(id) => {
-                let chat = self.sessions.iter().find(|chat| &chat.id == id).cloned().or_else(|| {
-                    let hit = self.sidebar_filter.hits.iter().find(|hit| hit.chat && &hit.id == id)?;
+                let chat = self.chat_sessions.find(id).cloned().or_else(|| {
+                    let hit = self
+                        .sidebar
+                        .state(cx)
+                        .filter
+                        .hits
+                        .iter()
+                        .find(|hit| hit.chat && &hit.id == id)?;
                     Some(SessionSummary {
                         id: id.clone(),
                         title: hit.title.clone(),
@@ -434,25 +512,31 @@ impl Workspace {
         }
     }
 
+    /// Esc and the field's X: empty the field, or close it when it is empty already.
+    pub(super) fn dismiss_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if dismiss_clears(&self.sidebar.state(cx).filter.query) {
+            self.clear_filter(window, cx);
+        } else {
+            self.close_filter(window, cx);
+        }
+    }
+
     /// Keys while the filter is open and focus is in the sidebar's field: Down/Up walk rows, Enter opens, Esc clears
     /// and then closes. Whether the key was the filter's.
     pub(super) fn filter_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" => {
-                if self.sidebar_filter.query.is_empty() {
-                    self.close_filter(window, cx);
-                } else {
-                    self.clear_filter(window, cx);
-                }
+                self.dismiss_filter(window, cx);
                 true
             }
             "down" | "up" => {
-                let targets = self.filter_targets();
+                let sidebar = self.sidebar.state(cx);
+                let targets = self.filter_targets(sidebar);
                 if targets.is_empty() {
                     return true;
                 }
-                let at = self
-                    .sidebar_filter
+                let at = sidebar
+                    .filter
                     .cursor
                     .as_ref()
                     .and_then(|cursor| targets.iter().position(|target| target == cursor));
@@ -462,13 +546,17 @@ impl Workspace {
                     (_, None) | (_, Some(0)) => targets.len() - 1,
                     (_, Some(at)) => at - 1,
                 };
-                self.sidebar_filter.cursor = Some(targets[next].clone());
-                cx.notify();
+                let cursor = targets[next].clone();
+                self.sidebar.edit(cx, |sidebar, cx| {
+                    sidebar.filter.cursor = Some(cursor);
+                    cx.notify();
+                });
                 true
             }
             "enter" => {
-                let targets = self.filter_targets();
-                let target = self.sidebar_filter.cursor.clone().or_else(|| targets.first().cloned());
+                let sidebar = self.sidebar.state(cx);
+                let targets = self.filter_targets(sidebar);
+                let target = sidebar.filter.cursor.clone().or_else(|| targets.first().cloned());
                 if let Some((open, _)) = target {
                     self.filter_open_row(&open, window, cx);
                 }
@@ -485,8 +573,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if keystroke.key == "escape" && !keystroke.modifiers.modified() && self.picked_escape(cx) {
-            return true;
+        let filter_focused = {
+            let filter = &self.sidebar.state(cx).filter;
+            filter.open
+                && filter
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+        };
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
+            // The More menu first, then select mode (its menus, the field's own Esc, then the mode).
+            if self.sidebar.edit(cx, |sb, cx| sb.close_more(cx)) || self.picked_escape(filter_focused, cx) {
+                return true;
+            }
         }
         if !matches!(self.view, super::View::Settings(_)) {
             let modifiers = &keystroke.modifiers;
@@ -500,62 +599,105 @@ impl Workspace {
                 return true;
             }
             let typing = window.context_stack().iter().any(|context| context.contains("Input"));
+            // Select mode's Ctrl+A (Cmd+A) picks every row shown; in a text field it stays the field's.
+            if keystroke.key == "a"
+                && chord
+                && !modifiers.shift
+                && !modifiers.alt
+                && !typing
+                && self.selecting(self.sidebar.state(cx))
+            {
+                self.pick_all_shown(cx);
+                return true;
+            }
             if keystroke.key == "/" && !modifiers.modified() && !typing && !self.overlay.palette().is_some() {
                 self.open_filter(window, cx);
                 return true;
             }
         }
-        let focused = self
-            .sidebar_filter
+        let sidebar = self.sidebar.state(cx);
+        let focused = sidebar
+            .filter
             .input
             .as_ref()
             .is_some_and(|input| input.focus_handle(cx).is_focused(window));
-        self.sidebar_filter.open
+        sidebar.filter.open
             && focused
             && !keystroke.modifiers.modified()
             && self.filter_key(keystroke.key.as_str(), window, cx)
     }
 
     /// Marks the row Down/Up reached with the hover tone.
-    pub(super) fn filter_cursor_mark(&self, row: AnyElement, target: &Open, palette: Palette) -> AnyElement {
-        if self.filter_cursor() == Some(&(target.clone(), false)) {
-            div().rounded(px(8.)).bg(palette.hover).child(row).into_any_element()
+    pub(super) fn filter_cursor_mark(
+        &self,
+        sb: &Sidebar,
+        row: AnyElement,
+        target: &Open,
+        palette: Palette,
+    ) -> AnyElement {
+        if self.filter_cursor(sb) == Some(&(target.clone(), false)) {
+            div()
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .bg(palette.hover)
+                .child(row)
+                .into_any_element()
         } else {
             row
         }
     }
 
-    /// The field: a search glyph and the input on a filled 28px bar, with no border.
-    pub(super) fn render_filter_field(&self, palette: Palette) -> Option<AnyElement> {
-        let input = self
-            .sidebar_filter
-            .input
-            .as_ref()
-            .filter(|_| self.sidebar_filter.open && self.sidebar_filter.scope == Scope::Sidebar)?;
+    /// The field: a filter glyph (not the Search row's magnifier: this narrows the list, Search goes everywhere), the
+    /// input and an X on a filled 28px bar, with no border. The X does what Esc does, so the mouse can always leave.
+    pub(super) fn render_filter_field(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = sb.filter.input.as_ref().filter(|_| shows_filter_field(sb))?;
+        let tip = if dismiss_clears(&sb.filter.query) {
+            tr("Clear search")
+        } else {
+            tr("Close")
+        };
+        let dismiss = super::sidebar::small_button("dismiss-session-filter", Lucide::X, palette)
+            .focusable()
+            .tab_index(0)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.dismiss_filter(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.dismiss_filter(window, cx);
+                }
+            }));
         Some(
             h_flex()
                 .h(px(28.))
                 .mx(px(8.))
                 .mb(px(4.))
-                .px(px(8.))
+                .pl(px(8.))
+                // The 22px X sits 3px from the bar's ends.
+                .pr(px(3.))
                 .gap(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_xs()
-                .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
+                .child(glyph(Lucide::ListFilter, palette.muted).size(px(13.)))
                 .child(div().flex_1().min_w(px(0.)).child(Input::new(input).appearance(false)))
+                .child(dismiss)
                 .into_any_element(),
         )
     }
 
     /// The Projects title's slot becomes the input; the outer close button never moves.
-    pub(super) fn render_project_filter_input(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(input) = self
-            .sidebar_filter
-            .input
-            .as_ref()
-            .filter(|_| self.project_filter_open())
-        else {
+    pub(super) fn render_project_filter_input(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(input) = sb.filter.input.as_ref().filter(|_| self.project_filter_open(sb)) else {
             return div().flex_1().min_w(px(0.)).child(tr("Projects")).into_any_element();
         };
         h_flex()
@@ -570,7 +712,7 @@ impl Workspace {
             .border_color(palette.muted)
             .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
             .child(div().flex_1().min_w(px(0.)).child(Input::new(input).appearance(false)))
-            .when(!self.sidebar_filter.query.is_empty(), |field| {
+            .when(!sb.filter.query.is_empty(), |field| {
                 field.child(
                     super::sidebar::small_button("clear-project-search", Lucide::X, palette)
                         .focusable()
@@ -589,12 +731,17 @@ impl Workspace {
     }
 
     /// "In messages": the sessions whose messages hold the words, each with a line around the match.
-    pub(super) fn render_message_hits(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let hits = self.filter_hits();
+    pub(super) fn render_message_hits(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hits = self.filter_hits(sb);
         if hits.is_empty() {
             return None;
         }
-        let cursor = self.filter_cursor().cloned();
+        let cursor = self.filter_cursor(sb).cloned();
         let rows: Vec<AnyElement> = hits
             .into_iter()
             .map(|hit| {
@@ -616,7 +763,7 @@ impl Workspace {
                     .h(px(ROW + 12.))
                     .px(px(8.))
                     .justify_center()
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .cursor_pointer()
                     .text_color(palette.muted)
                     .when(under, |row| row.bg(palette.hover).text_color(palette.foreground))

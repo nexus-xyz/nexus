@@ -786,5 +786,10 @@ fn share_cell(width: f32, meter_width: f32, value: f64, palette: Palette) -> Div
         .flex_none()
         .gap(px(8.))
         .child(meter(meter_width, value, 0., palette.muted, palette))
-        .child(div().text_size(px(12.)).text_color(palette.faint).child(percent(value)))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .child(share_percent(value)),
+        )
 }

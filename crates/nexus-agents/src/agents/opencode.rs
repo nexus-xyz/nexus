@@ -49,8 +49,8 @@ static OPENCODE: AgentEntry = AgentEntry {
         instructions: None,
     },
     session: Session {
-        permission_settings: Some("OpenCode settings"),
-        platforms: &[Platform::Linux],
+        permission_settings: None,
+        platforms: &[Platform::MacOs, Platform::Linux],
         cli_launcher: false,
         legacy_access: false,
         resume: "--session {id}",

@@ -6,7 +6,6 @@
 //!   register an SSH key and learn the host key, a preview link for a port, the desktop stream, run a command, and a
 //!   key the machine can use to put itself to sleep. One trait, so the provider can change (Sprites, E2B) without
 //!   the screens changing.
-//! - [`boat`]: [`Provider`] over boat.dev's API (`https://boat.dev/api/v1`).
 //! - [`keys`]: the SSH key pair the app makes for each machine, with the system `ssh-keygen`.
 //! - [`link`]: [`link::CloudLink`], a `nexus_remote::machine::Link` that wakes the machine, re-registers the key and
 //!   pins the new host key (both change on every wake), prepares the machine (Claude's token file, git's name,
@@ -14,9 +13,12 @@
 //! - [`desktop`]: a desktop app's cloud machines, one per Code session, through Gateway (`/v1/cloud/machines`): their
 //!   list, create, wake, sleep and delete, the relay to each one's host, its setup, and the Claude and GitHub
 //!   sign-ins it gets. Nexus GPUI runs it over its own [`desktop::CloudEnv`].
+//! - `boat` (feature `fake`): [`Provider`] over boat.dev's API (`https://boat.dev/api/v1`). The app reaches cloud
+//!   machines through Gateway, so only the tests and the fake boat call a provider directly, and this does not ship.
 //! - `fake` (feature `fake`): boat's API in memory, for the tests and the `fake-boat` binary; `fake_gateway`: Gateway's
 //!   `/v1/cloud/machines` over it, as the app reaches cloud machines (Gateway holds Nexus's boat key).
 
+#[cfg(feature = "fake")]
 pub mod boat;
 pub mod desktop;
 #[cfg(feature = "fake")]
@@ -125,6 +127,7 @@ impl Error {
     /// 429 (a role that may not use cloud machines, an organization without them).
     pub fn heals(&self) -> bool {
         match self {
+            Error::Api { code, .. } if LASTING.contains(&code.as_str()) => false,
             Error::Api { status, code, .. } => {
                 self.is_retryable()
                     || matches!(status, 408 | 409 | 429)
@@ -133,6 +136,21 @@ impl Error {
             Error::RateLimited { .. } | Error::Network(_) => true,
             Error::DataExpired | Error::OverBudget | Error::NotFound | Error::Unauthorized(_) => false,
             Error::Other(message) => nexus_remote::machine::heals(message),
+        }
+    }
+}
+
+/// Gateway's refusals that last hours or until a person acts (`429`s of the plan and the day): a connect stops on them
+/// instead of asking again every 30 seconds, and each ask would count as a start.
+const LASTING: [&str; 3] = ["cloud_trial_limit", "cloud_daily_starts", "cloud_machine_limit"];
+
+impl Error {
+    /// Gateway's code for this refusal, so the app can word it.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Error::Api { code, .. } if !code.is_empty() => Some(code),
+            Error::OverBudget => Some("budget_exceeded"),
+            _ => None,
         }
     }
 }
@@ -184,8 +202,7 @@ pub struct Spec {
     pub labels: BTreeMap<String, String>,
 }
 
-/// Where a machine is, in the words the sidebar uses. Every provider state maps to one of these
-/// ([`boat::state`] for boat's).
+/// Where a machine is, in the words the sidebar uses. Every provider state maps to one of these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum State {
@@ -363,6 +380,9 @@ mod tests {
             api(403, "cloud_not_enabled"),
             api(400, "bad_request"),
             api(503, "cloud_unavailable"),
+            api(429, "cloud_trial_limit"),
+            api(429, "cloud_daily_starts"),
+            api(429, "cloud_machine_limit"),
             Error::Unauthorized("again".into()),
             Error::OverBudget,
             Error::DataExpired,

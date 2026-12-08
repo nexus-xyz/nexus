@@ -38,7 +38,7 @@ impl Workspace {
         let scope = if local_only {
             ReadinessScope::Local
         } else if matches!(self.auth, Auth::SignedIn)
-            && let Some(account) = &self.account
+            && let Some(account) = self.org_scope.account(cx)
         {
             ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org))
         } else {
@@ -113,11 +113,7 @@ impl Workspace {
         self.refresh_harness(cx);
     }
 
-    pub(super) fn budget_line(&self) -> Option<String> {
-        let account = self.account.as_ref()?;
-        if self.readiness.scope != ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org)) {
-            return None;
-        }
+    pub(super) fn budget_line(&self, cx: &App) -> Option<String> {
         let gateway = match &self.view {
             View::Code(_) => self
                 .code_session()
@@ -126,11 +122,23 @@ impl Workspace {
             View::Chat => true,
             _ => false,
         };
+        self.budget_line_for(gateway, cx)
+    }
+
+    /// The used-up budget's line for a send that pays through Gateway (`gateway`), or None when nothing blocks it. A
+    /// side chat asks for its own payer (`side_chat/budget.rs`).
+    pub(super) fn budget_line_for(&self, gateway: bool, cx: &App) -> Option<String> {
+        let account = self.org_scope.account(cx)?;
+        if self.readiness.scope != ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org)) {
+            return None;
+        }
         if !self.readiness.budget.blocks_send(gateway) {
             return None;
         }
         self.readiness.budget.line(
-            self.account.as_ref().map_or("", |account| account.org_name.as_str()),
+            self.org_scope
+                .account(cx)
+                .map_or("", |account| account.org_name.as_str()),
             self.budget_day().as_deref(),
         )
     }
@@ -145,15 +153,15 @@ impl Workspace {
 
     /// Tests: the readiness snapshot reads as this account's.
     #[cfg(test)]
-    pub(super) fn readiness_for_this_account(&mut self) {
-        if let Some(account) = &self.account {
+    pub(super) fn readiness_for_this_account(&mut self, cx: &App) {
+        if let Some(account) = self.org_scope.account(cx) {
             self.readiness.scope = ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org));
         }
     }
 
     /// The readiness snapshot is this account's.
-    pub(super) fn readiness_current(&self) -> bool {
-        self.account.as_ref().is_some_and(|account| {
+    pub(super) fn readiness_current(&self, cx: &App) -> bool {
+        self.org_scope.account(cx).is_some_and(|account| {
             self.readiness.scope == ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org))
         })
     }

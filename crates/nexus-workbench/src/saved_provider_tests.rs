@@ -178,7 +178,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 images: vec![],
             },
             1,
-            true,
+            StartTurn::Person,
             None,
         )
         .await,
@@ -203,6 +203,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 effort: None,
                 via: Via::Subscription,
                 account: None,
+                fast: false,
             },
         )
         .await,
@@ -554,6 +555,7 @@ async fn prove_credential_preparation(cwd: &Path) {
         args: Vec::new(),
         scope: session_scope::SessionScope::local_text().into(),
         prompt_counts: None,
+        memory_sharing: nexus_agent_memory::Sharing::Off,
     };
     async fn prepare(
         request: &LaunchRequest,
@@ -625,6 +627,14 @@ async fn prove_credential_preparation(cwd: &Path) {
         let launch = prepare(request, &settings, &source, &[], &permit)
             .await
             .expect("prepare keyed launch");
+        assert_eq!(
+            launch
+                .spawn
+                .env
+                .get(nexus_agent_memory::tools::SHARING_ENV)
+                .map(String::as_str),
+            Some("off")
+        );
         let secret = format!("byo-fixture-credential-generation-{i}");
         assert_eq!(launch.spawn.env.get(variable), Some(&secret));
         assert!(!launch.spawn.env.values().any(|value| value == "old-credential"));

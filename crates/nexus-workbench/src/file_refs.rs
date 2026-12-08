@@ -21,7 +21,7 @@ pub enum Opens {
 }
 
 /// Formats the Files tool cannot show but a document app can: office documents, and AVIF, which GPUI does not draw.
-/// Every one of them is in `output_files::can_open`, so "Open in app" may launch it.
+/// Every one of them is in `output_files::can_open`, so "Open in default app" may launch it.
 const APP_ONLY: &[&str] = &[
     "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "avif",
 ];
@@ -184,17 +184,12 @@ pub fn chip_label(reference: &FileReference) -> String {
     }
 }
 
-/// The lines a chip's preview shows: from two lines above `line` (from 1), [`PEEK_LINES`] in all; the
-/// file's first lines without one. Answers the first shown line's number and the lines, each cut to [`PEEK_WIDTH`]
-/// characters. A line past the end shows the file's last lines.
+/// The lines a chip's preview holds: every line of the file, each cut to [`PEEK_WIDTH`] characters, which the
+/// preview scrolls through. Answers them with the line (from 1) the preview opens at: two lines above `line`, or the
+/// file's first line without one. A line near or past the end opens at the file's last [`PEEK_LINES`] lines.
 pub fn peek_lines(text: &str, line: Option<u32>) -> (u32, Vec<String>) {
-    let all: Vec<&str> = text.lines().collect();
-    let wanted = line.map_or(1, |line| line.saturating_sub(2).max(1)) as usize;
-    let first = wanted.min(all.len().saturating_sub(PEEK_LINES - 1).max(1));
-    let shown = all
-        .iter()
-        .skip(first - 1)
-        .take(PEEK_LINES)
+    let all: Vec<String> = text
+        .lines()
         .map(|line| {
             let line = line.replace('\t', "    ");
             match line.char_indices().nth(PEEK_WIDTH) {
@@ -203,13 +198,16 @@ pub fn peek_lines(text: &str, line: Option<u32>) -> (u32, Vec<String>) {
             }
         })
         .collect();
-    (first as u32, shown)
+    let wanted = line.map_or(1, |line| line.saturating_sub(2).max(1)) as usize;
+    let top = wanted.min(all.len().saturating_sub(PEEK_LINES - 1).max(1));
+    (top as u32, all)
 }
 
-/// How many lines a chip's preview shows.
+/// How many lines a chip's preview shows at once.
 pub const PEEK_LINES: usize = 7;
-/// How many characters of a line it shows.
-pub const PEEK_WIDTH: usize = 72;
+/// How many characters of a line it holds. The preview scrolls sideways through them; the limit only bounds a
+/// minified file's one huge line.
+pub const PEEK_WIDTH: usize = 1000;
 
 /// `(?:^|/)[^/]+\.([a-z][a-z\d]{0,11})$`: the file name's extension, when it has a stem and the extension starts with
 /// a letter and is at most 12 letters and digits.

@@ -13,6 +13,13 @@ fn the_page_never_names_gateway() {
         include_str!("actions.rs"),
         include_str!("view.rs"),
         include_str!("panel.rs"),
+        include_str!("plans.rs"),
+        include_str!("plans_view.rs"),
+        include_str!("seats.rs"),
+        include_str!("seats_view.rs"),
+        include_str!("free_period.rs"),
+        include_str!("free_period_view.rs"),
+        include_str!("methods.rs"),
     ]
     .join("\n");
     let named: Vec<&str> = code
@@ -405,7 +412,7 @@ fn no_charge_to_confirm_saves_the_card_again() {
 #[test]
 fn a_confirmed_charge_says_it_went_through_only_once_stripe_says_so() {
     assert_eq!(
-        confirmed_note(&json!({ "status": "succeeded" })),
+        confirmed_note(&nexus_client::billing::read(&json!({ "status": "succeeded" }))),
         "The payment went through."
     );
     for answer in [
@@ -413,7 +420,7 @@ fn a_confirmed_charge_says_it_went_through_only_once_stripe_says_so() {
         json!({ "status": "redirect", "url": null }),
     ] {
         assert_eq!(
-            confirmed_note(&answer),
+            confirmed_note(&nexus_client::billing::read(&answer)),
             "Stripe is taking the payment. It shows here once Stripe confirms it."
         );
     }
