@@ -222,9 +222,10 @@ const SESSION_7: &str = "t_00000000-0000-4000-8000-000000000007";
 const SESSION_8: &str = "t_00000000-0000-4000-8000-000000000008";
 
 fn start(session_id: &str) -> CloudStart {
+    let repo = "https://github.com/acme/api";
     CloudStart {
         request_id: session_id.strip_prefix("t_").expect("session ID prefix").into(),
-        repo: "https://github.com/acme/api".into(),
+        repo: repo.into(),
         new: NewSession {
             project_id: String::new(),
             agent: SessionAgent::Claude,
@@ -240,8 +241,7 @@ fn start(session_id: &str) -> CloudStart {
             attachments: Default::default(),
         },
         waiting: Waiting::default(),
-        cloning: Default::default(),
-        project: None,
+        run: crate::cloud::run_of(repo),
         memory: None,
     }
 }
@@ -255,7 +255,7 @@ fn now() -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cloud_session_starts_on_a_machine_of_its_own_and_runs_there() {
+async fn a_cloud_session_starts_through_gateway_on_a_machine_of_its_own_and_runs_there() {
     let dir = Scratch::new("start");
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
@@ -263,40 +263,45 @@ async fn a_cloud_session_starts_on_a_machine_of_its_own_and_runs_there() {
         let env = env.clone();
         move || env.settings()
     };
+    let plan = start(SESSION_1);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    let thread = made.expect("started");
+    assert!(thread.starts_with("t_"), "Gateway named the session's thread: {thread}");
 
-    let made = start_session(&machines, &cloud, &settings, &start(SESSION_1)).await;
-    assert_eq!(
-        made.as_deref(),
-        Ok(SESSION_1),
-        "the session is the one its machine was made for"
-    );
-
-    // One machine, for that session, connected and read: the sidebar lists the session under it.
+    // One machine, for Gateway's session, connected and read: the sidebar lists the session under it.
     let machine = only(&machines);
-    assert_eq!(machine.info.session_id.as_deref(), Some(SESSION_1));
+    let session = plan.run.session().expect("Gateway's session");
+    assert!(session.starts_with("cs_"), "{session}");
+    assert_eq!(machine.info.session_id.as_deref(), Some(session.as_str()));
     assert_eq!(machine.info.title.as_deref(), Some("Fix the login"));
     assert!(matches!(machine.status, Status::Connected { .. }) && machine.read);
     assert_eq!(words::cloud_view(&machine.info, &machine.status, now()).label, "Ready");
-    assert_eq!(machines.machine_of(SESSION_1).as_deref(), Some(machine.id.as_str()));
     assert!(
         machines
             .projects()
             .iter()
             .any(|project| project.machine.as_deref() == Some(machine.id.as_str()))
     );
-    assert!(
-        host.host
-            .lock()
-            .is_ok_and(|host| host.threads.iter().any(|thread| thread["id"] == SESSION_1))
-    );
-    // Through Gateway: the machine for the session, this device's key, then the host was reached.
+    // Through Gateway: the session and its machine, this device's key, then the host was reached. The app makes no
+    // machine of its own.
     let calls: Vec<String> = gateway
         .calls()
         .iter()
         .map(|call| format!("{} {}", call.method, call.path))
         .collect();
-    assert!(calls.contains(&"POST ".to_string()), "{calls:?}");
+    assert!(calls.contains(&"POST /sessions".to_string()), "{calls:?}");
+    assert!(
+        calls.iter().any(|call| call.ends_with(&format!("/sessions/{session}"))),
+        "{calls:?}"
+    );
     assert!(calls.iter().any(|call| call.ends_with("/access")), "{calls:?}");
+    assert!(
+        !gateway
+            .calls()
+            .iter()
+            .any(|call| call.method == "POST" && call.path.is_empty()),
+        "no machine is made outside Gateway's sessions"
+    );
     assert!(env.saw("cloud:progress") && env.saw("cloud:state"));
     assert_eq!(host.opened.load(Ordering::SeqCst), 1);
 
@@ -305,61 +310,17 @@ async fn a_cloud_session_starts_on_a_machine_of_its_own_and_runs_there() {
         .call(
             &machine.id,
             "wb_send",
-            serde_json::json!({ "threadId": SESSION_1, "text": "And the docs" }),
+            serde_json::json!({ "threadId": &thread, "text": "And the docs" }),
         )
         .await;
     assert!(matches!(sent, Ok(Ok(_))), "{sent:?}");
-    let again = start_session(&machines, &cloud, &settings, &start(SESSION_1)).await;
-    assert_eq!(again.as_deref(), Ok(SESSION_1));
+    let again = project_start::start(&machines, &cloud, &settings, &start(SESSION_1)).await;
+    assert_eq!(
+        again.as_deref(),
+        Ok(thread.as_str()),
+        "the same session, the same machine"
+    );
     assert_eq!(machines.cloud().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_machines_own_setup_is_waited_for_and_its_failure_said_once() {
-    let dir = Scratch::new("setup");
-    let (_boat, gateway) = rig().await;
-    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
-    let settings = move || env.settings();
-    start_session(&machines, &cloud, &settings, &start(SESSION_7))
-        .await
-        .expect("started");
-    let id = only(&machines).id;
-    let setup = |state: &str, project: Value, reason: Value| serde_json::json!({ "state": state, "repo": "acme/api", "stage": "Receiving objects", "percent": 43, "project": project, "reason": reason });
-    let made =
-        serde_json::json!({ "id": "p9", "name": "api", "path": "/home/user/api", "branch": "main", "addedAt": 9 });
-
-    // An older host does not know it: the app clones.
-    let begin = start(SESSION_7);
-    assert_eq!(
-        attach_setup(&machines, &id, &begin).await.map(|p| p.map(|p| p.id)),
-        Ok(None)
-    );
-    // Cloning, then ready: its project, and the line is let go.
-    host.host.lock().expect("host").setup = vec![
-        setup("cloning", Value::Null, Value::Null),
-        setup("ready", made.clone(), Value::Null),
-    ];
-    let attached = attach_setup(&machines, &id, &begin).await.expect("attached");
-    assert_eq!(attached.map(|project| project.id).as_deref(), Some("p9"));
-    assert_eq!(begin.cloning.get(), None);
-    // Failed: the start says why, once; Try again runs it again.
-    host.host.lock().expect("host").setup = vec![setup("failed", Value::Null, ".agents/setup exited with 1".into())];
-    let failed = attach_setup(&machines, &id, &begin).await.map(|p| p.map(|p| p.id));
-    assert_eq!(
-        failed,
-        Err("Setting up acme/api failed: .agents/setup exited with 1".into())
-    );
-    host.host.lock().expect("host").setup = vec![setup("ready", made, Value::Null)];
-    let again = attach_setup(&machines, &id, &begin).await.expect("ran again");
-    assert_eq!(again.map(|project| project.id).as_deref(), Some("p9"));
-    assert_eq!(host.host.lock().expect("host").setup_retries, 1);
-    // Another repository's setup is not this session's.
-    let mut other = start(SESSION_8);
-    other.repo = "https://github.com/acme/web".into();
-    assert_eq!(
-        attach_setup(&machines, &id, &other).await.map(|p| p.map(|p| p.id)),
-        Ok(None)
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -368,7 +329,7 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
     let (boat, gateway) = rig().await;
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
     let settings = move || env.settings();
-    start_session(&machines, &cloud, &settings, &start(SESSION_2))
+    let thread = project_start::start(&machines, &cloud, &settings, &start(SESSION_2))
         .await
         .expect("started");
     let id = only(&machines).id;
@@ -390,21 +351,20 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
     assert_eq!((view.label, view.detail, view.action), ("Asleep", None, None));
     // Nothing is on its way until the person acts: no "Waking the machine" line above the composer.
     assert_eq!(words::coming(&asleep, now()), None);
-    // Its session still belongs to it, so a message sent there goes to it (and wakes it).
-    assert_eq!(machines.machine_of(SESSION_2).as_deref(), Some(id.as_str()));
+    // Its session still belongs to it: a message sent there goes to it, and wakes it.
 
     // A background read does not wake it, and neither does opening its session to read it.
     for (call, args) in [
         ("wb_overview", serde_json::json!({})),
         (
             "wb_thread_page",
-            serde_json::json!({ "threadId": SESSION_2, "beforeSeq": null, "limit": 50 }),
+            serde_json::json!({ "threadId": &thread, "beforeSeq": null, "limit": 50 }),
         ),
         (
             "wb_thread_stream",
-            serde_json::json!({"threadId":SESSION_2,"afterSeq":0}),
+            serde_json::json!({ "threadId": &thread, "afterSeq": 0 }),
         ),
-        ("wb_git_state", serde_json::json!({ "threadId": SESSION_2 })),
+        ("wb_git_state", serde_json::json!({ "threadId": &thread })),
     ] {
         let read = machines.call(&id, call, args).await;
         assert_eq!(
@@ -425,7 +385,7 @@ async fn a_sleeping_machine_wakes_for_a_call_the_person_makes() {
         .call(
             &id,
             "wb_send",
-            serde_json::json!({ "threadId": SESSION_2, "text": "Go on" }),
+            serde_json::json!({ "threadId": &thread, "text": "Go on" }),
         )
         .await;
     assert!(matches!(sent, Ok(Ok(_))), "{sent:?}");
@@ -443,7 +403,7 @@ async fn a_wake_gateway_refuses_says_why_on_the_start_line() {
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
     let settings = move || env.settings();
-    start_session(&machines, &cloud, &settings, &start(SESSION_8))
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_8))
         .await
         .expect("started");
     let id = only(&machines).id;
@@ -497,7 +457,7 @@ async fn a_refused_repository_start_says_the_words_of_a_project_start() {
         (403, "cloud_not_enabled"),
     ] {
         gateway.refuse(Some((status, code)));
-        let refused = start_session(&machines, &cloud, &settings, &start(SESSION_7)).await;
+        let refused = project_start::start(&machines, &cloud, &settings, &start(SESSION_7)).await;
         assert_eq!(
             refused,
             Err(words::refusal(status, code).expect("words").into()),
@@ -514,7 +474,7 @@ async fn the_cloud_panel_shares_a_port_and_the_desktop_through_gateway() {
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, _) = device(dir.path(), &gateway, LAPTOP);
     let settings = move || env.settings();
-    start_session(&machines, &cloud, &settings, &start(SESSION_6))
+    project_start::start(&machines, &cloud, &settings, &start(SESSION_6))
         .await
         .expect("started");
     let id = only(&machines).id;
@@ -550,15 +510,17 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
     let (laptop, laptop_env, laptop_cloud, _) = device(dir.path(), &gateway, LAPTOP);
     let (desktop, desktop_env, desktop_cloud, _) = device(dir.path(), &gateway, DESKTOP);
     let desktop_settings = move || desktop_env.settings();
-    start_session(&desktop, &desktop_cloud, &desktop_settings, &start(SESSION_3))
+    let plan = start(SESSION_3);
+    project_start::start(&desktop, &desktop_cloud, &desktop_settings, &plan)
         .await
         .expect("started on the other device");
+    let session = plan.run.session().expect("Gateway's session");
 
     // The laptop lists the session made on the other device once Gateway is asked.
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop_env.saw("cloud:machines"));
     let listed = only(&laptop);
-    assert_eq!(listed.info.session_id.as_deref(), Some(SESSION_3));
+    assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
 
     // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
     let ended = end_session(&desktop, &desktop_cloud, &listed.id, true).await;
@@ -612,13 +574,13 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // Gateway's refusals, in the Nexus app's words; no machine is made.
     gateway.refuse(Some((503, "cloud_unavailable")));
-    let refused = start_session(&machines, &cloud, &settings, &start(SESSION_4)).await;
+    let refused = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
     assert_eq!(
         refused,
         Err("Cloud machines aren't available on this Nexus yet.".into())
     );
     gateway.refuse(Some((402, "budget_exceeded")));
-    let refused = start_session(&machines, &cloud, &settings, &start(SESSION_4)).await;
+    let refused = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
     assert_eq!(
         refused,
         Err("Your cloud budget or hours can't cover this start. Ask an admin for help.".into())
@@ -628,7 +590,7 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // The install fails: the step says why, the session's page shows it with Try again.
     host.up.store(false, Ordering::SeqCst);
-    let failed = start_session(&machines, &cloud, &settings, &start(SESSION_4)).await;
+    let failed = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
     assert_eq!(failed, Err("Could not install nexus-host: the download failed.".into()));
     let machine = only(&machines);
     let progress = machine.progress.clone().expect("the failed step");
@@ -642,13 +604,19 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // Try again: the same session resumes its machine from the step that failed.
     host.up.store(true, Ordering::SeqCst);
-    let made = start_session(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert_eq!(made.as_deref(), Ok(SESSION_4));
+    let plan = start(SESSION_4);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert!(made.is_ok(), "{made:?}");
+    assert_eq!(
+        made.as_ref().ok().cloned(),
+        plan.thread(),
+        "the session Gateway started"
+    );
     assert_eq!(machines.cloud().len(), 1, "the same machine");
 
     // Signed out: the machines end here, and a start says to sign in.
     env.sign_in(&gateway, None);
-    let signed_out = start_session(&machines, &cloud, &settings, &start(SESSION_5)).await;
+    let signed_out = project_start::start(&machines, &cloud, &settings, &start(SESSION_5)).await;
     assert_eq!(signed_out, Err("Sign in to Nexus to use your cloud machine.".into()));
     assert!(machines.cloud().is_empty());
 }
@@ -674,15 +642,19 @@ async fn messages_typed_while_it_starts_follow_the_first_in_order_once() {
     for text in ["And the docs", "And the changelog"] {
         assert!(matches!(start.waiting.push(typed(text)), Push::Queued));
     }
-    let made = start_session(&machines, &cloud, &settings, &start).await;
-    assert_eq!(made.as_deref(), Ok(SESSION_6));
+    let made = project_start::start(&machines, &cloud, &settings, &start).await;
+    assert_eq!(
+        made.as_ref().ok().cloned(),
+        start.thread(),
+        "the session Gateway started"
+    );
     // The first message made the session; the others followed it, in order.
     assert_eq!(sent(), ["And the docs", "And the changelog"]);
     assert!(!start.waiting.is_open());
 
     // A retry sends none of them again, and a message after the start comes back to be sent as any message is.
-    let again = start_session(&machines, &cloud, &settings, &start).await;
-    assert_eq!(again.as_deref(), Ok(SESSION_6));
+    let again = project_start::start(&machines, &cloud, &settings, &start).await;
+    assert_eq!(again, made);
     assert_eq!(sent().len(), 2);
     assert!(matches!(start.waiting.push(typed("late")), Push::Late(_)));
 }
@@ -701,15 +673,15 @@ async fn a_refused_waiting_message_is_sent_once_on_try_again() {
         assert!(matches!(start.waiting.push(typed(text)), Push::Queued));
     }
     host.host.lock().expect("the host").refuse_send = true;
-    let failed = start_session(&machines, &cloud, &settings, &start).await;
+    let failed = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(failed, Err("The host refused the message.".into()));
     assert!(sent().is_empty());
     // Both still wait, the refused one first: the person can Edit them or Try again.
     let waiting: Vec<String> = start.waiting.texts().into_iter().map(|(_, text)| text).collect();
     assert_eq!(waiting, ["And the docs", "And the changelog"]);
 
-    let made = start_session(&machines, &cloud, &settings, &start).await;
-    assert_eq!(made.as_deref(), Ok(SESSION_8));
+    let made = project_start::start(&machines, &cloud, &settings, &start).await;
+    assert_eq!(made.ok(), start.thread(), "the session Gateway started");
     assert_eq!(sent(), ["And the docs", "And the changelog"]);
 }
 
@@ -749,75 +721,11 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
     let start = start(SESSION_7);
     assert!(matches!(start.waiting.push(typed("And the docs")), Push::Queued));
     start.waiting.end();
-    let made = start_session(&machines, &cloud, &settings, &start).await;
+    let made = project_start::start(&machines, &cloud, &settings, &start).await;
     assert_eq!(made, Err("The session was ended.".into()));
     let host = host.host.lock().expect("the host");
     assert!(host.sent.is_empty());
     assert!(host.threads.is_empty());
-}
-
-/// [`super::after_lost`] in milliseconds, not minutes.
-const QUICK: super::Patience = super::Patience {
-    reconnect: Duration::from_millis(100),
-    first: Duration::from_millis(1),
-    most: Duration::from_millis(10),
-    grace: Duration::from_millis(20),
-};
-
-/// Follows a clone whose answer was lost, with the machine answering `script` in turn (then `Away` for good). Answers
-/// how it went and how many times it looked.
-async fn follow(script: Vec<super::Cloning>, waiting: &Waiting) -> (Result<String, String>, usize) {
-    let script = Mutex::new(std::collections::VecDeque::from(script));
-    let looks = Mutex::new(0);
-    let followed = super::after_lost(waiting, QUICK, || {
-        *looks.lock().expect("looks") += 1;
-        let next = script
-            .lock()
-            .expect("script")
-            .pop_front()
-            .unwrap_or(super::Cloning::Away);
-        async move { next }
-    })
-    .await;
-    let looks = *looks.lock().expect("looks");
-    (followed, looks)
-}
-
-#[tokio::test]
-async fn a_clone_whose_answer_was_lost_goes_on_once_the_machine_is_back() {
-    use super::Cloning::{Away, Ended, Running};
-    assert!(super::lost(nexus_remote::client::LOST));
-    assert!(super::lost(super::LOST));
-    assert!(!super::lost("Repository not found."));
-
-    // The connection comes back while the host still clones, then the clone ends with the project.
-    let waiting = Waiting::default();
-    let (followed, looks) = follow(vec![Away, Away, Running, Running, Ended(Some("cp".into()))], &waiting).await;
-    assert_eq!(followed, Ok("cp".into()));
-    assert_eq!(looks, 5);
-    // The clone ended as the connection dropped: the project shows a moment later.
-    let (followed, _) = follow(vec![Ended(None), Ended(Some("cp".into()))], &waiting).await;
-    assert_eq!(followed, Ok("cp".into()));
-    // The clone ended with no project: it failed, and Try again clones again.
-    let (followed, _) = follow(
-        std::iter::once(Running)
-            .chain(std::iter::repeat_n(Ended(None), 200))
-            .collect(),
-        &waiting,
-    )
-    .await;
-    assert_eq!(followed, Err(super::CLONE_FAILED.into()));
-    // The machine never comes back: the start fails with why.
-    let (followed, looks) = follow(vec![], &waiting).await;
-    assert!(
-        followed.is_err_and(|error| error.starts_with(nexus_remote::client::LOST) && error.ends_with(super::NOT_BACK))
-    );
-    assert!(looks > 1, "it looked once and gave up");
-    // The person ended the session: nothing more is asked.
-    waiting.end();
-    let (followed, looks) = follow(vec![Running], &waiting).await;
-    assert_eq!(followed, Err(super::ENDED.into()));
-    assert_eq!(looks, 0);
 }
 
 #[test]
@@ -895,17 +803,17 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     // The one line above the composer while a new session's machine comes up: its step, in short.
     let creating = view(info(CloudState::Creating), Some(progress.clone()));
     assert_eq!(
-        words::start_line(Some(&creating), None, None, now()),
+        words::start_line(Some(&creating), None, now()),
         busy("Starting a machine · Connecting")
     );
-    assert_eq!(words::start_line(None, None, None, now()), busy("Starting a machine"));
+    assert_eq!(words::start_line(None, None, now()), busy("Starting a machine"));
     // Queued: the queue's line, with its wait.
     let waiting = view(queued, None);
     assert_eq!(
-        words::start_line(Some(&waiting), None, None, now()),
+        words::start_line(Some(&waiting), None, now()),
         busy("Waiting for a machine (about 3 min)")
     );
-    // Running: the session is made there.
+    // Running: Gateway starts the session there.
     let ready = CloudProgress {
         step: CloudStep::Ready,
         ..progress.clone()
@@ -913,42 +821,8 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     let running = view(info(CloudState::Ready), Some(ready));
     assert_eq!(words::machine_line(&running, now()), None);
     assert_eq!(
-        words::start_line(Some(&running), None, None, now()),
-        busy("Cloning the repository")
-    );
-    // While it clones: git's stage, with its percent once git counts.
-    assert_eq!(
-        words::start_line(
-            Some(&running),
-            None,
-            Some(&("Receiving objects".into(), Some(43))),
-            now()
-        ),
-        busy("Cloning the repository · Receiving objects · 43%")
-    );
-    assert_eq!(
-        words::start_line(Some(&running), None, Some(&("Connecting".into(), None)), now()),
-        busy("Cloning the repository · Connecting")
-    );
-    // A machine that started from a saved copy of the repository says so.
-    assert_eq!(
-        words::start_line(
-            Some(&running),
-            None,
-            Some(&("Starting from a saved copy of acme/web".into(), None)),
-            now()
-        ),
-        busy("Starting from a saved copy of acme/web")
-    );
-    // The machine's own setup runs the repository's .agents/setup.
-    assert_eq!(
-        words::start_line(Some(&running), None, Some(&("Running setup".into(), None)), now()),
-        busy("Running setup")
-    );
-    // The machine's own line wins while it is still coming up.
-    assert_eq!(
-        words::start_line(Some(&creating), None, Some(&("Connecting".into(), None)), now()),
-        busy("Starting a machine · Connecting")
+        words::start_line(Some(&running), None, now()),
+        busy("Starting the session")
     );
     // A failed step says why; so does a start that failed after it.
     let broken = CloudProgress {
@@ -958,11 +832,11 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
     };
     let broken = view(info(CloudState::Creating), Some(broken));
     assert_eq!(
-        words::start_line(Some(&broken), None, None, now()),
+        words::start_line(Some(&broken), None, now()),
         StartLine::Failed("Could not install nexus-host: the download failed.".into())
     );
     assert_eq!(
-        words::start_line(Some(&running), Some(super::STUCK_ERROR), None, now()),
+        words::start_line(Some(&running), Some(super::STUCK_ERROR), now()),
         StartLine::Failed("The machine did not start within 3 minutes.".into())
     );
     // Asleep with nothing waking it: no line at all, the session reads as it was.
@@ -1057,11 +931,46 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
 }
 
+/// Gateway's start names a repository `owner/name`: a URL or a short name becomes that, and anything else names none.
 #[test]
-fn a_github_url_and_owner_name_are_one_repository() {
-    assert!(same_repo("https://github.com/Acme/Web.git", "acme/web"));
-    assert!(same_repo("git@github.com:acme/web", "acme/web/"));
-    assert!(!same_repo("https://github.com/acme/web", "acme/api"));
+fn a_start_names_the_repository_as_owner_and_name() {
+    for (text, name) in [
+        ("https://github.com/acme/api", Some("acme/api")),
+        ("https://github.com/acme/api.git", Some("acme/api")),
+        ("git@github.com:acme/api", Some("acme/api")),
+        (" acme/api/ ", Some("acme/api")),
+        ("acme", None),
+        ("https://github.com/acme", None),
+        ("acme/api/extra", None),
+        ("", None),
+    ] {
+        assert_eq!(repo_name(text).as_deref(), name, "{text:?}");
+    }
+}
+
+/// Every start goes through Gateway's sessions: the picked repository, or an empty workspace when none was picked.
+#[test]
+fn a_start_runs_on_the_picked_repository_or_an_empty_workspace() {
+    let plan = start(SESSION_1);
+    let body = |repo: &str| project_start::ask(&plan, &crate::cloud::run_of(repo)).body();
+    let repo = body("https://github.com/acme/api");
+    assert_eq!(repo["repo"], "acme/api");
+    assert!(repo.get("projectId").is_none(), "no Gateway project");
+    assert_eq!(
+        body("https://github.com/acme/api.git")["repo"],
+        "acme/api",
+        "a clone URL is the same repository"
+    );
+    for none in ["", "  "] {
+        let empty = body(none);
+        assert!(empty.get("repo").is_none(), "{none:?}");
+        assert!(empty.get("projectId").is_none(), "{none:?}");
+    }
+    assert_eq!(
+        body("acme/api/extra")["repo"],
+        "acme/api/extra",
+        "a text that names no repository goes as the person gave it"
+    );
 }
 
 /// The person's message `seq`, as its machine logs it: one block each (consecutive answer text joins into one).
@@ -1107,7 +1016,7 @@ async fn a_sleeping_session_opens_from_gateways_history_on_another_device() {
     let (desktop, desktop_env, desktop_cloud, _) = device(dir.path(), &gateway, DESKTOP);
     let (laptop, _laptop_env, laptop_cloud, laptop_host) = device(dir.path(), &gateway, LAPTOP);
     let desktop_settings = move || desktop_env.settings();
-    start_session(&desktop, &desktop_cloud, &desktop_settings, &start(SESSION_7))
+    project_start::start(&desktop, &desktop_cloud, &desktop_settings, &start(SESSION_7))
         .await
         .expect("started on the other device");
     let id = only(&desktop).id;
@@ -1197,7 +1106,7 @@ async fn history_off_keeps_todays_sleeping_session_and_a_failure_tries_again() {
     let (desktop, desktop_env, desktop_cloud, _) = device(dir.path(), &gateway, DESKTOP);
     let (laptop, _laptop_env, laptop_cloud, _) = device(dir.path(), &gateway, LAPTOP);
     let desktop_settings = move || desktop_env.settings();
-    start_session(&desktop, &desktop_cloud, &desktop_settings, &start(SESSION_8))
+    project_start::start(&desktop, &desktop_cloud, &desktop_settings, &start(SESSION_8))
         .await
         .expect("started on the other device");
     let id = only(&desktop).id;
@@ -1257,33 +1166,6 @@ fn a_start_with_no_project_has_no_repository() {
     assert_eq!(with.repo_url(), None);
 }
 
-/// A project's machine clones several repositories: the line says how many, each folder at its base, then git's stage.
-/// One repository (or an older host that sends no list) keeps git's stage alone.
-#[test]
-fn the_cloning_line_names_each_repository_at_its_base() {
-    let repo = |folder: &str, branch: Option<&str>| SetupRepo {
-        folder: folder.into(),
-        branch: branch.map(String::from),
-    };
-    assert_eq!(cloning_line("Receiving objects".into(), &[]), "Receiving objects");
-    assert_eq!(
-        cloning_line("Receiving objects".into(), &[repo("web", Some("main"))]),
-        "Receiving objects"
-    );
-    assert_eq!(
-        cloning_line(
-            "Cloning acme/api".into(),
-            &[repo("web", None), repo("acme-api", Some("develop"))]
-        ),
-        "Cloning 2 repositories: web (default branch), acme-api (develop) · Cloning acme/api"
-    );
-    let older: SetupView = serde_json::from_value(serde_json::json!({
-        "state": "cloning", "repo": "acme/web", "stage": "x", "percent": null, "project": null, "reason": null
-    }))
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert!(older.repos.is_empty());
-}
-
 /// The read-only copy of this computer's notes reaches the machine before the session takes its first message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_notes_copy_reaches_the_machine_before_the_session() {
@@ -1305,7 +1187,7 @@ async fn the_notes_copy_reaches_the_machine_before_the_session() {
     .expect("a copy");
     let mut with = start(SESSION_1);
     with.memory = Some(copy.clone());
-    let made = start_session(&machines, &cloud, &settings, &with).await;
+    let made = project_start::start(&machines, &cloud, &settings, &with).await;
     assert_eq!(made.as_deref(), Ok(SESSION_1));
     let host = host.host.lock().expect("the host");
     assert_eq!(host.memory.len(), 1);
@@ -1321,7 +1203,7 @@ async fn a_start_with_no_copy_sends_an_empty_one() {
     let (_boat, gateway) = rig().await;
     let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
     let settings = move || env.settings();
-    let made = start_session(&machines, &cloud, &settings, &start(SESSION_2)).await;
+    let made = project_start::start(&machines, &cloud, &settings, &start(SESSION_2)).await;
     assert_eq!(made.as_deref(), Ok(SESSION_2));
     let host = host.host.lock().expect("the host");
     assert_eq!(host.memory.len(), 1);
