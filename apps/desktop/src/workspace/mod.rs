@@ -345,7 +345,7 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -2614,19 +2614,26 @@ impl Workspace {
                 if let Ok(archived_projects) = archived_projects {
                     this.archived_projects = archived_projects;
                 }
-                // A deleted row's slot goes once the lists no longer have its session: it has folded already.
-                let listed: HashSet<String> = this
+                // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
+                // asked: it has folded already (`row_exit.rs`).
+                let listed: HashMap<String, (bool, bool)> = this
                     .projects
                     .iter()
                     .flat_map(|project| &project.sessions)
                     .chain(&this.archived_code)
-                    .map(|session| session.id.clone())
+                    .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
                 let reduced = cx.reduce_motion();
                 this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar
-                        .row_exits
-                        .forget(|id| listed.contains(id), std::time::Instant::now(), reduced);
+                    sidebar.row_exits.forget(
+                        |id, leave| {
+                            listed
+                                .get(id)
+                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
+                        },
+                        std::time::Instant::now(),
+                        reduced,
+                    );
                     cx.notify();
                 });
                 this.note_seen(cx);
