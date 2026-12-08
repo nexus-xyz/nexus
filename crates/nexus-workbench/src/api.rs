@@ -1972,6 +1972,7 @@ impl Api {
                 base: w.base,
                 review,
                 branch_prefix: w.branch_prefix,
+                repo: None,
             }),
             parent: None,
             orchestration,
