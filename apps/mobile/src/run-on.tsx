@@ -43,7 +43,7 @@ export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = 
         <SheetRow label={`${computerId ? "" : "✓ "}Chat`} onPress={() => choose()} />
         {cloud.availability === "ready" ? <SheetRow label="Cloud" onPress={() => {
           if (!canRunOnComputer) { Alert.alert("Cloud sessions accept text", "Remove attachments before choosing Cloud. Your message will stay here."); return; }
-          keepCloudDraft(core, draft, onLeaveChat);
+          keepCloudDraft(core, { text: draft, started: onLeaveChat });
           setOpen(false);
           haptic("selection");
           router.push("/cloud-sessions/new");
