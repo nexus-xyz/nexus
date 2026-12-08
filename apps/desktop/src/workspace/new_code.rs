@@ -912,8 +912,9 @@ impl Workspace {
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
-    /// later click show the same row. Only while nothing was typed, attached or opened there yet.
-    pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
+    /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
         if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
@@ -5231,6 +5232,9 @@ mod tests {
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
 mod model_picker_tests;
+#[cfg(test)]
+#[path = "new_session_settle_tests.rs"]
+mod new_session_settle_tests;
 
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]
