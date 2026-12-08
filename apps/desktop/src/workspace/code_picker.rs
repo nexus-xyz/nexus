@@ -53,7 +53,8 @@ pub(crate) struct Catalog<A> {
     pub source: Source,
     pub name: String,
     pub installed: bool,
-    pub default_name: String,
+    /// The name of its Default row, the model the agent's default runs. None for a set that lists models only.
+    pub default_name: Option<String>,
     /// The models after the agent's default and aliases of it have been folded into the default row.
     pub models: Vec<Model>,
 }
@@ -134,15 +135,31 @@ pub(crate) fn rows<A: Copy + Eq>(
     favorites: &[Row<A>],
     query: &str,
 ) -> Vec<Row<A>> {
+    grouped_rows(catalogs, ready, session_agent, section, favorites, query)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+/// The rows [`rows`] lists, each with the group it lists under: its catalog's source, or none for a favorite, which
+/// lists under Pinned.
+fn grouped_rows<A: Copy + Eq>(
+    catalogs: &[Catalog<A>],
+    ready: bool,
+    session_agent: Option<A>,
+    section: Section<A>,
+    favorites: &[Row<A>],
+    query: &str,
+) -> Vec<(Option<Source>, Row<A>)> {
     if !ready {
         return Vec::new();
     }
     let query = query.trim().to_lowercase();
     if session_agent.is_none() && query.is_empty() && matches!(section, Section::Favorites) {
-        let mut rows = Vec::new();
+        let mut rows: Vec<(Option<Source>, Row<A>)> = Vec::new();
         for row in favorites {
-            if can_pick(catalogs, ready, session_agent, row) && !rows.contains(row) {
-                rows.push(row.clone());
+            if can_pick(catalogs, ready, session_agent, row) && !rows.iter().any(|(_, listed)| listed == row) {
+                rows.push((None, row.clone()));
             }
         }
         return rows;
@@ -158,25 +175,53 @@ pub(crate) fn rows<A: Copy + Eq>(
                 }
         })
         .flat_map(|catalog| {
-            std::iter::once((None, catalog.default_name.as_str()))
-                .chain(
-                    catalog
-                        .models
-                        .iter()
-                        .map(|model| (Some(model.id.as_str()), model.name.as_str())),
-                )
-                .filter(|(id, name)| {
-                    query.is_empty()
-                        || [*name, id.unwrap_or_default(), catalog.name.as_str()]
-                            .iter()
-                            .any(|field| field.to_lowercase().contains(&query))
-                })
-                .map(|(model, _)| Row {
-                    agent: catalog.agent,
-                    model: model.map(str::to_owned),
-                })
+            let source = catalog.source;
+            catalog_rows(catalog, &query)
+                .into_iter()
+                .map(move |row| (Some(source), row))
         })
         .collect()
+}
+
+/// The rows one catalog lists for `query`: its Default row when it has one, then its models.
+fn catalog_rows<A: Copy + Eq>(catalog: &Catalog<A>, query: &str) -> Vec<Row<A>> {
+    catalog
+        .default_name
+        .as_deref()
+        .map(|name| (None, name))
+        .into_iter()
+        .chain(
+            catalog
+                .models
+                .iter()
+                .map(|model| (Some(model.id.as_str()), model.name.as_str())),
+        )
+        .filter(|(id, name)| {
+            query.is_empty()
+                || [*name, id.unwrap_or_default(), catalog.name.as_str()]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(query))
+        })
+        .map(|(model, _)| Row {
+            agent: catalog.agent,
+            model: model.map(str::to_owned),
+        })
+        .collect()
+}
+
+/// The group a listed row belongs to: the source of the catalog that lists it. A Default row belongs to the catalog
+/// that has one, as OpenCode's Gateway set lists models only.
+pub(crate) fn source_of<A: Copy + Eq>(catalogs: &[Catalog<A>], row: &Row<A>) -> Option<Source> {
+    catalogs
+        .iter()
+        .find(|catalog| {
+            catalog.agent == row.agent
+                && match &row.model {
+                    None => catalog.default_name.is_some(),
+                    Some(id) => catalog.models.iter().any(|model| &model.id == id),
+                }
+        })
+        .map(|catalog| catalog.source)
 }
 
 /// The model panel's list (P32): calm by default, so only the pinned models show, followed by "More models". Browsing
@@ -185,6 +230,9 @@ pub(crate) fn rows<A: Copy + Eq>(
 /// `rows` does.
 pub(crate) struct Panel<A> {
     pub rows: Vec<Row<A>>,
+    /// Each group's heading, in list order: its source and the index of the first row under it. Favorites list first,
+    /// under Pinned, and have none.
+    pub groups: Vec<(Source, usize)>,
     /// How many of `rows` are favorites, at the top.
     pub starred: usize,
     /// Only the pinned models are listed: the panel draws "More models" under them.
@@ -200,8 +248,19 @@ pub(crate) fn panel_rows<A: Copy + Eq>(
     browse: bool,
 ) -> Panel<A> {
     if session_agent.is_some() || !query.trim().is_empty() {
+        let mut rows = Vec::new();
+        let mut groups: Vec<(Source, usize)> = Vec::new();
+        for (source, row) in grouped_rows(catalogs, ready, session_agent, Section::Favorites, favorites, query) {
+            if let Some(source) = source
+                && groups.last().map(|(group, _)| *group) != Some(source)
+            {
+                groups.push((source, rows.len()));
+            }
+            rows.push(row);
+        }
         return Panel {
-            rows: rows(catalogs, ready, session_agent, Section::Favorites, favorites, query),
+            rows,
+            groups,
             starred: 0,
             calm: false,
         };
@@ -211,19 +270,30 @@ pub(crate) fn panel_rows<A: Copy + Eq>(
     if !browse && starred > 0 {
         return Panel {
             rows: listed,
+            groups: Vec::new(),
             starred,
             calm: true,
         };
     }
-    for catalog in catalogs {
-        for row in rows(catalogs, ready, None, Section::Agent(catalog.agent), favorites, "") {
-            if !listed[..starred].contains(&row) {
+    let mut groups = Vec::new();
+    let mut group = None;
+    if ready {
+        for catalog in catalogs.iter().filter(|catalog| catalog.installed) {
+            for row in catalog_rows(catalog, "") {
+                if listed[..starred].contains(&row) {
+                    continue;
+                }
+                if group != Some(catalog.source) {
+                    groups.push((catalog.source, listed.len()));
+                    group = Some(catalog.source);
+                }
                 listed.push(row);
             }
         }
     }
     Panel {
         rows: listed,
+        groups,
         starred,
         calm: false,
     }
@@ -275,7 +345,7 @@ mod tests {
             source: Source::Plans,
             name: name.into(),
             installed: agent != Missing,
-            default_name: default_name.into(),
+            default_name: Some(default_name.into()),
             models: vec![Model {
                 id: id.into(),
                 name: model_name.into(),
@@ -332,7 +402,7 @@ mod tests {
     #[test]
     fn searching_default_finds_the_default_row() {
         let mut catalog = catalogs();
-        catalog[0].default_name = default_label(Some("Opus"));
+        catalog[0].default_name = Some(default_label(Some("Opus")));
         assert_eq!(
             rows(&catalog, true, Some(Claude), Section::Favorites, &[], "default"),
             [row(Claude, None)]
@@ -521,5 +591,58 @@ mod tests {
         assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
+    }
+
+    /// One agent under two groups, as OpenCode lists its own providers and Gateway: the second set has no Default row.
+    fn split_catalogs() -> Vec<Catalog<Agent>> {
+        vec![
+            Catalog {
+                agent: Claude,
+                source: Source::Plans,
+                name: "Claude Code".into(),
+                installed: true,
+                default_name: Some("Opus \u{b7} Default".into()),
+                models: vec![Model {
+                    id: "sonnet".into(),
+                    name: "Sonnet".into(),
+                }],
+            },
+            Catalog {
+                agent: Claude,
+                source: Source::Gateway,
+                name: "Claude Code".into(),
+                installed: true,
+                default_name: None,
+                models: vec![Model {
+                    id: "deepseek/deepseek-v4.1-flash".into(),
+                    name: "DeepSeek V4.1 Flash".into(),
+                }],
+            },
+        ]
+    }
+
+    #[test]
+    fn one_agent_lists_both_of_its_sets_under_their_own_groups() {
+        let catalogs = split_catalogs();
+        let deepseek = row(Claude, Some("deepseek/deepseek-v4.1-flash"));
+        let browsed = panel_rows(&catalogs, true, None, &[], "", true);
+        assert!(!browsed.calm);
+        assert_eq!(
+            browsed.rows,
+            [row(Claude, None), row(Claude, Some("sonnet")), deepseek.clone()]
+        );
+        assert_eq!(browsed.groups, [(Source::Plans, 0), (Source::Gateway, 2)]);
+        // A search finds both sets, each under its group, and the Gateway set lists no Default row.
+        let found = panel_rows(&catalogs, true, None, &[], "deepseek", false);
+        assert_eq!(found.rows, std::slice::from_ref(&deepseek));
+        assert_eq!(found.groups, [(Source::Gateway, 0)]);
+        assert_eq!(
+            rows(&catalogs, true, Some(Claude), Section::Agent(Claude), &[], ""),
+            [row(Claude, None), row(Claude, Some("sonnet")), deepseek.clone()]
+        );
+        assert_eq!(source_of(&catalogs, &row(Claude, None)), Some(Source::Plans));
+        assert_eq!(source_of(&catalogs, &row(Claude, Some("sonnet"))), Some(Source::Plans));
+        assert_eq!(source_of(&catalogs, &deepseek), Some(Source::Gateway));
+        assert_eq!(source_of(&catalogs, &row(Missing, None)), None);
     }
 }

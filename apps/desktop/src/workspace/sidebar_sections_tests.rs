@@ -352,6 +352,46 @@ fn the_section_chip_lists_the_project_first_and_scrolls_a_long_list(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn more_makes_a_new_section_under_the_others(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    workspace.update(cx, |workspace, _| {
+        workspace.groups.groups.add_section("Bugs", 1);
+    });
+    let more = cx.debug_bounds("sidebar-more").expect("More is drawn").center();
+    cx.simulate_mouse_down(more, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    cx.simulate_mouse_up(more, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "sidebar-more-new-section");
+    let (names, renaming, open) = workspace.read_with(cx, |workspace, cx| {
+        let names: Vec<String> = workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
+            .map(|section| section.name.clone())
+            .collect();
+        let last = workspace
+            .groups
+            .groups
+            .sections()
+            .last()
+            .map(|section| section.id.clone());
+        let renaming = workspace
+            .org_scope
+            .project_ui
+            .section_renaming
+            .as_ref()
+            .map(|r| r.id.clone());
+        (names, renaming == last, workspace.sidebar.state(cx).more.is_open())
+    });
+    assert_eq!(names, ["Bugs", "New section"], "the new section goes under the others");
+    assert!(renaming, "its name is typed in its head");
+    assert!(!open, "the menu closed");
+}
+
+#[gpui_kit::test]
 fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);

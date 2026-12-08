@@ -48,15 +48,16 @@ pub(super) fn sent_files(id: &str, files: &[SentFile], palette: Palette, on_open
         }))
 }
 
-/// Whether a card's ⋯ shows: the pointer is over the card, or its menu is open.
+/// Whether a card's ⋯ shows: the pointer is over the card, or its menu is open. A sent Artifact chip's ⋯ follows the
+/// same rule (`artifact_chip_menu.rs`).
 #[derive(Default, Clone, Copy)]
-struct Shown {
-    hovered: bool,
-    menu: bool,
+pub(super) struct Shown {
+    pub hovered: bool,
+    pub menu: bool,
 }
 
 impl Shown {
-    fn visible(self) -> bool {
+    pub(super) fn visible(self) -> bool {
         self.hovered || self.menu
     }
 }
@@ -165,7 +166,7 @@ impl RenderOnce for SentFileCard {
     }
 }
 
-fn set_shown(shown: &Entity<Shown>, cx: &mut App, change: impl FnOnce(&mut Shown)) {
+pub(super) fn set_shown(shown: &Entity<Shown>, cx: &mut App, change: impl FnOnce(&mut Shown)) {
     shown.update(cx, |shown, cx| {
         let before = shown.visible();
         change(shown);

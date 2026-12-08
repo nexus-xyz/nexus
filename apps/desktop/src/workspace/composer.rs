@@ -22,6 +22,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::artifact_chip_menu::{ArtifactActions, OpenArtifact, SentArtifactChip};
 use super::{PLACEHOLDER, View, Workspace};
 use crate::artifact_refs::ArtifactRef;
 use crate::attachments::{self, Draft, Target};
@@ -620,7 +621,7 @@ impl Workspace {
                 });
             })
         };
-        let open_artifact = self.artifact_opener(cx);
+        let open_artifact = ArtifactActions::open_only(self.artifact_opener(cx));
         let remove: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 this.draft.remove(id);
@@ -1440,9 +1441,10 @@ pub(super) fn attachment_chips(
 }
 
 /// [`attachment_chips`], and a referenced artifact's chip (`artifact_refs.rs`): its kind's icon, its title and the
-/// version it was added at, with a hairline ring that sets it apart from a file. A click calls `on_artifact`, to open
-/// it beside the chat. In the composer (`on_remove` given) a new chip slides 8 px in from the right as it fades in
-/// (brand v5's attaching motion, 200 ms); a sent message's chips load still.
+/// version it was added at, with a hairline ring that sets it apart from a file. A click calls `on_artifact`'s open, to
+/// open it beside the chat; a sent message's chip also has a ⋯ menu when `on_artifact` gives one
+/// (`artifact_chip_menu.rs`). In the composer (`on_remove` given) a new chip slides 8 px in from the right as it fades
+/// in (brand v5's attaching motion, 200 ms); a sent message's chips load still.
 pub(super) fn artifact_chips(
     id: impl Into<SharedString>,
     draft: &Draft,
@@ -1450,7 +1452,7 @@ pub(super) fn artifact_chips(
     on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     on_cancel: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     on_open: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
-    on_artifact: Option<Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<ArtifactActions>,
 ) -> Div {
     let id: SharedString = id.into();
     let images = draft.images.len();
@@ -1460,14 +1462,24 @@ pub(super) fn artifact_chips(
         .gap(px(6.))
         .children(draft.all().enumerate().map(|(index, attachment)| {
             if let Some(reference) = attachment.artifact.clone() {
-                let chip = artifact_chip(
-                    &id,
-                    attachment.id,
-                    &reference,
-                    palette,
-                    on_remove.clone(),
-                    on_artifact.clone(),
-                );
+                let open = on_artifact.as_ref().map(|actions| actions.open.clone());
+                // A sent chip has the ⋯ menu; the composer's keeps its ✕.
+                if let Some(menu) = on_artifact.as_ref().and_then(|actions| actions.menu.clone())
+                    && on_remove.is_none()
+                {
+                    let (chip_id, attachment_id, chip_ref) = (id.clone(), attachment.id, reference.clone());
+                    return SentArtifactChip {
+                        key: format!("{id}-artifact-{attachment_id}").into(),
+                        reference,
+                        palette,
+                        menu,
+                        chip: Box::new(move |slot| {
+                            artifact_chip(&chip_id, attachment_id, &chip_ref, palette, None, open, Some(slot))
+                        }),
+                    }
+                    .into_any_element();
+                }
+                let chip = artifact_chip(&id, attachment.id, &reference, palette, on_remove.clone(), open, None);
                 return if arriving {
                     chip.with_animation(
                         ElementId::NamedInteger("artifact-arrive".into(), attachment.id),
@@ -1549,16 +1561,19 @@ pub(super) fn artifact_chips(
         }))
 }
 
-/// One referenced artifact's chip ([`artifact_chips`]).
+/// One referenced artifact's chip ([`artifact_chips`]). `slot` is a sent chip's end, its version with the ⋯ over it
+/// (`artifact_chip_menu.rs`); without it the version sits after the title.
 fn artifact_chip(
     id: &SharedString,
     attachment_id: u64,
     reference: &Arc<ArtifactRef>,
     palette: Palette,
     on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_artifact: Option<Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<OpenArtifact>,
+    slot: Option<AnyElement>,
 ) -> Stateful<Div> {
     let tip: SharedString = format!("{} · {}", reference.kind, reference.version_label()).into();
+    let has_slot = slot.is_some();
     h_flex()
         .id(ElementId::NamedInteger(format!("{id}-artifact").into(), attachment_id))
         .debug_selector(|| "artifact-chip".into())
@@ -1566,13 +1581,17 @@ fn artifact_chip(
         .h(px(26.))
         .max_w(px(280.))
         .pl(px(8.))
-        .pr(px(if on_remove.is_some() { 4. } else { 8. }))
+        .pr(px(if on_remove.is_some() || has_slot { 4. } else { 8. }))
         .gap(px(6.))
         .rounded(px(6.))
         .bg(palette.selected)
         .border_1()
         .border_color(palette.border)
         .text_size(px(12.))
+        // A sent chip answers the pointer as a row does: the hover fill over its own.
+        .when(has_slot, |chip| {
+            chip.hover(move |style| style.bg(palette.selected.blend(palette.hover)))
+        })
         .child(
             h_flex()
                 .id(ElementId::NamedInteger("open-artifact".into(), attachment_id))
@@ -1585,12 +1604,14 @@ fn artifact_chip(
                         .text_color(palette.foreground),
                 )
                 .child(div().min_w(px(0.)).truncate().child(reference.title.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.muted)
-                        .child(reference.version_label()),
-                )
+                .when(!has_slot, |name| {
+                    name.child(
+                        div()
+                            .flex_none()
+                            .text_color(palette.muted)
+                            .child(reference.version_label()),
+                    )
+                })
                 .when_some(on_artifact, |name, open| {
                     let reference = reference.clone();
                     name.cursor_pointer()
@@ -1600,6 +1621,7 @@ fn artifact_chip(
                         .on_click(move |_, window, cx| open((*reference).clone(), window, cx))
                 }),
         )
+        .children(slot)
         .when_some(on_remove, |chip, remove| {
             chip.child(
                 div()

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_link::channel::Accepted;
-use nexus_link::message::{Bye, CommandState, Hello, Message};
+use nexus_link::message::{Bye, CommandState, Message};
 use nexus_link::session::{App, Outbox};
 use tokio::task::AbortHandle;
 
@@ -46,14 +46,7 @@ impl Host {
             };
             return accepted.link.close(reason).await;
         }
-        let hello = Hello {
-            name: state.info.name.clone(),
-            generation: state.info.generation,
-            capabilities: self.computer.capabilities(),
-            direct: self.urls.borrow().clone(),
-            server_time: nexus_link::auth::rfc3339(state.backend.control_now()),
-            ..Hello::default()
-        };
+        let hello = self.hello(&state);
         let Some(App {
             device,
             mut inbox,

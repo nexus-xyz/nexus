@@ -33,6 +33,8 @@ pub(super) struct CodeSessionState {
     pub(super) crew_lines: HashMap<String, super::agents_tool::CrewLine>,
     /// The open session's voice call (`session_voice.rs`).
     pub(super) voice: super::session_voice::SessionVoice,
+    /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
+    pub(super) gateway_tree: crate::code::cloud_children::GatewayTree,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -53,6 +55,7 @@ impl CodeSessionState {
             controlled_from: Default::default(),
             crew_lines: HashMap::new(),
             voice: Default::default(),
+            gateway_tree: Default::default(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }

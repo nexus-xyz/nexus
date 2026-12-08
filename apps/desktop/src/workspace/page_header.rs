@@ -1,7 +1,8 @@
 //! The open page's header in the Workbench's Artifacts tab, as Claude Desktop's side panel: on the left the title,
 //! which opens the session's artifacts to switch to (`artifact_switcher.rs`), and the version stepper; on the right
 //! Share, Comments, ⋯ (the page's actions: Reload, Open in browser, Copy link, Version history, Download, Delete…) and
-//! Full view. The header has no Close: the Artifacts tab closes from the Workbench strip, as its other tools do.
+//! Full view. The header has no Close: the Artifacts tab closes from the Workbench strip, as its other tools do. In a
+//! session, ‹ leads, back to the list of its artifacts (`artifact_list.rs`).
 //! Comments is a split button, as Claude's: the bubble (or Alt+C) turns the page's comment mode on and off, and the
 //! chevron's menu shows the page's comments list (`page_comments.rs`) with the open threads' count.
 
@@ -48,6 +49,10 @@ impl Workspace {
             .border_b_1()
             .border_color(palette.border)
             .when(reading, |header| header.child(self.render_library_back(narrow, cx)))
+            // In a session, ‹ goes back to its list of artifacts (`artifact_list.rs`).
+            .when(self.has_artifact_list_back(), |header| {
+                header.child(self.render_artifact_list_back(cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -85,6 +90,29 @@ impl Workspace {
                     })),
                 )
             })
+    }
+
+    /// Whether the header leads with ‹, back to the Artifacts tab's Library page (`artifact_list.rs`): in any session
+    /// the tab is offered in.
+    pub(super) fn has_artifact_list_back(&self) -> bool {
+        matches!(self.view, View::Code(_) | View::Chat)
+            && !self.library_reading()
+            && (self.side.lists_artifacts() || self.offers_artifacts_page())
+    }
+
+    /// ‹, back to all artifacts: an icon only, so the title keeps the header's room.
+    fn render_artifact_list_back(&self, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("artifact-list-back")
+            .icon(Lucide::ChevronLeft)
+            .ghost()
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .accessibility_label("Back to all artifacts")
+            .tooltip("All artifacts")
+            .debug_selector(|| "artifact-list-back".into())
+            .on_click(cx.listener(|this, _, window, cx| this.show_artifact_list(window, cx)))
+            .into_any_element()
     }
 
     /// Open in session, when `shown` and the app knows the session the page came from.

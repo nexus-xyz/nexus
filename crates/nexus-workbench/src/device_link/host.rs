@@ -80,6 +80,8 @@ pub(crate) struct Host {
     state: Mutex<Option<State>>,
     pub(super) urls: watch::Receiver<Vec<String>>,
     urls_sender: watch::Sender<Vec<String>>,
+    /// The pin of the direct listener's certificate, once it serves TLS (LINK.md 10.9).
+    tls_pin: Mutex<Option<String>>,
     drain: Notify,
     /// Where the Gateway host connection stands.
     relay: Mutex<Relay>,
@@ -111,6 +113,7 @@ impl Host {
             state: Mutex::new(None),
             urls,
             urls_sender,
+            tls_pin: Mutex::new(None),
             drain: Notify::new(),
             relay: Mutex::new(Relay::Idle),
             shown: Mutex::new(None),
@@ -382,14 +385,54 @@ impl Host {
         let chosen: Arc<dyn Fn(u16) + Send + Sync> = Arc::new(move |port: u16| {
             let _ = chosen_wb.store().set_link_setting(super::PORT_KEY, &port.to_string());
         });
+        let tls = self.direct_tls().await;
+        *self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()) = tls.as_ref().map(|tls| tls.pin().to_string());
         nexus_link::direct::run(
             Arc::new(DirectLeg(self.clone())),
             port,
             chosen,
             self.urls_sender.clone(),
+            tls,
             stop,
         )
         .await;
+    }
+
+    /// The direct listener's TLS: the certificate kept in the link folder, made there on first use. None when it cannot
+    /// be read or made: the listener then speaks plain WebSocket only, and `hello` names no `directTls`.
+    async fn direct_tls(&self) -> Option<nexus_link::direct_tls::Tls> {
+        let dir = self.dir.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+        let made = tokio::task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
+        match made {
+            Ok(Ok(tls)) => Some(tls),
+            Ok(Err(error)) => {
+                eprintln!("nexus-workbench: device link: the direct path serves no TLS: {error}");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The `hello` for a phone linked now: who this computer is, and the direct path's addresses, plain and over TLS.
+    pub(super) fn hello(&self, state: &State) -> nexus_link::message::Hello {
+        let direct = self.urls.borrow().clone();
+        let pin = self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        nexus_link::message::Hello {
+            name: state.info.name.clone(),
+            generation: state.info.generation,
+            capabilities: self.computer.capabilities(),
+            direct_tls: pin.and_then(|pin| nexus_link::message::DirectTls::beside(&pin, &direct)),
+            direct,
+            server_time: nexus_link::auth::rfc3339(state.backend.control_now()),
+            ..nexus_link::message::Hello::default()
+        }
+    }
+
+    /// Sets what the direct listener would serve, for a test of the `hello`.
+    #[cfg(test)]
+    pub(super) fn serving(&self, urls: Vec<String>, pin: Option<String>) {
+        self.urls_sender.send_replace(urls);
+        *self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()) = pin;
     }
 
     #[cfg(unix)]
