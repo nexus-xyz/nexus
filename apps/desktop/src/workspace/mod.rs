@@ -45,6 +45,7 @@ mod code_find;
 mod code_folds;
 mod code_jump;
 mod code_media;
+mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod controlled_from;
@@ -2752,6 +2753,8 @@ impl Workspace {
         if again {
             self.read_code_transcript(cx);
         }
+        // A session key that waited on an older page finishes its move (`code_nav.rs`).
+        self.move_code(code_view::CodeView::nav_landed, cx);
         if offered || previewed {
             cx.notify();
         } else {
