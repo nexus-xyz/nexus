@@ -26102,8 +26102,14 @@ For these and/or other purposes and motivations, and without any expectation of 
 For more information, please see <https://creativecommons.org/publicdomain/zero/1.0>.
 --------------------------------------------------------------------------------
 
-Z.ai, xAI, Grok and OpenCode marks from lobe-icons, @lobehub/icons-static-svg (assets/marks/) (MIT)
+Z.ai, xAI, Grok and OpenCode marks from lobe-icons, @lobehub/icons-static-svg (MIT)
 
+Z.ai mark (assets/marks/zai.svg)
+xAI mark (assets/marks/xai.svg)
+Grok mark (assets/marks/grok.svg)
+OpenCode mark (assets/marks/opencode.svg)
+
+The drawing paths are unaltered. The SVG files omit titles and presentation attributes.
 The MIT license covers only the drawings. Each mark is a trademark of its owner.
 
 MIT License

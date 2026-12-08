@@ -74,7 +74,7 @@ Rich-text renderer bundle (apps/desktop/rich-text/assets/renderer.js, renderer.c
   khroma 2.1.0 declares no license field; its license file (MIT) is included in the package list.
 
 Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/marks)
-  The app shows other companies' logos to name the service a connector reaches, or the company that made a model.
+  The app uses these logos to identify a connector's service, a model's maker, or an agent.
   Each logo is a trademark of its owner. The MIT license does not cover these logos, and their use here does not
   mean that the owner sponsors or endorses this product.
   Airtable logo (apps/desktop/assets/connectors/airtable.svg)
@@ -90,8 +90,12 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
   PostHog logo (apps/desktop/assets/connectors/posthog.svg)
     A trademark of PostHog. The drawing is the simple-icons 16.35.0 `posthog` icon (CC0-1.0), unaltered.
     Used under https://posthog.com/handbook/company/brand-assets
-  Z.ai, xAI, Grok and OpenCode marks (apps/desktop/assets/marks/)
+  Z.ai mark (apps/desktop/assets/marks/zai.svg)
+  xAI mark (apps/desktop/assets/marks/xai.svg)
+  Grok mark (apps/desktop/assets/marks/grok.svg)
+  OpenCode mark (apps/desktop/assets/marks/opencode.svg)
     The drawings come from lobe-icons `@lobehub/icons-static-svg` (MIT).
+    The drawing paths are unaltered. The SVG files omit titles and presentation attributes.
     Each mark is a trademark of its owner.
     https://github.com/lobehub/lobe-icons
     Copyright (c) 2023 LobeHub

@@ -86,11 +86,11 @@ pub(super) fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) 
 /// The quiet line under an answer, 12/16 faint. A turn that stopped or failed says so, `tip` (model, cost, time,
 /// tokens) on hover, `failed` in the danger ink. One that ended well has no words: its `tip` fades in their place
 /// while the answer is hovered, with the rest of its footer (`frame`), and keeps its place hidden, so nothing moves.
-/// No maker's mark: the composer's model button carries it.
 pub(super) fn line(
     id: impl Into<ElementId>,
     words: String,
     tip: Option<SharedString>,
+    model: Option<&str>,
     failed: bool,
     frame: Option<super::message_actions::Frame>,
     palette: Palette,
@@ -110,7 +110,14 @@ pub(super) fn line(
         .map(|line| {
             let words = div().min_w(px(0.)).truncate().child(words);
             if quiet {
-                line.child(super::message_actions::fade("answer-line-fade", words, frame))
+                let details = h_flex()
+                    .min_w(px(0.))
+                    .gap(px(4.))
+                    .when_some(model.and_then(maker_of), |details, maker| {
+                        details.child(super::model_menu::maker_mark(maker, 12., palette))
+                    })
+                    .child(words);
+                line.child(super::message_actions::fade("answer-line-fade", details, frame))
             } else {
                 line.child(words)
             }

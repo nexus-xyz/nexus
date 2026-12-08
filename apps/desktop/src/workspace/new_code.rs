@@ -3317,7 +3317,7 @@ impl Workspace {
                         }
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(launch_row_maker(row), 13., palette))
+                    .child(maker_mark(agent_maker(row.agent), 13., palette))
                     .child(
                         div()
                             .flex_1()
@@ -3563,7 +3563,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(launch_row_maker(&row), 16., palette)),
+                    .child(maker_mark(model_detail_maker(&row), 16., palette)),
             )
             .child(
                 div()
@@ -4116,12 +4116,10 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
 
-/// xAI models carry their maker's mark. Other launch rows identify the agent that runs them.
-fn launch_row_maker(row: &LaunchRow) -> &'static str {
+fn model_detail_maker(row: &LaunchRow) -> &'static str {
     row.model
         .as_deref()
         .and_then(super::answer_footer::maker_of)
-        .filter(|maker| *maker == "xai")
         .unwrap_or_else(|| agent_maker(row.agent))
 }
 
@@ -4462,16 +4460,25 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn launch_rows_use_the_xai_mark_for_xai_models() {
+    fn launch_rows_and_model_details_show_their_own_marks() {
         use super::*;
 
-        let mut row = LaunchRow {
+        let row = LaunchRow {
             agent: SessionAgent::Opencode,
             model: Some("xai/grok-4".into()),
         };
-        assert_eq!(launch_row_maker(&row), "xai");
-        row.model = None;
-        assert_eq!(launch_row_maker(&row), "opencode");
+        assert_eq!(agent_maker(row.agent), "opencode");
+        assert_eq!(model_detail_maker(&row), "xai");
+
+        #[cfg(feature = "grok")]
+        {
+            let row = LaunchRow {
+                agent: SessionAgent::Grok,
+                model: Some("grok-4".into()),
+            };
+            assert_eq!(agent_maker(row.agent), "grok");
+            assert_eq!(model_detail_maker(&row), "xai");
+        }
     }
 
     fn server_form(models: &[&str]) -> super::CodeForm {

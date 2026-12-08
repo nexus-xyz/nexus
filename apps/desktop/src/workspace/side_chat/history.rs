@@ -810,6 +810,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
+                model,
                 status == TurnStatus::Error,
                 frame,
                 p,

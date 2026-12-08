@@ -2876,6 +2876,7 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
+                        model.as_deref(),
                         status == TurnStatus::Error,
                         frame,
                         palette,
