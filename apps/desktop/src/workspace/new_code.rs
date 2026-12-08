@@ -77,6 +77,21 @@ pub(super) enum LaunchMenu {
 /// The model panel's rows use the same policy for clicks, keys and shortcuts.
 pub(super) type LaunchRow = super::code_picker::Row<SessionAgent>;
 
+/// One group of an agent's rows in the model panel: where it lists and the models it lists there.
+struct PickerGroup {
+    source: super::code_picker::Source,
+    /// The name of its Default row: the model the agent's default runs. None for a set that lists models only.
+    default: Option<String>,
+    models: Vec<nexus_workbench::agent_models::Model>,
+}
+
+/// The Default row's name for a set of models: the model the agent's default runs, marked as the default.
+fn default_name(models: &[nexus_workbench::agent_models::Model]) -> Option<String> {
+    Some(super::code_picker::default_label(
+        crate::code::default_model_name(models).as_deref(),
+    ))
+}
+
 /// The form's choices.
 pub(super) struct CodeForm {
     /// The project's id; `None` picks the first one when the form opens.
@@ -2692,21 +2707,78 @@ impl Workspace {
         self.close_launch_menu(cx);
     }
 
-    /// An agent's models, as it reported them.
     /// The agent's models, without its own "default" entry and the model it runs: the "Default" row is those.
     pub(super) fn agent_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
-    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
+    /// The agent's models in the picker here, its groups' sets joined: OpenCode lists both of its row sets on a new
+    /// session (`opencode_rows::row_sets`), every other agent its one set.
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        self.agent_groups(agent)
+            .into_iter()
+            .flat_map(|group| group.models)
+            .collect()
+    }
+
+    /// The groups `agent` lists under the picker: one per source. OpenCode lists its own providers under Your plans and
+    /// Gateway's catalog under Gateway, sharing no id (`opencode_rows::split_rows`); every other agent lists its one set
+    /// under its source.
+    fn agent_groups(&self, agent: SessionAgent) -> Vec<PickerGroup> {
+        use super::code_picker::Source;
         if self.chat_picker() && agent == SessionAgent::Nexus {
-            return self.gateway_models();
+            let models = self.gateway_models();
+            return vec![PickerGroup {
+                default: default_name(&models),
+                models,
+                source: Source::Gateway,
+            }];
         }
-        if self.opencode_on_gateway(agent) {
-            return super::opencode_rows::gateway_models(&self.models);
+        if agent == SessionAgent::Opencode {
+            match self.opencode_sets() {
+                super::opencode_rows::RowSets::Both => {
+                    // The Default row names the model OpenCode's own default runs, which a shared id does not move.
+                    let own = self.reported_models(agent);
+                    let default = default_name(&own);
+                    let (own, gateway) = super::opencode_rows::split_rows(
+                        own,
+                        super::opencode_rows::gateway_models(&self.models),
+                        self.opencode_route(agent),
+                    );
+                    return vec![
+                        PickerGroup {
+                            source: Source::of(agent),
+                            default,
+                            models: own,
+                        },
+                        PickerGroup {
+                            source: Source::Gateway,
+                            default: None,
+                            models: gateway,
+                        },
+                    ];
+                }
+                super::opencode_rows::RowSets::Route if self.opencode_on_gateway(agent) => {
+                    let models = super::opencode_rows::gateway_models(&self.models);
+                    return vec![PickerGroup {
+                        default: default_name(&models),
+                        models,
+                        source: Source::of(agent),
+                    }];
+                }
+                super::opencode_rows::RowSets::Route => {}
+            }
         }
+        let models = self.reported_models(agent);
+        vec![PickerGroup {
+            default: default_name(&models),
+            models,
+            source: Source::of(agent),
+        }]
+    }
+
+    /// The models the agent reported, as it lists them on its own providers.
+    pub(super) fn reported_models(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -2794,30 +2866,37 @@ impl Workspace {
                 }
                 None => super::harness::offers_agent_on(*agent, remote),
             })
-            .map(|agent| super::code_picker::Catalog {
+            .flat_map(|agent| self.picker_catalogs(agent))
+            .collect::<Vec<_>>();
+        super::code_picker::order_by_source(&mut catalogs);
+        catalogs
+    }
+
+    /// The catalogs `agent` lists under the picker, one per group.
+    fn picker_catalogs(&self, agent: SessionAgent) -> Vec<super::code_picker::Catalog<SessionAgent>> {
+        use super::code_picker::{Catalog, Model, takes_auto, with_auto};
+        let installed = self.picker_agent_installed(agent);
+        let auto = self.session_pick().is_none() && self.account_gateway().is_some() && takes_auto(agent);
+        self.agent_groups(agent)
+            .into_iter()
+            .map(|group| Catalog {
                 agent,
-                source: super::code_picker::Source::of(agent),
+                source: group.source,
                 name: label(agent).to_string(),
-                installed: self.picker_agent_installed(agent),
-                default_name: super::code_picker::default_label(
-                    crate::code::default_model_name(&self.agent_catalog(agent)).as_deref(),
-                ),
-                models: super::code_picker::with_auto(
-                    self.session_pick().is_none()
-                        && self.account_gateway().is_some()
-                        && super::code_picker::takes_auto(agent),
-                    self.agent_models(agent)
+                installed,
+                default_name: group.default,
+                models: with_auto(
+                    auto,
+                    super::model_menu::listed_models(&group.models)
                         .into_iter()
-                        .map(|model| super::code_picker::Model {
+                        .map(|model| Model {
                             id: model.id,
                             name: model.name,
                         })
                         .collect(),
                 ),
             })
-            .collect::<Vec<_>>();
-        super::code_picker::order_by_source(&mut catalogs);
-        catalogs
+            .collect()
     }
 
     fn can_pick_launch_row(&self, row: &LaunchRow) -> bool {
@@ -2899,13 +2978,26 @@ impl Workspace {
         if !self.can_pick_launch_row(&row) {
             return false;
         }
+        // A row of OpenCode's Gateway set runs on the organization's budget, one of its own providers on its plan: the
+        // pick sets who pays with the model (`opencode_rows::pick_via`).
+        let via = super::opencode_rows::pick_via(row.agent, self.opencode_sets(), self.launch_row_source(&row));
         self.code_form.auto_any = false;
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
         }
+        if let Some(via) = via {
+            self.code_form.provider = None;
+            self.code_form.set_via(Some(via));
+        }
         self.code_form.effort = self.launch_row_effort(&row);
         self.code_form.pick_catalog_model(row.model);
         true
+    }
+
+    /// The group a panel row lists under: the source of the catalog that lists it, else its agent's own.
+    fn launch_row_source(&self, row: &LaunchRow) -> super::code_picker::Source {
+        super::code_picker::source_of(&self.launch_picker_catalog(), row)
+            .unwrap_or_else(|| super::code_picker::Source::of(row.agent))
     }
 
     fn select_launch_options_row(&mut self, row: LaunchRow) {
@@ -3097,6 +3189,7 @@ impl Workspace {
         let plain = self.chat_picker();
         let panel = self.launch_panel(cx);
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
+        let mut groups = panel.groups.into_iter().peekable();
         let searching = !self.composer.state(cx).picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
@@ -3177,20 +3270,23 @@ impl Workspace {
                 .child(heading("Pinned".into()))
                 .child(note("Pin a model to keep it here, with a digit to pick it."));
         }
-        // Browsing lists by source (P32): Your plans, then Gateway. A plan's rows end with the agent that runs them.
-        let mut last = None;
+        // Browsing lists by source (P32): Your plans, then Gateway, each group of an agent's rows under its heading. A
+        // row ends with the agent that runs it: a plan's rows, and Gateway's rows of a coding agent (OpenCode's).
+        let mut source = None;
         for (ix, row) in rows.iter().enumerate() {
             let favorite = ix < starred;
-            let source = super::code_picker::Source::of(row.agent);
             if favorite && ix == 0 {
                 list = list.child(heading("Pinned".into()));
-            } else if !favorite && last != Some(source) {
-                list = list.child(heading(source.heading().into()));
+            } else if !favorite
+                && groups.peek().is_some_and(|(_, at)| *at == ix)
+                && let Some((group, _)) = groups.next()
+            {
+                list = list.child(heading(group.heading().into()));
+                source = Some(group);
             }
-            if !favorite {
-                last = Some(source);
-            }
-            let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
+            let source = source.unwrap_or_else(|| super::code_picker::Source::of(row.agent));
+            let runs_by =
+                (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
             let cursor = ix == self.composer.state(cx).picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
             // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
