@@ -4,8 +4,8 @@
 //!   ([`Channel::feeds`]).
 //! - **Leaving the beta never installs an older version.** A beta build stays until a stable release is newer than it
 //!   ([`crate::fetch_newest`]).
-//! - **Staff do not choose.** Internal builds, and the stable builds of verified staff, follow the internal channel
-//!   (`held_access.rs`).
+//! - **Staff choose like everyone.** No build reads the internal feed or asks Gateway which feed to read. An internal
+//!   build follows the beta unless its person chose stable, and moves to the first beta or stable release newer than it.
 //! - **Each feed is checked with its own channel's keys** ([`Keys::of`]). Every release build carries the beta keys, so
 //!   a stable build can check the beta feed once its person chooses it.
 
@@ -34,19 +34,20 @@ impl ChannelChoice {
         }
     }
 
-    /// The choice in force for a build of `installed`: the person's, else the build's own. A beta build follows the
-    /// beta and any other build follows stable.
+    /// The choice in force for a build of `installed`: the person's, else the build's own. A beta or internal build
+    /// follows the beta, and a stable build follows stable.
     pub fn of(chosen: Option<Self>, installed: &str) -> Self {
         chosen.unwrap_or(match Channel::of(installed) {
-            Some(Channel::Beta) => Self::Beta,
+            Some(Channel::Beta | Channel::Internal) => Self::Beta,
             _ => Self::Stable,
         })
     }
 
-    /// The choice to save at launch, when none is saved: a beta build saves the beta. Its person then stays on the
-    /// beta after a stable release passes their build, until they choose stable.
+    /// The choice to save at launch, when none is saved: a beta or internal build saves the beta. Its person then
+    /// stays on the beta after a stable release passes their build, until they choose stable.
     pub fn to_keep(chosen: Option<Self>, installed: &str) -> Option<Self> {
-        (chosen.is_none() && Channel::of(installed) == Some(Channel::Beta)).then_some(Self::Beta)
+        let prerelease = matches!(Channel::of(installed), Some(Channel::Beta | Channel::Internal));
+        (chosen.is_none() && prerelease).then_some(Self::Beta)
     }
 
     /// The channel this choice reads.
@@ -66,13 +67,13 @@ impl ChannelChoice {
     }
 
     /// The lines under Settings › App's Update channel, for a build of `installed`: when the choice takes effect, what
-    /// the beta trades, and, for a beta build on stable, when it moves to stable.
+    /// the beta trades, and, for a beta or internal build on stable, when it moves to stable.
     pub fn lines(self, installed: &str) -> Vec<String> {
         let mut lines = vec![
             "This computer switches channel at Nexus's next update check.".to_string(),
             "Beta gets new features first and updates more often, with more risk of bugs.".to_string(),
         ];
-        if self == Self::Stable && Channel::of(installed) == Some(Channel::Beta) {
+        if self == Self::Stable && Channel::of(installed) != Some(Channel::Stable) {
             lines.push(format!(
                 "You move to stable at the next stable release newer than {installed}."
             ));
@@ -80,13 +81,12 @@ impl ChannelChoice {
         lines
     }
 
-    /// The choice that Settings › App shows for `snapshot`. None where the choice does not apply: the updater is off,
-    /// the person is Nexus staff on the internal channel, or `keys` cannot check both the beta and the stable feed.
+    /// The choice that Settings › App shows for `snapshot`. None where the choice does not apply: the updater is off, or
+    /// `keys` cannot check both the beta and the stable feed.
     pub fn offered(snapshot: &Snapshot, chosen: Option<Self>, keys: Keys<'_>) -> Option<Self> {
         let installed = snapshot.installed_version.as_str();
         let build = Channel::of(installed);
-        let staff = build == Some(Channel::Internal) || snapshot.channel == Some(Channel::Internal);
-        if snapshot.phase == Phase::Disabled || staff {
+        if snapshot.phase == Phase::Disabled {
             return None;
         }
         keys.of(Channel::Beta, build)?;
@@ -109,19 +109,17 @@ pub struct Keys<'a> {
 
 impl<'a> Keys<'a> {
     /// The keys that check `feed`'s files in a build of channel `build`. `None` means this build does not read `feed`.
-    /// A feed is checked with its own channel's keys only. The internal channel signs with a stable key, so stable and
-    /// internal builds check both of those feeds with the stable keys. The beta feed takes the beta keys, and an
-    /// internal build never reads it.
+    /// A feed is checked with its own channel's keys only. Stable and internal builds carry the stable keys as their own.
+    /// The beta feed takes the beta keys. No build reads the internal feed any more: its builds moved to the beta.
     pub fn of(self, feed: Channel, build: Option<Channel>) -> Option<&'a str> {
         use Channel::{Beta, Internal, Stable};
         let present = |key: Option<&'a str>| key.map(str::trim).filter(|key| !key.is_empty());
         match (feed, build?) {
             (Stable, Beta) => present(self.stable),
             (Stable, Stable | Internal) => present(self.stable).or(present(self.own)),
-            (Internal, Stable | Internal) => present(self.own),
             (Beta, Beta) => present(self.beta).or(present(self.own)),
-            (Beta, Stable) => present(self.beta),
-            (Internal, Beta) | (Beta, Internal) => None,
+            (Beta, Stable | Internal) => present(self.beta),
+            (Internal, _) => None,
         }
     }
 }

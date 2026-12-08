@@ -227,6 +227,18 @@ mod tests {
     }
 
     #[test]
+    fn opencode_runs_local_sessions_on_macos_and_linux_only() {
+        let opencode = Agent::Opencode.entry();
+        for platform in [MacOs, Linux] {
+            assert_eq!(opencode.platform_refusal(Some(platform)), None);
+        }
+        assert_eq!(
+            opencode.platform_refusal(Some(Windows)).as_deref(),
+            Some("OpenCode sessions in Nexus require macOS or Linux.")
+        );
+    }
+
+    #[test]
     fn no_local_platforms_excludes_an_agent_and_explains_the_refusal() {
         let mut entry = *Agent::Claude.entry();
         entry.session.platforms = &[];
