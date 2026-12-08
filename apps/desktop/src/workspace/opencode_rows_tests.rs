@@ -165,6 +165,14 @@ fn a_gateway_model_is_an_opencode_row_and_its_pick_makes_the_budget_pay(cx: &mut
             agent: SessionAgent::Opencode,
             model: Some(DEEPSEEK.into()),
         };
+        // Where OpenCode runs no local sessions (Windows), the picker offers none of its rows, and a pick of one
+        // changes nothing.
+        if !SessionAgent::Opencode.supported_on_current_platform() {
+            assert!(workspace.launch_rows(cx).is_empty(), "no OpenCode row here");
+            workspace.pick_model_row(deepseek, window, cx);
+            assert_eq!(workspace.code_form.agent, SessionAgent::Claude);
+            return;
+        }
         assert_eq!(
             workspace.launch_rows(cx),
             std::slice::from_ref(&deepseek),
@@ -255,13 +263,19 @@ fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
         // An open Code session keeps its route's rows too, with its model menu closed.
         workspace.view = View::Code(crate::workspace::code_view::CodeView::new("open".into(), window, cx));
         assert_eq!(workspace.opencode_sets(), RowSets::Route);
+        // A new session lists both sets where OpenCode runs local sessions, and only its route's set elsewhere.
         workspace.view = View::NewCode;
-        assert_eq!(workspace.opencode_sets(), RowSets::Both);
-        assert!(
+        let here = SessionAgent::Opencode.supported_on_current_platform();
+        assert_eq!(
+            workspace.opencode_sets(),
+            if here { RowSets::Both } else { RowSets::Route }
+        );
+        assert_eq!(
             workspace
                 .agent_catalog(SessionAgent::Opencode)
                 .iter()
-                .any(|row| row.id == DEEPSEEK)
+                .any(|row| row.id == DEEPSEEK),
+            here
         );
     });
 }
