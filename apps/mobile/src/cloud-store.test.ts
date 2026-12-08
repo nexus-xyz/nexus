@@ -80,7 +80,8 @@ it("keeps the last rows when a read fails, and says why", async () => {
 it("shows the rows this device read last at once, keeps them when a read fails, and says the read failed", async () => {
   const oldRow: Omit<CloudListRow, "agent"> = {
     key: "cloud:cs_old", sessionId: "cs_old", machineId: null, threadId: "t_old", title: "From last time",
-    project: "app", updatedAt: "2026-12-01T00:00:00Z", live: false, failed: false, asleep: false, rootId: null, state: "idle",
+    project: "app", updatedAt: "2026-12-01T00:00:00Z", live: false, starting: null, queuedUntil: null,
+    failed: false, asleep: false, rootId: null, state: "idle",
   };
   cache.set("cache:cloud-rows", [oldRow]);
   let fail = true;

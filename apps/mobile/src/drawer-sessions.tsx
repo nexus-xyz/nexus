@@ -279,7 +279,7 @@ export function DrawerSessions({
 
   // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (no badge, P-154).
   const cloudRow = (cloudSession: CloudListRow, child = false) => {
-    const word = stateWord(cloudSession.state);
+    const word = cloudSession.starting ? "Starting" : stateWord(cloudSession.state);
     const selected = currentCloud?.(cloudSession) ?? false;
     return (
       <View key={cloudSession.key} style={[styles.rowWithActions, child && styles.child, { backgroundColor: theme.sidebar }]}>

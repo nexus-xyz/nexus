@@ -10,7 +10,7 @@ import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
@@ -38,10 +38,9 @@ const AGENT_MARKS = new Map<string, string>([
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /** A row's second line: what it does now, and when it last moved ("Working · 3 minutes ago", "Yesterday"). */
-const when = (state: RowState, at: string) => {
+const when = (word: string | null, at: string) => {
   const age = spokenAgo(at);
   const ago = /^\d/.test(age) ? `${age} ago` : age;
-  const word = stateWord(state);
   return word ? `${word} · ${ago}` : ago.charAt(0).toUpperCase() + ago.slice(1);
 };
 
@@ -119,7 +118,8 @@ export default function Sessions() {
     if (entry.kind === "cloud") {
       // A subsession sits under its root, one icon column in, and says what it is in place of "Cloud" (P-154).
       const cloudRow = (row: CloudListRow, child: boolean) => {
-        const second = [when(row.state, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
+        const word = row.starting ? "Starting" : stateWord(row.state);
+        const second = [when(word, row.updatedAt), child ? null : row.project].filter(Boolean).join(" · ");
         return (
           <View key={row.key} style={child ? styles.child : undefined}>
             <NavRow
@@ -137,7 +137,7 @@ export default function Sessions() {
     }
     const item = entry.session;
     const title = sessionTitle(item, history.titles);
-    const second = when(entry.state, item.updatedAt);
+    const second = when(stateWord(entry.state), item.updatedAt);
     const pin = pinAction(item);
     const chat = item.source === "chat" ? item.chat : null;
     const swipe: SwipeAction[] = [
