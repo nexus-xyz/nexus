@@ -17,15 +17,24 @@ const NEW_CHAT: Href = { pathname: "/session/[id]", params: { id: "new" } };
 export function useSystemActions() {
   const { core, org } = useAuth();
   const taking = useRef(false);
+  // A look asked for while one runs: the action can land just after that one read the file.
+  const again = useRef(false);
 
   const take = useCallback(async () => {
-    if (!shareInboxAvailable || !core || !org || taking.current) return;
+    if (!shareInboxAvailable || !core || !org) return;
+    if (taking.current) {
+      again.current = true;
+      return;
+    }
     taking.current = true;
     try {
-      const action = actionOf(await shareInbox.takeRequest(), Date.now());
-      if (!action) return;
-      if (action === "photo") handOff({ to: "chat", org, text: "", images: [], camera: true });
-      router.dismissTo(NEW_CHAT);
+      do {
+        again.current = false;
+        const action = actionOf(await shareInbox.takeRequest(), Date.now());
+        if (!action) continue;
+        if (action === "photo") handOff({ to: "chat", org, text: "", images: [], camera: true });
+        router.dismissTo(NEW_CHAT);
+      } while (again.current);
     } finally {
       taking.current = false;
     }

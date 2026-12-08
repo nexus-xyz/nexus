@@ -47,15 +47,26 @@ export function useShareInboxPrompt() {
   here.current = pathname;
   const opened = useRef(new Set<string>());
   const checking = useRef(false);
+  // A check asked for while one runs: Ask Nexus can save just after that one read the inbox.
+  const again = useRef(false);
 
   const check = useCallback(async () => {
-    if (!shareInboxAvailable || !shareAccount || !org || checking.current) return;
+    if (!shareInboxAvailable || !shareAccount || !org) return;
+    if (checking.current) {
+      again.current = true;
+      return;
+    }
     checking.current = true;
     try {
-      const waiting = await readInbox(shareAccount);
-      const fresh = waiting.filter((shared) => !opened.current.has(shared.id));
-      for (const shared of fresh) opened.current.add(shared.id);
-      if ((fresh.length || removedForOthers) && here.current !== "/shared") router.push("/shared");
+      let review = false;
+      do {
+        again.current = false;
+        const waiting = await readInbox(shareAccount);
+        const fresh = waiting.filter((shared) => !opened.current.has(shared.id));
+        for (const shared of fresh) opened.current.add(shared.id);
+        review ||= fresh.length > 0 || removedForOthers > 0;
+      } while (again.current);
+      if (review && here.current !== "/shared") router.push("/shared");
     } finally {
       checking.current = false;
     }

@@ -33,7 +33,7 @@ enum NexusIntake {
       case .unavailable:
         return "Nexus couldn't keep this. Open Nexus and try again."
       case .full:
-        return "Nexus already holds 5 saved items. Open Nexus to continue with them or discard them."
+        return "Nexus already holds \(imports) saved items. Open Nexus to continue with them or discard them."
       }
     }
   }
@@ -52,18 +52,28 @@ enum NexusIntake {
   }
 
   /// Keeps words and web links in the Share inbox as an unsent import. The same words and links again keep one import.
+  /// Text past the inbox's limit is cut, and the import says so: the review shows it before the person continues.
   static func save(text: String, links: [URL]) throws {
     guard let group else { throw Failure.unavailable }
+    let cut = text.count > textCharacters
     let text = String(text.prefix(textCharacters))
     var urls: [String] = []
     for link in links where ["http", "https"].contains(link.scheme?.lowercased() ?? "") && !urls.contains(link.absoluteString) {
       urls.append(link.absoluteString)
     }
+    let extraLinks = max(0, urls.count - Self.urls)
     urls = Array(urls.prefix(Self.urls))
+    // `cut` is a reason of `src/share-inbox.ts`; the Share extension says it in its own sheet instead.
+    let left = [cut ? "The rest of the text" : nil, extraLinks == 0 ? nil : extraLinks == 1 ? "1 more link" : "\(extraLinks) more links"].compactMap { $0 }
+    let skipped: [[String: String]] = left.isEmpty ? [] : [["name": left.joined(separator: " and "), "reason": "cut"]]
 
     let files = FileManager.default
     let root = group.appendingPathComponent("ShareInbox", isDirectory: true)
-    try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+    do {
+      try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+    } catch {
+      throw Failure.unavailable
+    }
     let print = fingerprint(text: text, urls: urls)
     let waiting = waitingFingerprints(in: root)
     if waiting.contains(print) {
@@ -85,7 +95,7 @@ enum NexusIntake {
         "text": text,
         "urls": urls,
         "images": [Any](),
-        "skipped": [Any](),
+        "skipped": skipped,
       ]
       let data = try JSONSerialization.data(withJSONObject: manifest)
       try data.write(to: partial.appendingPathComponent("import.json"), options: [.atomic, .completeFileProtection])

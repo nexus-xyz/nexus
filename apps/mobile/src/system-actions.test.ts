@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { APP_GROUP, draftOf, INBOX_LIMITS, parseImport } from "./share-inbox";
+import { APP_GROUP, draftOf, INBOX_LIMITS, parseImport, skippedLine } from "./share-inbox";
 import { actionOf, REQUEST_MAX_AGE_MS } from "./system-actions";
 
 const NOW = Date.parse("2026-12-08T12:00:00Z");
@@ -49,6 +49,26 @@ describe("Ask Nexus with words or a link", () => {
     const shared = parseImport("5E2B1C9A-0000-4000-8000-000000000001", written);
     expect(shared && draftOf(shared)).toBe("What does this say?\n\nhttps://example.com/post");
   });
+
+  it("says when it cut long text or links", () => {
+    // One entry for both, as `NexusIntake.save` writes it.
+    const skipped = [{ name: "The rest of the text and 2 more links", reason: "cut" }];
+    const written = JSON.stringify({
+      version: 1,
+      id: "A2",
+      createdAt: "2026-12-08T11:59:59Z",
+      account: null,
+      text: "x".repeat(INBOX_LIMITS.textCharacters),
+      urls: [],
+      images: [],
+      skipped,
+    });
+    const shared = parseImport("A2", written);
+    expect(shared?.skipped).toEqual(skipped);
+    expect(skippedLine(shared!.skipped)).toBe(
+      "Not saved: The rest of the text and 2 more links (Nexus keeps the first 20,000 characters and 10 links).",
+    );
+  });
 });
 
 describe("the intents, the module and the Share inbox agree", () => {
@@ -73,5 +93,16 @@ describe("the intents, the module and the Share inbox agree", () => {
 
   it("on the actions", () => {
     for (const action of ["ask", "photo"]) expect(intake).toContain(`case ${action}\n`);
+  });
+
+  it("on the note for cut text", () => {
+    expect(intake).toContain('"reason": "cut"');
+    expect(intake).toContain('"The rest of the text"');
+    expect(intake).toContain('more links"');
+  });
+
+  it("on what sign-out removes", () => {
+    const clear = module.slice(module.indexOf('AsyncFunction("clear")'));
+    expect(clear.slice(0, clear.indexOf("AsyncFunction(", 1))).toContain('"intent-request.json"');
   });
 });

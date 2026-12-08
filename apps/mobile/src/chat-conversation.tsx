@@ -228,12 +228,19 @@ export default function Session() {
   const [draft, setDraft] = useState(() => takeTransferredDraft(core) ?? kept.load() ?? "");
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
+  // Analyze Photo's wait for the transition. Leaving the chat in that time cancels the camera.
+  const cameraTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!screenFocused) clearTimeout(cameraTimer.current);
+  }, [screenFocused]);
+  useEffect(() => () => clearTimeout(cameraTimer.current), []);
   // Shared from another app, into a new chat only: its words go after the unsent draft, which stays, and
   // its photos into the tray. Analyze Photo opens the camera here instead. Nothing is sent until Send.
   useSharedHandoff("chat", !id, (shared) => {
     if (shared.camera) {
       // After the screen's transition: iOS drops a camera presented while another screen is still moving.
-      setTimeout(() => void attached.attach("camera"), CAMERA_DELAY_MS);
+      clearTimeout(cameraTimer.current);
+      cameraTimer.current = setTimeout(() => void attached.attach("camera"), CAMERA_DELAY_MS);
       return;
     }
     const next = withExisting(currentDraft.current, shared.text);

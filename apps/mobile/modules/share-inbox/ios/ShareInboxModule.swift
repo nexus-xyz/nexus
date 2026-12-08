@@ -85,8 +85,11 @@ public class ShareInboxModule: Module {
       if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
     }
 
-    /// Every import, on sign-out.
+    /// Every import, and an action Siri, Shortcuts or a control left, on sign-out: none is done for the next person.
     AsyncFunction("clear") { () throws in
+      if let request = Self.group?.appendingPathComponent("intent-request.json"), FileManager.default.fileExists(atPath: request.path) {
+        try FileManager.default.removeItem(at: request)
+      }
       guard let inbox = Self.inbox, FileManager.default.fileExists(atPath: inbox.path) else { return }
       try FileManager.default.removeItem(at: inbox)
     }
