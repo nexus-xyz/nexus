@@ -61,12 +61,14 @@ type Store = { view: CloudView; request?: AbortController; listeners: Set<() => 
 const stores = new WeakMap<CoreClient, Store>();
 
 /** The rows this device read last, for this organization: shown at once on a cold start, and while offline. */
-type Cache = { load: () => CloudListRow[] | undefined; save: (rows: CloudListRow[]) => void };
+type CachedRow = Omit<CloudListRow, "agent"> & { agent?: CloudListRow["agent"] };
+type Cache = { load: () => CachedRow[] | undefined; save: (rows: CloudListRow[]) => void };
 
 function storeOf(core: CoreClient, cache: Cache): Store {
   let store = stores.get(core);
   if (!store) {
-    store = { view: { availability: "unknown", rows: cache.load() ?? [], loading: false }, listeners: new Set() };
+    const rows = (cache.load() ?? []).map((row) => ({ ...row, agent: row.agent ?? null }));
+    store = { view: { availability: "unknown", rows, loading: false }, listeners: new Set() };
     stores.set(core, store);
   }
   return store;
@@ -96,7 +98,7 @@ function refreshStore(core: CoreClient, cache: Cache) {
  * session: one read serves all of them. It reads when `enabled` turns on; `refresh` reads again.
  */
 export function useCloud(core: CoreClient, enabled: boolean): CloudView & { refresh: () => void } {
-  const cache = useStored<CloudListRow[]>("cache", "cloud-rows");
+  const cache = useStored<CachedRow[]>("cache", "cloud-rows");
   const store = storeOf(core, cache);
   const subscribe = useCallback((listener: () => void) => {
     store.listeners.add(listener);

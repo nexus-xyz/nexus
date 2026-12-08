@@ -10,7 +10,7 @@ import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
 import { useCloud } from "@/cloud-store";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
@@ -69,11 +69,12 @@ export default function Sessions() {
   const [searching, setSearching] = useState(false);
   const cloud = useCloud(core, focused);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
-  const agents = drawerAgents(history.sessions);
-  // Cloud sessions are always the person's own, so Mine shows them too; they name no agent, so a filter leaves them out.
+  const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
-    const sessions = agent ? filterDrawerSessions(history.sessions, `agent: ${agent}`) : history.sessions;
-    return entrySections(allEntries(sessions, history.titles, agent ? [] : cloud.rows));
+    const sessions = filterDrawerSessions(history.sessions, agent ?? "");
+    // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
+    const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
+    return entrySections(allEntries(sessions, history.titles, cloudSessions));
   }, [history.sessions, history.titles, cloud.rows, agent]);
   const open = (href: Href) => {
     haptic("tap");
@@ -112,7 +113,7 @@ export default function Sessions() {
   const filtered = scope === "mine" || agent !== null;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
-  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} onClose={() => setSearching(false)} onNavigate={open} />;
+  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {

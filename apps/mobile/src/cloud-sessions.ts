@@ -60,6 +60,8 @@ export interface CloudRow {
   title: string;
   /** The project, as the desktop names it: the repository's name. Null when Gateway does not say. */
   project: string | null;
+  /** The Gateway session's agent. Null for a desktop session's machine. */
+  agent: string | null;
   updatedAt: string;
   /** Its agent may be working: a session that starts or runs, or a machine that is up. */
   live: boolean;
@@ -99,6 +101,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       threadId: session.threadId,
       title: cloudSessionTitle(session),
       project: projectOfRepo(session.repo),
+      agent: session.agent,
       updatedAt: session.updatedAt,
       live: (session.state === "running" || session.state === "starting") && !down,
       failed: session.state === "failed" || machine?.state === "failed" || machine?.state === "gone",
@@ -115,6 +118,7 @@ export function cloudRows(sessions: readonly Session[], machines: readonly Cloud
       threadId: machine.sessionId,
       title: machine.title?.trim() || machine.name || "Cloud session",
       project: null,
+      agent: null,
       updatedAt: machine.sleepingSince ?? machine.createdAt,
       live: !MACHINE_DOWN.has(machine.state),
       failed: machine.state === "failed",

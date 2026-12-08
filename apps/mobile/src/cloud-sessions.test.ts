@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { cloudError, cloudHref, cloudTrees, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
 import { CLOUD_OFF } from "./cloud-off";
 import type { TitleState } from "./code-sessions";
-import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
+import { allEntries, drawerAgents, drawerEntries, entrySections, filterCloudSessions, needsYouFirst } from "./drawer-groups";
 
 const at = (minutesAgo: number) => new Date(Date.UTC(2026, 10, 30, 12, 0) - minutesAgo * 60_000).toISOString();
 
@@ -100,9 +100,9 @@ describe("the phone's cloud sessions, as one list", () => {
       [session("cs_1")],
       [machine("cm_cs_1"), machine("cm_desk", { createdAt: at(5) }), machine("cm_old", { sessionId: null })],
     );
-    expect(rows.map(({ key, sessionId, machineId, threadId, project }) => ({ key, sessionId, machineId, threadId, project }))).toEqual([
-      { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null },
-      { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page" },
+    expect(rows.map(({ key, sessionId, machineId, threadId, project, agent }) => ({ key, sessionId, machineId, threadId, project, agent }))).toEqual([
+      { key: "cloud:cm_desk", sessionId: null, machineId: "cm_desk", threadId: "t_cm_desk", project: null, agent: null },
+      { key: "cloud:cm_cs_1", sessionId: "cs_1", machineId: "cm_cs_1", threadId: "t_cs_1", project: "landing-page", agent: "claude" },
     ]);
   });
 
@@ -154,7 +154,7 @@ describe("a cloud session's mark, from its latest event", () => {
 });
 
 const cloud = (key: string, state: CloudListRow["state"], project: string | null, minutesAgo: number): CloudListRow => ({
-  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, rootId: null, state,
+  key, sessionId: null, machineId: key, threadId: `t_${key}`, title: key, project, agent: null, updatedAt: at(minutesAgo), live: true, failed: false, asleep: false, rootId: null, state,
 });
 const code = (id: string, minutesAgo: number, status: SyncedThread["status"] = "completed"): UnifiedSession => ({
   source: "synced", id, updatedAt: at(minutesAgo), thread: { threadId: id, status, lastSeq: 3, keyVersion: 1 } as SyncedThread, origin: { kind: "unknown" },
@@ -166,6 +166,19 @@ const open = (projectName: string, waiting = false): TitleState => ({ state: "op
 const keys = (entries: { key: string }[]) => entries.map(({ key }) => key);
 
 describe("the drawer with cloud sessions in it", () => {
+  it("lists cloud agents and keeps matching cloud rows when a filter is active", () => {
+    const rows = cloudRows(
+      [session("cs_claude"), session("cs_codex", { agent: "codex" })],
+      [machine("cm_desk")],
+    ).map((row): CloudListRow => ({ ...row, state: "idle" }));
+    expect(drawerAgents([chat("one", 1)], rows)).toEqual([
+      { id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "nexus", label: "Nexus" },
+    ]);
+    expect(keys(filterCloudSessions(rows, "agent: CLAUDE CODE"))).toEqual(["cloud:cm_cs_claude"]);
+    expect(keys(filterCloudSessions(rows, "agent: codex"))).toEqual(["cloud:cm_cs_codex"]);
+    expect(filterCloudSessions(rows, "")).toEqual(rows);
+  });
+
   it("puts a cloud session under its project by name, and the sessions that need you first", () => {
     const sessions = [code("a", 1), code("b", 2), code("c", 3, "running"), chat("chat", 4)];
     const titles = { a: open("landing-page"), b: open("landing-page"), c: open("landing-page", true) };
