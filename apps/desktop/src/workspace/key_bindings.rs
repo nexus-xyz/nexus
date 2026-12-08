@@ -87,7 +87,7 @@ fn defaults(id: &str) -> Option<rules::Shortcut> {
 }
 
 /// The shortcuts a person can change here, in the Nexus app's order and groups.
-pub const REBINDABLE: [Rebindable; 37] = [
+pub const REBINDABLE: [Rebindable; 39] = [
     Rebindable {
         id: "new-session",
         label: "New session",
