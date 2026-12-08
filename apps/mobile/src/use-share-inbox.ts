@@ -36,8 +36,8 @@ export async function readInbox(account: string): Promise<Waiting[]> {
 }
 
 /**
- * Opens the review (`/shared`) when the app comes to the front with something in the inbox: an import, or one removed
- * because it was another account's. Each import opens it once each time the app comes to the front, until the person
+ * Opens the review (`/shared`) when the app comes to the front with something in the inbox, or when Ask Nexus adds to
+ * it while the app is open: an import, or one removed because it was another account's. Each import opens it once each time the app comes to the front, until the person
  * continues with it or discards it, or it expires.
  */
 export function useShareInboxPrompt() {
@@ -62,12 +62,17 @@ export function useShareInboxPrompt() {
   }, [shareAccount, org]);
 
   useEffect(() => {
+    // Ask Nexus from Siri or Shortcuts keeps its words here while the app may already be in front.
+    const unwatch = shareInbox.watchIntake(() => void check());
     void check();
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") void check();
       else if (state === "background") opened.current.clear();
     });
-    return () => subscription.remove();
+    return () => {
+      unwatch();
+      subscription.remove();
+    };
   }, [check]);
 }
 

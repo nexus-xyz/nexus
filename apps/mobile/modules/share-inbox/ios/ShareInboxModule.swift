@@ -25,8 +25,36 @@ public class ShareInboxModule: Module {
     return inbox.appendingPathComponent(id, isDirectory: true)
   }
 
+  /// What Siri, Shortcuts and the controls post when they leave work for the app (`NexusIntake.posted`).
+  private static let intake = Notification.Name("xyz.nexus.intake")
+  private var observer: NSObjectProtocol?
+
   public func definition() -> ModuleDefinition {
     Name("NexusShareInbox")
+
+    /// An action ran in the app's process: the app looks at the inbox and at `takeRequest` again.
+    Events("onIntake")
+
+    OnStartObserving {
+      self.observer = NotificationCenter.default.addObserver(forName: Self.intake, object: nil, queue: .main) { [weak self] _ in
+        self?.sendEvent("onIntake")
+      }
+    }
+
+    OnStopObserving {
+      if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+      self.observer = nil
+    }
+
+    /// The action Siri, Shortcuts or a control left (`intent-request.json`), unparsed, and removed so it runs once;
+    /// nil when there is none. `src/system-actions.ts` checks it.
+    AsyncFunction("takeRequest") { () -> String? in
+      guard let file = Self.group?.appendingPathComponent("intent-request.json"),
+            let json = try? String(contentsOf: file, encoding: .utf8)
+      else { return nil }
+      try? FileManager.default.removeItem(at: file)
+      return json
+    }
 
     /// Each import's folder name and `import.json`, unparsed: `src/share-inbox.ts` checks them.
     AsyncFunction("list") { () -> [[String: String]] in
