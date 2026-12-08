@@ -17,7 +17,11 @@ fn an_opaque_window_fades_into_its_own_color_and_a_see_through_one_splits_its_ve
         match level {
             Transparency::Opaque => assert_eq!(foot(&look, false), Foot::Fade(look.veil)),
             _ => {
-                assert_eq!(foot(&look, false), Foot::Split(look.veil), "{level:?}");
+                let Foot::Split(ground) = foot(&look, false) else {
+                    panic!("{level:?}: a see-through pane splits its ground");
+                };
+                assert_eq!((ground.h, ground.s, ground.l), (look.veil.h, look.veil.s, look.veil.l));
+                assert_eq!(ground.a, look.pane_cover(), "{level:?}");
                 // The IDE layout paints no veil to cut: a fill there would be a band.
                 assert_eq!(foot(&look, true), Foot::Plain, "{level:?}");
             }
@@ -26,34 +30,51 @@ fn an_opaque_window_fades_into_its_own_color_and_a_see_through_one_splits_its_ve
 }
 
 #[test]
-fn the_split_layers_let_through_what_the_veil_does_on_every_row() {
+fn the_split_layers_let_through_what_the_pane_does_on_every_row() {
     for (level, look) in looks() {
         let split = foot(&look, false);
         if !matches!(split, Foot::Split(_)) {
             continue;
         }
-        let veil = look.veil.a;
+        let cover = look.pane_cover();
         for step in 0..=24 {
             let along = step as f32 / 24.;
             let (under, over) = alphas(split, along);
             let through = (1. - under) * (1. - over);
             assert!(
-                (through - (1. - veil)).abs() < 1e-5,
-                "{level:?} at {along}: {through} of the desktop shows, the veil lets {}",
-                1. - veil
+                (through - (1. - cover)).abs() < 1e-5,
+                "{level:?} at {along}: {through} of the desktop shows, the pane lets {}",
+                1. - cover
             );
         }
         assert_eq!(
             alphas(split, 0.),
-            (veil, 0.),
-            "{level:?}: the strip's top is the veil alone"
+            (cover, 0.),
+            "{level:?}: the strip's top is the ground alone"
         );
-        let (under, over) = alphas(split, 1.);
-        assert!(
-            under.abs() < 1e-6,
-            "{level:?}: at the dock's edge the veil is all over the text"
-        );
-        assert_eq!(over, veil);
+        // The last rows above the dock hide the text as much as the pane can: at most a tenth shows.
+        for along in [0.8, 0.9, 1.] {
+            let (under, over) = alphas(split, along);
+            assert!(
+                under.abs() < 1e-6,
+                "{level:?}: by {along} the ground is all over the text"
+            );
+            assert_eq!(over, cover);
+            assert!(1. - over <= 0.1, "{level:?}: {} of the text shows", 1. - over);
+        }
+    }
+}
+
+#[test]
+fn the_fade_rises_without_a_step() {
+    let look = Look::at(Transparency::Opaque, &Palette::solid_for(true));
+    let fade = foot(&look, false);
+    let mut last = 0.;
+    for step in 0..=48 {
+        let (_, over) = alphas(fade, step as f32 / 48.);
+        assert!(over >= last, "the fade falls back at step {step}");
+        assert!(over - last < 0.1, "a step of {} at {step}", over - last);
+        last = over;
     }
 }
 

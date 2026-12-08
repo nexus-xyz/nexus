@@ -4383,7 +4383,7 @@ impl Render for Workspace {
         }
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
-        // The pane's veil leaves out the strip a Code session's transcript paints itself (`foot_fade.rs`); the dock
+        // The window's wash and the pane's veil leave out the strip a Code session's transcript paints itself (`foot_fade.rs`); the dock
         // marks it again as this frame lays out.
         foot_fade::clear(window);
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
@@ -4580,7 +4580,9 @@ impl Render for Workspace {
             .text_color(palette.foreground)
             // The window's wash (`frost.rs`). Off onboarding, the veil over all of it but the sidebar card, then the card.
             // First-run setup keeps its own layout: no card hole, no backdrop, no card.
-            .child(crate::frost::ground(look))
+            .child(crate::frost::ground(look, |window, paint| {
+                foot_fade::paint_ground(window, paint)
+            }))
             .when(!onboarding, |root| {
                 root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))

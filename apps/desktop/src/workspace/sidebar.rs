@@ -452,9 +452,9 @@ impl Workspace {
     /// The window's ground around the sidebar card (`frost::Look::veil`), over the wash: everything but the card, so
     /// the gutters around the card match the pane and only the card shows the desktop more. It follows the card as the
     /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color. It leaves out the strip a Code
-    /// session's transcript paints itself at its foot (`foot_fade.rs`).
+    /// session's transcript paints itself at its foot, as the wash does (`foot_fade.rs`).
     pub(super) fn render_pane_ground(&self, look: crate::frost::Look) -> Option<AnyElement> {
-        use super::foot_fade::paint_veil;
+        use super::foot_fade::paint_ground;
         use crate::frost::INSET;
         if look.wash == look.veil {
             return None;
@@ -465,7 +465,7 @@ impl Workspace {
         {
             let ground = canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paint_veil(window, |window| window.paint_quad(fill(bounds, veil))),
+                move |bounds, _, window, _| paint_ground(window, |window| window.paint_quad(fill(bounds, veil))),
             );
             return Some(ground.absolute().inset_0().into_any_element());
         }
@@ -473,7 +473,9 @@ impl Workspace {
         let sidebar_width = self.sidebar_width();
         let ring = canvas(
             |_, _, _| {},
-            move |card, _, window, _| paint_veil(window, |window| crate::frost::paint_around_panel(card, veil, window)),
+            move |card, _, window, _| {
+                paint_ground(window, |window| crate::frost::paint_around_panel(card, veil, window))
+            },
         )
         .size_full();
         let around = div()

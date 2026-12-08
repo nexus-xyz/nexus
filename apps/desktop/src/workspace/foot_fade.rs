@@ -3,12 +3,13 @@
 //!
 //! On an opaque window the fade is the page's own color laid over the text, from clear to solid.
 //!
-//! A see-through window's pane lets the desktop through its veil (`frost.rs`), so any fill laid over the text is
-//! denser than the ground around it, and shows as a band. There, the window's veil leaves out the strip at the
-//! transcript's foot ([`mark`], [`paint_veil`]), and the strip paints that veil itself in two layers: one under the
-//! text and one over it ([`layer`]). Together they let exactly as much of the desktop through as the veil does, so the
-//! ground matches the pane's, row by row. The layer over the text can take at most the veil's own share of it, so the
-//! text fades to about a tenth at the dock's edge rather than to nothing.
+//! A see-through window's pane lets the desktop through its wash and veil (`frost.rs`), so any fill laid over the text
+//! is denser than the ground around it, and shows as a band. There, the wash and the veil leave out the strip at the
+//! transcript's foot ([`mark`], [`paint_ground`]), and the strip paints the ground itself in two layers of the same
+//! color: one under the text and one over it ([`layer`]). Together they let exactly as much of the desktop through as
+//! the wash and veil do, so the ground matches the pane's, row by row. The layer over the text can take at most the
+//! pane's whole cover (`Look::pane_cover`, 0.9 to 0.96), so the text fades to a few percent rather than to nothing. It
+//! gets there a few pixels above the dock, so where the dock clips the text, the text is already that faint.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,12 +21,16 @@ use crate::frost::Look;
 /// The fade's height, from clear to the dock's edge.
 pub(super) const HEIGHT: f32 = 24.;
 
+/// The share of the strip, from its top, over which the fade rises; below it the text stays at its faintest.
+const RISE: f32 = 0.8;
+
 /// How the transcript's foot meets the dock.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Foot {
     /// Opaque: the ground's color over the text, from clear to solid.
     Fade(Hsla),
-    /// See-through, over the window's veil: the veil is cut out of the strip and painted under and over the text.
+    /// See-through, over the window's wash and veil: they are cut out of the strip, and their color at the pane's whole
+    /// cover (the alpha here) is painted under and over the text.
     Split(Hsla),
     /// See-through with no veil of the window's to cut (the IDE layout): any fill would show as a band, so the text
     /// meets the dock's edge plainly.
@@ -38,22 +43,32 @@ pub(super) fn foot(look: &Look, ide: bool) -> Foot {
     if look.veil.a >= 1. {
         Foot::Fade(look.veil)
     } else if !ide && look.wash != look.veil {
-        Foot::Split(look.veil)
+        // The wash and the veil are one color (`Look::at`), so the two of them are that color at the pane's cover.
+        Foot::Split(Hsla {
+            a: look.pane_cover(),
+            ..look.veil
+        })
     } else {
         Foot::Plain
     }
 }
 
-/// The alphas of the layers under and over the text at `along` (0 at the strip's top, 1 at the dock's edge), for a
-/// ground of `veil` alpha. Split: the two let through what the veil alone does, `(1 - under) * (1 - over) = 1 - veil`,
-/// from the veil alone at the top to the veil all over the text at the edge.
+/// How far the fade has risen at `along`: from 0 at the strip's top, easing in and out, to 1 at [`RISE`] and below.
+fn rise(along: f32) -> f32 {
+    let x = (along / RISE).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+/// The alphas of the layers under and over the text at `along` (0 at the strip's top, 1 at the dock's edge). Split, for
+/// a ground of `cover` alpha: the two let through what the ground alone does, `(1 - under) * (1 - over) = 1 - cover`,
+/// from the ground all under the text at the top to all over it where the fade has risen.
 pub(super) fn alphas(foot: Foot, along: f32) -> (f32, f32) {
-    let along = along.clamp(0., 1.);
+    let rise = rise(along.clamp(0., 1.));
     match foot {
-        Foot::Fade(_) => (0., along),
-        Foot::Split(veil) => {
-            let over = veil.a * along;
-            let under = 1. - (1. - veil.a) / (1. - over);
+        Foot::Fade(_) => (0., rise),
+        Foot::Split(ground) => {
+            let over = ground.a * rise;
+            let under = 1. - (1. - ground.a) / (1. - over);
             (under.clamp(0., 1.), over)
         }
         Foot::Plain => (0., 0.),
@@ -133,7 +148,7 @@ pub(super) fn clear(window: &Window) {
     STRIPS.with(|strips| strips.borrow_mut().remove(&window_key(window)));
 }
 
-/// Marks the strip above its box, as wide as it, for the window's veil to leave out: put it first in the dock's
+/// Marks the strip above its box, as wide as it, for the window's wash and veil to leave out: put it first in the dock's
 /// `relative` row, as wide as the transcript over it. Marks nothing unless the foot is split.
 pub(super) fn mark(foot: Foot) -> impl IntoElement {
     canvas(
@@ -156,8 +171,8 @@ pub(super) fn mark(foot: Foot) -> impl IntoElement {
     .inset_0()
 }
 
-/// Paint the window's veil with `paint`, everywhere but this frame's strip.
-pub(crate) fn paint_veil(window: &mut Window, paint: impl Fn(&mut Window)) {
+/// Paint the window's wash or veil with `paint`, everywhere but this frame's strip.
+pub(super) fn paint_ground(window: &mut Window, paint: impl Fn(&mut Window)) {
     let strip = STRIPS.with(|strips| strips.borrow().get(&window_key(window)).copied());
     let Some(strip) = strip else {
         return paint(window);
