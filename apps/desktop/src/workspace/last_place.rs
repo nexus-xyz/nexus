@@ -197,7 +197,7 @@ impl Workspace {
             machine,
         };
         #[cfg(test)]
-        if let Some(sink) = &self.navigation_place_sink {
+        if let Some(sink) = &self.journal.place_sink {
             sink.borrow_mut().push(place);
             return;
         }

@@ -91,7 +91,7 @@ impl Workspace {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
             in_title,
-            place: self.history.get(self.history_at).cloned(),
+            place: self.journal.current().cloned(),
             handle: cx.focus_handle(),
         });
     }
@@ -105,7 +105,7 @@ impl Workspace {
 
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
-        let same_place = anchor.place.as_ref() == self.history.get(self.history_at);
+        let same_place = anchor.place.as_ref() == self.journal.current();
         let connected = self.session_by_id(&anchor.id).is_some()
             && if anchor.in_title {
                 matches!(&self.view, View::Code(view) if view.id == anchor.id)

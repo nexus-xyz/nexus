@@ -24,7 +24,7 @@ impl Workspace {
     /// A primary owner already moved into Retained has no binding here and keeps running.
     pub(crate) fn retire_gateway_chat_view(&mut self) {
         self.revoke_gateway_chat();
-        self.navigation_retired = true;
+        self.journal.retired = true;
         self.gateway_account_authority = None;
         self.pending_account_authority = None;
     }

@@ -373,6 +373,9 @@ pub(super) struct SidePane {
     pub(super) artifacts: super::artifact_slots::ArtifactSlots<super::page_panel::Parked>,
     /// The session's artifacts, which This session filters the Artifacts tab's Library page to (`artifact_list.rs`).
     pub(super) artifact_list: Option<super::artifact_list::SessionRead>,
+    /// The scope (`Scope::artifact_key`) whose Artifacts tab the person opened with no artifact of its own: the tab
+    /// stays, on the Library page, until they leave it (`artifact_list.rs`).
+    pub(super) artifacts_page: Option<String>,
     _changes: Option<Subscription>,
     _save: Option<Task<()>>,
 }
@@ -505,6 +508,7 @@ impl SidePane {
             had_page: false,
             artifacts: Default::default(),
             artifact_list: None,
+            artifacts_page: None,
             _changes: None,
             _save: None,
         }
@@ -603,6 +607,12 @@ impl SidePane {
     /// Whether the terminal tool is the Commands tab, now or as a draft's.
     fn shows_commands(&self) -> bool {
         self.has_commands() || self.draft_commands()
+    }
+
+    /// Whether this folder's own shells reached the terminal limit, so New terminal is disabled. A session's shared
+    /// Commands have no such set.
+    fn terminal_full(&self, cx: &App) -> bool {
+        !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
     }
 
     /// Whether the terminal tool shows: a folder's shells here, or a server's note.
@@ -833,8 +843,9 @@ impl Workspace {
             .map(|scope| {
                 (
                     scope,
-                    self.history
-                        .get(self.history_at)
+                    self.journal
+                        .places
+                        .get(self.journal.at)
                         .cloned()
                         .unwrap_or(super::Place::Chat(None)),
                 )
@@ -1384,7 +1395,7 @@ impl Workspace {
             (Scope::Project(id), View::NewCode) => self.code_form.project.as_ref() == Some(id) && !self.cloud_ui.on,
             _ => true,
         };
-        let same_route = self.history.get(self.history_at) == Some(&route) && same_target;
+        let same_route = self.journal.current() == Some(&route) && same_target;
         if !same_route {
             self.side.restoring_scope = None;
             return false;
@@ -1536,7 +1547,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page && !self.side.lists_artifacts(),
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_artifacts_page(),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -2053,6 +2064,9 @@ impl Workspace {
     pub(super) fn pick_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if tool == Tool::Artifacts && self.is_local() {
             return;
+        }
+        if tool == Tool::Artifacts {
+            self.mark_artifacts_page();
         }
         self.show_tool(tool, true, window, cx);
     }
@@ -2656,11 +2670,13 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                // With no artifact open, the Library page, when the session made any (`artifact_list.rs`).
+                // With no artifact open, the Library page: when the session made any, or while the person has the tab
+                // chosen (`artifact_list.rs`).
                 Tool::Artifacts => {
-                    self.account_gateway().is_some()
+                    (self.account_gateway().is_some()
                         && (self.page.is_some() || self.side.lists_artifacts())
-                        && !self.library_reading()
+                        && !self.library_reading())
+                        || (self.side.tool == Tool::Artifacts && self.shows_artifacts_page())
                 }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
@@ -2853,8 +2869,7 @@ impl Workspace {
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
                 Tool::Artifacts => self.render_page(palette, 44., pane_width, cx).or_else(|| {
-                    self.side
-                        .lists_artifacts()
+                    (self.side.lists_artifacts() || self.shows_artifacts_page())
                         .then(|| self.render_library(pane_width, palette, true, cx).into_any_element())
                 }),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
@@ -3350,7 +3365,7 @@ impl Workspace {
                 );
             }
             let slug = entry.slug();
-            let refusal = self.entry_refusal(entry);
+            let refusal = self.entry_refusal(entry, cx);
             let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
                 .then(|| self.side_chat_state(cx))
                 .flatten();
@@ -3481,12 +3496,12 @@ mod pending_tests {
                 } else {
                     View::Code(CodeView::new("delayed-thread".into(), window, cx))
                 };
-                workspace.history = vec![if project {
+                workspace.journal.places = vec![if project {
                     super::super::Place::NewCode
                 } else {
                     super::super::Place::Code("delayed-thread".into())
                 }];
-                workspace.history_at = 0;
+                workspace.journal.at = 0;
                 workspace.code_form.project = Some("delayed-project".into());
                 workspace.cloud_ui.on = false;
                 workspace.side = SidePane::new();

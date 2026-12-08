@@ -1391,16 +1391,18 @@ impl Workspace {
             .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the fill the
+            // transcript's foot fades into (`transcript::bottom_fade`), across the pane's width.
             .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .max_w(px(self.composer_width()))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                div().flex_shrink_0().w_full().bg(crate::frost::cover(&palette)).child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.composer_width()))
+                        .mx_auto()
+                        .px(px(24.))
+                        .pb(px(28.))
+                        .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1418,7 +1420,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fade under the title, the minimap, the find bar and the jump to the
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and the jump to the
     /// latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // Scrolled up from the end: the list stopped following it.
@@ -1443,6 +1445,7 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .child(transcript::bottom_fade(palette))
             .when_some(pinned, |area, (ix, line)| {
                 let pin = super::code_scrollback::render_pinned(line, palette)
                     .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
@@ -1959,7 +1962,7 @@ impl Workspace {
                         marks,
                         images,
                         palette,
-                        Some(self.artifact_opener(cx)),
+                        Some(self.artifact_actions(cx)),
                         Some(self.sent_file_opener(cx)),
                     ),
                 };
@@ -2992,7 +2995,7 @@ impl Workspace {
                         )
                     }),
                     palette,
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                     Some(self.sent_file_opener(cx)),
                 ))
                 .when(waits, |message| {
@@ -4420,7 +4423,7 @@ pub(super) fn user_prompt(
     marks: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     images: Option<AnyElement>,
     palette: Palette,
-    on_artifact: Option<std::rc::Rc<dyn Fn(crate::artifact_refs::ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<super::artifact_chip_menu::ArtifactActions>,
     on_file: Option<super::sent_files::OpenFile>,
 ) -> Div {
     // The files list is the text's end, after the artifacts block: it comes off first.

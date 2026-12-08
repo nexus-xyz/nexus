@@ -39,7 +39,7 @@ fn queue(owner: u64, window: AnyWindowHandle, workspace: Entity<Workspace>, cx: 
                 return;
             }
             // Keep an independent Browser ticket: a fresh source may be waiting for both tools.
-            workspace.navigation_explicit = true;
+            workspace.journal.explicit = true;
             workspace.files_return = Some(Ticket { owner, key });
             window.activate_window();
             cx.notify();
@@ -186,9 +186,9 @@ impl Workspace {
             return;
         }
         self.files_return = None;
-        self.navigation_restoring = true;
+        self.journal.restoring = true;
         self.open_code(&ticket.key.session, window, cx);
-        self.navigation_restoring = false;
+        self.journal.restoring = false;
         if !matches!(&self.view, super::super::View::Code(view) if view.id == ticket.key.session) {
             return;
         }

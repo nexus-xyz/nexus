@@ -188,6 +188,35 @@ impl Workspace {
         }
     }
 
+    /// Whether the Artifacts tab can open here with nothing made yet: in a started session or a chat, signed in. The
+    /// Workbench's overview, its "+" and the tab's key then offer it, on the Library page (`artifact_list.rs`).
+    pub(super) fn offers_artifacts_page(&self) -> bool {
+        let scope = match &self.view {
+            View::Code(view) => !view.is_draft(),
+            View::Chat => true,
+            _ => false,
+        };
+        scope && !self.is_local() && !self.library_reading() && self.account_gateway().is_some()
+    }
+
+    /// Note that the person opened the Artifacts tab here: with nothing of the session's to show, it stays on the
+    /// Library page.
+    pub(super) fn mark_artifacts_page(&mut self) {
+        self.side.artifacts_page = self.offers_artifacts_page().then(|| self.artifact_scope_key());
+    }
+
+    /// Whether the Artifacts tab shows the Library page though the session made nothing: the person opened it here.
+    pub(super) fn shows_artifacts_page(&self) -> bool {
+        self.page.is_none()
+            && !self.side.lists_artifacts()
+            && self
+                .side
+                .artifacts_page
+                .as_ref()
+                .is_some_and(|key| *key == self.artifact_scope_key())
+            && self.offers_artifacts_page()
+    }
+
     /// Whether `artifact` is what the Artifacts tab shows.
     pub(super) fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
         match artifact {

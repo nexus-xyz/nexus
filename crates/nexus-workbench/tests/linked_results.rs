@@ -95,8 +95,6 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         // Not among the agents this test runs.
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         SessionAgent::Nexus | SessionAgent::Antigravity => "You said:",

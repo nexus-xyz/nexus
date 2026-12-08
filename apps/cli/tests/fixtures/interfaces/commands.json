@@ -68,10 +68,6 @@
       "description": "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)"
     },
     {
-      "name": "NEXUS_CURSOR_AUTH",
-      "description": "subscription: run nexus cursor-agent on your Cursor plan"
-    },
-    {
       "name": "NEXUS_GROK_AUTH",
       "description": "subscription: run nexus grok on your Grok plan"
     },
@@ -3217,46 +3213,6 @@
       ]
     },
     {
-      "name": "cursor-agent",
-      "usage": "nexus cursor-agent [--json] [--subscription] [--team <slug>] [--] [cursor-agent args…]",
-      "description": "Cursor on your own Cursor plan: its calls go straight to Cursor, and Nexus records the session",
-      "flags": [
-        {
-          "name": "--json",
-          "description": "A JSON summary on stdout when Cursor exits"
-        },
-        {
-          "name": "--subscription",
-          "description": "Run on your Cursor plan"
-        },
-        {
-          "name": "--team",
-          "value": "<slug>",
-          "description": "The team this session is attributed to (also NEXUS_TEAM)"
-        },
-        {
-          "name": "--model",
-          "value": "<id>",
-          "description": "Cursor's own model flag"
-        }
-      ],
-      "examples": [
-        "nexus cursor-agent -p \"hello\"",
-        "nexus cursor-agent --team web",
-        "nexus cursor-agent -- --resume <id>"
-      ],
-      "exitCodes": [
-        {
-          "code": 0,
-          "meaning": "The agent's own exit code is passed through"
-        },
-        {
-          "code": 2,
-          "meaning": "--api, --via gateway, --model auto or --recording: not available, and the agent does not start"
-        }
-      ]
-    },
-    {
       "name": "grok",
       "usage": "nexus grok [--json] [--subscription] [--team <slug>] [--] [grok args…]",
       "description": "Grok on your own Grok plan: its calls go straight to xAI, and Nexus records the session",
@@ -3332,7 +3288,7 @@
         {
           "name": "--agent",
           "value": "<A>",
-          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or cursor or opencode or grok)"
+          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or opencode or grok)"
         },
         {
           "name": "--via",
@@ -3374,7 +3330,7 @@
         },
         {
           "name": "agents use",
-          "usage": "nexus agents use <claude|codex|agy|cursor-agent|grok> <gateway|subscription|default>",
+          "usage": "nexus agents use <claude|codex|agy|grok> <gateway|subscription|default>",
           "description": "The route an agent takes when you name none, in every Nexus app you sign in to",
           "flags": [],
           "examples": []
@@ -3806,10 +3762,11 @@
     {
       "name": "sessions",
       "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
-      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
+      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
       "examples": [
         "nexus sessions list",
         "nexus sessions start --project . \"Find why the tests are slow\"",
+        "nexus sessions start --cloud --repo acme/web --agent claude \"Find why the tests are slow\" --wait",
         "nexus sessions send <id> \"Now fix it\"",
         "nexus sessions show <id>",
         "nexus sessions wait <id>",
@@ -3885,7 +3842,7 @@
             {
               "name": "--agent",
               "value": "<A>",
-              "description": "claude or codex or nexus or antigravity or cursor or grok; default: the project's"
+              "description": "claude or codex or nexus or antigravity or grok; default: the project's"
             },
             {
               "name": "--model",
@@ -3913,9 +3870,43 @@
             {
               "name": "--json",
               "description": "Print only JSON on stdout"
+            },
+            {
+              "name": "--cloud",
+              "description": "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop"
+            },
+            {
+              "name": "--repo",
+              "value": "<owner/name>",
+              "description": "With --cloud: the GitHub repository its machine clones, owner/name; default: none"
+            },
+            {
+              "name": "--title",
+              "value": "<T>",
+              "description": "With --cloud: the session's title"
+            },
+            {
+              "name": "--idempotency-key",
+              "value": "<K>",
+              "description": "With --cloud: names the session, so the same start again answers the same session; default: a new key"
+            },
+            {
+              "name": "--wait",
+              "description": "With --cloud: wait until the session runs, stops or fails (exit 1 when it fails)"
+            },
+            {
+              "name": "--timeout",
+              "value": "<S>",
+              "description": "Wait up to this many seconds (default 1800)"
             }
           ],
-          "examples": []
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus sessions start \"<prompt>\" --cloud [--repo owner/name] [--agent A] [--model M] [--title T] [--idempotency-key K] [--wait] [--timeout S] [--json]",
+              "description": "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails"
+            }
+          ]
         },
         {
           "name": "sessions send",

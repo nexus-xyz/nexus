@@ -101,7 +101,8 @@ impl Workspace {
     pub(super) fn can_pick_tool(&self, tool: Tool) -> bool {
         let available = match tool {
             Tool::Changes | Tool::Files => self.side.has_folder(),
-            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts(),
+            // A started session or a chat can open it with nothing made yet, on its empty state (`artifact_list.rs`).
+            Tool::Artifacts => self.page.is_some() || self.side.lists_artifacts() || self.offers_artifacts_page(),
             Tool::Agents => matches!(self.view, View::Code(_)),
             Tool::Terminal | Tool::Browser => true,
         };
@@ -209,7 +210,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let slug = entry.slug();
         let label = self.entry_label(entry);
-        let refusal = self.entry_refusal(entry);
+        let refusal = self.entry_refusal(entry, cx);
         let dot = matches!(entry, Entry::Tab(Tab::Tool(tool)) if self.side_tab_dot(tool, cx));
         let agents = entry == Entry::Tab(Tab::Tool(Tool::Agents));
         // The side chat's state (`side_chat_status.rs`): its mark takes the unread dot's place.

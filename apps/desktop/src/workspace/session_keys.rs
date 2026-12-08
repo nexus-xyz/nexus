@@ -13,7 +13,7 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 use nexus_workbench::cycle;
-use nexus_workbench::event::Effort;
+use nexus_workbench::event::{Effort, SessionAgent};
 
 use super::code_dock::Menu;
 use super::code_nav::{NextPrompt, Outcome, PreviousPrompt, SessionLatest, SessionTop};
@@ -276,11 +276,13 @@ impl Workspace {
             let next = cycle::next_model(&cycle::latest_models(&ids), session.model.as_deref());
             self.update_session(Some(next), None, None, cx);
         } else {
-            let ids: Vec<String> = self
-                .agent_models(self.code_form.agent)
-                .into_iter()
-                .map(|model| model.id)
-                .collect();
+            // OpenCode steps through the models its route runs, so a step never lands on one the launch drops.
+            let models = if self.code_form.agent == SessionAgent::Opencode {
+                super::model_menu::listed_models(&self.opencode_route_models(SessionAgent::Opencode))
+            } else {
+                self.agent_models(self.code_form.agent)
+            };
+            let ids: Vec<String> = models.into_iter().map(|model| model.id).collect();
             let next = cycle::next_model(&cycle::latest_models(&ids), self.code_form.model.as_deref());
             self.code_form.effort = self.launch_row_effort(&LaunchRow {
                 agent: self.code_form.agent,

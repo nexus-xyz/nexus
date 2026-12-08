@@ -20,6 +20,7 @@ mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
+mod blocked_models;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -123,6 +124,8 @@ mod drafts;
 pub(crate) mod files_detach;
 #[cfg(test)]
 mod frame_cost_tests;
+#[cfg(test)]
+mod model_picker_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
@@ -186,6 +189,7 @@ mod notify_allow_tests;
 mod sent_files;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_chip_menu;
 mod artifact_list;
 mod artifact_media;
 mod artifact_slots;
@@ -365,6 +369,8 @@ use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
 /// The permission modes with their names, for the schedules form in Settings.
 pub(crate) use code_dock::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
@@ -741,16 +747,7 @@ pub struct Workspace {
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
-    history: Vec<Place>,
-    history_at: usize,
-    navigation_epoch: u64,
-    navigation_retired: bool,
-    navigation_restoring: bool,
-    navigation_explicit: bool,
-    navigation_sources: HashMap<usize, runs::Source>,
-    navigation_scroll: Option<navigation::ScrollRestore>,
-    #[cfg(test)]
-    navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
+    journal: navigation::Journal,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -1274,16 +1271,7 @@ impl Workspace {
             inbox_state: inbox_view::InboxState::new(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
-            history: vec![Place::Chat(None)],
-            history_at: 0,
-            navigation_epoch: 0,
-            navigation_retired: false,
-            navigation_restoring: false,
-            navigation_explicit: false,
-            navigation_sources: HashMap::new(),
-            navigation_scroll: None,
-            #[cfg(test)]
-            navigation_place_sink: None,
+            journal: navigation::Journal::default(),
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -2930,7 +2918,7 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        if !self.navigation_restoring {
+        if !self.journal.restoring {
             self.browser_return = None;
             self.files_return = None;
             self.commands_return = None;
@@ -3475,7 +3463,7 @@ impl Workspace {
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.cancel_navigation_restore();
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
         self.groups.pending = None;
@@ -3530,38 +3518,30 @@ impl Workspace {
 
     /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
     fn visit(&mut self, place: Place, cx: &App) {
-        if self.navigation_restoring || !self.navigation_allowed() {
+        if self.journal.restoring || !self.navigation_allowed() {
             return;
         }
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.cancel_navigation_restore();
 
         self.session_anchor = None;
-        if self.history.get(self.history_at) == Some(&place) {
-            if let Some(source) = self.route_source(&place) {
-                self.navigation_sources.insert(self.history_at, source);
-            }
+        if self.journal.current() == Some(&place) {
+            self.journal.revisit(&place, self.route_source(&place));
             return;
         }
         // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
         if !self.settings.shell.restoring {
             self.remember_settings_position();
         }
-        let at = self.history_at;
+        let at = self.journal.at;
         self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
-        self.history.truncate(self.history_at + 1);
-        self.navigation_sources.retain(|at, _| *at <= self.history_at);
         // The next launch opens here (`last_place.rs`).
         self.remember_place(&place, cx);
         let source = self.route_source(&place);
-        self.history.push(place);
-        if let Some(source) = source {
-            self.navigation_sources.insert(self.history.len() - 1, source);
-        }
-        self.history_at = self.history.len() - 1;
+        self.journal.push(place, source);
     }
 
     /// Go back (`-1`) or forward (`1`) in the history.
@@ -3574,22 +3554,22 @@ impl Workspace {
             self.library_back(window, cx);
             return;
         }
-        let Some(at) = history_step(self.history_at, self.history.len(), step) else {
+        let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
             return;
         };
         self.browser_return = None;
         self.files_return = None;
         self.commands_return = None;
-        self.navigation_explicit = true;
+        self.journal.explicit = true;
         self.remember_settings_position();
         self.cancel_navigation_restore();
-        self.history_at = at;
-        self.navigation_restoring = true;
+        self.journal.at = at;
+        self.journal.restoring = true;
         self.settings.shell.restoring = true;
         self.open_navigation_place(window, cx);
         self.settings.shell.restoring = false;
-        self.navigation_restoring = false;
-        if let Some(place) = self.history.get(at) {
+        self.journal.restoring = false;
+        if let Some(place) = self.journal.places.get(at) {
             self.remember_place(place, cx);
         }
         self.restore_settings_position(at, window, cx);
@@ -4252,19 +4232,14 @@ impl Workspace {
                     })
                     .when(open, |head| head.child(div().flex_1()))
                     .child(
-                        nav_button("back", Lucide::ArrowLeft, self.history_at > 0, palette)
+                        nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
                             .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
                     .child(
-                        nav_button(
-                            "forward",
-                            Lucide::ArrowRight,
-                            self.history_at + 1 < self.history.len(),
-                            palette,
-                        )
-                        .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
+                        nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
+                            .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                     )
             });
         // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across

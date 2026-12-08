@@ -592,9 +592,9 @@ mod tests {
                 .expect("build agent access request");
             // Grok is listed only with nexus-agents' `grok` feature.
             let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
-                "claude,codex,agy,cursor-agent,grok"
+                "claude,codex,agy,grok"
             } else {
-                "claude,codex,agy,cursor-agent"
+                "claude,codex,agy"
             };
             assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }

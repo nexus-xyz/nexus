@@ -11,6 +11,7 @@ use crate::library::{Kind, Lists, Open, Row, Tab};
 use crate::workspace::artifact_switcher::SessionArtifact;
 use crate::workspace::code_view::CodeView;
 use crate::workspace::machine_source::MachineSource;
+use crate::workspace::side_pane::Tool;
 use crate::workspace::{View, Workspace};
 
 fn page_block(id: &str, title: &str, seq: i64) -> Block {
@@ -199,6 +200,72 @@ fn the_session_read_grows_as_it_writes(cx: &mut TestAppContext) {
         workspace.sync_side(window, cx);
     });
     assert_eq!(made(&workspace, cx), ["pag_c", "pag_a"]);
+}
+
+/// The Artifacts tab on show, and whether it is on the Library page though the session made nothing.
+fn artifacts_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
+    workspace.read_with(cx, |workspace, _| {
+        (
+            workspace.side.showing(Tool::Artifacts),
+            workspace.shows_artifacts_page(),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_session_that_made_nothing_still_offers_its_artifacts_on_the_library_page(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    show_session(&workspace, "b", vec![Block::Text("Hello".into())], cx);
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.offers_artifacts_page()),
+        "the overview, + and the tab's key offer Artifacts"
+    );
+    assert_eq!(
+        artifacts_tab(&workspace, cx),
+        (false, false),
+        "it does not open on its own"
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(Tool::Artifacts, window, cx)
+    });
+    assert_eq!(
+        artifacts_tab(&workspace, cx),
+        (true, true),
+        "picked: the Library page, not another tool"
+    );
+
+    // Drawn as the design's L8: the Library page, with no This session.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("library-workbench").is_some(),
+        "the Library page draws in the tab"
+    );
+    assert!(
+        cx.debug_bounds("library-session").is_none(),
+        "with no This session: the session made nothing"
+    );
+
+    // The first artifact the session makes brings This session, on.
+    workspace.update_in(cx, |workspace, window, cx| {
+        if let View::Code(view) = &mut workspace.view {
+            view.blocks.push(page_block("pag_a", "Plan", 2));
+        }
+        workspace.sync_side(window, cx);
+        cx.notify();
+    });
+    assert_eq!(artifacts_tab(&workspace, cx), (true, false));
+    assert!(filter_on(&workspace, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("library-session").is_some(),
+        "This session leads the second row"
+    );
+
+    // Another session that made nothing: the tab was not opened there, so it gives way.
+    show_session(&workspace, "c", vec![Block::Text("Hi".into())], cx);
+    assert_eq!(artifacts_tab(&workspace, cx), (false, false));
 }
 
 #[gpui_kit::test]
