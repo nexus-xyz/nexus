@@ -52,6 +52,7 @@ mod code_recovery;
 mod code_scrollback;
 pub(crate) mod compaction;
 mod controlled_from;
+mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
