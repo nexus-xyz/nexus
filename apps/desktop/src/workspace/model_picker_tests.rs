@@ -661,7 +661,7 @@ fn saved_server_model_selection_controls_send_and_catalog_picks_clear_it(cx: &mu
             window,
             cx,
         );
-        // Servers serve only OpenCode, which runs local sessions only where `nexus_agents` lists it (Linux today).
+        // Servers serve only OpenCode, which runs local sessions only where `nexus_agents` lists it (macOS and Linux).
         // Elsewhere the picker does not offer its rows, so the pick changes nothing.
         if SessionAgent::Opencode.supported_on_current_platform() {
             assert!(workspace.code_form.provider.is_none());
