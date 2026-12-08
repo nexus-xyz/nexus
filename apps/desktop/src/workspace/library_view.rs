@@ -1,6 +1,7 @@
 //! Artifacts, the Library (`ui/src/components/nexus-ui/library/library.tsx`): chats and pages shared with you, by you,
-//! and your drafts, in four ownership tabs with a Kind menu, counts, and search over titles and people, all on one
-//! toolbar row. A row opens in the main view, in place of the list, as the canon's library opens an artifact full
+//! and your drafts, in four ownership tabs with a Kind menu, counts, and search over titles and people, on one
+//! toolbar row when the column is wide enough; narrower, the tabs take a row of their own, and narrowest they
+//! shorten and drop their counts (`page_toolbar`). A row opens in the main view, in place of the list, as the canon's library opens an artifact full
 //! window: a page in its frame, a shared chat as Markdown, under the Artifacts header with ‹ Artifacts and Open in
 //! session (`page_header.rs`). ‹ Artifacts and ⌘[ come back to the list as it was. Before, the row opened beside the
 //! list in the Workbench. Another organization's share opens in the browser, as in the Nexus app. A switch right of
@@ -13,6 +14,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -408,6 +410,13 @@ impl Workspace {
             0
         };
         let session = workbench && self.session_filter_on();
+        // The page's toolbar for its width: one row when everything fits, else stacked, the tabs on a row of their own.
+        let shape = if workbench {
+            PageToolbar::Stacked
+        } else {
+            page_toolbar(width)
+        };
+        let short = shape == PageToolbar::StackedShort;
         let made = self.side.made();
         let lists = match &state.lists {
             Some(Ok(lists)) => Some(lists),
@@ -425,11 +434,16 @@ impl Workspace {
                     Some(lists) => lists.count(each, state.kind),
                     None => String::new(),
                 };
-                let count = tab_count(count, workbench);
+                // The narrowest page drops the counts, so the short labels fit.
+                let count = if short {
+                    String::new()
+                } else {
+                    tab_count(count, workbench)
+                };
                 h_flex()
                     .id(SharedString::from(format!("library-tab-{}", each.label())))
-                    // In the Workbench the tabs share the toolbar's width, each centred in its part.
-                    .when(workbench, |chip| chip.flex_grow(1.).justify_center())
+                    // On a row of their own the tabs share the toolbar's width, each centred in its part.
+                    .when(shape != PageToolbar::OneRow, |chip| chip.flex_grow(1.).justify_center())
                     .gap(px(6.))
                     .px(px(10.))
                     .py(px(4.))
@@ -441,7 +455,10 @@ impl Workspace {
                         chip.text_color(palette.muted)
                             .hover(|style| style.text_color(palette.strong))
                     })
-                    .child(each.label())
+                    .child(if short { each.short_label() } else { each.label() })
+                    .when(short, |chip| {
+                        chip.tooltip(move |window, cx| Tooltip::new(each.label()).build(window, cx))
+                    })
                     .when(!count.is_empty(), |chip| {
                         chip.child(div().text_size(px(11.)).text_color(palette.faint).child(count))
                     })
@@ -457,7 +474,7 @@ impl Workspace {
         let search = h_flex()
             .flex_1()
             .min_w(px(36.))
-            .when(!workbench, |search| search.max_w(px(220.)))
+            .when(shape == PageToolbar::OneRow, |search| search.max_w(px(220.)))
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
@@ -472,7 +489,7 @@ impl Workspace {
                     .child(Input::new(&self.library_search).appearance(false)),
             );
         // The column inside its side padding, which the gallery's cards share.
-        let content = (width.min(MAX_WIDTH) - 2. * SIDE).max(0.);
+        let content = page_content(width);
         let cards = !workbench && state.layout == Layout::Gallery;
         let now = library::chrono_lite::now();
         let body: AnyElement = if session {
@@ -608,7 +625,7 @@ impl Workspace {
                 .when(self.side.lists_artifacts(), |bar| {
                     bar.child(self.session_line(session, palette, cx))
                 })
-        } else {
+        } else if shape == PageToolbar::OneRow {
             // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
             let find = h_flex()
                 .flex_1()
@@ -620,6 +637,15 @@ impl Workspace {
             v_flex()
                 .mb(px(16.))
                 .child(h_flex().gap(px(8.)).child(tabs.flex_none()).child(kinds).child(find))
+        } else {
+            // Too narrow for one row: the tabs across the column, then the kind, the search and the switch.
+            v_flex().gap(px(8.)).mb(px(16.)).child(tabs.w_full()).child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(kinds)
+                    .child(search)
+                    .child(self.layout_switch(palette, cx)),
+            )
         };
         let column = if workbench {
             v_flex().w_full().px(px(12.)).pt(px(16.)).pb(px(24.))
@@ -629,7 +655,7 @@ impl Workspace {
                 .max_w(px(MAX_WIDTH))
                 // Centred in the main area, as every page there.
                 .mx_auto()
-                .px(px(SIDE))
+                .px(px(page_side(width)))
                 .pt(px(32.))
                 .pb(px(48.))
                 .child(
@@ -979,6 +1005,49 @@ fn kind_button_label(kind: Kind, compact: bool) -> String {
     }
 }
 
+/// The column's padding on each side of a narrow page.
+const SIDE_NARROW: f32 = 24.;
+/// Below this main-area width the page's column takes the narrow padding.
+const NARROW_PAGE: f32 = 640.;
+/// The column width the page's toolbar needs on one row: the tabs with their counts, the kind, a usable search and
+/// the layout switch.
+const ONE_ROW_MIN: f32 = 880.;
+/// The column width the tabs need with their full labels and counts on a row of their own.
+const FULL_TABS_MIN: f32 = 520.;
+
+/// How the page's toolbar lays out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageToolbar {
+    /// The tabs, the kind, the search and the switch on one row.
+    OneRow,
+    /// The tabs across the column, then the kind, the search and the switch.
+    Stacked,
+    /// Stacked, with short tab labels and no counts.
+    StackedShort,
+}
+
+/// The column's padding on each side for a main area `width` wide.
+fn page_side(width: f32) -> f32 {
+    if width < NARROW_PAGE { SIDE_NARROW } else { SIDE }
+}
+
+/// The column inside its side padding, which the toolbar and the gallery's cards share.
+fn page_content(width: f32) -> f32 {
+    (width.min(MAX_WIDTH) - 2. * page_side(width)).max(0.)
+}
+
+/// The page's toolbar for a main area `width` wide: it stacks before anything overlaps.
+fn page_toolbar(width: f32) -> PageToolbar {
+    let content = page_content(width);
+    if content >= ONE_ROW_MIN {
+        PageToolbar::OneRow
+    } else if content >= FULL_TABS_MIN {
+        PageToolbar::Stacked
+    } else {
+        PageToolbar::StackedShort
+    }
+}
+
 /// A tab's count as shown: the Workbench's narrow tabs drop an empty tab's "0" to keep their labels whole.
 fn tab_count(count: String, workbench: bool) -> String {
     if workbench && count == "0" {
@@ -1131,7 +1200,10 @@ mod reader_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, kind, kind_button_label, kind_line, kind_menu_label, kind_name, session_line_text, tab_count};
+    use super::{
+        Kind, PageToolbar, kind, kind_button_label, kind_line, kind_menu_label, kind_name, page_content, page_side,
+        page_toolbar, session_line_text, tab_count,
+    };
 
     #[test]
     fn the_kind_button_names_the_filter_and_drops_its_prefix_when_narrow() {
@@ -1148,6 +1220,27 @@ mod tests {
         assert_eq!(tab_count("0".into(), true), "");
         assert_eq!(tab_count("1+".into(), true), "1+");
         assert_eq!(tab_count("0".into(), false), "0");
+    }
+
+    #[test]
+    fn the_page_toolbar_stacks_before_it_overlaps() {
+        // The widest column fits one row.
+        assert_eq!(page_toolbar(1400.), PageToolbar::OneRow);
+        assert_eq!(page_toolbar(976.), PageToolbar::OneRow);
+        // Narrower, the tabs take a row of their own.
+        assert_eq!(page_toolbar(975.), PageToolbar::Stacked);
+        assert_eq!(page_toolbar(640.), PageToolbar::Stacked);
+        // Narrowest, the tabs shorten and drop their counts.
+        assert_eq!(page_toolbar(560.), PageToolbar::StackedShort);
+        assert_eq!(page_toolbar(0.), PageToolbar::StackedShort);
+    }
+
+    #[test]
+    fn a_narrow_page_takes_less_side_padding() {
+        assert_eq!(page_side(1200.), 48.);
+        assert_eq!(page_side(600.), 24.);
+        assert_eq!(page_content(600.), 552.);
+        assert_eq!(page_content(2000.), 984.);
     }
 
     #[test]
