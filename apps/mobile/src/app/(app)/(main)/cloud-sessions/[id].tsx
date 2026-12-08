@@ -41,6 +41,7 @@ import { SessionOutputSummary } from "@/session-output-summary";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useToast } from "@/toast";
+import { useCloudPull } from "@/use-cloud-pull";
 import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
@@ -107,12 +108,14 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   // or waits on you, opens on the transcript, and goes back to it when the agent starts again.
   const made = useSessionOutput({ core, timeline, running: inProgress || approvals.length > 0, machineId: row?.machineId, history: converted });
   const cloudFiles = useCloudSessionFiles(core, row?.sessionId, made.atRest);
+  const { pull } = useCloudPull(core, row);
+  const output = { ...made.output, pr: made.output.pr ?? pull ?? null };
   // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
   useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
   useEffect(() => { if (inProgress) setPicked((current) => current === "transcript" ? null : current); }, [inProgress]);
   const hostMachine = view.session?.machine ?? view.machine;
-  const summaryHasOutput = made.atRest && (hasOutput(made.output) || cloudFiles.files.length > 0);
+  const summaryHasOutput = made.atRest && (hasOutput(output) || cloudFiles.files.length > 0);
   const tab = sessionTab(summaryHasOutput || !!hostMachine, picked ?? (summaryHasOutput ? null : "transcript"));
   const onSummary = tab === "summary";
   const tasks = useCloudTasks({
@@ -296,9 +299,14 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
           {sleepDetail ? <Footnote>{sleepDetail.text}</Footnote> : null}
           {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
-          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }}
+          {onSummary ? <SessionOutputSummary {...made} output={output} onAsk={(words) => { haptic("tap"); setDraft(words); }}
+            onChanges={row.machineId && row.threadId ? () => {
+              haptic("tap");
+              router.push({ pathname: "/cloud-sessions/[id]/changes", params: { id, thread: row.threadId, ...(output.pr ? { hasPull: "1" } : {}) } });
+            } : undefined}
             desktop={hostMachine ? <CloudDesktopRow key={hostMachine.id} core={core} machine={hostMachine} onWatch={() => setPicked("summary")} /> : undefined}
-            files={row.sessionId && cloudFiles.files.length ? <CloudSessionFileSection core={core} sessionId={row.sessionId} files={cloudFiles.files} /> : undefined} /> : null}
+            files={row.sessionId && cloudFiles.files.length ? <CloudSessionFileSection core={core} sessionId={row.sessionId} files={cloudFiles.files} /> : undefined}
+          /> : null}
         </CloudSessionHeader>
         {onSummary ? null : <>
           <Row label="Transcript view" value={transcriptView.label} chevron onPress={() => {

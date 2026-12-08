@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  cloudFileProblem, openCloudRelay, relayApprove, relayCloseSideChat, relaySend, relaySendFiles, relaySideChats,
-  relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket,
+  cloudFileProblem, openCloudRelay, relayApprove, relayChangedTurns, relayChanges, relayCloseSideChat, relayCommit,
+  relayDiff, relayDiffTargets, RelayError, relayGitState, relayPullRequest, relaySend, relaySendFiles, relaySideChats,
+  relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelaySocket,
 } from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
@@ -244,6 +245,70 @@ describe("sending files on a cloud machine's stream", () => {
     expect(socket.sent[2]).toMatchObject({ call: "wb_send_files" });
     socket.drop();
     await unconfirmed;
+  });
+});
+
+describe("changes on a cloud machine", () => {
+  const threadId = "t_1";
+  const git = {
+    branch: "feature", repos: null, base: { name: "origin/main" },
+    upstream: { ahead: 1, behind: 2 },
+    uncommitted: { files: 1 },
+  } satisfies Awaited<ReturnType<typeof relayGitState>>;
+
+  it.each([
+    {
+      call: "wb_git_state", run: (relay: CloudRelay) => relayGitState(relay, { threadId }),
+      args: { threadId }, ok: git,
+    },
+    {
+      call: "wb_changed_turns", run: (relay: CloudRelay) => relayChangedTurns(relay, { threadId }),
+      args: { threadId }, ok: [6, 15] satisfies Awaited<ReturnType<typeof relayChangedTurns>>,
+    },
+    {
+      call: "wb_changes", run: (relay: CloudRelay) => relayChanges(relay, { threadId, turn: null }),
+      args: { threadId, turn: null },
+      ok: { diff: "diff --git a/file b/file", truncated: true } satisfies Awaited<ReturnType<typeof relayChanges>>,
+    },
+    {
+      call: "wb_changes", run: (relay: CloudRelay) => relayChanges(relay, { threadId, turn: 15 }),
+      args: { threadId, turn: 15 }, ok: { diff: "", truncated: false } satisfies Awaited<ReturnType<typeof relayChanges>>,
+    },
+    {
+      call: "wb_diff", run: (relay: CloudRelay) => relayDiff(relay, { threadId, source: { kind: "commit", id: "facecafe" } }),
+      args: { threadId, source: { kind: "commit", id: "facecafe" } },
+      ok: { diff: "diff --git a/file b/file", truncated: false } satisfies Awaited<ReturnType<typeof relayDiff>>,
+    },
+    {
+      call: "wb_diff_targets", run: (relay: CloudRelay) => relayDiffTargets(relay, { threadId }),
+      args: { threadId },
+      ok: { base: "origin/main", commits: [{ short: "facecaf" }] } satisfies Awaited<ReturnType<typeof relayDiffTargets>>,
+    },
+    {
+      call: "wb_commit", run: (relay: CloudRelay) => relayCommit(relay, { threadId, repo: "child", message: "Add file", push: false }),
+      args: { threadId, repo: "child", message: "Add file", push: false },
+      ok: { ...git, uncommitted: { files: 0 } } satisfies Awaited<ReturnType<typeof relayCommit>>,
+    },
+    {
+      call: "wb_pull_request", run: (relay: CloudRelay) => relayPullRequest(relay, { threadId, title: "Add file", body: "Describe the change." }),
+      args: { threadId, title: "Add file", body: "Describe the change." },
+      ok: { worktree: { pullRequest: "https://github.com/acme/repo/pull/12" } } satisfies Awaited<ReturnType<typeof relayPullRequest>>,
+    },
+  ])("sends $call with $args and returns the host answer", async ({ call, run, args, ok }) => {
+    const { relay, socket } = await greeted();
+    const result = run(relay);
+    expect(socket.sent[1]).toEqual({ id: 1, call, args });
+    socket.receive({ id: 1, ok });
+    await expect(result).resolves.toEqual(ok);
+  });
+
+  it("lets a commit with a push finish past the read deadline", async () => {
+    vi.useFakeTimers();
+    const { relay, socket } = await greeted();
+    const result = relayCommit(relay, { threadId, message: "Add file", push: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    socket.receive({ id: 1, ok: git });
+    await expect(result).resolves.toEqual(git);
   });
 });
 

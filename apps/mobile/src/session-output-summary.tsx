@@ -8,6 +8,7 @@ import { pressedFill, ripple } from "@/press";
 import {
   ASK_FOR_PULL,
   ASK_TO_FIX,
+  changedFileWords,
   checksWords,
   hasOutput,
   noPullWords,
@@ -26,14 +27,14 @@ import { openWeb, webLinkKind } from "@/web-links";
  * A finished or paused session's Summary (DESIGN.md "Sessions on the phone", Summary): it answers "did it do the right
  * thing?" without code. It shows only the parts that exist, in this order: what changed in plain words; See it, the
  * preview card with Open preview and the screenshots as a strip, newest first (tap for full screen, swipe between them);
- * the pull request row, which opens GitHub; and one quiet line that sends code review to the desktop or the web. One more
- * line says how many screenshots or events were too large to show, under See it when screenshots were.
- * The cloud desktop stays available while the agent works.
+ * the changed files, which open Changes when available; the pull request row, which opens GitHub; and one quiet line that
+ * sends code review to the desktop or the web. One more line says how many screenshots or events were too large to show,
+ * under See it when screenshots were. The cloud desktop stays available while the agent works.
  *
  * `useSessionOutput` gives `output`, `atRest` and `openPreview`. `onAsk` fills the composer with Ask to fix's or Ask for
  * a pull request's words; it never sends.
  */
-export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, now, files, desktop }: {
+export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onReview, onChanges, now, files, desktop }: {
   output: SessionOutput;
   atRest: boolean;
   /** A link the phone can open for the preview; absent when the session's machine forwards no port. */
@@ -41,6 +42,7 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
   onAsk?: (text: string) => void;
   /** Opens the session on the desktop or the web. */
   onReview?: () => void;
+  onChanges?: () => void;
   now?: number;
   files?: React.ReactNode;
   desktop?: React.ReactNode;
@@ -94,6 +96,18 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
           {showMedia ? <ImageViewer images={viewed} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} /> : null}
         </Part>
       ) : null}
+      {showOutput && onChanges && changedFiles ? (
+        <Pressable
+          onPress={onChanges}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [styles.pull, pressed && pressedFill(theme)]}
+          accessibilityRole="button"
+          accessibilityHint="Opens Changes"
+        >
+          <Text style={[styles.body, styles.grow, { color: theme.foreground }]}>{changedFileWords(changedFiles)}</Text>
+          <Icon name="chevron" size={16} color={theme.tertiary} />
+        </Pressable>
+      ) : null}
       {showOutput && pr ? (
         <Part title="Pull request" theme={theme}>
           <PullRow pr={pr} theme={theme} />
@@ -101,7 +115,7 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
         </Part>
       ) : showOutput && changedFiles ? (
         <Part title="Pull request" theme={theme}>
-          <Text style={[styles.body, { color: theme.muted }]}>{noPullWords(changedFiles)}</Text>
+          <Text style={[styles.body, { color: theme.muted }]}>{onChanges ? "No pull request yet" : noPullWords(changedFiles)}</Text>
           {onAsk ? <Button label="Ask for a pull request" theme={theme} onPress={() => onAsk(ASK_FOR_PULL)} /> : null}
         </Part>
       ) : null}
@@ -111,9 +125,9 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
         <Pressable onPress={onReview} accessibilityRole="link" hitSlop={8} style={styles.foot}>
           <Text style={[styles.small, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
         </Pressable>
-      ) : (
+      ) : !onChanges || !changedFiles ? (
         <Text style={[styles.small, styles.foot, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
-      ))}
+      ) : null)}
     </View>
   );
 }
