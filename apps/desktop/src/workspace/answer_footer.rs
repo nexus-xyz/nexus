@@ -48,9 +48,13 @@ pub(super) fn cost(usd: f64) -> String {
     }
 }
 
-/// Whose mark a model id carries: Claude's ids are Anthropic's, GPT and Codex ids OpenAI's, Gemini's Google's.
+/// Which maker's mark a model ID carries.
 pub(super) fn maker_of(model: &str) -> Option<&'static str> {
-    let model = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+    let model = model.to_ascii_lowercase();
+    if model.starts_with("xai/") {
+        return Some("xai");
+    }
+    let model = model.rsplit('/').next().unwrap_or(&model);
     if model.starts_with("claude") || ["opus", "sonnet", "haiku"].iter().any(|name| model.starts_with(name)) {
         Some("anthropic")
     } else if model.starts_with("gpt") || model.contains("codex") || model.starts_with("o3") || model.starts_with("o4")
@@ -58,6 +62,8 @@ pub(super) fn maker_of(model: &str) -> Option<&'static str> {
         Some("openai")
     } else if model.starts_with("gemini") {
         Some("google")
+    } else if model.starts_with("grok") {
+        Some("xai")
     } else {
         None
     }
@@ -132,6 +138,8 @@ mod tests {
         assert_eq!(maker_of("claude-opus-5-5"), Some("anthropic"));
         assert_eq!(maker_of("anthropic/claude-sonnet-4-5"), Some("anthropic"));
         assert_eq!(maker_of("gpt-5.1-codex"), Some("openai"));
+        assert_eq!(maker_of("grok-4"), Some("xai"));
+        assert_eq!(maker_of("xai/grok-4"), Some("xai"));
         assert_eq!(maker_of("mystery"), None);
     }
 }

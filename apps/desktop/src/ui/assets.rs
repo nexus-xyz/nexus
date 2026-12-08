@@ -1,6 +1,7 @@
 //! The app's assets: GPUI Kit's Lucide icons, Nexus's wordmark, the panel's resize grip, and the model makers' marks the model menu draws (`assets/marks/`,
 //! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA is
-//! simple-icons' too; Z.ai, which simple-icons lacks, is lobe-icons' (`@lobehub/icons-static-svg`, MIT).
+//! simple-icons' too; Z.ai, which simple-icons lacks, is lobe-icons' (`@lobehub/icons-static-svg`, MIT),
+//! as are xAI, Grok and OpenCode.
 
 use std::borrow::Cow;
 
@@ -79,6 +80,9 @@ const MARKS: &[(&str, &[u8])] = &[
     ("zai", held!("marks/zai.svg")),
     ("z-ai", held!("marks/zai.svg")),
     ("zhipu", held!("marks/zai.svg")),
+    ("xai", held!("marks/xai.svg")),
+    ("grok", held!("marks/grok.svg")),
+    ("opencode", held!("marks/opencode.svg")),
     ("nexus", held!("marks/nexus.svg")),
 ];
 
@@ -294,6 +298,22 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xai_models_and_grok_and_opencode_agents_have_distinct_marks() {
+        use nexus_workbench::event::SessionAgent;
+
+        assert_eq!(crate::model::provider_of("grok-4"), "xai");
+        assert_eq!(crate::agents::ui(SessionAgent::Opencode).brand_slug(), "opencode");
+        #[cfg(feature = "grok")]
+        assert_eq!(crate::agents::ui(SessionAgent::Grok).brand_slug(), "grok");
+
+        for maker in ["xai", "grok", "opencode"] {
+            let path = mark(maker).expect("registered mark");
+            assert!(Assets.load(&path).unwrap().is_some(), "missing mark for {maker}");
+            assert!(mark_color(maker).is_none(), "expected theme ink for {maker}");
+        }
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "the app mark is a stand-in in this tree")]

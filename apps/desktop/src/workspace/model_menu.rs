@@ -150,7 +150,7 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
 }
 
 /// A maker's mark (`ModelLogo`): its icon in its brand colour, or in the strongest ink for the black-and-white marks;
-/// a neutral initial chip where the app carries no mark (xAI).
+/// a neutral initial chip where the app carries no mark (Cursor).
 pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
     // Nexus's mark is the app icon's spiral without its tile, in the theme's ink.
     if maker == "nexus" {

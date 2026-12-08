@@ -90,12 +90,13 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
   PostHog logo (apps/desktop/assets/connectors/posthog.svg)
     A trademark of PostHog. The drawing is the simple-icons 16.35.0 `posthog` icon (CC0-1.0), unaltered.
     Used under https://posthog.com/handbook/company/brand-assets
-  Z.ai mark (apps/desktop/assets/marks/zai.svg)
-    A trademark of its owner. The drawing is the lobe-icons `@lobehub/icons-static-svg` Z.ai icon (MIT), unaltered.
+  Z.ai, xAI, Grok and OpenCode marks (apps/desktop/assets/marks/)
+    The drawings come from lobe-icons `@lobehub/icons-static-svg` (MIT).
+    Each mark is a trademark of its owner.
     https://github.com/lobehub/lobe-icons
     Copyright (c) 2023 LobeHub
-    Licensed under the MIT license. The MIT license covers the drawing, not the trademark. The license text is in
-    apps/desktop/licenses/third-party/lobe-icons-LICENSE.
+    The MIT license covers only the drawings.
+    See apps/desktop/licenses/third-party/lobe-icons-LICENSE.
 
 Chromium Embedded Framework (CEF)
   Release packages include CEF and Chromium. They are downloaded at build time and are not stored in this repository.

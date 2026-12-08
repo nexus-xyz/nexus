@@ -1650,7 +1650,7 @@ impl Workspace {
         let maker = shown
             .model
             .as_deref()
-            .and_then(|id| super::answer_footer::maker_of(raw_id(id)))
+            .and_then(super::answer_footer::maker_of)
             .unwrap_or_else(|| super::new_code::agent_maker(session.agent));
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);

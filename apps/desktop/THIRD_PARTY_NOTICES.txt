@@ -26102,9 +26102,9 @@ For these and/or other purposes and motivations, and without any expectation of 
 For more information, please see <https://creativecommons.org/publicdomain/zero/1.0>.
 --------------------------------------------------------------------------------
 
-Z.ai mark from lobe-icons, @lobehub/icons-static-svg (assets/marks/) (MIT)
+Z.ai, xAI, Grok and OpenCode marks from lobe-icons, @lobehub/icons-static-svg (assets/marks/) (MIT)
 
-The drawing is MIT. The Z.ai mark is a trademark of its owner, and the MIT license does not cover it.
+The MIT license covers only the drawings. Each mark is a trademark of its owner.
 
 MIT License
 

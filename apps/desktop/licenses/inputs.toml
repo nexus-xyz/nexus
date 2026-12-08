@@ -66,9 +66,9 @@ here does not mean that the owner sponsors or endorses this product. See NOTICE.
 license_file = "licenses/third-party/simple-icons-LICENSE.md"
 
 [[assets]]
-name = "Z.ai mark from lobe-icons, @lobehub/icons-static-svg (assets/marks/)"
+name = "Z.ai, xAI, Grok and OpenCode marks from lobe-icons, @lobehub/icons-static-svg (assets/marks/)"
 license = "MIT"
-notice = """The drawing is MIT. The Z.ai mark is a trademark of its owner, and the MIT license does not cover it."""
+notice = """The MIT license covers only the drawings. Each mark is a trademark of its owner."""
 # lobehub/lobe-icons' LICENSE (the static-svg package ships none), byte for byte.
 license_file = "licenses/third-party/lobe-icons-LICENSE"
 
