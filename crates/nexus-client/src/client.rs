@@ -306,7 +306,10 @@ impl Client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
         if path == "/v1/agents/access" {
-            request = request.header(nexus_agents::AGENT_LAUNCHERS_HEADER, nexus_agents::Agent::commands(","));
+            request = request.header(
+                nexus_agents::AGENT_LAUNCHERS_HEADER,
+                nexus_agents::Agent::setup_commands(","),
+            );
         }
         if let Some(body) = body {
             if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
@@ -593,6 +596,7 @@ mod tests {
         assert!(rest.is_empty());
     }
 
+    /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.
     #[test]
     fn advertises_launchers_on_agent_access_requests() {
         let client = Client::new(ClientOptions::new("http://localhost"));
@@ -603,9 +607,9 @@ mod tests {
                 .expect("build agent access request");
             // Grok is listed only with nexus-agents' `grok` feature.
             let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
-                "claude,codex,agy,grok"
+                "claude,codex,agy,opencode,grok"
             } else {
-                "claude,codex,agy"
+                "claude,codex,agy,opencode"
             };
             assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }
