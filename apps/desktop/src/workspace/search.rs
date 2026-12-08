@@ -1112,6 +1112,8 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "CycleModel" => Some("Next model"),
         "CycleEffort" => Some("Next effort level"),
         "CycleMode" => Some("Next permission mode (Full access only from its menu)"),
+        "AccountMenu" => Some("Pick the plan account new sessions start on"),
+        "NextAccount" => Some("Next plan account"),
         "ArchiveSession" => Some("Archive or restore the session"),
         "SnoozeSession" => Some("Snooze the session (a snoozed one wakes)"),
         "CopyBranch" => Some("Copy the branch name"),
