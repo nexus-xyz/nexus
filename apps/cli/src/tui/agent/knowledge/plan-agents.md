@@ -68,6 +68,8 @@ Grok documents its [installation](https://docs.x.ai/build/overview),
 
 On a cloud machine, OpenCode runs on Nexus credits (Team API).
 Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or on the website.
+In Nexus Desktop, the model menu also lists the organization's open-weight models as OpenCode rows on this computer.
+Pick one before the first message. The session runs on the organization's budget.
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On macOS and Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
