@@ -112,6 +112,8 @@ pub const GITHUB_NOT_CONNECTED: &str = "Connect GitHub in Settings › Cloud to 
 
 /// How long after a machine is ready its host has to come online at Gateway before the app reaches it over SSH.
 pub const HOST_ONLINE_WAIT: Duration = Duration::from_secs(30);
+/// Why nothing creates a machine on its own: Gateway makes one for a session only.
+pub(crate) const MACHINE_ONLY_FOR_A_SESSION: &str = "Gateway makes a machine only for a session.";
 const SIGN_IN: &str = "Sign in to Nexus to use your cloud machine.";
 /// An answer or a step for a sign-in the person left.
 const CHANGED: &str = "The Nexus sign-in changed, so this cloud machine is closed here.";
@@ -2914,8 +2916,8 @@ impl Owned {
 }
 
 impl Provider for Owned {
-    fn create(&self, spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
-        Box::pin(async move { self.gateway()?.create(spec).await })
+    fn create(&self, _spec: crate::Spec) -> BoxFuture<'_, crate::Result<String>> {
+        Box::pin(async { Err(CloudError::Other(MACHINE_ONLY_FOR_A_SESSION.into())) })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, crate::Result<Machine>> {

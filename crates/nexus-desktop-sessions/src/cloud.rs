@@ -179,6 +179,22 @@ impl CloudStart {
     pub fn machine_session(&self) -> Option<String> {
         self.run.session()
     }
+
+    /// The session End names for this start: the session on its machine once the host made one, else Gateway's session
+    /// for it, else the draft it shows under until Gateway answers.
+    pub fn end_id(&self, draft: &str) -> String {
+        self.thread()
+            .or_else(|| self.machine_session())
+            .unwrap_or_else(|| draft.to_string())
+    }
+
+    /// Whether session `session` names this start: the session on its machine, Gateway's session for it, or the
+    /// request it was made from.
+    pub fn is_session(&self, session: &str) -> bool {
+        self.thread().is_some_and(|thread| thread == session)
+            || self.machine_session().is_some_and(|machine| machine == session)
+            || self.request_id == session
+    }
 }
 
 /// `owner/name` for a GitHub URL or a short name, as Gateway names a repository. None when the text names none.
