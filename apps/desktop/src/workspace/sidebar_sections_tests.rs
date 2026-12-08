@@ -460,6 +460,7 @@ fn a_section_menu_makes_a_new_section_named_in_place(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
     let bugs = workspace.update_in(cx, |workspace, _, cx| {
         let bugs = workspace.groups.groups.add_section("Bugs", 1);
+        workspace.groups.groups.add_section("Release week", 2);
         workspace.toggle_section_menu(&bugs, cx);
         bugs
     });
@@ -475,7 +476,11 @@ fn a_section_menu_makes_a_new_section_named_in_place(cx: &mut TestAppContext) {
             .map(|section| section.name.clone())
             .collect::<Vec<_>>()
     });
-    assert_eq!(names, ["Bugs", "New section"], "the new section goes under the others");
+    assert_eq!(
+        names,
+        ["Bugs", "New section", "Release week"],
+        "the new section goes just under the one whose menu made it"
+    );
     assert!(
         workspace.read_with(cx, |workspace, _| workspace.overlay.section_menu().is_none()),
         "the menu closes"

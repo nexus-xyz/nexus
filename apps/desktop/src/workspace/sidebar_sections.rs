@@ -91,6 +91,19 @@ impl Workspace {
         self.begin_section_rename(&id, true, window, cx);
     }
 
+    /// New section from section `above`'s menu: the new one goes just under it, not under all the others.
+    pub(super) fn new_section_below(&mut self, above: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_section(None, window, cx);
+        // `new_section` adds it at the bottom (`Groups::add_section`).
+        let Some(id) = self.groups.groups.sections().last().map(|section| section.id.clone()) else {
+            return;
+        };
+        if self.groups.groups.move_section_below(&id, above) {
+            self.save_groups();
+            cx.notify();
+        }
+    }
+
     /// Edit section `id`'s name in its head: Enter or a click away saves it, Esc keeps the old one.
     pub(super) fn begin_section_rename(&mut self, id: &str, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self
@@ -450,10 +463,13 @@ impl Workspace {
                 this.begin_section_rename(&id, false, window, cx);
             }
         }));
-        // New section comes first, over a line, as in a project's menu (board M4).
-        let new_section = item("new-section", tr("New section")).on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.new_section(None, window, cx);
+        // New section comes first, over a line, as in a project's menu (board M4). It goes just under this one.
+        let new_section = item("new-section", tr("New section")).on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.new_section_below(&id, window, cx);
+            }
         }));
         let up = step("move-up", tr("Move up"), first, true);
         let down = step("move-down", tr("Move down"), last, false);
