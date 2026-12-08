@@ -328,6 +328,7 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_card;
 mod team_following;
 mod team_presence;
 mod team_sessions;

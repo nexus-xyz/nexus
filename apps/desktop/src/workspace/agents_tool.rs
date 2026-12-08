@@ -15,7 +15,7 @@ mod loading;
 #[path = "crew_map.rs"]
 mod map;
 mod mini_map;
-mod model;
+pub(super) mod model;
 mod needs_card;
 mod render;
 mod rows;

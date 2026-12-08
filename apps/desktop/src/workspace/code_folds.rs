@@ -61,9 +61,14 @@ pub struct Place {
     pub depth: u8,
 }
 
-/// Blocks a run is made of: tool calls and thinking.
+/// Blocks a run is made of: tool calls and thinking. A `start_session` call that started a subsession is its card
+/// (`subsession_card.rs`), which never folds away, as an edit or anything that waits on the person never does.
 pub(super) fn in_run(block: &Block) -> bool {
-    matches!(block, Block::Tool { .. } | Block::Thinking(..))
+    match block {
+        Block::Tool { call, .. } => call.output.as_ref().is_none_or(|output| output.subsession.is_none()),
+        Block::Thinking(..) => true,
+        _ => false,
+    }
 }
 
 fn step_of(block: &Block, running: bool) -> Step {
