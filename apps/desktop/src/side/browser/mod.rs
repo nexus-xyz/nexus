@@ -132,6 +132,8 @@ pub struct Browser {
     /// the browser").
     agent_control: bool,
     agent_paused: bool,
+    /// A field no agent types, handed to the person to fill (`agent::hand_over`), until they give the browser back.
+    hand_over: Option<agent::hand_over::HandOver>,
     /// The tab the agent last acted on while it was on screen, and when, for the aura's linger (`aura_lit`), and the
     /// draw that ends it. Cleared when the person takes control back (`end_aura`).
     agent_seen: Option<(String, Instant)>,
@@ -247,6 +249,7 @@ impl Browser {
             _checks: checks,
             agent_control: false,
             agent_paused: false,
+            hand_over: None,
             agent_seen: None,
             _aura_wake: None,
             pending_activity_runs: std::collections::BTreeMap::new(),
@@ -454,6 +457,7 @@ impl Browser {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_request(agent::Answer::Decline, cx))),
                 )
         });
+        let request = request.or_else(|| self.render_hand_over(palette, cx));
         let errors = self.logs.iter().filter(|(level, _)| level == "error").count();
         let warnings = self.logs.iter().filter(|(level, _)| level == "warn").count();
         let open = self.console_open;
@@ -529,6 +533,43 @@ impl Browser {
         (request, console)
     }
 
+    /// A field no agent types, handed to the person: what to fill and how, with Give back and Dismiss. The agent's
+    /// own request to have the browser back shows instead while it waits.
+    fn render_hand_over(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let hand_over = self.hand_over.as_ref()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(palette.border)
+                .text_size(px(12.))
+                .child(Icon::new(Lucide::KeyRound).size(px(14.)).text_color(palette.icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_color(palette.foreground)
+                        .child(hand_over.notice(&self.agent_name)),
+                )
+                .child(
+                    action_button("browser-give-back", "Give back", palette)
+                        .tooltip(|window, cx| Tooltip::new("Let the agent use this browser again").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.give_back(cx))),
+                )
+                .child(
+                    action_button("browser-hand-over-dismiss", "Dismiss", palette).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.hand_over = None;
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+    }
+
     /// The agent's button in the toolbar, for a local Code session's browser: lit while the agent may use the browser.
     /// Clicking it takes the browser back (every tab), or hands every tab to the agent ("Trust all tabs").
     fn render_agent_toggle(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -560,10 +601,8 @@ impl Browser {
                     if allowed {
                         this.take_over_agent(cx);
                     } else {
-                        this.agent_paused = false;
-                        this.tabs.control_all(true);
                         this.end_aura();
-                        cx.notify();
+                        this.give_back(cx);
                     }
                 }))
                 .child(Icon::new(Lucide::Bot).size(px(14.)).text_color(if allowed {
