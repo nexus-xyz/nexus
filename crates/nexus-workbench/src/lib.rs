@@ -645,6 +645,8 @@ pub struct NewWorktree {
     pub review: Option<NewReview>,
     /// The prefix of a branch named from the first message; None: [`Config::branch_prefix`].
     pub branch_prefix: Option<String>,
+    /// In a project that is a folder of repositories, the one to make it from, by folder name; None: the only one.
+    pub repo: Option<String>,
 }
 
 /// The pull request a review session checks out: its number, its URL and the branch it targets (`main`).
@@ -1655,6 +1657,48 @@ pub fn child_repos(dir: &Path) -> Vec<Repo> {
     let clean = |repo: &Repo| repo.uncommitted.is_none_or(|stat| stat.files == 0);
     repos.sort_by(|a, b| (clean(a), &a.name).cmp(&(clean(b), &b.name)));
     repos
+}
+
+/// The repository a new worktree in `project` is made from: the project's own, or in a folder of repositories, the
+/// one `name` picks (the only one when there is one).
+fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
+    if git::in_repo(project) {
+        return Ok(project.to_path_buf());
+    }
+    if let Some(name) = name {
+        return child_repo(project, name);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(project)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| git::is_repo(&entry.path()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    match names.as_slice() {
+        [only] => Ok(project.join(only)),
+        [] => Err(format!("{} has no branch to start a worktree from.", project.display())),
+        _ => Err(format!(
+            "{} holds several repositories. Name the one to work in with repo: {}.",
+            project.display(),
+            names.join(", ")
+        )),
+    }
+}
+
+/// The repository a session's worktree belongs to: the project's own, or in a folder of repositories, the one it was
+/// made from ([`worktree_source`]), named by its folder in `<worktrees>/<repository>/<branch>`.
+pub(crate) fn worktree_repo(project: &Path, worktree: &Path) -> PathBuf {
+    if git::in_repo(project) {
+        return project.to_path_buf();
+    }
+    worktree
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| project.join(name))
+        .filter(|repo| git::is_repo(repo))
+        .unwrap_or_else(|| project.to_path_buf())
 }
 
 /// `name` as a repository directly inside `dir`: one folder name (the webview sends it), never a path out of `dir`.
@@ -3275,6 +3319,10 @@ impl Workbench {
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
         let worktree = tokio::task::spawn_blocking(move || {
+            let repo = worktree_source(
+                &repo,
+                wanted.repo.as_deref().map(str::trim).filter(|name| !name.is_empty()),
+            )?;
             let base = wanted
                 .base
                 .filter(|base| !base.trim().is_empty())
@@ -3365,7 +3413,7 @@ impl Workbench {
         let path = worktree.path.clone();
         let prefix = checkpoint_prefix(thread_id);
         tokio::task::spawn_blocking(move || {
-            let repo = Path::new(&project.path);
+            let repo = &worktree_repo(Path::new(&project.path), Path::new(&path));
             git::remove_worktree(repo, Path::new(&path))?;
             // The worktree's checkpoints went with it.
             git::drop_refs(repo, &prefix)
@@ -3425,7 +3473,10 @@ impl Workbench {
         if let Some(project) = project {
             let prefix = checkpoint_prefix(thread_id);
             left = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
-                let repo = Path::new(&project.path);
+                let repo = &match &worktree {
+                    Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+                    None => PathBuf::from(&project.path),
+                };
                 let mut left = Vec::new();
                 if let Some(dir) = known_worktree {
                     // Checks again: the agent may have written more before it stopped.
@@ -3575,7 +3626,10 @@ impl Workbench {
         let id = format!("t_{}", short_id());
         let title = format!("Fork of {}", source.summary.title);
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
-        let repo = PathBuf::from(&project.path);
+        let repo = match &source.summary.worktree {
+            Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+            None => PathBuf::from(&project.path),
+        };
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
         let review = source
             .summary
@@ -3709,7 +3763,7 @@ impl Workbench {
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
-                let repo = PathBuf::from(&project.path);
+                let repo = worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
                 let _ = tokio::task::spawn_blocking(move || {
                     git::discard_worktree(&repo, Path::new(&worktree.path), &worktree.branch)
                 })
@@ -8151,8 +8205,44 @@ mod saved_provider_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{PermissionMode, Suggested, rule_under_ancestors, suggested_mode};
+    use super::{PermissionMode, Suggested, git, rule_under_ancestors, suggested_mode, worktree_repo, worktree_source};
     use serde_json::json;
+
+    /// A project that is a folder of repositories: a worktree comes from the one named, or the only one, and a
+    /// session's worktree is traced back to the repository it came from.
+    #[test]
+    fn a_folder_of_repositories_makes_worktrees_from_the_one_named() {
+        let folder = std::env::temp_dir().join(format!("nexus-folder-of-repos-{}", uuid::Uuid::new_v4().simple()));
+        let init = |name: &str| {
+            let repo = folder.join(name);
+            std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+            git::git(&repo, &["init", "--quiet", "--initial-branch=main"]).unwrap_or_else(|e| panic!("{e}"));
+            repo
+        };
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let none = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(none.contains("has no branch to start a worktree from"), "{none}");
+
+        let api = init("api");
+        assert_eq!(worktree_source(&folder, None), Ok(api.clone()));
+        let web = init("web");
+        let several = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(several.contains("repo: api, web"), "{several}");
+        assert_eq!(worktree_source(&folder, Some("web")), Ok(web.clone()));
+        assert!(worktree_source(&folder, Some("../web")).is_err());
+        assert!(worktree_source(&folder, Some("docs")).is_err());
+        // A project that is a repository itself is its own source, whatever is named.
+        assert_eq!(worktree_source(&web, Some("api")), Ok(web.clone()));
+
+        let worktrees = folder.join("worktrees");
+        assert_eq!(worktree_repo(&folder, &worktrees.join("web").join("fix-login")), web);
+        assert_eq!(worktree_repo(&web, &worktrees.join("api").join("fix-login")), web);
+        assert_eq!(
+            worktree_repo(&folder, &worktrees.join("docs").join("fix-login")),
+            folder
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn an_unknown_suggested_mode_is_never_read_as_no_mode_switch() {
