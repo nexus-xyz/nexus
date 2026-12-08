@@ -16,7 +16,7 @@ const SAVE_SETTLE: Duration = Duration::from_millis(400);
 pub(super) struct Panel {
     /// The shell set this scope is presenting. The Workbench owns its lifetime.
     shown: Option<(Scope, PathBuf)>,
-    layouts: Layouts,
+    pub(super) layouts: Layouts,
     /// The scope whose saved layout was last brought back, so a failed restore is not tried on every frame.
     restored: Option<Scope>,
     save: Option<Task<()>>,
@@ -79,7 +79,7 @@ impl Workspace {
     }
 
     /// The project the layout is kept under: a session's project, or "" where there is none.
-    fn layout_key(&self) -> String {
+    pub(super) fn layout_key(&self) -> String {
         match &self.side.scope {
             Some(Scope::Project(id)) => id.clone(),
             Some(Scope::Session(id)) => self
@@ -232,7 +232,7 @@ impl Workspace {
     }
 
     /// ⇧⌃`: maximize the panel, showing it first, or put it back at its height.
-    pub(super) fn on_maximize_terminal(&mut self, _: &MaximizeTerminal, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_maximize_terminal(&mut self, _: &MaximizeTerminal, window: &mut Window, cx: &mut Context<Self>) {
         if self.workbench_hidden() {
             return;
         }
@@ -245,7 +245,7 @@ impl Workspace {
     }
 
     /// View › Reset Layout: the project's saved layout goes, and the panel is as it starts: hidden, a third high.
-    pub(super) fn on_reset_layout(&mut self, _: &ResetLayout, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_reset_layout(&mut self, _: &ResetLayout, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.layout_key();
         if self.side.bottom.layouts.reset(&key) {
             self.save_bottom_layouts(cx);
