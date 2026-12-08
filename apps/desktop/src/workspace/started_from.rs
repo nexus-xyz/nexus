@@ -140,7 +140,8 @@ mod tests {
         });
         assert_eq!(started_from(&child, None), unlinked);
         assert_eq!(started_from(&child, Some(&other)), unlinked, "not its parent");
-        let untitled = session("lead", "  ", None);
+        let mut untitled = session("lead", "Fix the login", None);
+        untitled.title = "  ".into();
         let child = session("child", "Write the tests", Some("lead"));
         assert_eq!(started_from(&child, Some(&untitled)).unwrap().label, "Parent session");
     }
