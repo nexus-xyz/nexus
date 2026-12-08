@@ -873,7 +873,7 @@ impl Host for HeadlessHost {
             )
             .await;
             if let Some(secrets) = &history_secrets {
-                secrets.remember(agent_token.as_deref());
+                secrets.remember(agent_token.session());
                 secrets.remember_agent_env(&env);
             }
             let catalog = load_catalog(&client).await;

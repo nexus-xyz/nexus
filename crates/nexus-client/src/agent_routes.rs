@@ -55,6 +55,14 @@ impl AgentKey {
             AgentKey::None => "",
         }
     }
+
+    /// The session's own key, when the launch runs on one.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            AgentKey::Session(key) => Some(key),
+            AgentKey::SignIn | AgentKey::None => None,
+        }
+    }
 }
 
 /// The key `agent` on `route` runs on without a session key; `None` when it runs on one, which the launch asks
