@@ -20,6 +20,7 @@ mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
+mod blocked_models;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
