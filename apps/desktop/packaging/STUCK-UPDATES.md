@@ -12,8 +12,8 @@ user is stuck on an old version, and how to reach users whose updater cannot hel
    | Channel in Settings | Feed to compare | Who reads it |
    | --- | --- | --- |
    | stable | `https://downloads.nexus.inc/desktop/stable/latest.json` | everyone |
-   | internal | the stable feed above, and the internal feed (staff only) | verified Nexus staff |
-   | beta | the stable feed above, and this repository's newest prerelease | beta testers |
+   | beta | the stable feed above, and this repository's newest prerelease | anyone who chose Beta |
+   | internal | only on builds older than the beta switch: the stable feed above, and the internal feed (staff only) | Nexus staff on an old internal build |
 
 4. Read the status line under it, and its "Last check" time.
 
@@ -25,7 +25,9 @@ The user is stuck when one of these is true:
   `0.11.3-internal.N` sorts below `0.11.3`.
 
 Builds from 0.11.4 on also read the stable feed on the internal and beta channels. Older builds read only their own
-channel's feed, so a frozen internal feed keeps them where they are.
+channel's feed, so a frozen internal feed keeps them where they are. Builds with the Update channel choice for staff
+read no internal feed: an internal build follows the beta, so it moves at the first beta or stable release newer than
+it. `0.12.0-beta.2` sorts below `0.12.0-internal.22`, so such a build waits for `0.12.0` or a beta of `0.12.1`.
 
 ## Help one user
 

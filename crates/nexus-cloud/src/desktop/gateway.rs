@@ -279,10 +279,8 @@ impl GatewayCloud {
     /// not the person's) reads as nothing stored, so the app reads the machine as before.
     pub async fn history(&self, id: &str, thread: &str, page: Page, limit: usize) -> Result<HistoryPage> {
         let (id, thread) = (checked(id)?, checked(thread)?);
-        let path = nexus_client::agent_routes::cloud_history_events(id, thread);
-        match self
-            .client
-            .get(&format!("{path}?{}", page.query(limit)))
+        let query = page.query(limit);
+        match nexus_client::sessions::history_page(&self.client, id, thread, &query)
             .await
             .map_err(error)
         {

@@ -185,6 +185,49 @@ async fn the_turn_a_watch_notice_starts_delivers_the_result() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn the_watch_notice_resumes_a_reaped_parent_with_the_final_result() {
+    let s = setup_with("reaped-parent-watch", bounded(), true, |config| Config {
+        terminal: true,
+        idle_after: Duration::from_millis(100),
+        ..config
+    });
+    let lead = root(
+        &s,
+        NewThread {
+            permission_mode: PermissionMode::BypassPermissions,
+            ..new_root(&s.project, "Lead")
+        },
+    )
+    .await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Runner", "relay Build").await;
+    let gate = gate(&s);
+    let command = watched_gate(&s, &child.id, "w1", &gate).await;
+
+    until("the parent is reaped while the child is in its turn", || {
+        s.workbench.reap_idle();
+        !s.workbench.is_live(&lead.id)
+    })
+    .await;
+    end_relay(&s, &child.id).await;
+    let first_end = last_end(&s, &child.id);
+    s.workbench.reap_idle();
+    assert!(!has_result(&s.workbench, &lead.id, &child.id));
+    assert!(!s.workbench.is_live(&lead.id));
+    assert_eq!(users(&s.workbench.events(&lead.id, 0).expect("parent events")).len(), 1);
+
+    open(&gate);
+    wait_command_ended(&s.workbench, &child.id, &command).await;
+    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    let final_end = last_end(&s, &child.id);
+    assert_ne!(first_end, final_end);
+    let messages = users(&events);
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].0.contains(&format!("seq=\"{final_end}\"")));
+    assert!(messages[1].0.contains("Message 2"));
+    cross::done(s).await;
+}
+
 /// With the wake-up limit spent, no notice will come, so the turn's end is the result.
 #[tokio::test]
 async fn a_spent_wake_up_limit_delivers_at_the_turn_end() {

@@ -297,7 +297,14 @@ impl Transport for GatewayBackend {
                 }
                 result => result,
             };
-            result.map(|_| ()).map_err(|error| refusal(&error))
+            result.map(|_| ()).map_err(|error| match &error {
+                ClientError::Core(core)
+                    if core.status == 409 && core.code.as_deref() == Some("computer_binding_changed") =>
+                {
+                    c::BINDING_CHANGED.to_string()
+                }
+                _ => refusal(&error),
+            })
         })
     }
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {

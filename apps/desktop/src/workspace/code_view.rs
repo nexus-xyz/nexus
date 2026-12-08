@@ -252,6 +252,8 @@ pub(super) struct CodeView {
     pub recall: Option<super::prompt_history::Walk>,
     /// The edited messages' versions and which one shows (`message_versions.rs`): ‹ 2 / 2 › on the message.
     pub versions: super::message_versions::Versions,
+    /// A move by the session keys waiting on an older page (`code_nav.rs`).
+    pub nav: super::code_nav::CodeNav,
 }
 
 impl CodeView {
@@ -328,6 +330,7 @@ impl CodeView {
             continued_at: None,
             recall: None,
             versions: Default::default(),
+            nav: Default::default(),
         }
     }
 
@@ -1423,6 +1426,9 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
+            .when(view.nav.loading_top(), |area| {
+                area.child(super::code_nav::loading_earlier(palette))
+            })
             .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))
@@ -3335,7 +3341,7 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
 }
 
 /// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
-fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+pub(super) fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut answering = false;
     for (item, block) in view.blocks.iter().enumerate() {

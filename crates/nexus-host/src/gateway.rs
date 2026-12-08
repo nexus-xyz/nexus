@@ -65,7 +65,8 @@ fn now_ms() -> i64 {
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
-/// (`~/.local/bin`, npm's global folder). The login shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
+/// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
+/// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
 fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -78,6 +79,7 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
     env.insert("PATH".into(), path);
+    crate::git_push::add_agent_token(&mut env);
     env
 }
 
