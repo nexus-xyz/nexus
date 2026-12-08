@@ -3924,6 +3924,9 @@ impl Workbench {
         self.checkpoints().insert(thread_id.to_string(), written.subscribe());
         let this = self.clone();
         let id = thread_id.to_string();
+        // Only git runs off the runtime: saving the changes and telling the parent go back on it, where every other
+        // save and offer runs, so their locks are never taken from two threads at once.
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let mut checkpointed = false;
             if git::in_repo(&dir) {
@@ -3932,28 +3935,34 @@ impl Workbench {
                     Err(error) => eprintln!("nexus-workbench: checkpoint {refname}: {error}"),
                 }
             }
-            if let Some(base) = base.filter(|_| checkpointed) {
+            let changes = base.filter(|_| checkpointed).and_then(|base| {
                 match branch_changes::branch_changes(&dir, &base, &refname, seq) {
-                    Ok(changes) => {
-                        let saved = this.change_at(&id, false, |record| {
-                            if let Some(worktree) = record.summary.worktree.as_mut()
-                                && worktree.changes.as_ref().is_none_or(|known| known.seq <= seq)
-                            {
-                                worktree.changes = Some(changes);
-                            }
-                        });
-                        if let Err(error) = saved {
-                            eprintln!("nexus-workbench: {id}: {error}");
-                        }
+                    Ok(changes) => Some(changes),
+                    Err(error) => {
+                        eprintln!("nexus-workbench: {id}: changes against {base}: {error}");
+                        None
                     }
-                    Err(error) => eprintln!("nexus-workbench: {id}: changes against {base}: {error}"),
                 }
-            }
-            let _ = written.send(true);
-            // Its result waited for this: its parent offers it now.
-            if holds_result {
-                this.child_moved(&id);
-            }
+            });
+            runtime.spawn(async move {
+                if let Some(changes) = changes {
+                    let saved = this.change_at(&id, false, |record| {
+                        if let Some(worktree) = record.summary.worktree.as_mut()
+                            && worktree.changes.as_ref().is_none_or(|known| known.seq <= seq)
+                        {
+                            worktree.changes = Some(changes);
+                        }
+                    });
+                    if let Err(error) = saved {
+                        eprintln!("nexus-workbench: {id}: {error}");
+                    }
+                }
+                let _ = written.send(true);
+                // Its result waited for this: its parent offers it now.
+                if holds_result {
+                    this.child_moved(&id);
+                }
+            });
         });
     }
 
