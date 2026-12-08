@@ -1600,6 +1600,9 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::Notice { text } | WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
             }
+            WbEvent::ModeChanged { agent, mode, .. } => {
+                blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
+            }
             WbEvent::QueueEdit { seq, text } => {
                 if let Some(Block::User { text: previous, .. }) = users
                     .get(&seq)
@@ -1647,6 +1650,11 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let (blocks, starts) = place_pages(blocks, starts);
     let (blocks, starts) = mark_model_switches(blocks, starts);
     (blocks, starts, running.then_some(spent.0))
+}
+
+/// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
+pub(crate) fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
+    format!("Mode: {}", crate::workspace::mode_words(agent, mode).0)
 }
 
 /// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.
@@ -2915,6 +2923,30 @@ mod tests {
             blocks.iter().filter(|block| matches!(block, Block::Notice(_))).count(),
             2,
             "the compaction and one bypass: {blocks:#?}"
+        );
+    }
+
+    /// A mode change shows as one divider in the words the composer's picker used, not the shared `text`.
+    #[test]
+    fn a_mode_change_reads_as_the_picker_named_it() {
+        use nexus_workbench::event::PermissionMode;
+        let changed = |agent, mode| WbEvent::ModeChanged {
+            agent,
+            mode,
+            text: nexus_workbench::connection_view::mode_notice(mode),
+        };
+        let blocks = blocks(vec![
+            (1, changed(SessionAgent::Claude, PermissionMode::Default)),
+            (2, changed(SessionAgent::Claude, PermissionMode::BypassPermissions)),
+            (3, changed(SessionAgent::Codex, PermissionMode::Auto)),
+        ]);
+        assert_eq!(
+            blocks,
+            vec![
+                Block::Notice("Mode: Manual".into()),
+                Block::Notice("Mode: Bypass permissions".into()),
+                Block::Notice("Mode: Approve for me".into()),
+            ]
         );
     }
 
