@@ -979,7 +979,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     };
     // The agent's own key for this session, so it never holds the sign-in's in place of its own. A Gateway that does
     // not offer the route, or refuses this key (a 4xx), mints none: the agent then runs on the sign-in's key, as
-    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::session_key_of`]).
+    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::mint_result`]).
     let agent_key = match agent_routes::key_without_session(agent, route) {
         Some(key) => key,
         None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
@@ -991,18 +991,15 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     Error::Transport(error) => nexus_client::Error::Transport(error),
                     Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
                 });
-            match agent_routes::session_key_of(answer) {
-                Ok((key, warning)) => {
-                    if let Some(warning) = warning {
-                        ctx.io.err(&format!("{} {warning}", style.warn));
-                    }
-                    key
-                }
-                Err(message) => {
-                    close_session();
-                    return Err(CliError::hint(message, "Try again in a moment.").into());
-                }
+            let (mint, key) = agent_routes::mint_result(answer);
+            if let Some(warning) = mint.warning() {
+                ctx.io.err(&format!("{} {warning}", style.warn));
             }
+            if let agent_routes::Mint::Failed(message) = mint {
+                close_session();
+                return Err(CliError::hint(message, "Try again in a moment.").into());
+            }
+            key
         }
     };
     // The person's skills: written once the session exists (their records name it) and before the agent starts. A failure

@@ -639,8 +639,8 @@ mod launch {
         options.api_key = Some("nx_test".into());
         options.retry = false;
         let client = Client::new(options);
-        let key = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1").await;
-        assert!(key.is_err(), "{key:?}");
+        let launch = crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1").await;
+        assert!(launch.is_err(), "the launch went on");
     }
 
     /// OpenCode through Gateway calls a route a session key does not reach, so it keeps the sign-in's key and asks for

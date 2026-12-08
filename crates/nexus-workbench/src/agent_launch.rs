@@ -731,7 +731,7 @@ pub async fn open_session(
 /// The key the agent runs on for `session_id`, so it never holds the sign-in's in place of its own: every agent that
 /// takes a key Gateway's session key reaches asks for one. A Gateway that does not offer the route, refuses this key
 /// (a 4xx, such as a cloud machine's 403), or opened no session leaves the launch's own key. A 5xx, a transport
-/// failure or a malformed answer stops the launch ([`agent_routes::session_key_of`]).
+/// failure or a malformed answer stops the launch ([`agent_routes::mint_result`]).
 pub async fn agent_session_key(
     client: &Client,
     request: &crate::LaunchRequest,
@@ -755,24 +755,16 @@ pub async fn agent_session_key(
     let answer = client
         .post(&agent_routes::agent_session_token(session_id), json!({}))
         .await;
-    match agent_routes::session_key_of(answer) {
-        Ok((key, warning)) => {
-            if let Some(warning) = warning {
-                eprintln!(
-                    "nexus-workbench: warning: {} session {session_id}: {warning}",
-                    label(request.agent)
-                );
-            }
-            Ok(key)
-        }
-        Err(error) => {
-            eprintln!(
-                "nexus-workbench: error: {} session {session_id} does not start: {error}",
-                label(request.agent)
-            );
-            Err(error)
-        }
+    let (mint, key) = agent_routes::mint_result(answer);
+    let agent = label(request.agent);
+    if let Some(warning) = mint.warning() {
+        eprintln!("nexus-workbench: warning: {agent}: {warning}");
     }
+    if let agent_routes::Mint::Failed(message) = mint {
+        eprintln!("nexus-workbench: error: {agent} does not start: {message}");
+        return Err(message);
+    }
+    Ok(key)
 }
 
 /// The extra plan account a launch starts on: its folder's name, the id `accounts::add` gave it. None: the agent's own
