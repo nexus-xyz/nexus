@@ -9,8 +9,8 @@
 //! `{ "repo", "username", "password" }`.
 //!
 //! The grant is sealed for this machine, so it is no credential by itself. The token stays in memory, goes to git on
-//! standard output and nowhere else: never to a file, a log or an error. A refusal prints nothing to git and one line
-//! on standard error for the person.
+//! standard output after the host learns it for history redaction, and stays out of files, logs and errors. A refusal
+//! prints nothing to git and one line on standard error for the person.
 //!
 //! The agents' `gh` gets the same person's token in `GH_TOKEN`, held in memory ([`keep_token`]). Gateway answers it
 //! only while the session is open: when Gateway refuses, the host forgets it, so an agent started later gets none.
@@ -28,6 +28,9 @@ use serde_json::{Value, json};
 
 use crate::cloud::{CloudFile, SetupFile};
 use crate::files::{Credentials, Paths};
+
+mod credentials_socket;
+pub(crate) use credentials_socket::CredentialRecorder;
 
 /// The user name a GitHub token pushes as.
 pub const USERNAME: &str = "x-access-token";
@@ -462,23 +465,27 @@ pub async fn credential(paths: &Paths, action: &str) -> Result<(), String> {
             let Some(repo) = request.repo() else {
                 return Ok(());
             };
-            let Some(ask) = Ask::load(paths) else {
-                return Ok(());
-            };
-            match ask.token(&repo).await {
-                // Git shows this line. Gateway's words name no token.
-                Err(error) => eprintln!("nexus-host: {}", error.message()),
-                Ok(token) => {
-                    if let Some(answer) = output(&token) {
-                        print!("{answer}");
-                        let _ = std::io::stdout().flush();
-                    }
+            match credential_reply(paths, &repo).await {
+                Err(error) => eprintln!("nexus-host: {error}"),
+                Ok(Some(answer)) => {
+                    print!("{answer}");
+                    let _ = std::io::stdout().flush();
                 }
+                Ok(None) => {}
             }
             Ok(())
         }
         _ => Err("Usage: nexus-host git-credential <get|store|erase>".to_string()),
     }
+}
+
+async fn credential_reply(paths: &Paths, repo: &str) -> Result<Option<String>, String> {
+    let Some(ask) = Ask::load(paths) else { return Ok(None) };
+    let token = ask.token(repo).await.map_err(|error| error.message().to_string())?;
+    credentials_socket::record(paths, &token)
+        .await
+        .map_err(|_| "Could not register the GitHub credential with the running host.".to_string())?;
+    Ok(output(&token))
 }
 
 /// The request on standard input, up to its first blank line or its end.
@@ -741,6 +748,23 @@ mod tests {
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default())
             .unwrap_or_else(|e| panic!("{e}: {request}"));
         assert_eq!(body, json!({ "grant": "sealed-push", "repo": "acme/web" }));
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[tokio::test]
+    async fn the_helper_waits_for_the_host_to_learn_the_requested_repository_token() {
+        let (url, _) = gateway(200, r#"{"repo":"sample/secondary","password":"fake-secondary-token"}"#).await;
+        let paths = machine(&url, "registered");
+        paths.create().expect("private run folder");
+        let secrets = crate::cloud_history::HistorySecrets::default();
+        let recorder = CredentialRecorder::start(&paths, secrets.clone()).expect("recorder");
+
+        let reply = credential_reply(&paths, "sample/secondary").await.expect("reply");
+        assert_eq!(reply, output("fake-secondary-token"));
+        assert!(secrets.hides("fake-secondary-token"));
+
+        drop(recorder);
+        assert!(credential_reply(&paths, "sample/secondary").await.is_err());
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 

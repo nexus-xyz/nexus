@@ -19,6 +19,8 @@ mod shrink;
 
 pub(crate) use secrets::HistorySecrets;
 
+pub(crate) const MIN_SECRET_CHARS: usize = 8;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -70,6 +72,7 @@ pub(crate) async fn begin(
     log: Reader,
     cloud: PathBuf,
     credentials: PathBuf,
+    home: PathBuf,
     files: Arc<AgentFiles>,
     secrets: HistorySecrets,
 ) {
@@ -85,6 +88,9 @@ pub(crate) async fn begin(
     };
     secrets.remember([credentials.token.as_str()]);
     secrets.remember_process_env();
+    secrets
+        .remember_gh_token(crate::provision::github_token_command(&home))
+        .await;
     let gateway = file
         .gateway_url
         .filter(|url| !url.trim().is_empty())
@@ -204,16 +210,15 @@ fn appended_of(answer: &Value) -> Option<i64> {
 /// One event as Gateway takes it: its stored text, else that text with smaller images ([`shrink`]), else only its
 /// size when Gateway would not keep the text.
 fn wire(event: &EventText, redactor: &Redactor) -> (Value, usize) {
-    let body = redactor.body(&event.body);
     let bytes = event.body.len();
-    let body = if body.len() > MAX_EVENT_BYTES {
-        shrink::fit(&body, MAX_EVENT_BYTES)
-            .map(|fitted| redactor.body(&fitted).into_owned())
-            .filter(|fitted| fitted.len() <= MAX_EVENT_BYTES)
-            .map(Cow::Owned)
-    } else {
-        Some(body)
-    };
+    let body = redactor.body(&event.body).and_then(|body| {
+        if body.len() <= MAX_EVENT_BYTES {
+            return Some(body);
+        }
+        let fitted = shrink::fit(&body, MAX_EVENT_BYTES)?;
+        let fitted = redactor.body(&fitted)?.into_owned();
+        (fitted.len() <= MAX_EVENT_BYTES).then_some(Cow::Owned(fitted))
+    });
     let value = match body {
         Some(body) => json!({ "seq": event.seq, "at": event.at, "body": body }),
         None => json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes }),
@@ -274,7 +279,8 @@ pub struct Pusher<L, R> {
 }
 
 impl<L: Log, R: Remote> Pusher<L, R> {
-    pub fn new(log: L, remote: R) -> Self {
+    #[cfg(test)]
+    fn new(log: L, remote: R) -> Self {
         Self::with_secrets(log, remote, HistorySecrets::default())
     }
 
@@ -347,8 +353,7 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             let Ok(sent) = tokio::task::spawn_blocking(move || {
                 // A provision or edit can replace the files before the next agent launch reads them.
                 if let Some(files) = files {
-                    let _ = files.agent_env();
-                    let _ = files.mcp_servers();
+                    files.learn_history_secrets();
                 }
                 batch(&events, &secrets.snapshot())
             })

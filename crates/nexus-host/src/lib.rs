@@ -405,6 +405,17 @@ pub async fn serve_as(
             (Listening::Port(port), accept)
         }
     };
+    let history_inputs = host.history_inputs();
+    let credential_recorder =
+        history_inputs.as_ref().and_then(|(_, secrets)| {
+            match git_push::CredentialRecorder::start(&paths, secrets.clone()) {
+                Ok(recorder) => Some(recorder),
+                Err(error) => {
+                    eprintln!("nexus-host: could not listen for GitHub credential registration: {error}");
+                    None
+                }
+            }
+        });
     ready(&listening);
 
     let upkeep = tokio::spawn({
@@ -481,7 +492,6 @@ pub async fn serve_as(
 
     // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
     // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
-    let history_inputs = host.history_inputs();
     let pushing = history_inputs.as_ref().map(|(_, secrets)| {
         (
             tokio::spawn(git_push::begin(paths.clone())),
@@ -496,6 +506,7 @@ pub async fn serve_as(
             log,
             paths.cloud(),
             paths.credentials(),
+            home,
             files,
             secrets,
         ))
@@ -579,6 +590,7 @@ pub async fn serve_as(
         idle.abort();
     }
     workbench.shutdown().await;
+    drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.
         if let Err(error) = tokio::task::spawn_blocking(move || shells.close_all()).await {

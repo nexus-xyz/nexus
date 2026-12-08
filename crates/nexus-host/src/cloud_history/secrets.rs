@@ -1,25 +1,35 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use nexus_credentials::Kind;
+use nexus_client::agent_entries::Agent;
+use nexus_credentials::{Delivery, Kind};
+use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
+use url::Url;
 
-use super::redact::Redactor;
+use super::redact::{Redactor, SecretSet};
 
 /// Values already seen by the host. Keep rotations in memory for events waiting to upload.
 #[derive(Clone, Default)]
-pub(crate) struct HistorySecrets(Arc<RwLock<Redactor>>);
+pub(crate) struct HistorySecrets(Arc<Mutex<SecretSet>>);
 
 impl HistorySecrets {
+    #[cfg(test)]
+    pub(crate) fn hides(&self, text: &str) -> bool {
+        self.snapshot().body(text).as_deref() == Some("[redacted]")
+    }
+
     pub(crate) fn remember<'a>(&self, values: impl IntoIterator<Item = &'a str>) {
-        let mut redactor = self.0.write().unwrap_or_else(|error| error.into_inner());
-        for value in values {
-            redactor.remember(value);
-        }
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remember(values);
     }
 
     pub(super) fn snapshot(&self) -> Redactor {
-        self.0.read().unwrap_or_else(|error| error.into_inner()).clone()
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).snapshot()
     }
 
     pub(super) fn remember_process_env(&self) {
@@ -31,35 +41,82 @@ impl HistorySecrets {
         self.remember(credential_variables().filter_map(|name| env.get(name).map(String::as_str)));
     }
 
+    pub(super) async fn remember_gh_token(&self, command: std::process::Command) {
+        let mut command = tokio::process::Command::from(command);
+        command
+            .env_remove(crate::git_push::TOKEN_KEY)
+            .env_remove(crate::git_push::OTHER_TOKEN_KEY);
+        command
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await
+            && output.status.success()
+            && let Ok(token) = std::str::from_utf8(&output.stdout)
+            && crate::git_push::usable(token.trim())
+        {
+            self.remember([token.trim()]);
+        }
+    }
+
     pub(crate) fn remember_mcp_credentials(&self, servers: &Map<String, Value>) {
+        let mut secrets = Vec::new();
         for server in servers.values() {
             if let Some(env) = server.get("env").and_then(Value::as_object) {
-                self.remember(credential_variables().filter_map(|name| env.get(name)?.as_str()));
+                secrets.extend(env.values().filter_map(Value::as_str).map(Cow::Borrowed));
             }
             if let Some(headers) = server.get("headers").and_then(Value::as_object) {
-                for (name, value) in headers {
-                    if ["authorization", "proxy-authorization", "x-api-key"]
-                        .iter()
-                        .any(|header| name.eq_ignore_ascii_case(header))
-                        && let Some(value) = value.as_str()
+                for (name, value) in headers.iter().filter_map(|(name, value)| Some((name, value.as_str()?))) {
+                    secrets.push(Cow::Borrowed(value));
+                    let registered = credential_headers().any(|header| header.eq_ignore_ascii_case(name));
+                    if registered {
+                        secrets.push(Cow::Borrowed(value.trim()));
+                    }
+                    if let Some((scheme, token)) = value.trim().split_once(char::is_whitespace)
+                        && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
                     {
-                        self.remember([value]);
-                        if let Some((_, token)) = value.split_once(' ') {
-                            self.remember([token]);
-                        }
+                        secrets.push(Cow::Borrowed(token.trim()));
                     }
                 }
             }
+            if let Some(url) = server
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(|url| Url::parse(url).ok())
+            {
+                let raw_query = url.query().into_iter().flat_map(|query| query.split('&'));
+                let parts = [Some(url.username()), url.password()].into_iter().flatten();
+                for value in parts.chain(raw_query.filter_map(|pair| pair.split_once('=').map(|(_, value)| value))) {
+                    secrets.push(Cow::Owned(value.to_owned()));
+                    secrets.push(Cow::Owned(percent_decode_str(value).decode_utf8_lossy().into_owned()));
+                }
+                secrets.extend(url.query_pairs().map(|(_, value)| Cow::Owned(value.into_owned())));
+            }
         }
+        self.remember(secrets.iter().map(|value| value.as_ref()));
     }
 }
 
+#[cfg(test)]
+#[path = "secrets_tests.rs"]
+mod tests;
+
 fn credential_variables() -> impl Iterator<Item = &'static str> {
-    Kind::ALL.into_iter().flat_map(Kind::env_names).chain([
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "XAI_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-    ])
+    let provider_keys = Agent::ALL
+        .into_iter()
+        .flat_map(|agent| agent.entry().billing.plan_overrides.iter().copied());
+    Kind::ALL
+        .into_iter()
+        .flat_map(Kind::env_names)
+        .chain(provider_keys.filter(|name| name.ends_with("_API_KEY")))
+}
+
+fn credential_headers() -> impl Iterator<Item = &'static str> {
+    Kind::ALL
+        .into_iter()
+        .flat_map(|kind| kind.definition().deliveries())
+        .filter_map(|(_, delivery)| match delivery {
+            Delivery::Header(name) => Some(*name),
+            _ => None,
+        })
 }

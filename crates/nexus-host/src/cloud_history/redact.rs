@@ -1,46 +1,75 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use aho_corasick::AhoCorasick;
 use serde_json::Value;
+
+use super::MIN_SECRET_CHARS;
 
 const MARKER: &str = "[redacted]";
 
+#[derive(Default)]
+pub(super) struct SecretSet {
+    values: HashSet<String>,
+    redactor: Redactor,
+}
+
+impl SecretSet {
+    pub(super) fn remember<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
+        let mut changed = false;
+        for value in values {
+            if value.chars().take(MIN_SECRET_CHARS).count() == MIN_SECRET_CHARS && !self.values.contains(value) {
+                self.values.insert(value.to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            self.redactor = match AhoCorasick::new(&self.values) {
+                Ok(matcher) => Redactor::Ready(Arc::new(matcher)),
+                Err(_) => Redactor::Unavailable,
+            };
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Redactor {
+        self.redactor.clone()
+    }
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Redactor {
-    values: Vec<Arc<str>>,
+pub(super) enum Redactor {
+    #[default]
+    Empty,
+    Ready(Arc<AhoCorasick>),
+    Unavailable,
 }
 
 impl Redactor {
-    pub(super) fn remember(&mut self, value: &str) {
-        if value.chars().take(8).count() < 8 || self.values.iter().any(|known| known.as_ref() == value) {
-            return;
-        }
-        let index = self.values.partition_point(|known| known.len() >= value.len());
-        self.values.insert(index, Arc::from(value));
-    }
-
     fn text(&self, text: &str) -> Option<String> {
-        let mut matches: Vec<_> = self
-            .values
-            .iter()
-            .flat_map(|value| {
-                text.match_indices(value.as_ref())
-                    .map(|(start, found)| (start, start + found.len()))
-            })
-            .collect();
-        if matches.is_empty() {
+        let Self::Ready(matcher) = self else { return None };
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        // Matches arrive in end order. Merge overlaps so the longest match is covered in full.
+        for found in matcher.find_overlapping_iter(text) {
+            let mut start = found.start();
+            while let Some(&(previous_start, previous_end)) = ranges.last() {
+                if previous_end <= start {
+                    break;
+                }
+                ranges.pop();
+                start = start.min(previous_start);
+            }
+            ranges.push((start, found.end()));
+        }
+        if ranges.is_empty() {
             return None;
         }
-        // Merge overlapping matches in the original text. Never search the inserted markers.
-        matches.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
         let mut redacted = String::with_capacity(text.len());
         let mut end = 0;
-        for (start, next) in matches {
-            if start >= end {
-                redacted.push_str(&text[end..start]);
-                redacted.push_str(MARKER);
-            }
-            end = end.max(next);
+        for (start, next) in ranges {
+            redacted.push_str(&text[end..start]);
+            redacted.push_str(MARKER);
+            end = next;
         }
         redacted.push_str(&text[end..]);
         Some(redacted)
@@ -93,19 +122,21 @@ impl Redactor {
         }
     }
 
-    pub(super) fn body<'a>(&self, body: &'a str) -> Cow<'a, str> {
-        if self.values.is_empty() {
-            return Cow::Borrowed(body);
+    pub(super) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
+        match self {
+            Self::Empty => return Some(Cow::Borrowed(body)),
+            Self::Unavailable => return None,
+            Self::Ready(_) => {}
         }
-        match serde_json::from_str(body) {
+        Some(match serde_json::from_str(body) {
             Ok(mut event) => {
                 if self.json(&mut event, true) {
-                    return Cow::Owned(event.to_string());
+                    return Some(Cow::Owned(event.to_string()));
                 }
                 Cow::Borrowed(body)
             }
             Err(_) => self.text(body).map_or(Cow::Borrowed(body), Cow::Owned),
-        }
+        })
     }
 }
 

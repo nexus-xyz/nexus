@@ -320,7 +320,7 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read(AGENT_ENV_FILE) else {
+        let Some(text) = self.read(AGENT_ENV_FILE, true) else {
             return Vec::new();
         };
         let env = parse_env(&text);
@@ -328,6 +328,19 @@ impl AgentFiles {
             secrets.remember(env.iter().map(|(_, value)| value.as_str()));
         }
         env
+    }
+
+    /// Learn current values without changing which warnings an agent launch has seen.
+    pub(crate) fn learn_history_secrets(&self) {
+        let Some(secrets) = &self.history_secrets else { return };
+        if let Some(text) = self.read(AGENT_ENV_FILE, false) {
+            secrets.remember(parse_env(&text).iter().map(|(_, value)| value.as_str()));
+        }
+        if let Some(text) = self.read("mcp.json", false)
+            && let Ok(servers) = parse_mcp(&text)
+        {
+            secrets.remember_mcp_credentials(&servers);
+        }
     }
 
     /// Builds the resume hook environment once `agent.env` contains an allowed pair.
@@ -353,7 +366,7 @@ impl AgentFiles {
     }
 
     fn read_mcp_servers(&self) -> Option<Map<String, Value>> {
-        let text = self.read("mcp.json")?;
+        let text = self.read("mcp.json", true)?;
         match parse_mcp(&text) {
             Ok(servers) => {
                 if let Some(secrets) = &self.history_secrets {
@@ -369,49 +382,56 @@ impl AgentFiles {
     }
 
     /// The file's text, when it is there, small, and private; a warning (once) when it is there and not usable.
-    fn read(&self, name: &'static str) -> Option<String> {
+    fn read(&self, name: &'static str, report: bool) -> Option<String> {
+        let warn = |why: &str| {
+            if report {
+                self.warn(name, why);
+            }
+        };
+        let clear = || {
+            if report {
+                self.clear(name);
+            }
+        };
         let path = self.root.join(name);
         let mut file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.clear(name);
+                clear();
                 return None;
             }
             Err(error) => {
-                self.warn(name, &format!("it cannot be opened ({})", error.kind()));
+                warn(&format!("it cannot be opened ({})", error.kind()));
                 return None;
             }
         };
         // The opened file's own mode, so it cannot change between the check and the read.
         let Ok(meta) = file.metadata() else {
-            self.warn(name, "it cannot be inspected");
+            warn("it cannot be inspected");
             return None;
         };
         if !meta.is_file() {
-            self.warn(name, "it is not a regular file");
+            warn("it is not a regular file");
             return None;
         }
         if meta.permissions().mode() & 0o077 != 0 {
-            self.warn(
-                name,
-                &format!(
-                    "other users can read it (mode {:o}); run `chmod 600 {}`",
-                    meta.permissions().mode() & 0o777,
-                    path.display()
-                ),
-            );
+            warn(&format!(
+                "other users can read it (mode {:o}); run `chmod 600 {}`",
+                meta.permissions().mode() & 0o777,
+                path.display()
+            ));
             return None;
         }
         if meta.len() > MAX_BYTES {
-            self.warn(name, "it is too big");
+            warn("it is too big");
             return None;
         }
         let mut text = String::new();
         if file.by_ref().take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            self.warn(name, "it is not text");
+            warn("it is not text");
             return None;
         }
-        self.clear(name);
+        clear();
         Some(text)
     }
 
