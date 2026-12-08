@@ -3806,10 +3806,11 @@
     {
       "name": "sessions",
       "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
-      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once.",
+      "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
       "examples": [
         "nexus sessions list",
         "nexus sessions start --project . \"Find why the tests are slow\"",
+        "nexus sessions start --cloud --repo acme/web --agent claude \"Find why the tests are slow\" --wait",
         "nexus sessions send <id> \"Now fix it\"",
         "nexus sessions show <id>",
         "nexus sessions wait <id>",
@@ -3913,9 +3914,43 @@
             {
               "name": "--json",
               "description": "Print only JSON on stdout"
+            },
+            {
+              "name": "--cloud",
+              "description": "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop"
+            },
+            {
+              "name": "--repo",
+              "value": "<owner/name>",
+              "description": "With --cloud: the GitHub repository its machine clones, owner/name; default: none"
+            },
+            {
+              "name": "--title",
+              "value": "<T>",
+              "description": "With --cloud: the session's title"
+            },
+            {
+              "name": "--idempotency-key",
+              "value": "<K>",
+              "description": "With --cloud: names the session, so the same start again answers the same session; default: a new key"
+            },
+            {
+              "name": "--wait",
+              "description": "With --cloud: wait until the session runs, stops or fails (exit 1 when it fails)"
+            },
+            {
+              "name": "--timeout",
+              "value": "<S>",
+              "description": "Wait up to this many seconds (default 1800)"
             }
           ],
-          "examples": []
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus sessions start \"<prompt>\" --cloud [--repo owner/name] [--agent A] [--model M] [--title T] [--idempotency-key K] [--wait] [--timeout S] [--json]",
+              "description": "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails"
+            }
+          ]
         },
         {
           "name": "sessions send",
