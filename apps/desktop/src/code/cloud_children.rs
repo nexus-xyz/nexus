@@ -142,13 +142,13 @@ pub fn nest(projects: &mut Vec<CodeProject>, rows: &[Session]) {
             threads.insert(row.id.as_str(), thread);
         }
     }
-    let mut links: Vec<(u32, &Session, &str, &str)> = rows
+    let mut links: Vec<(usize, &Session, &str, &str)> = rows
         .iter()
         .filter_map(|row| {
             let parent = row.parent_session_id.as_deref()?;
             let thread = *threads.get(row.id.as_str())?;
             let at = *threads.get(parent)?;
-            (thread != at).then_some((row.depth.unwrap_or(u32::MAX), row, thread, at))
+            (thread != at).then_some((depth(rows, row), row, thread, at))
         })
         .collect();
     // Gateway lists the newest session first, so a grandchild comes before its parent: file the shallowest first, or a
@@ -191,6 +191,23 @@ pub fn nest(projects: &mut Vec<CodeProject>, rows: &[Session]) {
     }
 }
 
+/// How many parents `row` has in `rows`, counted up its chain: Gateway's own `depth` may be absent. A loop stops at
+/// the number of rows.
+fn depth(rows: &[Session], row: &Session) -> usize {
+    let mut depth = 0;
+    let mut at = row;
+    while let Some(parent) = at.parent_session_id.as_deref() {
+        match rows.iter().find(|row| row.id == parent) {
+            Some(next) if depth < rows.len() => {
+                depth += 1;
+                at = next;
+            }
+            _ => break,
+        }
+    }
+    depth
+}
+
 /// Where the row of thread `thread` is: its project's index and its own.
 fn place(projects: &[CodeProject], thread: &str) -> Option<(usize, usize)> {
     projects.iter().enumerate().find_map(|(index, project)| {
@@ -202,8 +219,10 @@ fn place(projects: &[CodeProject], thread: &str) -> Option<(usize, usize)> {
     })
 }
 
-/// The row of a thread this computer lists in no project: its session's title and agent, at rest, on its machine.
+/// The row of a thread this computer lists in no project: its session's title and agent, at rest, on its machine. A
+/// session with no cloud machine runs on another computer, and a row with no machine would read as this computer's.
 fn nest_stand_in(row: &Session, thread: &str) -> Option<CodeSession> {
+    let machine = row.machine_id()?.to_string();
     let summary: ThreadSummary = serde_json::from_value(json!({
         "id": thread, "projectId": "", "title": row.title.clone().unwrap_or_default(),
         "agent": row.agent.as_deref().unwrap_or("claude"), "model": row.model,
@@ -213,7 +232,7 @@ fn nest_stand_in(row: &Session, thread: &str) -> Option<CodeSession> {
     }))
     .ok()?;
     let mut session = CodeSession::of(summary);
-    session.machine = row.machine_id().map(str::to_string);
+    session.machine = Some(machine);
     Some(session)
 }
 
