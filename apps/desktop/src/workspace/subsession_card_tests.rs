@@ -115,6 +115,51 @@ fn a_start_that_made_no_session_keeps_its_row() {
     assert!(blocks.iter().any(in_run), "Do it here stays a step of the run");
 }
 
+fn approval(seq: i64, request_id: &str, rules: &[serde_json::Value]) -> nexus_workbench::event::StoredEvent {
+    nexus_workbench::event::StoredEvent {
+        thread_id: "t_tax".into(),
+        seq,
+        at: seq,
+        event: WbEvent::Approval {
+            request_id: request_id.into(),
+            tool_use_id: None,
+            tool: "Bash".into(),
+            input: json!({"command": "cargo test"}),
+            description: None,
+            suggestions: rules
+                .iter()
+                .map(|raw| nexus_workbench::event::PermissionSuggestion {
+                    kind: "addRules".into(),
+                    label: "rule".into(),
+                    raw: raw.clone(),
+                })
+                .collect(),
+            parent: None,
+        },
+    }
+}
+
+#[test]
+fn a_childs_request_keeps_the_rule_allow_for_this_session_sends() {
+    let mut log = super::ChildLog::new(nexus_workbench::event::SessionAgent::Claude);
+    let project = json!({"type": "addRules", "destination": "projectSettings"});
+    let session = json!({"type": "addRules", "destination": "session"});
+    log.push(&[
+        approval(1, "req-session", &[project.clone(), session]),
+        approval(2, "req-project", &[project]),
+    ]);
+    assert_eq!(
+        log.for_session.get("req-session"),
+        Some(&1),
+        "the approval card's own pick"
+    );
+    assert_eq!(
+        log.for_session.get("req-project"),
+        None,
+        "a rule kept past the session never stands in: no Allow for this session"
+    );
+}
+
 const PARENT: &str = "parent";
 
 /// A parent session open on `events`, with its finished child `t_tax`.

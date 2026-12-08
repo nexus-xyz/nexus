@@ -172,8 +172,10 @@ pub enum SubsessionCardAction {
     Message,
     /// Stop this child, and the sessions it started.
     Stop,
-    /// Answer its open approval: allow it once.
+    /// Answer its open approval: allow it.
     Allow,
+    /// Answer its open approval: allow it, and the like for the rest of its session (the rule the agent offers).
+    AllowSession,
     /// Answer its open approval: deny it.
     Deny,
     /// Merge its branch into the parent's branch (workstream E).
@@ -187,13 +189,16 @@ pub enum SubsessionCardAction {
 }
 
 impl SubsessionCardAction {
+    /// Its words; the answers are the approval card's own (`permission_queue.rs`, canon `canon_transcript.py`).
     pub fn label(self) -> &'static str {
+        use crate::workspace::permission_queue::{ALLOW, ALLOW_SESSION, DENY};
         match self {
             SubsessionCardAction::Open => "Open",
             SubsessionCardAction::Message => "Message",
             SubsessionCardAction::Stop => "Stop",
-            SubsessionCardAction::Allow => "Allow once",
-            SubsessionCardAction::Deny => "Deny",
+            SubsessionCardAction::Allow => ALLOW,
+            SubsessionCardAction::AllowSession => ALLOW_SESSION,
+            SubsessionCardAction::Deny => DENY,
             SubsessionCardAction::Merge => "Merge into this branch",
             SubsessionCardAction::ReviewDiff => "Review diff",
             SubsessionCardAction::OpenPr => "Open PR",
@@ -201,9 +206,12 @@ impl SubsessionCardAction {
         }
     }
 
-    /// The approval card's two answers, drawn as its buttons.
+    /// The approval card's answers, drawn as its buttons.
     pub fn answers(self) -> bool {
-        matches!(self, SubsessionCardAction::Allow | SubsessionCardAction::Deny)
+        matches!(
+            self,
+            SubsessionCardAction::Allow | SubsessionCardAction::AllowSession | SubsessionCardAction::Deny
+        )
     }
 }
 
@@ -220,12 +228,16 @@ pub struct Reach {
     pub controlled: bool,
     /// Its open approval can be answered in the card: a tool's request, not a question or a plan.
     pub inline_answer: bool,
+    /// Its agent offers a rule for the rest of the session (`permission_queue::session_suggestion`): "Allow for this
+    /// session" shows, as on the approval card.
+    pub for_session: bool,
     /// It has a branch of its own in a worktree, not a review's checkout.
     pub branch: bool,
 }
 
-/// The card's buttons, in the order they show. Live: Open, Message, Stop; needing the person: Allow once, Deny, Open
-/// (a question or a plan is answered in its session); finished: Merge into this branch, Review diff, Open PR, Discard.
+/// The card's buttons, in the order they show. Live: Open, Message, Stop; needing the person: the approval card's
+/// Allow, Allow for this session (when the agent offers a session rule), Deny, then Open (a question or a plan is
+/// answered in its session); finished: Merge into this branch, Review diff, Open PR, Discard.
 pub fn actions(state: CardState, reach: Reach, merge_ready: bool) -> Vec<SubsessionCardAction> {
     use SubsessionCardAction::*;
     match state {
@@ -236,7 +248,13 @@ pub fn actions(state: CardState, reach: Reach, merge_ready: bool) -> Vec<Subsess
             }
             shown
         }
-        CardState::Needs if reach.controlled && reach.inline_answer => vec![Allow, Deny, Open],
+        CardState::Needs if reach.controlled && reach.inline_answer => {
+            if reach.for_session {
+                vec![Allow, AllowSession, Deny, Open]
+            } else {
+                vec![Allow, Deny, Open]
+            }
+        }
         CardState::Needs => vec![Open],
         CardState::Completed | CardState::Failed | CardState::Stopped => {
             let mut shown = Vec::new();

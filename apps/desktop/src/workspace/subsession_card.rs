@@ -24,7 +24,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::crew_fold::{AgentNode, AgentStatus, CrewFolder};
-use nexus_workbench::event::{Decision, Sender, SessionAgent, StoredEvent};
+use nexus_workbench::event::{Decision, Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
 
@@ -55,9 +55,40 @@ pub(in crate::workspace) struct Cards {
     next: Option<Instant>,
 }
 
+/// A child's log as read so far: folded, and the session rule each of its requests offers.
+struct ChildLog {
+    folder: CrewFolder,
+    /// By request id: the suggestion "Allow for this session" keeps (`permission_queue::session_suggestion`).
+    for_session: HashMap<String, usize>,
+}
+
+impl ChildLog {
+    fn new(agent: SessionAgent) -> Self {
+        Self {
+            folder: CrewFolder::new(agent),
+            for_session: HashMap::new(),
+        }
+    }
+
+    fn push(&mut self, events: &[StoredEvent]) {
+        for stored in events {
+            if let WbEvent::Approval {
+                request_id,
+                suggestions,
+                ..
+            } = &stored.event
+                && let Some(index) = super::permission_queue::session_suggestion(suggestions)
+            {
+                self.for_session.insert(request_id.clone(), index);
+            }
+        }
+        self.folder.push(events);
+    }
+}
+
 /// A child's log, folded.
 struct Live {
-    folder: Arc<Mutex<CrewFolder>>,
+    log: Arc<Mutex<ChildLog>>,
     /// Its latest action, in one line ("Run cargo test -p checkout").
     doing: Option<String>,
     /// Its oldest open approval.
@@ -69,8 +100,10 @@ struct Ask {
     request_id: String,
     /// What it asks, in one line (`agents_tool::model::need_line`).
     line: String,
-    /// A tool's request, answered with Allow once or Deny; not a question or a plan.
+    /// A tool's request, answered with Allow, Allow for this session or Deny; not a question or a plan.
     inline: bool,
+    /// The session rule its agent offers, sent with "Allow for this session"; none, and that answer does not show.
+    for_session: Option<usize>,
 }
 
 /// What decides a card's height: when it changes, its row is measured again.
@@ -180,6 +213,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
     let reach = Reach {
         controlled: session.is_some() && ws.runs(child).is_some(),
         inline_answer: ask.is_some_and(|ask| ask.inline),
+        for_session: ask.is_some_and(|ask| ask.for_session.is_some()),
         branch: branch.is_some() && !session.is_some_and(|session| session.review),
     };
     let (created, updated) = session.map_or((0, 0), |session| (session.created_at, session.updated_at));
@@ -353,7 +387,7 @@ pub(super) fn render(
                 let child = child.clone();
                 let id = SharedString::from(format!("subsession-{ix}-{action:?}"));
                 let button = if action.answers() {
-                    // The approval card's own buttons: Allow once is its main answer.
+                    // The approval card's own buttons: Allow is its main answer.
                     answer_button(
                         id,
                         action.label(),
@@ -457,10 +491,10 @@ pub(super) fn poll(ws: &mut Workspace, cx: &mut Context<Workspace>) {
             continue;
         };
         let folder = cards.live.get(child).map_or_else(
-            || Arc::new(Mutex::new(CrewFolder::new(session.agent))),
-            |live| live.folder.clone(),
+            || Arc::new(Mutex::new(ChildLog::new(session.agent))),
+            |live| live.log.clone(),
         );
-        let after = folder.lock().ok().and_then(|folder| folder.last_seq()).unwrap_or(0);
+        let after = folder.lock().ok().and_then(|log| log.folder.last_seq()).unwrap_or(0);
         let read = runs.call("wb_thread_events", json!({"threadId": child, "afterSeq": after}));
         reads.push((child.clone(), folder, read));
     }
@@ -485,9 +519,14 @@ pub(super) fn poll(ws: &mut Workspace, cx: &mut Context<Workspace>) {
                 Err(_) => Vec::new(),
             };
             let lead = match folder.lock() {
-                Ok(mut folded) => {
-                    folded.push(&events);
-                    folded.crew().lead().clone()
+                Ok(mut log) => {
+                    log.push(&events);
+                    let lead = log.folder.crew().lead().clone();
+                    let for_session = lead
+                        .needs
+                        .first()
+                        .and_then(|need| log.for_session.get(&need.request_id).copied());
+                    (lead, for_session)
                 }
                 Err(_) => continue,
             };
@@ -504,8 +543,8 @@ pub(super) fn poll(ws: &mut Workspace, cx: &mut Context<Workspace>) {
             let cards = &mut view.subsessions;
             cards.reading = false;
             cards.next = Some(Instant::now() + every);
-            for (child, folder, lead) in read {
-                cards.live.insert(child, live_of(folder, &lead));
+            for (child, log, (lead, for_session)) in read {
+                cards.live.insert(child, live_of(log, &lead, for_session));
             }
             cx.notify();
         });
@@ -515,8 +554,9 @@ pub(super) fn poll(ws: &mut Workspace, cx: &mut Context<Workspace>) {
     .detach();
 }
 
-/// What a child's folded log says now: its latest action and its oldest open approval.
-fn live_of(folder: Arc<Mutex<CrewFolder>>, lead: &AgentNode) -> Live {
+/// What a child's folded log says now: its latest action and its oldest open approval, with the session rule that
+/// approval offers.
+fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usize>) -> Live {
     let doing = lead
         .recent
         .last()
@@ -529,8 +569,9 @@ fn live_of(folder: Arc<Mutex<CrewFolder>>, lead: &AgentNode) -> Live {
             request_id: need.request_id.clone(),
             line: super::agents_tool::model::need_line(lead),
             inline: need.tool != QUESTION_TOOL && need.tool != PLAN_TOOL,
+            for_session,
         });
-    Live { folder, doing, asks }
+    Live { log, doing, asks }
 }
 
 /// Measure again the row of each card whose look changed since it was last drawn.
@@ -582,11 +623,16 @@ pub(super) fn answer(ws: &mut Workspace, child: &str, decision: Decision, cx: &m
         return;
     };
     let parent = view.id.clone();
+    // "Allow for this session" keeps the rule its agent offered, as the approval card sends it (`permission_queue.rs`).
+    let suggestion = match decision {
+        Decision::AllowSession => ask.for_session,
+        _ => None,
+    };
     let result = runs.call(
         "wb_approve",
         json!({
             "threadId": child, "requestId": ask.request_id, "decision": decision,
-            "suggestion": null, "message": null, "answers": null,
+            "suggestion": suggestion, "message": null, "answers": null,
         }),
     );
     if let View::Code(view) = &mut ws.view {

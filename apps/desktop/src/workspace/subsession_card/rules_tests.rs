@@ -141,10 +141,20 @@ fn the_actions_follow_the_state() {
     let local = Reach {
         controlled: true,
         inline_answer: true,
+        for_session: false,
         branch: true,
     };
     assert_eq!(actions(CardState::Running, local, false), [Open, Message, Stop]);
     assert_eq!(actions(CardState::Needs, local, false), [Allow, Deny, Open]);
+    // The agent offers a rule for the session: the approval card's three answers, in the canon's order.
+    let session = Reach {
+        for_session: true,
+        ..local
+    };
+    assert_eq!(
+        actions(CardState::Needs, session, false),
+        [Allow, AllowSession, Deny, Open]
+    );
     // A question or a plan is answered in its session.
     let question = Reach {
         inline_answer: false,
@@ -167,6 +177,16 @@ fn the_actions_follow_the_state() {
     assert_eq!(actions(CardState::Needs, cloud, true), [Open]);
     assert!(actions(CardState::Completed, cloud, true).is_empty());
     assert!(!merge_actions_ready(), "workstream E turns these on");
+}
+
+#[test]
+fn the_answers_say_what_the_approval_card_says() {
+    assert_eq!(
+        (Allow.label(), AllowSession.label(), Deny.label()),
+        ("Allow", "Allow for this session", "Deny")
+    );
+    assert!(Allow.answers() && AllowSession.answers() && Deny.answers());
+    assert!(!Open.answers() && !Stop.answers());
 }
 
 #[test]

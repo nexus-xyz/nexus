@@ -270,6 +270,9 @@ impl Workspace {
                 cx.notify();
             }
             SubsessionCardAction::Allow => super::subsession_card::answer(self, child, Decision::Allow, cx),
+            SubsessionCardAction::AllowSession => {
+                super::subsession_card::answer(self, child, Decision::AllowSession, cx)
+            }
             SubsessionCardAction::Deny => super::subsession_card::answer(self, child, Decision::Deny, cx),
             // The pull request it has, else the form that commits, pushes its branch and opens one, in its top bar.
             SubsessionCardAction::OpenPr => {
