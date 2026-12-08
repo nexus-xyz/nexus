@@ -124,6 +124,28 @@ impl<'a> Crews<'a> {
             .count()
     }
 
+    /// The sessions `id` started that still work, themselves or below them: what the crew line's Stop reaches while
+    /// `id`'s own turn runs ([`CrewStop::Subsessions`]), oldest first as their rows came.
+    pub fn working_children(&self, id: &'a str) -> Vec<&'a str> {
+        self.children
+            .get(id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|child| {
+                self.by_id
+                    .get(child)
+                    .is_some_and(|session| session.facts.running() || session.facts.in_background)
+                    || self.running(child) > 0
+            })
+            .collect()
+    }
+
+    /// Every session below `id`, each once: what "Archive with subsessions" archives with it.
+    pub fn below(&self, id: &'a str) -> Vec<&'a str> {
+        self.descendants(id).into_iter().map(|session| session.id).collect()
+    }
+
     /// Where `id` sits in its tree.
     pub fn place(&self, id: &'a str) -> Place {
         let parent = self.by_id.get(id).and_then(|session| session.parent);
@@ -216,6 +238,34 @@ pub fn crew_chips(facts: &Facts, place: &Place) -> Vec<Chip> {
         });
     }
     chips
+}
+
+/// What the crew line's Stop does, with `running` sessions at work below the parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrewStop {
+    /// The parent runs nothing: Stop is the person's Stop on it, which halts it and stops every session below it.
+    Tree,
+    /// The parent's turn runs: Stop stops only the subsessions (each with the ones it started). The parent's own turn
+    /// keeps going: its own Interrupt and Stop are the composer's.
+    Subsessions,
+}
+
+/// The crew line's Stop for a parent whose facts are `parent`, with `running` sessions at work below it; None while
+/// nothing below it works.
+pub fn crew_stop(parent: &Facts, running: usize) -> Option<CrewStop> {
+    (running > 0).then(|| {
+        if parent.lead_idle() {
+            CrewStop::Tree
+        } else {
+            CrewStop::Subsessions
+        }
+    })
+}
+
+/// Whether a session's menu offers "Archive with subsessions": it is not archived, and it has subsessions that are
+/// not (`open_below`).
+pub fn archive_with_subsessions(archived: bool, open_below: usize) -> bool {
+    !archived && open_below > 0
 }
 
 /// "1 subsession runs", "3 subsessions run".
