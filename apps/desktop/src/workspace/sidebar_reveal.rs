@@ -101,7 +101,9 @@ pub(super) fn offset_to_show(offset: f32, max: f32, row: Row, view: Row) -> f32 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: `gpui_kit::*` brings its own `test` macro over `#[test]`.
+    use super::{Reveal, Row, offset_to_show};
+    use gpui_kit::ScrollHandle;
 
     const VIEW: Row = Row {
         top: 100.,

@@ -391,12 +391,6 @@ fn more_makes_a_new_section_under_the_others(cx: &mut TestAppContext) {
     assert!(!open, "the menu closed");
 }
 
-/// The sidebar list's box, and a head's, in window pixels.
-fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    cx.debug_bounds(selector.to_string().leak())
-        .unwrap_or_else(|| panic!("{selector} is drawn"))
-}
-
 #[gpui_kit::test]
 fn a_new_section_scrolls_the_list_to_its_head(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
