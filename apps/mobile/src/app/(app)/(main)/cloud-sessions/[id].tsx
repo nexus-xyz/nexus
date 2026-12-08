@@ -349,7 +349,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       </>}
       <SheetRow label="Cancel" onPress={() => showEndSheet(false)} />
     </Sheet>
-    <CloudSessionMenu step={menu} title={title} canSleep={canSleep} onClose={() => setMenu(null)} onSleep={sleep} onEnd={archiveOrDelete} />
+    <CloudSessionMenu step={menu} title={title} canSleep={canSleep} target={row} onAsk={() => setMenu({ kind: "sideChats" })}
+      onClose={() => setMenu(null)} onSleep={sleep} onEnd={archiveOrDelete} />
     <Sheet visible={askSheet && approvals.length > 0} onClose={() => setAskSheet(false)}>
       <SheetTitle>{approvals.length > 1 ? `${approvals.length} asks` : "Needs you"}</SheetTitle>
       <ScrollView style={styles.sheet} contentContainerStyle={styles.approvalList} keyboardShouldPersistTaps="handled">{cards(approvals)}</ScrollView>

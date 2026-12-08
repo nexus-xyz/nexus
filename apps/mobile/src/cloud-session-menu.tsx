@@ -1,4 +1,6 @@
 import { Pressable, ScrollView, StyleSheet } from "react-native";
+import { CloudSideChatSheet } from "@/cloud-side-chat-sheet";
+import type { SteerTarget } from "@/cloud-steer";
 import { Icon } from "@/icon";
 import { Busy, Footnote } from "@/list";
 import { pressedFill, ripple } from "@/press";
@@ -6,7 +8,7 @@ import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { useTheme } from "@/theme";
 
 export type EndAction = "archive" | "delete";
-export type CloudSessionMenuStep = { kind: "menu" } | { kind: "warning"; action: EndAction; machineId: string; worktrees: string[] };
+export type CloudSessionMenuStep = { kind: "menu" } | { kind: "sideChats" } | { kind: "warning"; action: EndAction; machineId: string; worktrees: string[] };
 
 export function CloudSessionMenuButton({ disabled, loading, onPress }: { disabled: boolean; loading: boolean; onPress: () => void }) {
   const theme = useTheme();
@@ -19,10 +21,12 @@ export function CloudSessionMenuButton({ disabled, loading, onPress }: { disable
   );
 }
 
-export function CloudSessionMenu({ step, title, canSleep, onClose, onSleep, onEnd }: {
+export function CloudSessionMenu({ step, title, canSleep, target, onAsk, onClose, onSleep, onEnd }: {
   step: CloudSessionMenuStep | null;
   title: string;
   canSleep: boolean;
+  target: SteerTarget;
+  onAsk: () => void;
   onClose: () => void;
   onSleep: () => void;
   onEnd: (action: EndAction, force: boolean) => void;
@@ -43,9 +47,12 @@ export function CloudSessionMenu({ step, title, canSleep, onClose, onSleep, onEn
         <SheetRow label="Keep the session" onPress={onClose} />
         <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
       </>
+    ) : step?.kind === "sideChats" ? (
+      <CloudSideChatSheet key={`${target.machineId}:${target.threadId}`} target={target} />
     ) : (
       <>
         <SheetTitle>{title}</SheetTitle>
+        <SheetRow label="Ask about this session" onPress={onAsk} />
         {canSleep ? <SheetRow label="Put to sleep" onPress={onSleep} /> : null}
         <SheetRow label="Archive" onPress={() => onEnd("archive", false)} />
         <SheetRow label="Delete" tone="danger" onPress={() => onEnd("delete", false)} />

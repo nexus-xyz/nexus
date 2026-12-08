@@ -94,7 +94,9 @@ export class CloudSteer {
     this.close();
   }
 
-  private host(target: SteerTarget): Promise<CloudRelay> {
+  /** Opens the session's host stream, waking its machine when it sleeps. */
+  host(target: SteerTarget): Promise<CloudRelay> {
+    if (this.closed) return Promise.reject(new Error("The session's screen closed."));
     if (this.relay?.open()) return Promise.resolve(this.relay);
     this.opening ??= this.connect(target).finally(() => { this.opening = undefined; });
     return this.opening;
@@ -106,12 +108,15 @@ export class CloudSteer {
     try {
       return await this.dial(machineId);
     } catch (first) {
+      if (this.closed) throw first;
       const machine = await this.core.cloudMachine(machineId);
+      if (this.closed) throw first;
       if (machine.hostOnline) throw first;
       if (machine.state === "failed" || machine.state === "gone") throw new Error("This session's machine is gone.");
       if (machine.state === "sleeping" || machine.state === "stopping") await this.core.wakeCloudMachine(machineId, newIdempotencyKey());
       for (let look = 0; look < WAKE_LOOKS && !this.closed; look++) {
         await this.wait(WAKE_EVERY_MS);
+        if (this.closed) break;
         const now = await this.core.cloudMachine(machineId);
         if (now.hostOnline) return this.dial(machineId);
         if (now.state === "failed" || now.state === "gone") throw new Error("This session's machine is gone.");

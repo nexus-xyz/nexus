@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cloudFileProblem, openCloudRelay, relayApprove, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket } from "./cloud-relay";
+import {
+  cloudFileProblem, openCloudRelay, relayApprove, relayCloseSideChat, relaySend, relaySendFiles, relaySideChats,
+  relayStartSideChat, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, RelayError, type RelaySocket,
+} from "./cloud-relay";
 import { createCoreClient } from "./core-client";
 
 /** A socket the test drives: what the client sent, and the host's side as calls. */
@@ -88,6 +91,37 @@ describe("a cloud machine's stream", () => {
     socket.receive({ id: 2, error: "That task is not running." });
     await expect(output).rejects.toThrow("The host sent invalid task output.");
     await expect(stop).rejects.toThrow("That task is not running.");
+  });
+
+  it("lists, opens, reads and closes side chats using the host's protocol", async () => {
+    const { relay, socket } = await greeted();
+    const side = { id: "t_side", title: "Side chat", sideChat: true, sourceThreadId: "t_main", status: "idle", createdAt: 100 };
+    const event = { threadId: side.id, seq: 5, at: 110, event: { kind: "text", text: "**Read-only answer**" } };
+    const listing = relaySideChats(relay);
+    const opening = relayStartSideChat(relay, "t_main");
+    const reading = relayThreadEvents(relay, { threadId: side.id, afterSeq: 4 });
+    const closing = relayCloseSideChat(relay, side.id);
+    expect(socket.sent.slice(1)).toEqual([
+      { id: 1, call: "wb_threads", args: {} },
+      { id: 2, call: "wb_side_chat", args: { threadId: "t_main" } },
+      { id: 3, call: "wb_thread_events", args: { threadId: "t_side", afterSeq: 4 } },
+      { id: 4, call: "wb_side_chat_close", args: { threadId: "t_side" } },
+    ]);
+    socket.receive({ id: 1, ok: [{ id: "t_main" }, side] });
+    socket.receive({ id: 2, ok: side });
+    socket.receive({ id: 3, ok: [event] });
+    socket.receive({ id: 4, ok: false });
+    await expect(listing).resolves.toEqual([side]);
+    await expect(opening).resolves.toEqual(side);
+    await expect(reading).resolves.toEqual([event]);
+    await expect(closing).resolves.toBe(false);
+  });
+
+  it("rejects transcript rows that belong to another thread", async () => {
+    const { relay, socket } = await greeted();
+    const reading = relayThreadEvents(relay, { threadId: "t_side", afterSeq: 0 });
+    socket.receive({ id: 1, ok: [{ threadId: "t_main", seq: 1, at: 1, event: { kind: "user", text: "Main session" } }] });
+    await expect(reading).rejects.toThrow("The host sent invalid thread events.");
   });
 
   it("refuses when the stream closes before the hello: an asleep machine's host is not there", async () => {
