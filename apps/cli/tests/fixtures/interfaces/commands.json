@@ -68,10 +68,6 @@
       "description": "subscription, its only route: the route nexus agy takes in this shell (Antigravity runs on your Google AI plan)"
     },
     {
-      "name": "NEXUS_CURSOR_AUTH",
-      "description": "subscription: run nexus cursor-agent on your Cursor plan"
-    },
-    {
       "name": "NEXUS_GROK_AUTH",
       "description": "subscription: run nexus grok on your Grok plan"
     },
@@ -3217,46 +3213,6 @@
       ]
     },
     {
-      "name": "cursor-agent",
-      "usage": "nexus cursor-agent [--json] [--subscription] [--team <slug>] [--] [cursor-agent args…]",
-      "description": "Cursor on your own Cursor plan: its calls go straight to Cursor, and Nexus records the session",
-      "flags": [
-        {
-          "name": "--json",
-          "description": "A JSON summary on stdout when Cursor exits"
-        },
-        {
-          "name": "--subscription",
-          "description": "Run on your Cursor plan"
-        },
-        {
-          "name": "--team",
-          "value": "<slug>",
-          "description": "The team this session is attributed to (also NEXUS_TEAM)"
-        },
-        {
-          "name": "--model",
-          "value": "<id>",
-          "description": "Cursor's own model flag"
-        }
-      ],
-      "examples": [
-        "nexus cursor-agent -p \"hello\"",
-        "nexus cursor-agent --team web",
-        "nexus cursor-agent -- --resume <id>"
-      ],
-      "exitCodes": [
-        {
-          "code": 0,
-          "meaning": "The agent's own exit code is passed through"
-        },
-        {
-          "code": 2,
-          "meaning": "--api, --via gateway, --model auto or --recording: not available, and the agent does not start"
-        }
-      ]
-    },
-    {
       "name": "grok",
       "usage": "nexus grok [--json] [--subscription] [--team <slug>] [--] [grok args…]",
       "description": "Grok on your own Grok plan: its calls go straight to xAI, and Nexus records the session",
@@ -3332,7 +3288,7 @@
         {
           "name": "--agent",
           "value": "<A>",
-          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or cursor or opencode or grok)"
+          "description": "With --csv or --jsonl: one agent's sessions (claude or codex or antigravity or opencode or grok)"
         },
         {
           "name": "--via",
@@ -3374,7 +3330,7 @@
         },
         {
           "name": "agents use",
-          "usage": "nexus agents use <claude|codex|agy|cursor-agent|grok> <gateway|subscription|default>",
+          "usage": "nexus agents use <claude|codex|agy|grok> <gateway|subscription|default>",
           "description": "The route an agent takes when you name none, in every Nexus app you sign in to",
           "flags": [],
           "examples": []
@@ -3886,7 +3842,7 @@
             {
               "name": "--agent",
               "value": "<A>",
-              "description": "claude or codex or nexus or antigravity or cursor or grok; default: the project's"
+              "description": "claude or codex or nexus or antigravity or grok; default: the project's"
             },
             {
               "name": "--model",

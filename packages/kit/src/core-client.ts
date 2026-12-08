@@ -2,6 +2,7 @@
  * Typed client for the Nexus API (11 §4 `kit/core-client`). The CLI, Nexus UI and every module use it.
  * It is a thin HTTP client, not an SDK: the API is the contract.
  */
+import { knownAgentName } from "./agent-setup";
 import { recordClockOffset } from "./code-control-clock";
 import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
 import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
@@ -372,6 +373,12 @@ export function createCoreClient(options: CoreClientOptions) {
   async function call<T>(method: string, path: string, body?: unknown, requestId?: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
     const response = await send(method, path, body, requestId, undefined, signal, headers);
     return read<T>(response);
+  }
+
+  async function agentAccess(method: "GET" | "PUT", routes?: Partial<Record<AgentName, AgentRoute | null>>): Promise<AgentAccessResponse> {
+    const access = await call<AgentAccessResponse>(method, "/v1/agents/access", routes);
+    if (!Array.isArray(access?.agents)) return access;
+    return { ...access, agents: access.agents.filter((entry) => knownAgentName(entry.agent) !== undefined) };
   }
 
   /** A whole JSON answer: its body, or a `CoreError` with Gateway's status, message and code. */
@@ -1275,9 +1282,9 @@ export function createCoreClient(options: CoreClientOptions) {
       call<AgentSessionSummary>("GET", `/v1/agents/sessions/${encodeURIComponent(id)}`, undefined, undefined,
         signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : undefined),
     /** Rust gateway: your coding agents' routes, who pays on each, and the commands that set each agent up (404 on the TypeScript gateway). */
-    agentAccess: () => call<AgentAccessResponse>("GET", "/v1/agents/access"),
+    agentAccess: () => agentAccess("GET"),
     /** Rust gateway: save the route each agent takes when you name none; `null` forgets it. */
-    setAgentAccess: (routes: Partial<Record<AgentName, AgentRoute | null>>) => call<AgentAccessResponse>("PUT", "/v1/agents/access", routes),
+    setAgentAccess: (routes: Partial<Record<AgentName, AgentRoute | null>>) => agentAccess("PUT", routes),
     openapi: () => call<Record<string, unknown>>("GET", "/v1/openapi.json"),
     /** Teams: list, one, and (owners and admins) create, rename, delete, add and remove members. */
     teams: () => call<TeamsResponse>("GET", "/v1/teams"),
