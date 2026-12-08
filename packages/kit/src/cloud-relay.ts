@@ -8,7 +8,7 @@
  * 2. Then calls `{ "id", "call", "args" }`, each answered `{ "id", "ok" }` or `{ "id", "error" }` in the order they
  *    finish. Pushed events (`{ "event", "payload" }`) come between them.
  *
- * The phone uses the same calls as Desktop to steer sessions, send files, read tasks and open side chats.
+ * The phone uses the same calls as Desktop to steer sessions, send files, read tasks, open side chats and read Changes.
  */
 
 import { newIdempotencyKey } from "./core-client";
@@ -20,7 +20,6 @@ export const HOST_PROTOCOL = 1;
 export const RELAY_HELLO_MS = 20_000;
 /** How long one call may wait for its answer. */
 export const RELAY_CALL_MS = 30_000;
-
 // The socket's ready states, as numbers: React Native's WebSocket has no static constants on every version.
 const OPEN = 1;
 const CLOSED = 3;
@@ -52,7 +51,7 @@ export interface CloudRelay {
    * One call; rejects with the host's error text, a closed stream or a timeout. A timeout also ends the stream: it may
    * be half open after a network change, with no close coming, so the caller opens a new one.
    */
-  call(name: string, args: Record<string, unknown>): Promise<unknown>;
+  call(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
   /** Whether the stream still takes calls. */
   open(): boolean;
   close(): void;
@@ -95,7 +94,7 @@ export function openCloudRelay(
     options.onClose?.();
   };
   const relay: CloudRelay = {
-    call(name, args) {
+    call(name, args, timeoutMs) {
       if (ended || socket.readyState !== OPEN) return Promise.reject(new RelayError("The session's machine is not connected.", "closed"));
       const id = next++;
       return new Promise((resolve, reject) => {
@@ -103,7 +102,7 @@ export function openCloudRelay(
           pending.delete(id);
           reject(new RelayError("The session's machine did not answer in time.", "timeout"));
           drop();
-        }, callMs);
+        }, timeoutMs ?? callMs);
         pending.set(id, { resolve, reject, timer });
         try {
           socket.send(JSON.stringify({ id, call: name, args }));
@@ -371,3 +370,7 @@ export async function relayCloseSideChat(relay: CloudRelay, threadId: string): P
   if (typeof deleted !== "boolean") throw new RelayError("The machine sent an invalid close response.", "host");
   return deleted;
 }
+
+export {
+  relayGitState, relayChanges, relayChangedTurns, relayDiff, relayDiffTargets, relayCommit, relayPullRequest,
+} from "./cloud-git";

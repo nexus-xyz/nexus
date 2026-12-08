@@ -82,6 +82,16 @@ export class CloudSteer {
     await relayTaskStop(await this.host(target), { threadId: thread(target), taskId });
   }
 
+  /** Runs a call on the session's host, waiting for it to wake when needed. */
+  async runOnMachine<T>(
+    target: SteerTarget,
+    run: (relay: CloudRelay, threadId: string) => Promise<T>,
+    onWake?: () => void,
+  ): Promise<T> {
+    const threadId = thread(target);
+    return run(await this.host(target, onWake), threadId);
+  }
+
   /** Closes the stream; the next action opens it again. */
   close(): void {
     this.relay?.close();
@@ -95,14 +105,14 @@ export class CloudSteer {
   }
 
   /** Opens the session's host stream, waking its machine when it sleeps. */
-  host(target: SteerTarget): Promise<CloudRelay> {
+  host(target: SteerTarget, onWake?: () => void): Promise<CloudRelay> {
     if (this.closed) return Promise.reject(new Error("The session's screen closed."));
     if (this.relay?.open()) return Promise.resolve(this.relay);
-    this.opening ??= this.connect(target).finally(() => { this.opening = undefined; });
+    this.opening ??= this.connect(target, onWake).finally(() => { this.opening = undefined; });
     return this.opening;
   }
 
-  private async connect(target: SteerTarget): Promise<CloudRelay> {
+  private async connect(target: SteerTarget, onWake?: () => void): Promise<CloudRelay> {
     const machineId = target.machineId;
     if (!machineId || !target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
     try {
@@ -110,14 +120,15 @@ export class CloudSteer {
     } catch (first) {
       if (this.closed) throw first;
       const machine = await this.core.cloudMachine(machineId);
-      if (this.closed) throw first;
-      if (machine.hostOnline) throw first;
+      if (this.closed || machine.hostOnline) throw first;
       if (machine.state === "failed" || machine.state === "gone") throw new Error("This session's machine is gone.");
+      onWake?.();
       if (machine.state === "sleeping" || machine.state === "stopping") await this.core.wakeCloudMachine(machineId, newIdempotencyKey());
       for (let look = 0; look < WAKE_LOOKS && !this.closed; look++) {
         await this.wait(WAKE_EVERY_MS);
         if (this.closed) break;
         const now = await this.core.cloudMachine(machineId);
+        if (this.closed) break;
         if (now.hostOnline) return this.dial(machineId);
         if (now.state === "failed" || now.state === "gone") throw new Error("This session's machine is gone.");
       }

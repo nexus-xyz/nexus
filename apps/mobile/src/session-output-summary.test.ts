@@ -202,6 +202,14 @@ describe("the Summary", () => {
     expect(onAsk).toHaveBeenCalledWith(ASK_FOR_PULL);
   });
 
+  it("opens Changes from the file count when a pull request already exists", async () => {
+    const onChanges = vi.fn();
+    await render({ onChanges });
+    await press("3 files changed");
+    expect(onChanges).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Add a dark mode switch");
+  });
+
   it("says in one line what was too large to show, under See it when screenshots were", async () => {
     await render({ output: { ...FULL, tooLarge: { screenshots: 2, events: 0 } } });
     let words = host.textContent!;

@@ -1,6 +1,7 @@
 import type { CloudMachine } from "@nexus/kit";
-import { RELAY_CALL_MS, type RelaySocket } from "@nexus/kit/cloud-relay";
+import { RELAY_CALL_MS, relayGitState, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readCloudChanges } from "./cloud-changes";
 import { cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "./cloud-sessions";
 import { cloudSideChats } from "./cloud-side-chats";
 import { CloudSteer } from "./cloud-steer";
@@ -251,6 +252,69 @@ describe("steering a cloud session from the phone", () => {
     steer.close();
     await steer.stop(desk);
     expect(host.opened).toBe(2);
+  });
+});
+
+describe("running Changes calls on a session's machine", () => {
+  const git = {
+    path: "/work", branch: "feature", branches: [], repos: null, upstream: null, base: null,
+    uncommitted: { files: 1, insertions: 1, deletions: 0 },
+  };
+  const diff = { diff: "diff --git a/readme b/readme\n@@ -0,0 +1 @@\n+Hello\n", truncated: false };
+
+  it.each([
+    { turns: [7], call: "wb_changes", args: { turn: null } },
+    { turns: [], call: "wb_diff", args: { source: { kind: "uncommitted" } } },
+  ])("wakes first, then reads $call on the same host connection", async ({ turns, call, args }) => {
+    const host = new Host();
+    host.refuse = true;
+    host.answer = (name) => {
+      switch (name) {
+        case "wb_git_state": return { ok: git };
+        case "wb_changed_turns": return { ok: turns };
+        case "wb_diff_targets": return { ok: { base: "origin/main", commits: [] } };
+        case call: return { ok: diff };
+        default: return { error: "Unexpected call." };
+      }
+    };
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    const onWake = vi.fn(() => expect(host.calls).toEqual([]));
+    const result = await steer.runOnMachine(gateway, readCloudChanges, onWake);
+    expect(onWake).toHaveBeenCalledTimes(1);
+    expect(client.wakeCloudMachine).toHaveBeenCalledExactlyOnceWith("cm_1", expect.any(String));
+    expect(host.calls.at(-1)).toEqual({ call, args: { threadId: "t_1", ...args } });
+    expect(result.files).toMatchObject([{ path: "readme", added: 1, removed: 0 }]);
+    await expect(steer.runOnMachine(gateway, (relay, threadId) => relayGitState(relay, { threadId }))).resolves.toEqual(git);
+    expect(host.opened).toBe(2);
+  });
+
+  it("reports the host's error without waking or retrying", async () => {
+    const host = new Host();
+    host.answer = () => ({ error: "This session's folder is gone." });
+    const client = core(host);
+    const steer = new CloudSteer(client, host.socket);
+    const onWake = vi.fn();
+    const read = steer.runOnMachine(desk, (relay, threadId) => relayGitState(relay, { threadId }), onWake);
+    await expect(read).rejects.toThrow("This session's folder is gone.");
+    expect(onWake).not.toHaveBeenCalled();
+    expect(client.wakeCloudMachine).not.toHaveBeenCalled();
+    expect(host.calls).toHaveLength(1);
+  });
+
+  it("does not run a call if its screen closes during wake", async () => {
+    const host = new Host();
+    host.refuse = true;
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => {
+      host.refuse = false;
+      steer.dispose();
+    });
+    const result = steer.runOnMachine(gateway, readCloudChanges);
+    await expect(result).rejects.toThrow();
+    expect(client.wakeCloudMachine).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual([]);
+    expect(host.opened).toBe(1);
   });
 });
 
