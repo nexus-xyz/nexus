@@ -15,8 +15,7 @@ export const STALE = "Couldn’t refresh cloud sessions.";
 const NO_ROUTE = "no such endpoint";
 
 /**
- * Whether Gateway does not hold this one session or machine for the caller: a 404 on its own route that is not the
- * missing-route 404. Gateway answers the same for another person's, another organization's and a deleted one.
+ * Whether Gateway returned a missing record on a Cloud route. A missing route has its own 404 message.
  */
 export function sessionMissing(error: unknown): boolean {
   return error instanceof CoreError && error.status === 404 && error.message !== NO_ROUTE;
@@ -25,20 +24,29 @@ export function sessionMissing(error: unknown): boolean {
 /**
  * An error of a cloud call in the person's words. `about` is what the call read: `list` (the sessions list, a new
  * session's choices), where a 404 means the routes are off; or `session` (one session, its machine or its history),
- * where a 404 means it is not in this organization, unless the route itself is missing.
+ * where a 404 means it is not in this organization, unless the route itself is missing. A project start names the
+ * project in GitHub errors.
  */
-export function cloudError(error: unknown, about: "list" | "session" = "list"): string {
+export function cloudError(error: unknown, about: "list" | "session" | "project" = "list"): string {
   if (error instanceof CoreError) {
-    if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required") return "Connect your GitHub account to show you can read this repository.";
+    const source = about === "project" ? "this project's repositories" : "this repository";
+    if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required") return `Connect your GitHub account to show you can read ${source}.`;
     if (error.code === "connection_expired") return "Reconnect your GitHub account, then try again.";
-    if (error.code === "account_required") return "Choose the GitHub account that can read this repository.";
-    if (error.code === "repo_setup_unavailable") return "The Nexus GitHub App cannot access this repository.";
+    if (error.code === "account_required") return `Choose the GitHub account that can read ${source}.`;
+    if (error.code === "repo_setup_unavailable") return about === "project" ? "This project's setup is unavailable in Cloud." : "The Nexus GitHub App cannot access this repository.";
+    if (error.code === "project_archived") return "This project is archived.";
+    if (error.code === "project_has_no_repos") return "This project has no repositories.";
+    if (error.code === "project_id_unsupported") return "Project starts are unavailable in Cloud.";
+    if (error.code === "payer_unsupported") return "This payer is unavailable in Cloud.";
     if (error.code === "session_ended") return "This session ended. Start a new one to go on.";
     // Gateway's words for these name Billing as the way to run more, which the phone may not (App Review 3.1.1).
     if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
     if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
     if (error.code === "budget_exceeded") return LIMIT_REACHED;
-    if (about === "session" && sessionMissing(error)) return NOT_IN_ORG;
+    if (sessionMissing(error)) {
+      if (about === "session") return NOT_IN_ORG;
+      if (about === "project") return "This project is unavailable.";
+    }
     if (cloudOff(error)) return CLOUD_OFF;
   }
   // Any other words that send the person to pay become a fact (`shown-error.ts`).

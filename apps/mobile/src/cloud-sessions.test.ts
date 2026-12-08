@@ -93,6 +93,12 @@ describe("cloudError", () => {
     expect(cloudError("nope")).toBe("Could not reach Cloud sessions.");
   });
 
+  it("reports a missing project and an unsupported payer in the start form", () => {
+    expect(cloudError(new CoreError(404, "no such project", "not_found"), "project")).toBe("This project is unavailable.");
+    expect(cloudError(new CoreError(400, "This Gateway runs Cloud sessions on Nexus credits only.", "payer_unsupported"), "project"))
+      .toBe("This payer is unavailable in Cloud.");
+  });
+
   it("says a spent budget as a fact, and never passes on other words that send the person to pay (App Review 5.6)", () => {
     expect(cloudError(new CoreError(402, "This team's budget is spent. An owner can raise it in Billing.", "budget_exceeded"))).toBe("This organization has reached its usage limit.");
     const other = cloudError(new CoreError(402, "an owner can add credit in billing", "something_new"));

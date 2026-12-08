@@ -1148,7 +1148,9 @@ export interface SessionRunner {
   leaseExpiresAt: string;
 }
 
-/** `POST /v1/sessions`: start a cloud coding agent session on a GitHub repository. */
+export type SessionPayer = "nexus" | "plan" | "key";
+
+/** `POST /v1/sessions`: start a cloud coding agent session. */
 export interface CreateSession {
   repo?: string;
   projectId?: string;
@@ -1158,6 +1160,7 @@ export interface CreateSession {
   model?: string;
   prompt: string;
   title?: string;
+  payer?: SessionPayer;
   idempotencyKey?: string;
   startedBy?: SessionStartedBy;
 }
@@ -1169,6 +1172,7 @@ export interface Session {
   agent: string;
   model: string | null;
   title: string | null;
+  payer?: SessionPayer;
   state: SessionState;
   /** The session's lifecycle. An older Gateway omits it, and null means a row state it does not know. */
   lifecycle?: SessionLifecycle | null;
