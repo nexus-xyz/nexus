@@ -326,7 +326,7 @@ pub fn with_gh_token(env: &mut HashMap<String, String>, token: Option<&str>) -> 
 /// Keeps the agents' token while `cloud.json` has a push grant: the primary repository's token, asked again every 30
 /// minutes. Gateway's refusal (the session ended) forgets it. When Gateway does not answer, the last good token stays
 /// and Gateway is asked again after [`RETRY`]. A refusal is printed once, not at each ask.
-pub async fn keep_token(paths: Paths) {
+pub(crate) async fn keep_token(paths: Paths, secrets: crate::cloud_history::HistorySecrets) {
     let mut last_error: Option<String> = None;
     loop {
         let (ask, repo) = match (
@@ -340,6 +340,7 @@ pub async fn keep_token(paths: Paths) {
                 continue;
             }
         };
+        secrets.remember([ask.grant.as_str()]);
         let answer = ask.token(&repo).await;
         let said = answer.as_ref().err().map(|error| error.message().to_string());
         if said.is_some() && said != last_error {
@@ -351,6 +352,7 @@ pub async fn keep_token(paths: Paths) {
         last_error = said;
         let (held, wait) = after(&answer);
         if let Some(token) = held {
+            secrets.remember(token.as_deref());
             hold(token);
         }
         tokio::time::sleep(wait).await;

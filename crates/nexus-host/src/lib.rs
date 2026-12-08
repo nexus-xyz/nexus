@@ -481,18 +481,25 @@ pub async fn serve_as(
 
     // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
     // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
-    let pushing = local.is_none().then(|| {
+    let history_inputs = host.history_inputs();
+    let pushing = history_inputs.as_ref().map(|(_, secrets)| {
         (
             tokio::spawn(git_push::begin(paths.clone())),
-            tokio::spawn(git_push::keep_token(paths.clone())),
+            tokio::spawn(git_push::keep_token(paths.clone(), secrets.clone())),
         )
     });
 
     // A cloud machine's session history, sent to Gateway so the apps read it while the machine sleeps. A
     // server without `cloud.json` looks for one, as the setup does; the app's own service never sends it.
-    let history = local
-        .is_none()
-        .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
+    let history = history_inputs.map(|(files, secrets)| {
+        tokio::spawn(cloud_history::begin(
+            log,
+            paths.cloud(),
+            paths.credentials(),
+            files,
+            secrets,
+        ))
+    });
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
     let outputs = local.is_none().then(|| {

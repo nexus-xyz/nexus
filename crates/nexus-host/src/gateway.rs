@@ -26,6 +26,7 @@ use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts};
 use serde_json::json;
 
 use crate::agent_files::AgentFiles;
+use crate::cloud_history::HistorySecrets;
 use crate::server::Hub;
 
 /// OpenCode reads its Gateway model from `OPENCODE_CONFIG_CONTENT` rather than a CLI flag, so a requested model must
@@ -181,6 +182,7 @@ pub struct HeadlessHost {
     plans_cache: Arc<RwLock<PlansCache>>,
     /// `agent.env` and `mcp.json` in the host's folder, read at each start ([`AgentFiles`]).
     files: Arc<AgentFiles>,
+    history_secrets: Option<HistorySecrets>,
     /// Session sync's backend while this server is a trusted device ([`crate::session_sync`]); none, the default,
     /// syncs nothing.
     sync: Arc<crate::session_sync::HostSync>,
@@ -280,6 +282,10 @@ impl HeadlessHost {
             None => (String::new(), None),
         };
         let org = credentials.and_then(|c| c.org.clone()).unwrap_or_default();
+        let history_secrets = on_server.then(HistorySecrets::default);
+        if let (Some(secrets), Some(token)) = (&history_secrets, &token) {
+            secrets.remember([token.as_str()]);
+        }
         HeadlessHost {
             sign_in: Arc::new(RwLock::new(SignIn::new(
                 &gateway,
@@ -287,7 +293,8 @@ impl HeadlessHost {
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
             local_sync: Default::default(),
-            files: Arc::new(AgentFiles::new(data.clone())),
+            files: Arc::new(AgentFiles::new(data.clone()).with_history_secrets(history_secrets.clone())),
+            history_secrets,
             data,
             hub,
             prices: Arc::default(),
@@ -301,6 +308,14 @@ impl HeadlessHost {
             local_providers_opt_in,
             program_override: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn history_inputs(&self) -> Option<(Arc<AgentFiles>, HistorySecrets)> {
+        Some((self.files.clone(), self.history_secrets.clone()?))
+    }
+
+    pub(crate) fn history_secrets(&self) -> Option<&HistorySecrets> {
+        self.history_secrets.as_ref()
     }
 
     /// Runs native sessions from now on: each agent of one starts with its runner's fence. A server only.
@@ -529,6 +544,7 @@ impl Host for HeadlessHost {
         let known_prices = self.prices.clone();
         let plans_cache = self.plans_cache.clone();
         let files = self.files.clone();
+        let history_secrets = self.history_secrets.clone();
         let app_tools = self.app_tools();
         let cloud_tools = self.cloud_tools.get().cloned();
         let shell = self.shell.clone();
@@ -616,6 +632,9 @@ impl Host for HeadlessHost {
                     host_binary()
                 ));
             };
+            if let Some(secrets) = &history_secrets {
+                secrets.remember([token.as_str()]);
+            }
             if request.scope != scope {
                 return Err(format!(
                     "This session belongs to another organization than the one this machine is signed in to, so \
@@ -665,6 +684,9 @@ impl Host for HeadlessHost {
                 env.extend(fence_env.iter().cloned());
                 // The `nexus` its own shell commands run, signed in as the agent is.
                 files.nexus_cli(&gateway, &token, &mut env);
+                if let Some(secrets) = &history_secrets {
+                    secrets.remember_agent_env(&env);
+                }
                 let runtime = tokio::task::spawn_blocking({
                     let env = env.clone();
                     move || nexus_runtime::select(&env)
@@ -850,6 +872,10 @@ impl Host for HeadlessHost {
                 },
             )
             .await;
+            if let Some(secrets) = &history_secrets {
+                secrets.remember(agent_token.as_deref());
+                secrets.remember_agent_env(&env);
+            }
             let catalog = load_catalog(&client).await;
             if !catalog.is_empty()
                 && let Ok(mut known) = known_prices.write()
