@@ -4,6 +4,7 @@
 //! (a double click a word, a triple click a line); Ctrl+Shift+C (Cmd+C on macOS) or the right-click menu copies.
 //! A server session's shell runs on its server instead ([`server_shell`]), on the same screen.
 
+mod limits;
 mod run_once;
 mod scrollbar;
 mod server_shell;
@@ -27,7 +28,7 @@ use alacritty_terminal::index::{Column, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
+use alacritty_terminal::term::{Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -72,6 +73,10 @@ struct Shell {
     input: Sender<Vec<u8>>,
     pty: Pty,
     wake: OutputWake,
+    /// The shell's process here, which leads its own process group; None on a server.
+    pid: Option<u32>,
+    /// Whether it runs one command instead of an interactive shell (`run_once.rs`): busy until it ends.
+    once: bool,
 }
 
 /// Where the shell's pseudo-terminal is.
@@ -226,7 +231,7 @@ impl Terminal {
 
     fn unstarted(dir: PathBuf, server: Option<ServerTarget>, cx: &mut Context<Self>) -> Terminal {
         let (input, _) = channel();
-        let term = Term::new(Config::default(), &TermSize::new(80, 24), Listener::new(input));
+        let term = Term::new(limits::config(), &TermSize::new(80, 24), Listener::new(input));
         Terminal {
             retired: false,
             dir,
@@ -271,7 +276,7 @@ impl Terminal {
             dir: PathBuf::new(),
             server: None,
             term: Arc::new(Mutex::new(Term::new(
-                Config::default(),
+                limits::config(),
                 &TermSize::new(80, 24),
                 listener.clone(),
             ))),
@@ -307,7 +312,7 @@ impl Terminal {
         // Move the screen instead of sharing it with any surviving old entity clone.
         let (unused, _) = channel();
         let empty = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(unused),
         )));
@@ -1124,6 +1129,7 @@ fn spawn(
         Some((line, _)) => run_once::shell_command(line),
         None => program.map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new),
     };
+    let once = run.is_some();
     let exit = run.map(|(_, exit)| exit);
     command.env_clear();
     for (name, value) in crate::code_run::agent_env() {
@@ -1149,7 +1155,7 @@ fn spawn(
     // The terminal core answers the shell's questions through the same writer.
     if let Ok(mut term) = term.lock() {
         *term = Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(cols.into(), rows.into()),
             Listener::new(input.clone()),
         );
@@ -1176,6 +1182,7 @@ fn spawn(
         wake.notify();
     });
     let killer = child.clone_killer();
+    let pid = child.process_id();
     // Reaped, so no zombie stays behind. A watched command's code goes to its cell, and the view hears of it.
     std::thread::spawn(move || {
         let status = child.wait();
@@ -1194,6 +1201,8 @@ fn spawn(
                 killer,
             },
             wake: shell_wake,
+            pid,
+            once,
         },
         ended,
     ))
@@ -1224,7 +1233,7 @@ fn spawn_server(
     // The terminal core answers the shell's questions through the same input.
     if let Ok(mut term) = term.lock() {
         *term = Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(cols.into(), rows.into()),
             Listener::new(input.clone()),
         );
@@ -1276,6 +1285,8 @@ fn spawn_server(
         input,
         pty: Pty::Server(server),
         wake: shell_wake,
+        pid: None,
+        once: command,
     };
     (shell, ended)
 }
@@ -1795,7 +1806,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(input),
         )));
@@ -1885,7 +1896,7 @@ mod tests {
         let dir = dir.canonicalize().expect("the test folder exists");
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(80, 24),
             Listener::new(input),
         )));
@@ -1910,7 +1921,7 @@ mod tests {
     fn a_test_shell_keeps_its_home_and_history_under_the_test_root() {
         let (input, _) = channel();
         let term = Arc::new(Mutex::new(Term::new(
-            Config::default(),
+            limits::config(),
             &TermSize::new(200, 24),
             Listener::new(input),
         )));

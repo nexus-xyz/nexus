@@ -3400,6 +3400,9 @@ impl Workspace {
                     .when_some(Self::entry_keys(entry), |row, keys| row.child(key_hint(&keys, palette)))
                     .into_any_element(),
             );
+            if entry == entries::Entry::NewTerminal && refusal.is_some() {
+                rows.push(self.render_terminal_offer(palette, cx));
+            }
         }
         let menu = menu.children(rows);
         div()

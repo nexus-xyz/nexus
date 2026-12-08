@@ -15,6 +15,7 @@ pub mod address;
 pub mod agent;
 pub mod auto_preview;
 pub mod cookies;
+mod full;
 pub mod popup;
 pub mod preview;
 mod retention;
@@ -154,6 +155,8 @@ pub struct Browser {
     /// Popup windows, with the tab that opened them.
     popups: Vec<(String, AnyWindowHandle)>,
     problem: Option<SharedString>,
+    /// A new tab asked for while every tab was taken, waiting on the offer to close one (`full.rs`).
+    waiting: Option<full::Waiting>,
     /// "Import sign-ins": its form while open, and the cookies being written.
     cookie_form: Option<(Entity<CookieForm>, Subscription)>,
     import: Option<Import>,
@@ -263,6 +266,7 @@ impl Browser {
             pages: HashMap::new(),
             popups: Vec::new(),
             problem: None,
+            waiting: None,
             cookie_form: None,
             import: None,
             next_import: IMPORT_IDS,
@@ -755,10 +759,7 @@ impl Browser {
         };
         match self.tabs.add("") {
             Ok(_) => self.visit(&url, window, cx),
-            Err(full) => {
-                self.problem = Some(full.into());
-                cx.notify();
-            }
+            Err(_) => self.ask_for_tab(&url, cx),
         }
     }
 
@@ -982,9 +983,8 @@ impl Browser {
             return;
         }
         self.chose(cx);
-        if let Err(full) = self.tabs.add("") {
-            self.problem = Some(full.into());
-            cx.notify();
+        if self.tabs.add("").is_err() {
+            self.ask_for_tab("", cx);
             return;
         }
         self.show_current(window, cx);
@@ -1443,7 +1443,8 @@ impl Browser {
                     )
             }))
             .child(
-                tool("browser-new-tab", Lucide::Plus, "New browser tab", !full, palette)
+                // Every tab taken, it still answers: with the offer to close one (`full.rs`).
+                tool("browser-new-tab", Lucide::Plus, "New browser tab", true, palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .when(!self.tabs.closed.is_empty(), |strip| {
@@ -1777,6 +1778,7 @@ impl Render for Browser {
             .when(!self.tabs.tabs.is_empty(), |pane| {
                 pane.child(self.render_tabs(palette, cx))
             })
+            .children(self.render_offer(palette, cx))
             .child(bar)
             .children(self.render_servers(&url, palette, cx))
             .children(
