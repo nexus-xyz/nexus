@@ -664,7 +664,7 @@ pub enum TodoStatus {
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
-fn parse_todos(input: &Value) -> Vec<Todo> {
+pub(crate) fn parse_todos(input: &Value) -> Vec<Todo> {
     let Some(list) = input.get("todos").and_then(Value::as_array) else {
         return Vec::new();
     };
