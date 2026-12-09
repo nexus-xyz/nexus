@@ -64,7 +64,7 @@ Your prompt lists the available MCP servers.
 
 - On by default. Toggle one session in its title menu.
 - Settings > Code > Subsessions sets limits and the default. Saved project choices win.
-- Each uses a separate worktree. Use `wait_sessions` for results. If off, work here.
+- Each uses its own worktree; in a folder of several repos, pass `repo`. If off, work here.
 - Enable cross-agent subsessions, on by default, lets one run another agent. Off Gateway, each agent needs a sign-in.
 - Enable cross-project subsessions, on by default, lets one run in another open, trusted project.
 - Agents has one switch per agent. Agents can't start, schedule or hand off to an agent that is off. Antigravity is off by default.
