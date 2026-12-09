@@ -113,7 +113,7 @@ impl Workspace {
 
     pub(super) fn apply_primary_retained(
         &mut self,
-        saved: super::RetainedPrimary,
+        saved: RetainedPrimary,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
