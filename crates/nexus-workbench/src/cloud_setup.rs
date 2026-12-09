@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+pub use crate::clone::Checkout;
 use crate::clone::{self, GithubAuth, Progress};
 use crate::event::Project;
 
@@ -70,12 +71,45 @@ pub trait TokenSource: Send + Sync {
     }
 }
 
-/// Another repository of the machine's project, cloned beside the primary with its own token.
+/// Another repository of the machine's project, cloned beside the primary with its own token, in its folder at its
+/// base branch (`checkout`; the default for an older Gateway).
 #[derive(Clone)]
 pub struct Sibling {
     /// GitHub's `owner/name`.
     pub repo: String,
     pub token: Arc<dyn TokenSource>,
+    pub checkout: Checkout,
+}
+
+/// A sibling with its token, or why it has none ([`sibling_auths`]).
+#[derive(Debug, Clone)]
+pub struct SiblingAuth {
+    pub repo: String,
+    pub checkout: Checkout,
+    pub auth: Result<GithubAuth, String>,
+}
+
+/// One repository the setup checks out, as the apps show it: `owner/name`, its folder's name and its base branch (None:
+/// the default branch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoView {
+    pub repo: String,
+    pub folder: String,
+    pub branch: Option<String>,
+}
+
+impl RepoView {
+    fn of(repo: &str, checkout: &Checkout) -> RepoView {
+        RepoView {
+            repo: repo.to_string(),
+            folder: checkout
+                .folder
+                .clone()
+                .unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo).to_string()),
+            branch: checkout.branch.clone(),
+        }
+    }
 }
 
 /// A repository of the project the setup could not check out, and why.
@@ -111,6 +145,8 @@ pub struct View {
     pub resume: Option<String>,
     /// The project's other repositories that are not on the machine, and why.
     pub left_out: Vec<LeftOut>,
+    /// Every repository the setup checks out, primary first, each with its folder and base branch. Empty when idle.
+    pub repos: Vec<RepoView>,
 }
 
 /// A failure reason plus any complete, unshortened command output.
@@ -173,6 +209,8 @@ struct Inner {
     resuming: bool,
     /// The project's other repositories, as Gateway gave them.
     siblings: Vec<Sibling>,
+    /// The primary's folder and base branch, as Gateway gave them.
+    checkout: Checkout,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
     /// The project's saved setup script, run instead of the primary's own `.agents/setup`.
@@ -280,6 +318,16 @@ impl Setup {
 
     pub(crate) fn siblings(&self) -> Vec<Sibling> {
         self.inner().siblings.clone()
+    }
+
+    /// The primary's folder and base branch. Set before [`Setup::claim`]; the default (an older Gateway) is the
+    /// repository's name at its default branch.
+    pub fn set_checkout(&self, checkout: Checkout) {
+        self.inner().checkout = checkout;
+    }
+
+    fn checkout(&self) -> Checkout {
+        self.inner().checkout.clone()
     }
 
     /// The project's saved setup script, which replaces the primary's `.agents/setup`. Set before [`Setup::claim`].
@@ -505,12 +553,18 @@ impl Setup {
 
     /// Where it stands, with `project` to read the ready one's project.
     pub fn view(&self, project: impl FnOnce(&str) -> Option<Project>) -> View {
-        let (phase, repo, left_out) = {
+        let (phase, repo, left_out, repos) = {
             let inner = self.inner();
+            let repos = inner.repo.iter().map(|repo| RepoView::of(repo, &inner.checkout));
+            let siblings = inner
+                .siblings
+                .iter()
+                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout));
             (
                 inner.phase.clone().unwrap_or(Phase::Idle),
                 inner.repo.clone(),
                 inner.left_out.clone(),
+                repos.chain(siblings).collect(),
             )
         };
         let mut view = View {
@@ -522,12 +576,14 @@ impl Setup {
             reason: None,
             resume: self.inner().resume.clone(),
             left_out: Vec::new(),
+            repos: Vec::new(),
         };
         if phase == Phase::Idle {
             return view;
         }
         view.repo = repo;
         view.left_out = left_out;
+        view.repos = repos;
         match phase {
             Phase::Idle => {}
             Phase::Cloning(progress) => {
@@ -549,6 +605,7 @@ impl Setup {
                     return View {
                         repo: None,
                         left_out: Vec::new(),
+                        repos: Vec::new(),
                         ..view
                     };
                 }
@@ -627,11 +684,21 @@ fn owner_and_name(repo: &str) -> Option<(&str, &str)> {
 
 /// The clone's plan for GitHub's `repo` (`owner/name`): over HTTPS, signed in with the setup's token, not the CLI.
 pub fn plan(repo: &str) -> Option<clone::Plan> {
-    let (_, name) = owner_and_name(repo)?;
-    Some(clone::Plan {
+    plan_at(repo, &Checkout::default()).ok()
+}
+
+/// [`plan`] into `at`'s folder (else the repository's name) at `at`'s branch (else the default branch). Why not, for a
+/// repository that is not GitHub's or a folder or branch git must not be handed.
+fn plan_at(repo: &str, at: &Checkout) -> Result<clone::Plan, String> {
+    let (_, name) = owner_and_name(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
+    if let Some(problem) = at.problem() {
+        return Err(format!("{repo}: {problem}"));
+    }
+    Ok(clone::Plan {
         urls: vec![format!("https://github.com/{repo}.git")],
-        name: name.to_string(),
+        name: at.folder.clone().unwrap_or_else(|| name.to_string()),
         gh: false,
+        branch: at.branch.clone(),
     })
 }
 
@@ -645,14 +712,18 @@ pub fn source(repo: &str) -> Option<clone::Source> {
 }
 
 /// The tokens of the project's other repositories, asked in order. A refused one leaves its repository out, with why.
-pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<(String, Result<GithubAuth, String>)> {
+pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<SiblingAuth> {
     let mut auths = Vec::new();
     for sibling in siblings {
         let auth = match sibling.token.token().await {
             Ok(token) => GithubAuth::new(&token).ok_or_else(|| "Gateway's token has an unexpected shape.".to_string()),
             Err(TokenError::Withdrawn(why) | TokenError::Failed(why)) => Err(format!("No access: {why}")),
         };
-        auths.push((sibling.repo.clone(), auth));
+        auths.push(SiblingAuth {
+            repo: sibling.repo.clone(),
+            checkout: sibling.checkout.clone(),
+            auth,
+        });
     }
     auths
 }
@@ -667,15 +738,16 @@ pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<(String, Result<GithubAu
 pub fn run(
     setup: &Setup,
     repo: &str,
-    siblings: &[(String, Result<GithubAuth, String>)],
+    siblings: &[SiblingAuth],
     start: Start,
     home: &Path,
     path: &str,
     auth: Option<&GithubAuth>,
     known: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, String> {
+    let checkout = setup.checkout();
     let warm = |source: &clone::Source, chosen: &dyn Fn(&Path), progress: &dyn Fn(Progress)| {
-        clone::warm(source, PARENT, home, path, auth, chosen, progress)
+        clone::warm(source, &checkout, PARENT, home, path, auth, chosen, progress)
     };
     let agents = |dest: &Path, others: &[PathBuf]| {
         let mut output = None;
@@ -712,7 +784,7 @@ struct Steps<'a> {
 fn run_with(
     setup: &Setup,
     repo: &str,
-    siblings: &[(String, Result<GithubAuth, String>)],
+    siblings: &[SiblingAuth],
     start: Start,
     home: &Path,
     path: &str,
@@ -721,17 +793,19 @@ fn run_with(
     steps: &Steps,
 ) -> Result<PathBuf, String> {
     let Steps { warm, fetch, agents } = *steps;
+    let checkout = setup.checkout();
     let dest = match start {
         Start::SetupAt(dest) => dest,
         Start::Clone => {
             let cloned = (|| {
                 let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
+                // Checked first: a bad folder or branch from Gateway never reaches the saved copy or git.
+                let plan = plan_at(repo, &checkout)?;
                 let progress = |progress: Progress| setup.progress(progress);
                 // The copy's folder is saved before its refresh, as a clone's: a restart midway removes it and clones.
                 if let Some(dest) = warm(&source, &|dest| setup.cloning_at(dest), &progress) {
                     return Ok(dest);
                 }
-                let plan = plan(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
                 let auth = auth.ok_or_else(|| format!("No access to {repo} for the clone."))?;
                 let dest = clone::destination(PARENT, &plan.name, home)?;
                 setup.cloning_at(&dest);
@@ -743,16 +817,16 @@ fn run_with(
             match cloned {
                 Ok(dest) => {
                     setup.clear_siblings();
-                    for (sibling, auth) in siblings {
-                        if let Err(reason) = clone_sibling(setup, sibling, auth.as_ref(), home, path, fetch) {
-                            setup.leave_out(sibling, reason);
+                    for sibling in siblings {
+                        if let Err(reason) = clone_sibling(setup, sibling, home, path, fetch) {
+                            setup.leave_out(&sibling.repo, reason);
                         }
                     }
                     dest
                 }
                 Err(error) => {
                     // An app's own clone took the folder meanwhile: its project is this repository's.
-                    let theirs = home.join(repo.rsplit('/').next().unwrap_or(repo));
+                    let theirs = home.join(RepoView::of(repo, &checkout).folder);
                     return if known(&theirs) { Ok(theirs) } else { Err(error) };
                 }
             }
@@ -789,17 +863,18 @@ fn install_script(dest: &Path, script: &str) -> Result<(), String> {
     }
 }
 
-/// Clones the project's other repository `repo` beside the primary, with `auth` or why it has none.
+/// Clones the project's other repository beside the primary, in its folder at its base branch, with its token or why
+/// it has none.
 fn clone_sibling(
     setup: &Setup,
-    repo: &str,
-    auth: Result<&GithubAuth, &String>,
+    sibling: &SiblingAuth,
     home: &Path,
     path: &str,
     fetch: Fetch,
 ) -> Result<PathBuf, String> {
-    let plan = plan(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
-    let auth = auth.map_err(String::clone)?;
+    let repo = sibling.repo.as_str();
+    let plan = plan_at(repo, &sibling.checkout)?;
+    let auth = sibling.auth.as_ref().map_err(String::clone)?;
     setup.progress(Progress::stage(&format!("Cloning {repo}")));
     let dest = clone::destination(PARENT, &plan.name, home)?;
     setup.sibling_at(&dest);
@@ -1130,9 +1205,9 @@ mod tests {
         };
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let siblings = vec![
-            ("acme/api".to_string(), Ok(auth.clone())),
-            ("acme/gone".to_string(), Ok(auth.clone())),
-            ("acme/secret".to_string(), Err("No access: refused".to_string())),
+            sibling("acme/api", Checkout::default(), Ok(auth.clone())),
+            sibling("acme/gone", Checkout::default(), Ok(auth.clone())),
+            sibling("acme/secret", Checkout::default(), Err("No access: refused".into())),
         ];
         let file = home.join(".nexus/host/setup.json");
         let setup = Setup::default();
@@ -1187,6 +1262,210 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn sibling(repo: &str, checkout: Checkout, auth: Result<GithubAuth, String>) -> SiblingAuth {
+        SiblingAuth {
+            repo: repo.into(),
+            checkout,
+            auth,
+        }
+    }
+
+    fn at(folder: &str, branch: Option<&str>) -> Checkout {
+        Checkout {
+            folder: Some(folder.into()),
+            branch: branch.map(String::from),
+        }
+    }
+
+    /// The done case: a project of two repositories, one with a base branch, each cloned by the real clone (its
+    /// arguments included) from a local bare repository into its own folder at its branch, and the setup run once,
+    /// after both clones.
+    #[cfg(unix)]
+    #[test]
+    fn two_repositories_clone_into_their_folders_at_their_bases_and_setup_runs_once() {
+        let root = dir("two-bases");
+        let home = root.join("home");
+        let remotes = root.join("remotes");
+        std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&remotes).unwrap_or_else(|e| panic!("{e}"));
+        bare(&remotes, "web", None);
+        let api = bare(&remotes, "api", None);
+        // `develop` on the API, a commit ahead of its default branch.
+        let work = remotes.join("work-api");
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = crate::process::command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .is_ok_and(|status| status.success());
+            assert!(ok, "git {args:?}");
+        };
+        git(&work, &["switch", "--quiet", "-c", "develop"]);
+        git(&work, &["commit", "--quiet", "--allow-empty", "-m", "on develop"]);
+        git(&work, &["push", "--quiet", &api.to_string_lossy(), "develop"]);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let clones = std::sync::Mutex::new(Vec::new());
+        // GitHub's URL points at the local bare repository; the clone itself is the product's.
+        let fetch = |plan: &clone::Plan, dest: &Path, path: &str, _: &GithubAuth, progress: &dyn Fn(Progress)| {
+            let name = plan.urls[0].rsplit('/').next().unwrap_or_default();
+            let local = clone::Plan {
+                urls: vec![format!("file://{}", remotes.join(name).display())],
+                ..plan.clone()
+            };
+            clones
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .push((plan.name.clone(), plan.branch.clone()));
+            clone::clone(&local, dest, path, progress)
+        };
+        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let runs = std::sync::Mutex::new(Vec::new());
+        let agents = |dest: &Path, others: &[PathBuf]| {
+            // Both clones are there when the setup runs.
+            assert!(others.iter().all(|other| other.join(".git").is_dir()));
+            runs.lock()
+                .unwrap_or_else(|e| panic!("{e}"))
+                .push((dest.to_path_buf(), others.to_vec()));
+            Ok(())
+        };
+        let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
+        let setup = Setup::default();
+        setup.set_checkout(at("web", None));
+        setup.set_siblings(vec![Sibling {
+            repo: "acme/api".into(),
+            token: Arc::new(NoToken),
+            checkout: at("acme-api", Some("develop")),
+        }]);
+        let start = setup
+            .claim(
+                "acme/web",
+                home.join(".nexus/host/setup.json"),
+                Arc::new(NoToken),
+                &home,
+            )
+            .unwrap_or_else(|| panic!("nothing to run"));
+        let dest = run_with(
+            &setup,
+            "acme/web",
+            &[sibling("acme/api", at("acme-api", Some("develop")), Ok(auth.clone()))],
+            start,
+            &home,
+            &path,
+            Some(&auth),
+            &|_| false,
+            &Steps {
+                warm: &warm,
+                fetch: &fetch,
+                agents: &agents,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(dest, home.join("web"));
+        assert_eq!(
+            clones.into_inner().unwrap_or_else(|e| panic!("{e}")),
+            [
+                ("web".to_string(), None),
+                ("acme-api".to_string(), Some("develop".to_string()))
+            ]
+        );
+        let said = |at: &Path, args: &[&str]| {
+            let out = crate::process::command("git")
+                .arg("-C")
+                .arg(at)
+                .args(args)
+                .output()
+                .unwrap_or_else(|e| panic!("{e}"));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(said(&home.join("web"), &["branch", "--show-current"]), "main");
+        assert_eq!(said(&home.join("acme-api"), &["branch", "--show-current"]), "develop");
+        assert_eq!(
+            said(&home.join("acme-api"), &["log", "-1", "--format=%s"]),
+            "on develop"
+        );
+        let runs = runs.into_inner().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            runs,
+            [(home.join("web"), vec![home.join("acme-api")])],
+            "setup ran once"
+        );
+        // The apps see both, each with its folder and base.
+        let view = setup.view(|_| None);
+        assert_eq!(
+            view.repos,
+            [
+                RepoView {
+                    repo: "acme/web".into(),
+                    folder: "web".into(),
+                    branch: None
+                },
+                RepoView {
+                    repo: "acme/api".into(),
+                    folder: "acme-api".into(),
+                    branch: Some("develop".into())
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder or branch git must not be handed: the primary's fails the setup before anything is cloned, and a
+    /// sibling's leaves it out.
+    #[test]
+    fn a_bad_base_fails_the_primary_and_leaves_out_a_sibling() {
+        let root = dir("bad-base");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let fetched = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = |_: &clone::Plan, dest: &Path, _: &str, _: &GithubAuth, _: &dyn Fn(Progress)| {
+            fetched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
+        };
+        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let agents = |_: &Path, _: &[PathBuf]| Ok(());
+        let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
+        let steps = Steps {
+            warm: &warm,
+            fetch: &fetch,
+            agents: &agents,
+        };
+        let primary = Setup::default();
+        primary.set_checkout(at("web", Some("--upload-pack=sh")));
+        let why = run_with(
+            &primary,
+            "acme/web",
+            &[],
+            Start::Clone,
+            &root,
+            &path,
+            Some(&auth),
+            &|_| false,
+            &steps,
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(why.contains("is not a branch name"), "{why}");
+        assert_eq!(fetched.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let setup = Setup::default();
+        let siblings = [sibling("acme/api", at("../x", None), Ok(auth.clone()))];
+        run_with(
+            &setup,
+            "acme/web",
+            &siblings,
+            Start::Clone,
+            &root,
+            &path,
+            Some(&auth),
+            &|_| false,
+            &steps,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let left = setup.left_out();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].reason.contains("is not a folder name"), "{left:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_primary_that_fails_to_clone_fails_the_setup() {
@@ -1201,7 +1480,7 @@ mod tests {
         let why = run_with(
             &Setup::default(),
             "acme/web",
-            &[("acme/api".to_string(), Ok(auth.clone()))],
+            &[sibling("acme/api", Checkout::default(), Ok(auth.clone()))],
             Start::Clone,
             &root,
             &path,

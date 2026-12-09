@@ -1,6 +1,7 @@
 //! The app's assets: GPUI Kit's Lucide icons, Nexus's wordmark, the panel's resize grip, and the model makers' marks the model menu draws (`assets/marks/`,
-//! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA is
-//! simple-icons' too; Z.ai, which simple-icons lacks, is lobe-icons' (`@lobehub/icons-static-svg`, MIT).
+//! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA also comes from simple-icons.
+//! Z.ai comes from lobe-icons (`@lobehub/icons-static-svg`, MIT). OpenCode, Grok and SpaceXAI use their official
+//! light- and dark-theme artwork.
 
 use std::borrow::Cow;
 
@@ -80,6 +81,34 @@ const MARKS: &[(&str, &[u8])] = &[
     ("z-ai", held!("marks/zai.svg")),
     ("zhipu", held!("marks/zai.svg")),
     ("nexus", held!("marks/nexus.svg")),
+];
+
+pub const MARK_STAND_IN: &str = "held/stand-in.svg";
+const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../assets/held/stand-in.svg");
+
+type MarkFile = (&'static str, &'static [u8]);
+
+// Maker, light theme, dark theme, one-device-pixel inset.
+const COLORED_MARKS: &[(&str, MarkFile, MarkFile, bool)] = &[
+    (
+        "opencode",
+        ("marks/opencode-light.svg", held!("marks/opencode-light.svg")),
+        ("marks/opencode-dark.svg", held!("marks/opencode-dark.svg")),
+        false,
+    ),
+    (
+        "grok",
+        ("marks/grok-on-light.svg", held!("marks/grok-on-light.svg")),
+        ("marks/grok-on-dark.svg", held!("marks/grok-on-dark.svg")),
+        false,
+    ),
+    // At device size the SpaceXAI symbol touches the side pixels. Leave one device pixel around it.
+    (
+        "xai",
+        ("marks/spacexai-on-light.svg", held!("marks/spacexai-on-light.svg")),
+        ("marks/spacexai-on-dark.svg", held!("marks/spacexai-on-dark.svg")),
+        true,
+    ),
 ];
 
 /// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
@@ -200,8 +229,7 @@ fn connector_asset((_, id, _, color): &(&str, &str, &[u8], Option<u32>)) -> (Sha
     )
 }
 
-/// A maker's brand colour (simple-icons' `hex`), as `model-mark.ts` fills it; `None` draws the mark in the strongest
-/// foreground (OpenAI, Z.ai and Nexus are black or white marks).
+/// The brand colour for a tinted mark. The caller uses theme ink when this returns `None`.
 pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     let hex = match maker {
         "anthropic" => 0xD97757,
@@ -216,16 +244,42 @@ pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     Some(gpui_kit::rgb(hex).into())
 }
 
-/// The asset path of a maker's mark, when the app carries one.
-pub fn mark(maker: &str) -> Option<SharedString> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mark {
+    Tinted(SharedString),
+    Colored { path: &'static str, inset: bool },
+}
+
+pub fn has_mark(maker: &str) -> bool {
+    COLORED_MARKS.iter().any(|(name, _, _, _)| *name == maker) || MARKS.iter().any(|(name, _)| *name == maker)
+}
+
+pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
+    if let Some((_, light, dark_file, inset)) = COLORED_MARKS.iter().find(|(name, _, _, _)| *name == maker) {
+        return Some(colored_or_stand_in(if dark { *dark_file } else { *light }, *inset));
+    }
+    if maker == "nexus" {
+        return Some(Mark::Tinted(APP_MARK.into()));
+    }
     MARKS
         .iter()
         .any(|(name, _)| *name == maker)
-        .then(|| format!("marks/{maker}.svg").into())
+        .then(|| Mark::Tinted(format!("marks/{maker}.svg").into()))
+}
+
+fn colored_or_stand_in((path, bytes): MarkFile, inset: bool) -> Mark {
+    if bytes == MARK_STAND_IN_BYTES {
+        Mark::Tinted(MARK_STAND_IN.into())
+    } else {
+        Mark::Colored { path, inset }
+    }
 }
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == MARK_STAND_IN {
+            return Ok(Some(Cow::Borrowed(MARK_STAND_IN_BYTES)));
+        }
         if path == WORDMARK {
             return Ok(Some(Cow::Borrowed(held!("brand/nexus-wordmark.svg"))));
         }
@@ -234,6 +288,13 @@ impl AssetSource for Assets {
         }
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
+        }
+        if let Some((_, bytes)) = COLORED_MARKS
+            .iter()
+            .flat_map(|(_, light, dark, _)| [light, dark])
+            .find(|(file, _)| *file == path)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if path == PANEL_GRIP {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/panel/grip.svg"))));
@@ -294,6 +355,115 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
+    fn xai_models_and_grok_agents_use_distinct_colored_marks() {
+        #[cfg(feature = "grok")]
+        let grok_maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Grok).brand_slug();
+        #[cfg(not(feature = "grok"))]
+        let grok_maker = "grok";
+
+        let xai_maker = crate::model::provider_of("grok-4").unwrap();
+        assert_eq!(
+            crate::model::provider_of("xai/grok-4").as_deref(),
+            Some(xai_maker.as_str())
+        );
+
+        assert_eq!(xai_maker, "xai");
+        for (dark, path, fill) in [
+            (false, "marks/grok-on-light.svg", r##"fill="#0A0A0A""##),
+            (true, "marks/grok-on-dark.svg", r#"fill="white""#),
+        ] {
+            assert_eq!(mark(grok_maker, dark), Some(Mark::Colored { path, inset: false }));
+            let loaded = Assets.load(path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&loaded).unwrap();
+            let (_, element) = svg.split_once("<path").expect("symbol path");
+            let (attributes, _) = element.split_once('>').expect("symbol path end");
+            assert!(attributes.contains(fill), "{path} lacks {fill} on its symbol");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
+    fn colored_mark_files_match_the_artwork() {
+        use sha2::{Digest, Sha256};
+
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for &(maker, light, dark, _) in COLORED_MARKS {
+            for (path, _) in [light, dark] {
+                let loaded = Assets.load(path).unwrap().unwrap();
+                assert_eq!(&*loaded, std::fs::read(assets.join(path)).unwrap(), "{maker}: {path}");
+                let expected = match path {
+                    "marks/opencode-light.svg" => "0192e1384d474d2d2d4fef81c02bf6aa0d75d2d47b28a529e86c01a1664c842a",
+                    "marks/opencode-dark.svg" => "c6e736136fe3c57f98ea73228907c6ac7cc1ced6216ddef1feb637d84737a2b5",
+                    "marks/grok-on-light.svg" => "a127a7cd42b0450f7d3827a331b0730aab49fd99c3fe920d172475b9ffc83992",
+                    "marks/grok-on-dark.svg" => "b20648e2f111d7fbc91f58b22d1e76e9885b68a163cb5a1010f7f11bf5840491",
+                    "marks/spacexai-on-light.svg" => "435f412250a243399c6af46c83dbbc720d55e29dc4570fc046d9bec254d998a2",
+                    "marks/spacexai-on-dark.svg" => "ce4ba444ff916e1f51cde773e69519bd9e5c7477b883a4bc1b7d39306075852f",
+                    _ => panic!("missing SHA-256 for {path}"),
+                };
+                let digest: String = Sha256::digest(&*loaded)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(digest, expected, "{maker}: official artwork changed at {path}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
+    fn opencode_agent_uses_the_colored_mark_for_each_theme() {
+        let maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Opencode).brand_slug();
+        for (dark, path, fill) in [
+            (false, "marks/opencode-light.svg", "#1F1F1F"),
+            (true, "marks/opencode-dark.svg", "#EEEEEE"),
+        ] {
+            assert_eq!(mark(maker, dark), Some(Mark::Colored { path, inset: false }));
+            let loaded = Assets.load(path).unwrap().unwrap();
+            assert!(
+                std::str::from_utf8(&loaded).unwrap().contains(fill),
+                "{path} lacks {fill}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_colored_mark_uses_a_tinted_ring() {
+        let staged = ("marks/missing.svg", MARK_STAND_IN_BYTES);
+        let Mark::Tinted(path) = colored_or_stand_in(staged, true) else {
+            panic!("expected the tinted stand-in");
+        };
+        let loaded = Assets.load(&path).unwrap().unwrap();
+        assert_eq!(&*loaded, MARK_STAND_IN_BYTES);
+        assert!(std::str::from_utf8(&loaded).unwrap().contains("currentColor"));
+    }
+
+    #[test]
+    fn one_color_maker_marks_are_tinted_in_both_themes() {
+        for maker in [
+            "anthropic",
+            "openai",
+            "google",
+            "deepseek",
+            "zai",
+            "meta",
+            "mistral",
+            "qwen",
+            "nvidia",
+            "nexus",
+        ] {
+            let path: SharedString = if maker == "nexus" {
+                APP_MARK.into()
+            } else {
+                format!("marks/{maker}.svg").into()
+            };
+            for dark in [false, true] {
+                assert_eq!(mark(maker, dark), Some(Mark::Tinted(path.clone())), "{maker}");
+            }
+        }
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "the app mark is a stand-in in this tree")]

@@ -773,7 +773,7 @@ impl Workspace {
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
             ) {
-                340.
+                crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
                 // Its longest row, "Until tomorrow morning" with its wake time, and the custom time page in its place.
                 crate::tokens::menu::SNOOZE_WIDTH

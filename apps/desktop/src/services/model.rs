@@ -113,7 +113,8 @@ impl ModelChoice {
             .unwrap_or_else(|| id.clone());
         let maker = text(model, "owned_by")
             .filter(|maker| !maker.is_empty())
-            .unwrap_or_else(|| provider_of(&id));
+            .or_else(|| provider_of(&id))
+            .unwrap_or_else(|| id.to_lowercase());
         let default_for = model
             .get("default_for")
             .and_then(Value::as_array)
@@ -145,12 +146,12 @@ impl ModelChoice {
 }
 
 /// The provider of a `provider/model` id, or of a bare name from a known family (`model-mark.ts`'s `providerOf`).
-pub fn provider_of(model: &str) -> String {
+pub fn provider_of(model: &str) -> Option<String> {
     let id = model.to_lowercase();
     if let Some((provider, _)) = id.split_once('/')
         && !provider.is_empty()
     {
-        return provider.to_string();
+        return Some(provider.to_string());
     }
     let families = [
         ("claude", "anthropic"),
@@ -166,7 +167,7 @@ pub fn provider_of(model: &str) -> String {
     families
         .iter()
         .find(|(family, _)| id.starts_with(family))
-        .map_or(id.clone(), |(_, provider)| provider.to_string())
+        .map(|(_, provider)| provider.to_string())
 }
 
 /// A maker's name on the rail and in search (`makerName`).
@@ -604,7 +605,7 @@ mod tests {
         let model = |id: &str| ModelChoice {
             id: id.into(),
             name: id.into(),
-            maker: provider_of(id),
+            maker: provider_of(id).unwrap_or_else(|| id.to_lowercase()),
             hint: None,
             usable: true,
             off: false,
@@ -619,7 +620,7 @@ mod tests {
         let older = older_ids(&lines);
         assert!(older.contains("anthropic/claude-opus-4-5"));
         assert_eq!(older.len(), 1);
-        assert_eq!(provider_of("claude-haiku-5-5"), "anthropic");
+        assert_eq!(provider_of("claude-haiku-5-5").as_deref(), Some("anthropic"));
         assert_eq!(maker_name("openai"), "OpenAI");
         assert_eq!(maker_name("acme"), "Acme");
     }

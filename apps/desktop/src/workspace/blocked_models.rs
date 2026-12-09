@@ -7,7 +7,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::model_menu::maker_mark;
+use nexus_workbench::event::SessionAgent;
+
+use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use crate::model::{AUTO, ModelChoice};
 use crate::palette::Palette;
 use crate::setup::Fixer;
@@ -25,15 +27,20 @@ pub(super) fn blocked_models<'a>(models: &'a [ModelChoice], query: &str) -> Vec<
     rows
 }
 
-/// A blocked model's row: the maker, the name and the lock on a second line. `org` names the organization in the
+/// A blocked model's row shows its mark and name with the lock on the next line. `org` names the organization in the
 /// request; `fixer` runs Request access, or the admin's link to the rule.
 pub(super) fn render_blocked_model(
     model: &ModelChoice,
+    harness: Option<SessionAgent>,
     org: &str,
     fixer: &Fixer,
     palette: Palette,
     cx: &App,
 ) -> AnyElement {
+    let maker = match harness {
+        Some(agent) => Some(harness_mark(agent).into()),
+        None => provider_model_maker(Some(&model.id), Some(&model.maker)),
+    };
     let lock = org_lock(Item::Model, &model.id, &model.name, org);
     v_flex()
         .id(SharedString::from(format!("blocked-model-{}", model.id)))
@@ -46,12 +53,9 @@ pub(super) fn render_blocked_model(
             h_flex()
                 .gap(px(8.))
                 .text_color(palette.muted)
-                .child(
-                    div()
-                        .flex_none()
-                        .opacity(0.6)
-                        .child(maker_mark(&model.maker, 13., palette)),
-                )
+                .when_some(maker, |row, maker| {
+                    row.child(div().flex_none().opacity(0.6).child(maker_mark(&maker, 13., palette)))
+                })
                 .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
         )
         .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))
