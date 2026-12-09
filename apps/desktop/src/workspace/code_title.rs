@@ -85,7 +85,7 @@ impl Workspace {
         self.projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .find(|session| session.id == id)
     }
 
@@ -205,7 +205,8 @@ impl Workspace {
                     .debug_selector(move || selector)
             });
         let controlled = self.controlled_from_line(id);
-        let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
+        let started = session.and_then(|session| self.started_from(session));
+        let tags = (name.is_some() || tag.is_some() || controlled.is_some() || started.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
                 .relative()
@@ -222,6 +223,7 @@ impl Workspace {
                         .child(tag)
                 }))
                 .children(controlled.map(|line| super::controlled_from::controlled_from_tag(line, palette)))
+                .children(started.map(|link| super::started_from::started_from_tag(link, palette, cx)))
         });
         h_flex()
             .relative()
@@ -255,12 +257,19 @@ impl Workspace {
             .children(session.map(|session| self.render_code_facts(session, palette, cx)))
     }
 
-    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", or the device
-    /// that controlled it lately.
+    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", the device
+    /// that controlled it lately, or the session that started it.
     pub(super) fn title_has_tags(&self, session: &CodeSession) -> bool {
         session.name.as_deref().is_some_and(|name| !name.is_empty())
             || session_tag(session).is_some()
             || self.controlled_from_line(&session.id).is_some()
+            || self.started_from(session).is_some()
+    }
+
+    /// "Started from “Fix the login”" for a subsession (`started_from.rs`).
+    fn started_from(&self, session: &CodeSession) -> Option<super::started_from::StartedFrom> {
+        let parent = session.parent.as_deref().and_then(|id| self.session_by_id(id));
+        super::started_from::started_from(session, parent)
     }
 
     /// Where the session works: its project, its branch, and where it runs when that isn't this computer.

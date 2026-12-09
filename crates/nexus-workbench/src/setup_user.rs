@@ -66,12 +66,15 @@ fn sudo(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        let said = String::from_utf8_lossy(&out.stderr);
-        Err(format!(
-            "sudo {} failed: {}",
-            args.first().map(|a| a.to_string_lossy()).unwrap_or_default(),
-            said.trim().chars().take(200).collect::<String>()
-        ))
+        let command = args.first().map(|arg| arg.to_string_lossy()).unwrap_or_default();
+        let detail = std::str::from_utf8(&out.stderr)
+            .ok()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        Err(match detail {
+            Some(detail) => format!("sudo {command} failed: {detail}"),
+            None => format!("sudo {command} failed"),
+        })
     }
 }
 

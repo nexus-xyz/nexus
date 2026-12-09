@@ -193,8 +193,8 @@ impl Workspace {
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
         self.projects.clear();
-        self.archived_code.clear();
-        self.archived_projects.clear();
+        self.code_list.archived.clear();
+        self.code_list.archived_projects.clear();
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.

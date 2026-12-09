@@ -3,6 +3,7 @@
 //! `services/desktop_settings.rs`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde_json::Value;
 
@@ -629,6 +630,41 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
         }
     })
 }
+
+/// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
+/// keeps `false`. Every session row reads it while it draws, so the file is read once and the value is kept in
+/// memory; `save_agent_logos` keeps the two the same.
+pub fn agent_logos() -> bool {
+    match AGENT_LOGOS.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("agentLogos")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true);
+            AGENT_LOGOS.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_agent_logos(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("agentLogos");
+        } else {
+            stored.insert("agentLogos".into(), Value::Bool(false));
+        }
+    })?;
+    AGENT_LOGOS.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// `agent_logos`'s value in memory: not read yet, off or on.
+static AGENT_LOGOS: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+const LOGOS_UNREAD: u8 = 0;
+const LOGOS_OFF: u8 = 1;
+const LOGOS_ON: u8 = 2;
 
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.

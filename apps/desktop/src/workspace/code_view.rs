@@ -123,6 +123,8 @@ pub(super) struct Restoring {
 /// The open Code session.
 pub(super) struct CodeView {
     pub id: String,
+    /// This session's `/compact` state (`compaction.rs`).
+    pub compaction: super::compaction::State,
     pub start_card: super::session_start::StartCard,
     pub blocks: Vec<Block>,
     /// The event each block starts at (`code::Transcript::starts`).
@@ -204,6 +206,8 @@ pub(super) struct CodeView {
     pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
+    /// Folded diffs the person opened with "Show diff" (`diff_fold.rs`), by `diff_fold::fold_key`.
+    pub shown_diffs: HashSet<String>,
     /// Commands being moved to the background, by call id.
     pub moving: HashSet<String>,
     /// The last row action that failed (Move to background, open in the editor): its call id and why.
@@ -272,6 +276,7 @@ impl CodeView {
         }));
         CodeView {
             id,
+            compaction: Default::default(),
             start_card: super::session_start::StartCard::new(cx),
             blocks: Vec::new(),
             texts: Vec::new(),
@@ -316,6 +321,7 @@ impl CodeView {
             open_tools: HashSet::new(),
             hovered_tool: None,
             all_output: HashSet::new(),
+            shown_diffs: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
             streamed: None,
@@ -906,6 +912,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // A new message leaves a failed compaction behind.
+        if let View::Code(view) = &mut self.view {
+            view.compaction.clear();
+        }
         if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
             if self.hold_for_plans(cx) {
@@ -1324,7 +1334,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.code_error.is_some()
+        if self.code_list.error.is_some()
             && self.code.is_none()
             && !view.is_draft()
             && crate::machines::get().machine_of(&view.id).is_none()
@@ -1338,7 +1348,7 @@ impl Workspace {
             )
         });
         if missing_session(
-            self.code_overview_loaded && self.code_error.is_none(),
+            self.code_list.loaded && self.code_list.error.is_none(),
             self.session_by_id(&view.id).is_some(),
             view.is_draft(),
             // A cloud session is known by its machine even before its log is read (its machine may sleep).
@@ -1765,6 +1775,10 @@ impl Workspace {
             Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
                 column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
             }
+            // A voice call's end-of-call card, as the Assistant's thread draws it (`session_voice.rs`).
+            Some(Block::Voice(summary)) => column
+                .pt(top)
+                .child(crate::voice::summary_card(ix, summary, palette, window, cx)),
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -3042,6 +3056,10 @@ impl Workspace {
                 });
             }
         }
+        // A failed `/compact`: what failed, with Try again (`compaction.rs`).
+        let failed = self.compaction_failed_line(view, cx);
+        let fixer = self.fixer(cx);
+        tail.extend(crate::setup::slot("compaction-failed", failed, &fixer, palette, cx));
         if let Some(error) = view.error.clone().filter(|_| !view.is_draft()) {
             tail.push(
                 div()
@@ -3935,6 +3953,8 @@ pub(super) fn render_block(
             .into_any_element(),
         // A notice reads as a divider: a hairline on each side of its text.
         Block::Notice(notice) => notice_row(ix, notice.clone(), palette),
+        // The window draws a voice call's card (`Workspace::render_code_item`): it keeps its open transcript.
+        Block::Voice(_) => div().into_any_element(),
     }
 }
 

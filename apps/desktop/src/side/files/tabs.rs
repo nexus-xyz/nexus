@@ -4,13 +4,31 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Files, Palette};
+use super::{Files, Palette, recent};
 use crate::side::file_view::{FileView, FileViewEvent, FileViewState, SavedFile, file_name};
+
+/// Open file tabs per session: the Workbench's open-files limit. Past it the oldest tab closes; its file stays in the
+/// tree, where a click opens it again.
+pub(super) const MAX_FILE_TABS: usize = 20;
+
+/// The tab to close while more than [`MAX_FILE_TABS`] are open: the oldest one that is not `selected` and has no unsaved
+/// edits. `unsaved` holds each tab's state in the order they opened. None within the limit, or when every other tab
+/// has unsaved edits: those stay open rather than lose work.
+fn archived(unsaved: &[bool], selected: Option<usize>) -> Option<usize> {
+    if unsaved.len() <= MAX_FILE_TABS {
+        return None;
+    }
+    unsaved
+        .iter()
+        .enumerate()
+        .position(|(index, unsaved)| Some(index) != selected && !unsaved)
+}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct SavedTabs {
     documents: Vec<SavedFile>,
     selection: SavedSelection,
+    recent: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -55,6 +73,8 @@ pub(super) struct Tabs {
     documents: Vec<OpenFile>,
     selection: Selection,
     scroll: ScrollHandle,
+    /// Files [`Files::archive_oldest`] closed, newest first ([`recent`]).
+    recent: Vec<String>,
 }
 
 impl Tabs {
@@ -93,7 +113,11 @@ impl Tabs {
                 pin_on_load: preview.pin_on_load,
             },
         };
-        SavedTabs { documents, selection }
+        SavedTabs {
+            documents,
+            selection,
+            recent: self.recent.clone(),
+        }
     }
 
     pub(super) fn retire(&mut self, cx: &mut App) {
@@ -118,6 +142,7 @@ impl Files {
         if !self.is_current() {
             return;
         }
+        self.tabs.recent = saved.recent;
         for saved_file in saved.documents {
             let file = self.resume_file(saved_file, window, cx);
             file.view.update(cx, |view, cx| {
@@ -304,10 +329,42 @@ impl Files {
         preview.file.view.update(cx, |view, cx| {
             view.mark_tabbed(self.servers.clone(), self.completions.clone(), cx)
         });
+        recent::reopened(&mut self.tabs.recent, preview.file.view.read(cx).workspace_path());
         self.tabs.selection = Selection::Document(preview.file.view.entity_id());
-        self.tabs.scroll.scroll_to_item(self.tabs.documents.len());
         self.tabs.documents.push(preview.file);
+        self.archive_oldest(cx);
+        self.tabs.scroll.scroll_to_item(self.tabs.documents.len() - 1);
         cx.notify();
+    }
+
+    /// Past [`MAX_FILE_TABS`], close the oldest tabs that are not on screen and hold no unsaved edits ([`archived`]).
+    fn archive_oldest(&mut self, cx: &mut Context<Self>) {
+        loop {
+            let selected = match &self.tabs.selection {
+                Selection::Document(id) => self.tabs.documents.iter().position(|file| file.view.entity_id() == *id),
+                _ => None,
+            };
+            let unsaved: Vec<bool> = self
+                .tabs
+                .documents
+                .iter()
+                .map(|file| {
+                    let view = file.view.read(cx);
+                    view.dirty() || view.has_unsaved_document(cx)
+                })
+                .collect();
+            let Some(index) = archived(&unsaved, selected) else {
+                return;
+            };
+            let file = self.tabs.documents.remove(index);
+            recent::closed(&mut self.tabs.recent, file.view.read(cx).workspace_path().to_string());
+            file.view.update(cx, |view, cx| view.retire(cx));
+        }
+    }
+
+    /// Files the open-files limit closed, newest first: the file picker offers them under "Recently closed".
+    pub(crate) fn recently_closed(&self) -> &[String] {
+        &self.tabs.recent
     }
 
     pub(super) fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -453,5 +510,34 @@ impl Files {
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn past_twenty_tabs_the_oldest_clean_one_closes_but_never_the_one_on_screen() {
+        let mut unsaved = vec![false; MAX_FILE_TABS];
+        assert_eq!(archived(&unsaved, Some(0)), None, "twenty stay open");
+        unsaved.push(false);
+        assert_eq!(archived(&unsaved, Some(MAX_FILE_TABS)), Some(0), "the oldest closes");
+        assert_eq!(archived(&unsaved, Some(0)), Some(1), "not the one on screen");
+        unsaved[0] = true;
+        assert_eq!(
+            archived(&unsaved, Some(MAX_FILE_TABS)),
+            Some(1),
+            "a tab with unsaved edits stays"
+        );
+        let mut all_unsaved = vec![true; MAX_FILE_TABS + 1];
+        all_unsaved[MAX_FILE_TABS] = false;
+        assert_eq!(
+            archived(&all_unsaved, Some(MAX_FILE_TABS)),
+            None,
+            "nothing closes that would lose work"
+        );
     }
 }

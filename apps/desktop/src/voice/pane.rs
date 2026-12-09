@@ -63,11 +63,22 @@ impl Senses for BackendSenses {
     }
 }
 
-/// What the pane tells the Assistant.
+/// Who answers the call's turns: the Assistant's conversation, asked here, or a Code session's agent, which the
+/// window that opened the pane relays to ([`VoiceEvent::Relay`]).
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Assistant { conversation: Option<String> },
+    Session,
+}
+
+/// What the pane tells the Assistant, or the Code session it relays to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VoiceEvent {
     /// The call asked in this conversation, or started it.
     Kept(String),
+    /// A Code session's call: send `words` to the session's agent as the person's message, and answer `turn` with
+    /// [`VoicePane::answered`] once the agent's turn ends.
+    Relay { turn: u64, words: String },
     /// The call ended and nothing is still coming: its card, if anything was said, and the writes it asked for.
     Ended {
         summary: Option<VoiceSummary>,
@@ -93,7 +104,7 @@ pub struct VoicePane {
     speaker: Box<dyn Speaker>,
     mark: Entity<VoiceMark>,
     level: Rc<Cell<f32>>,
-    conversation: Option<String>,
+    target: Target,
     focus: FocusHandle,
     typing: Option<Entity<InputState>>,
     /// The executor's clock and the wall clock when the call started: the call's times are epoch ms.
@@ -118,6 +129,26 @@ impl VoicePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> VoicePane {
+        Self::open(senses, speaker, Target::Assistant { conversation }, window, cx)
+    }
+
+    /// Open the pane for a Code session: each turn goes out as [`VoiceEvent::Relay`], not to the agent API.
+    pub fn for_session(
+        senses: Rc<dyn Senses>,
+        speaker: Box<dyn Speaker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> VoicePane {
+        Self::open(senses, speaker, Target::Session, window, cx)
+    }
+
+    fn open(
+        senses: Rc<dyn Senses>,
+        speaker: Box<dyn Speaker>,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> VoicePane {
         let level = Rc::new(Cell::new(0.));
         let mark = cx.new(|cx| VoiceMark::new(level.clone(), cx));
         let focus = cx.focus_handle();
@@ -129,7 +160,7 @@ impl VoicePane {
             speaker,
             mark,
             level,
-            conversation,
+            target,
             focus,
             typing: None,
             origin: (cx.background_executor().now(), wall),
@@ -230,7 +261,11 @@ impl VoicePane {
             }
             Command::Close => self._hearing = None,
             Command::Ask { turn, words } => {
-                let body = rules::ask_body(&words, self.conversation.as_deref());
+                let conversation = match &self.target {
+                    Target::Assistant { conversation } => conversation.as_deref(),
+                    Target::Session => return cx.emit(VoiceEvent::Relay { turn, words }),
+                };
+                let body = rules::ask_body(&words, conversation);
                 let crate::agent::Stream { mut chunks, _stop } = self.senses.ask(crate::agent::Call::Ask { body });
                 self._asking = Some(cx.spawn(async move |this, cx| {
                     let _stop = _stop;
@@ -312,13 +347,18 @@ impl VoicePane {
         });
     }
 
-    fn answered(&mut self, turn: u64, reply: VoiceReply, cx: &mut Context<Self>) {
+    /// The answer to `turn`: the agent API's, or the Code session's that a [`VoiceEvent::Relay`] went to. A late or
+    /// stale one changes nothing.
+    pub fn answered(&mut self, turn: u64, reply: VoiceReply, cx: &mut Context<Self>) {
         self.act(cx, |call, now| call.answered(turn, reply, now));
     }
 
     fn keep(&mut self, conversation: String, cx: &mut Context<Self>) {
-        if self.conversation.as_deref() != Some(conversation.as_str()) {
-            self.conversation = Some(conversation.clone());
+        let Target::Assistant { conversation: kept } = &mut self.target else {
+            return;
+        };
+        if kept.as_deref() != Some(conversation.as_str()) {
+            *kept = Some(conversation.clone());
             cx.emit(VoiceEvent::Kept(conversation));
         }
     }
@@ -406,6 +446,26 @@ impl VoicePane {
             _ => {}
         }
     }
+}
+
+/// The composer's voice button (A18), before the send circle: quiet until hovered, as Nexus UI's `composer-voice`;
+/// dimmed while a call is open. The Assistant's composer and a Code session's place it; each adds its own click.
+pub fn button(id: &'static str, in_call: bool, palette: crate::palette::Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .size(px(30.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(in_call, |button| button.opacity(0.4))
+        .when(!in_call, |button| {
+            button.cursor_pointer().hover(|style| style.bg(palette.hover))
+        })
+        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Talk to Nexus").build(window, cx))
+        .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
 }
 
 /// A pill at the pane's foot (`.voice-pane-button`): a hairline, and filled for End.

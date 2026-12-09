@@ -372,6 +372,16 @@ impl Server {
             };
         }
         match request.call.as_str() {
+            crate::mcp::REDACT_CALL if peer == Peer::Local => Reply {
+                id: request.id,
+                answer: match &self.tools_host {
+                    Some(host) => match host.redact_mcp_body(request.args).await {
+                        Ok(value) => Answer::Ok(value),
+                        Err(error) => Answer::Error(error),
+                    },
+                    None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
             "host_status" => Reply {
                 id: request.id,
                 answer: match self.status() {
@@ -497,6 +507,10 @@ impl Server {
         }
         let provision = serde_json::from_value::<nexus_workbench::provision::HostProvision>(args)
             .map_err(|e| format!("Not a machine setup: {e}."))?;
+        if let Some(secrets) = self.tools_host.as_ref().and_then(|host| host.history_secrets()) {
+            let github = provision.github.as_ref().and_then(|github| github.token.as_deref());
+            secrets.remember(github.map(str::trim));
+        }
         let report = tokio::task::spawn_blocking(move || crate::provision::apply(&places, &provision))
             .await
             .map_err(|e| format!("The machine setup stopped: {e}"))??;
@@ -1225,11 +1239,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: false,
+                    skip: Vec::new(),
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: Vec::new(),
                 },
             ])
         );

@@ -47,6 +47,7 @@ pub mod notify;
 pub mod notify_buttons;
 pub mod notify_rules;
 pub mod notify_text;
+pub mod org_locks;
 pub mod own_keychain;
 pub mod page_links;
 pub mod pane_layout;

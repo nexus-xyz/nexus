@@ -99,22 +99,26 @@ impl Workspace {
             .map(|worktree| worktree.path.clone())
             .or_else(|| remote_project.as_ref().map(|project| project.path.clone()))
             .unwrap_or_else(|| self.agents_folder_label());
-        let mut lines: Vec<AnyElement> = vec![
-            format!("Computer · {computer}").into_any_element(),
-            format!("Folder · {folder}").into_any_element(),
-        ];
-        if let Some(branch) = summary
+        let branch = summary
             .worktree
             .as_ref()
             .map(|worktree| worktree.branch.clone())
             .or_else(|| remote_project.as_ref().and_then(|project| project.branch.clone()))
-            .or_else(|| project.and_then(|project| project.branch.clone()))
-        {
-            lines.push(format!("Branch · {branch}").into_any_element());
-        }
-        if summary.worktree.as_ref().is_some_and(|worktree| worktree.removed) {
-            lines.push("Worktree removed".into_any_element());
-        }
+            .or_else(|| project.and_then(|project| project.branch.clone()));
+        let (services, ports) = state.crew.as_ref().map(environment::live_services).unwrap_or_default();
+        let payer = environment::payer(summary.via, summary.agent);
+        let mut lines: Vec<AnyElement> = environment::environment_lines(&environment::Environment {
+            computer: &computer,
+            folder: &folder,
+            branch: branch.as_deref(),
+            removed: summary.worktree.as_ref().is_some_and(|worktree| worktree.removed),
+            services: &services,
+            ports: &ports,
+            payer: &payer,
+        })
+        .into_iter()
+        .map(IntoElement::into_any_element)
+        .collect();
         if let Some(url) = summary
             .worktree
             .as_ref()
@@ -131,13 +135,8 @@ impl Workspace {
             );
         }
         body = body.child(self.agent_fact("Environment", name, None, lines, p, cx));
-        let via = match summary.via {
-            nexus_workbench::event::Via::Subscription => crate::pages::subscriptions::plan_payer(summary.agent),
-            _ => "Nexus Gateway · API".to_string(),
-        };
         let lines: Vec<AnyElement> = vec![
             format!("Model · {}", summary.model.as_deref().unwrap_or("Organization default")).into_any_element(),
-            format!("Who pays · {via}").into_any_element(),
             format!(
                 "Effort · {}",
                 summary.effort.map_or("Default", |effort| effort.as_str())

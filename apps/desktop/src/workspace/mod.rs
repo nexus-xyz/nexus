@@ -45,12 +45,15 @@ mod code_dock;
 mod code_find;
 mod code_folds;
 mod code_jump;
+mod code_list;
 mod code_media;
 mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
+pub(crate) mod compaction;
 mod controlled_from;
+mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
@@ -164,6 +167,7 @@ mod library_view;
 mod limit_line;
 mod link_menu;
 mod logo;
+mod machine_retry;
 mod machine_source;
 mod measure_send;
 mod menu_side;
@@ -285,6 +289,7 @@ mod session_share;
 mod session_snooze_drops;
 mod session_start;
 mod session_tree;
+mod session_voice;
 mod sessions_list;
 mod settings_access;
 mod settings_assistant;
@@ -321,6 +326,7 @@ mod stacked_replies;
 mod start_blockers;
 mod start_hints;
 mod start_readiness;
+mod started_from;
 mod startup;
 mod stash;
 mod team_following;
@@ -597,17 +603,14 @@ pub struct Workspace {
     chat_skills: chat_skills::SkillsState,
     /// The Nexus app's Code sessions store, for this Gateway and organization; `None` when there is none.
     code: Option<CodeStore>,
-    /// Project metadata reads repository files; never read it on the UI thread.
-    code_refresh: Option<Task<()>>,
-    code_refresh_again: bool,
+    /// The session list as last read: the read in flight, its error, the archived rows (`code_list.rs`).
+    code_list: code_list::CodeList,
     projects: Vec<CodeProject>,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    code_error: Option<SharedString>,
-    code_overview_loaded: bool,
     /// New session opened before the projects were read: it picks Code or a chat again once they are
     /// (`new_code.rs`, `settle_new_session`).
     new_session_unsettled: bool,
@@ -654,9 +657,6 @@ pub struct Workspace {
     custom_snooze: Option<session_menu::CustomSnooze>,
     /// The open chat's share sheet.
     chat_share: Option<Entity<chat_share::ChatShare>>,
-    archived_code: Vec<crate::code::CodeSession>,
-    /// This computer's archived projects, each with Unarchive in the "Archived" group.
-    archived_projects: Vec<crate::code::ArchivedProject>,
     /// The one title being renamed in place: a session's or chat's row, a session's title or the open chat's
     /// (`rename_form.rs`).
     rename: Option<rename_form::RenameSlot>,
@@ -863,7 +863,7 @@ impl Workspace {
                         composer.picker.cursor = 0;
                         composer.picker.cursor_on_open = false;
                         composer.picker.visible_rows.clear();
-                        composer.picker.scroll.set_offset(point(px(0.), px(0.)));
+                        composer.picker.to_top();
                     }
                     changed
                 });
@@ -1013,7 +1013,10 @@ impl Workspace {
                     if matches!(this.view, View::Code(_) | View::NewCode | View::Chat) {
                         this.probe_readiness(cx);
                     }
-                    if matches!(&this.view, View::Code(view) if view.working_since.is_some())
+                    let machine_waits =
+                        matches!(this.view, View::Code(_) | View::NewCode) && this.retry_waiting_machine();
+                    if machine_waits
+                        || matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || (matches!(&this.view, View::Code(_) | View::NewCode)
                             && this.plan_probe.stale(crate::plan_book::changes()))
                         || this.crew_clock_shown()
@@ -1170,13 +1173,10 @@ impl Workspace {
             choices: Default::default(),
             chat_skills: Default::default(),
             code: None,
-            code_refresh: None,
-            code_refresh_again: false,
+            code_list: Default::default(),
             projects: Vec::new(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
-            code_error: None,
-            code_overview_loaded: false,
             new_session_unsettled: false,
             runner: None,
             machine_source: machines.clone(),
@@ -1211,8 +1211,6 @@ impl Workspace {
             session_anchor: None,
             custom_snooze: None,
             chat_share: None,
-            archived_code: Vec::new(),
-            archived_projects: Vec::new(),
             rename: None,
             project_dialog: None,
             artifact_picker: None,
@@ -1879,6 +1877,7 @@ impl Workspace {
             }
             Event::SearchingWeb { turn } if self.chat_turns.asking == Some(turn) => {}
             Event::OrgSettings(settings) => {
+                crate::setup::setting_locks::set(settings.as_ref(), cx);
                 if settings.is_some() {
                     self.choices.org_settings = settings;
                     self.capture_gateway_choices(cx);
@@ -2092,12 +2091,11 @@ impl Workspace {
         // starts from none.
         self.cloud_ui.reset_repos();
         self.overlay.close_person_menu();
-        self.code_refresh = None;
-        self.code_refresh_again = false;
+        self.code_list.cancel();
         self.code_scope = None;
         self.code_state.gateway_tree = Default::default();
-        self.code_overview_loaded = false;
-        self.code_error = None;
+        self.code_list.loaded = false;
+        self.code_list.error = None;
         self.code = None;
         self.set_view(View::Chat, cx);
         self.models.clear();
@@ -2250,14 +2248,13 @@ impl Workspace {
             self.side.clear_side_chats(cx);
             // Another scope's lists wait for their first read (`sidebar_loading`); the same scope opened again keeps
             // its rows on screen while they are read again.
-            self.code_overview_loaded = false;
+            self.code_list.loaded = false;
         }
         if let View::Code(view) = &mut self.view {
             view.reading = None;
             view.read_again = false;
         }
-        self.code_refresh = None;
-        self.code_refresh_again = false;
+        self.code_list.cancel();
         self.code_scope = Some(scope.as_str().to_owned());
         self.code_state.gateway_tree.for_scope(scope.as_str());
         inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
@@ -2281,11 +2278,11 @@ impl Workspace {
                     store.include_local();
                 }
                 self.code = store;
-                self.code_error = None;
+                self.code_list.error = None;
             }
             Err(error) => {
                 self.code = None;
-                self.code_error = Some(format!("Could not read Code sessions: {error}").into());
+                self.code_list.error = Some(format!("Could not read Code sessions: {error}").into());
             }
         }
         self.refresh_code(cx);
@@ -2495,14 +2492,13 @@ impl Workspace {
 
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
-        if self.code_refresh.is_some() {
-            self.code_refresh_again = true;
+        if !self.code_list.begin() {
             return;
         }
         let scope = self.code_scope.clone();
         let local = self.code.as_ref().map(CodeStore::reader);
         let opening_error = if local.is_none() {
-            self.code_error.as_ref().map(ToString::to_string)
+            self.code_list.error.as_ref().map(ToString::to_string)
         } else {
             None
         };
@@ -2583,14 +2579,14 @@ impl Workspace {
             })
             .detach();
         }
-        self.code_refresh = Some(cx.spawn(async move |this, cx| {
+        self.code_list.started(cx.spawn(async move |this, cx| {
             let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
                     return;
                 }
-                this.code_refresh = None;
-                this.code_overview_loaded = true;
+                // The running read has ended, so nothing below can owe another one: read the ask once here.
+                let again = this.code_list.landed();
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 let mut projects = projects;
                 this.code_state.gateway_tree.nest(&mut projects);
@@ -2601,9 +2597,9 @@ impl Workspace {
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);
                 this.read_linked_for_offer(cx);
-                this.code_error = local_error.map(Into::into);
+                this.code_list.error = local_error.map(Into::into);
                 // A project can be selected after this read started. Let the queued read validate that selection.
-                if !this.code_refresh_again {
+                if !again {
                     this.repick_project_after_overview();
                 }
                 if let Some(store) = reopened {
@@ -2611,10 +2607,10 @@ impl Workspace {
                     this.read_code_transcript(cx);
                 }
                 if let Ok(archived) = archived {
-                    this.archived_code = archived;
+                    this.code_list.archived = archived;
                 }
                 if let Ok(archived_projects) = archived_projects {
-                    this.archived_projects = archived_projects;
+                    this.code_list.archived_projects = archived_projects;
                 }
                 // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
                 // asked: it has folded already (`row_exit.rs`).
@@ -2622,7 +2618,7 @@ impl Workspace {
                     .projects
                     .iter()
                     .flat_map(|project| &project.sessions)
-                    .chain(&this.archived_code)
+                    .chain(&this.code_list.archived)
                     .map(|session| (session.id.clone(), (session.archived, session.settled)))
                     .collect();
                 let reduced = cx.reduce_motion();
@@ -2647,7 +2643,7 @@ impl Workspace {
                     this.open_chat.set_title(title.into());
                 }
                 this.sync_working();
-                if std::mem::take(&mut this.code_refresh_again) {
+                if again {
                     this.refresh_code_overview(cx);
                 }
                 cx.notify();
@@ -2734,6 +2730,8 @@ impl Workspace {
                 }
                 view.commands = commands;
                 view.set(read, cx);
+                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
+                self.code_state.voice.follow(&view.id, &view.blocks, cx);
                 self.note_inbox_completion_seen(cx);
             }
             Some(Err(_)) if view.pending.is_some() || cloud_session => {}
@@ -2832,7 +2830,10 @@ impl Workspace {
                     text,
                     attachments,
                     error,
-                } => self.unsent(&thread_id, text, attachments, error, window, cx),
+                } => {
+                    self.code_state.voice.unsent(&thread_id, cx);
+                    self.unsent(&thread_id, text, attachments, error, window, cx)
+                }
                 CodeEvent::StartFailed { draft, error } => {
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
@@ -4330,6 +4331,10 @@ impl Render for Workspace {
         if due {
             crate::measure::renders::workspace_synced();
             self.sync_model_rows(cx);
+            // A turn ended with Nexus commands queued behind it: the first runs after this frame.
+            if self.command_due() {
+                cx.defer_in(window, |this, window, cx| this.run_due_command(window, cx));
+            }
             // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
             if self.sync_agent_focus() {
                 cx.notify();
@@ -4666,7 +4671,11 @@ impl Workspace {
         match &self.view {
             View::Chat => self.render_chat(palette, cx).into_any_element(),
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
-            View::Code(view) => self.render_code(view, palette, cx).into_any_element(),
+            View::Code(view) => {
+                let session = self.render_code(view, palette, cx);
+                // A voice call's pane beside the session (`session_voice.rs`).
+                session_voice::beside(self, session, window, palette, cx)
+            }
             View::NewCode => self.render_new_code(palette, cx).into_any_element(),
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),

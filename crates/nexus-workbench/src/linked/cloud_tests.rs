@@ -203,6 +203,7 @@ fn child(prompt: &str, key: Option<&str>) -> StartChild {
         permission_mode: None,
         key: key.map(str::to_string),
         project: None,
+        repo: None,
     }
 }
 
