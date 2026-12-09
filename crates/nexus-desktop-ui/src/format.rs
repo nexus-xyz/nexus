@@ -9,7 +9,7 @@ use std::time::Duration;
 // ---------- counts ----------
 
 /// A string of digits with thousands split: `"1234567"` as `1,234,567`.
-pub(crate) fn thousands(digits: &str) -> String {
+pub fn thousands(digits: &str) -> String {
     let mut out = String::new();
     for (ix, digit) in digits.chars().enumerate() {
         if ix > 0 && (digits.len() - ix) % 3 == 0 {
@@ -21,7 +21,7 @@ pub(crate) fn thousands(digits: &str) -> String {
 }
 
 /// A count with thousands split: `12,340`. Pages, billing and usage use it.
-pub(crate) fn count(value: u64) -> String {
+pub fn count(value: u64) -> String {
     thousands(&value.to_string())
 }
 
@@ -29,7 +29,7 @@ pub(crate) fn count(value: u64) -> String {
 
 /// `1.2k`, `34k`, `1.5M`: a token count at a glance. One decimal under 10k, none to 999k, then millions.
 /// Used by the model line, Code's session summaries and the Agents tool facts.
-pub(crate) fn compact(n: u64) -> String {
+pub fn compact(n: u64) -> String {
     let trim = |value: String| value.strip_suffix(".0").map(String::from).unwrap_or(value);
     match n {
         0..=999 => n.to_string(),
@@ -43,7 +43,7 @@ pub(crate) fn compact(n: u64) -> String {
 
 /// `850`, `1.2K`, `200K`, `1M`: capital suffixes, one decimal all the way to 999,950. Used by the Code meter and
 /// the usage meter.
-pub(crate) fn compact_caps(value: u64) -> String {
+pub fn compact_caps(value: u64) -> String {
     let short = |value: f64, unit: &str| {
         let rounded = (value * 10.0).round() / 10.0;
         if rounded.fract() == 0.0 {
@@ -61,7 +61,7 @@ pub(crate) fn compact_caps(value: u64) -> String {
 
 /// `4.1M`, `680K`, `912`, with billions as `B`: one decimal under 100 of a unit, none above. Used by the usage
 /// page's token columns.
-pub(crate) fn compact_with_billions(value: u64) -> String {
+pub fn compact_with_billions(value: u64) -> String {
     let value = value as f64;
     let (unit, suffix) = if value >= 1e9 {
         (1e9, "B")
@@ -83,7 +83,7 @@ pub(crate) fn compact_with_billions(value: u64) -> String {
 
 /// A context window in tokens: `200K`, `1M`, `1.5M`, `–` when unknown. Whole thousands, one decimal of millions.
 /// Used by the model catalog tables.
-pub(crate) fn context_window(count: Option<u64>) -> String {
+pub fn context_window(count: Option<u64>) -> String {
     match count {
         None => "–".into(),
         // One decimal at most, and none when it is zero: 1,048,576 is "1M" beside a 1,000,000 "1M", not "1.0M".
@@ -100,7 +100,7 @@ pub(crate) fn context_window(count: Option<u64>) -> String {
 
 /// Cents when they say it all, else four places, six under a cent; thousands split (`$1,234.50`, `-$3.00`).
 /// Whole-cent amounts print as Rust rounds them. Used by the model line and its callers.
-pub(crate) fn usd(value: f64) -> String {
+pub fn usd(value: f64) -> String {
     let abs = value.abs();
     if abs == 0. {
         return "$0.00".into();
@@ -119,7 +119,7 @@ pub(crate) fn usd(value: f64) -> String {
 
 /// As [`usd`], but the cents of an amount of $100 or more are rounded half away from zero (so `100.925` is
 /// `$100.93`, where [`usd`] prints `$100.92`). Used by the Code meter card.
-pub(crate) fn usd_rounded_cents(value: f64) -> String {
+pub fn usd_rounded_cents(value: f64) -> String {
     let abs = value.abs();
     if abs == 0.0 {
         return "$0.00".into();
@@ -142,7 +142,7 @@ pub(crate) fn usd_rounded_cents(value: f64) -> String {
 
 /// As [`usd`], but the thousands are not split (`$1234.50`) and a minus sign follows the dollar sign (`$-3.00`).
 /// Used by Code's session and subagent costs.
-pub(crate) fn usd_ungrouped(value: f64) -> String {
+pub fn usd_ungrouped(value: f64) -> String {
     let abs = value.abs();
     if abs == 0. {
         "$0.00".into()
@@ -156,13 +156,13 @@ pub(crate) fn usd_ungrouped(value: f64) -> String {
 }
 
 /// Always two places (`$3.10`), whatever the size. Used by the Agents tool rows.
-pub(crate) fn usd_flat(value: f64) -> String {
+pub fn usd_flat(value: f64) -> String {
     format!("${value:.2}")
 }
 
 /// A price per million tokens: `$3`, `$0.15`, `$0.075`, `–` when there is none. Trailing zeros are dropped.
 /// Used by the model catalog tables.
-pub(crate) fn usd_per_million(price: Option<f64>) -> String {
+pub fn usd_per_million(price: Option<f64>) -> String {
     match price {
         None => "–".into(),
         Some(price) if price == 0. => "$0".into(),
@@ -181,7 +181,7 @@ pub(crate) fn usd_per_million(price: Option<f64>) -> String {
 // ---------- sizes ----------
 
 /// `1.5 MB`, or whole `KB` (never under 1) under a megabyte. Used by composer attachment chips.
-pub(crate) fn attachment_size(bytes: usize) -> String {
+pub fn attachment_size(bytes: usize) -> String {
     const MB: usize = 1024 * 1024;
     if bytes >= MB {
         format!("{:.1} MB", bytes as f64 / MB as f64)
@@ -191,7 +191,7 @@ pub(crate) fn attachment_size(bytes: usize) -> String {
 }
 
 /// `900 B`, `2 KB`, `1.5 MB`: bytes under 1 KB are shown as bytes. Used by the file view.
-pub(crate) fn file_size(bytes: u64) -> String {
+pub fn file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -204,7 +204,7 @@ pub(crate) fn file_size(bytes: u64) -> String {
 // ---------- percentages ----------
 
 /// A share 0 to 1 as `62%`, or `0.4%` under 1%, rounded to nearest. Used by the usage page.
-pub(crate) fn share_percent(share: f64) -> String {
+pub fn share_percent(share: f64) -> String {
     let value = share * 100.;
     if value > 0. && value < 1. {
         format!("{value:.1}%")
@@ -214,14 +214,14 @@ pub(crate) fn share_percent(share: f64) -> String {
 }
 
 /// A share 0 to 1 as a whole percent, rounded down so 100 means all of it went. Used by attachment upload chips.
-pub(crate) fn percent_floor(share: f32) -> u32 {
+pub fn percent_floor(share: f32) -> u32 {
     ((share.clamp(0., 1.) * 100.).floor() as u32).min(100)
 }
 
 // ---------- durations and ages ----------
 
 /// `850 ms`, `2.4 s`, `3 min 5 s`. Used by "Worked for" lines in Code and side chats.
-pub(crate) fn duration_precise(ms: u64) -> String {
+pub fn duration_precise(ms: u64) -> String {
     if ms < 1000 {
         return format!("{ms} ms");
     }
@@ -234,7 +234,7 @@ pub(crate) fn duration_precise(ms: u64) -> String {
 }
 
 /// `1 h 54 min`, `9 min`, `under a minute`. Used by the keep-awake status line.
-pub(crate) fn duration_hours_minutes(ms: i64) -> String {
+pub fn duration_hours_minutes(ms: i64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
         (0, 0) => "under a minute".into(),
@@ -245,7 +245,7 @@ pub(crate) fn duration_hours_minutes(ms: i64) -> String {
 }
 
 /// `8s`, `2m 05s`, `1h 03m`. Used by the Code working line.
-pub(crate) fn elapsed_clock(time: Duration) -> String {
+pub fn elapsed_clock(time: Duration) -> String {
     let seconds = time.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -255,7 +255,7 @@ pub(crate) fn elapsed_clock(time: Duration) -> String {
 }
 
 /// `just now`, `4 min ago`, `2 h ago`. Used by the server details "checked" line.
-pub(crate) fn ago_words(elapsed: Duration) -> String {
+pub fn ago_words(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
         0..60 => "just now".into(),
