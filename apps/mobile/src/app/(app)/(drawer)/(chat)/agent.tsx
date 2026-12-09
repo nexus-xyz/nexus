@@ -154,6 +154,9 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // What the screen showed, for the drawer's unread count (`assistant-row.ts`).
   const seen = useStored<Seen>("cache", "assistant-seen");
   const [conversation, setConversation] = useState<string | undefined>(() => kept.load());
+  // The conversation as of now, for a voice turn that waited on the one before: its render may not have come yet.
+  const conversationNow = useRef(conversation);
+  conversationNow.current = conversation;
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(conversation !== undefined);
   const [draftText, setDraftText] = useState("");
@@ -282,6 +285,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
 
   const keep = (id: string) => {
     if (!id) return;
+    conversationNow.current = id;
     setConversation(id);
     kept.save(id);
   };
@@ -304,9 +308,10 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
    * and gives the reply's messages. Only the box's own text clears the box. Offline, the message waits under the
    * thread and goes out when the connection is back.
    */
-  const send = async (words?: string, way: Way = "typed"): Promise<AgentMessage[] | undefined> => {
+  const send = async (words?: string, way: Way = "typed", onText?: (delta: string) => void): Promise<AgentMessage[] | undefined> => {
     const message = (words ?? draftText).trim();
-    if (!message || busy || loading || answering.current) return;
+    // A voice turn waits on the one before itself (`voiceTurn`), so only the ref says whether an answer is coming.
+    if (!message || (busy && way !== "spoken") || loading || answering.current) return;
     const controller = new AbortController();
     answering.current = controller;
     let allowed = false;
@@ -332,11 +337,11 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
       setReceipt(id, QUEUED);
       return;
     }
-    return deliver(id, message, way);
+    return deliver(id, message, way, onText);
   };
 
   /** Sends one of your messages, already in the thread, and follows its receipt. */
-  const deliver = async (id: string, message: string, way: Way = "typed"): Promise<AgentMessage[] | undefined> => {
+  const deliver = async (id: string, message: string, way: Way = "typed", onText?: (delta: string) => void): Promise<AgentMessage[] | undefined> => {
     if (answering.current) return;
     const controller = new AbortController();
     answering.current = controller;
@@ -361,8 +366,10 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setStreaming(org, true);
     try {
       const asked = await agent.ask(message, {
-        conversation,
+        conversation: conversationNow.current,
         surface: "mobile",
+        // A voice turn is marked as spoken, and its words go to the voice as they stream.
+        ...(way === "spoken" ? { voice: true } : {}),
         signal: controller.signal,
         onEvent: (event) => {
           if (controller.signal.aborted || !alive.current) return;
@@ -379,6 +386,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
             mark();
             arrive();
             setDraft((now) => ({ ...now, text: (now?.text ?? "") + event.delta }));
+            onText?.(event.delta);
           }
         },
       });
@@ -510,10 +518,18 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setReadOther(false);
   };
 
-  // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply.
-  const voice = useVoiceMode(async (words) => {
-    const messages = await send(words, "spoken");
-    return messages ? spokenReply(messages) : UNANSWERED;
+  // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply
+  // as it streams. A turn said over an answer still streaming waits for it: that answer lands in the thread, unspoken.
+  // A failed ask's detail shows in the thread; the voice says one short line.
+  const latestSend = useRef(send);
+  latestSend.current = send;
+  const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const voice = useVoiceMode((words, text) => {
+    const turn = voiceTurn.current
+      .then(() => latestSend.current(words, "spoken", text))
+      .then((messages) => (messages ? spokenReply(messages) : UNANSWERED));
+    voiceTurn.current = turn.catch(() => undefined);
+    return turn;
   });
   // Type leaves voice mode with the composer focused.
   const [typing, setTyping] = useState(false);

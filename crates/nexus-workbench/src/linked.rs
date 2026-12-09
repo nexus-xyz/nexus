@@ -93,11 +93,11 @@ pub const SPAWNED_BY_PERSON: &str = "person";
 
 /// Why a linked session with no worktree does not run: it would otherwise run in the project's own folder.
 pub(crate) const NO_WORKTREE: &str =
-    "This linked session has no worktree of its own, so it can't run. Start a new one from its parent.";
+    "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
 
 /// Why a paused tree refuses: the tools' `paused` message.
-pub(crate) const PAUSED: &str = "This tree of subsessions reached the person's limit on automatic turns, empty waits or \
-                                 spend. It goes on after the person's next message.";
+pub(crate) const PAUSED: &str = "The person's session and its subsessions reached the person's limit on automatic \
+                                 turns, empty waits or spend. They go on after the person's next message.";
 
 /// The most a prompt, a title and a retry key may hold, in characters.
 const MAX_PROMPT: usize = 32_000;
@@ -437,7 +437,7 @@ pub(crate) fn cross_agent_refusal(caller: SessionAgent, what: &str) -> String {
     let what = what.replace("{agent}", harness(caller).label());
     format!(
         "The person turned off \"Enable cross-agent subsessions\", so this session {what}. The person can turn it on \
-         in Settings › Code › Subsessions."
+         in Settings › This computer › Subsessions."
     )
 }
 
@@ -463,7 +463,8 @@ impl Workbench {
             OrchCode::AgentNotAllowed,
             format!(
                 "The person turned {label} off for subsessions, so agents can't start {label} sessions. Use another \
-                 agent, or do the work in this session. The person can turn it on in Settings › Code › Subsessions."
+                 agent, or do the work in this session. The person can turn it on in Settings › This computer › \
+                 Subsessions."
             ),
         )
     }
@@ -905,8 +906,8 @@ impl Workbench {
             return refuse(
                 OrchCode::StartsLimit,
                 format!(
-                    "This tree started {max} subsessions since the person last wrote. It goes on after their next \
-                     message."
+                    "The person's session and its subsessions started {max} subsessions since the person last \
+                     wrote. They go on after the person's next message."
                 ),
             );
         }
@@ -966,7 +967,8 @@ impl Workbench {
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
+                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
+                 signed in.",
             );
         }
         let config = self.config();
@@ -980,7 +982,7 @@ impl Workbench {
         } else if config.worktrees.is_none() {
             return refuse(
                 OrchCode::WorktreesUnavailable,
-                "Linked sessions need worktrees, and they aren't available here.",
+                "Subsessions need worktrees, and they aren't available here.",
             );
         }
         let project = place.project;

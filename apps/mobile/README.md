@@ -52,9 +52,13 @@ TestFlight ("TestFlight" below).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
   body and its signature apart (A7·a), and a written result with a title gets its own row with Open (A7·f).
 - **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a voice
-  button in the Assistant. Tap Talk to talk and tap again to send, or hold it while you talk. The words go as a normal
-  ask, and Nexus says the answer. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs
-  the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
+  button in the Assistant. The Nexus mark is the Talk button: tap it to talk and tap again to send, or hold it while you
+  talk. Mute, Type and End sit under the captions as three round buttons, each name under its button.
+  The words go as a normal ask, marked as spoken, and Nexus says the answer as it streams. Each sentence is said as
+  soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next sentence while one plays
+  (`src/voice-gateway.ts`). The caption shows only the words already said, the current one emphasized.
+  The voice says no Markdown, code or links. A refusal is one short line, and its next step shows on screen in the
+  phone's words; the call then waits on you. A failed ask is one short line too, and the detail is in the thread. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
   cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
   playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
@@ -376,6 +380,8 @@ controls keep their own device-controlled feedback. Typing, streaming tokens and
 
 - `npm run typecheck` here.
 - `npx expo export --platform ios --platform android` bundles both apps, which shows Metro resolves `@nexus/kit`.
+- `node scripts/release-bundle-check.mjs` builds the production Android bundle and fails if it holds the debug-only
+  API-key sign-in (`src/app/dev/key-sign-in.tsx`). Exit 2 means it could not tell, which is not a pass. CI runs it.
 - `src/*.test.ts` runs in the repository's vitest, with the kit's tests: `npm ci && npm test` at the repository root.
 - `npm run prebuilt-symbols` checks the Swift symbols that each precompiled Expo framework imports from another
   precompiled Expo framework: each must be defined there. A miss ends the app at launch, before any JavaScript runs.
