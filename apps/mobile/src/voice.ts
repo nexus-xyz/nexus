@@ -14,6 +14,13 @@ export type { VoiceState };
 /** The build turns voice mode on with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on`. */
 export const voiceOn = (flag: string | undefined) => flag?.trim().toLowerCase() === "on";
 
+/**
+ * iOS's audio session while Nexus speaks (expo-audio's `setAudioModeAsync`): playback, alone. The person opened voice
+ * mode to hear the answer, so the silent switch does not mute it, as with a call. The microphone stays off while
+ * Nexus speaks, because voice mode listens only after a press.
+ */
+export const SPEAKING_AUDIO = { playsInSilentMode: true, allowsRecording: false, interruptionMode: "doNotMix" } as const;
+
 /** The one word under the mark (A25). */
 export const VOICE_WORD: Record<VoiceState, string> = {
   ready: "Ready",
