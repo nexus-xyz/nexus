@@ -376,6 +376,8 @@ controls keep their own device-controlled feedback. Typing, streaming tokens and
 
 - `npm run typecheck` here.
 - `npx expo export --platform ios --platform android` bundles both apps, which shows Metro resolves `@nexus/kit`.
+- `node scripts/release-bundle-check.mjs` builds the production Android bundle and fails if it holds the debug-only
+  API-key sign-in (`src/app/dev/key-sign-in.tsx`). Exit 2 means it could not tell, which is not a pass. CI runs it.
 - `src/*.test.ts` runs in the repository's vitest, with the kit's tests: `npm ci && npm test` at the repository root.
 - `npm run prebuilt-symbols` checks the Swift symbols that each precompiled Expo framework imports from another
   precompiled Expo framework: each must be defined there. A miss ends the app at launch, before any JavaScript runs.
