@@ -5,7 +5,7 @@
 //! one, nor does an ordered list's "1.". A sentence past [`LONG_CLAUSE`] characters ends at its next `;`, `:` or `,`.
 //! A code block or a table is one piece, said as where it is ([`spoken`]).
 
-use super::spoken::spoken_text;
+use super::spoken::spoken_text_in;
 
 /// A sentence this long with no end yet is cut at its next clause mark.
 pub const LONG_CLAUSE: usize = 200;
@@ -68,8 +68,14 @@ pub fn split(text: &str) -> Vec<String> {
 
 /// One cut sentence as the voice says it: its Markdown read out (`spoken_text`), and no stray emphasis or code marks
 /// from a cut inside them. Empty when nothing in it is said.
+#[cfg(test)]
 pub fn spoken(piece: &str) -> String {
-    spoken_text(piece)
+    spoken_in(piece, "thread")
+}
+
+/// [`spoken`], naming `place` as where the code and tables are.
+pub fn spoken_in(piece: &str, place: &str) -> String {
+    spoken_text_in(piece, place)
         .replace(['*', '`'], "")
         .replace("__", "")
         .trim()

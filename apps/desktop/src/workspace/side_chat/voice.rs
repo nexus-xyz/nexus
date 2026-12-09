@@ -1,6 +1,6 @@
 //! Voice mode in the side chat, as in a Code session (`session_voice.rs`): the Assistant's voice button before Send
 //! opens the pane in the side chat's place, and each turn the person speaks goes out through the side chat's own send,
-//! exactly as typed and sent with Enter. When the side agent's turn ends, Nexus says a short version of its answer
+//! exactly as typed and sent with Enter. Nexus says the side agent's prose as it streams, within the brief's budget
 //! (`voice/relay.rs`). Approvals and questions stay cards in the side chat: voice never answers them.
 //!
 //! The call belongs to the side chat that opened it, and ends when that side chat stops showing. Its end-of-call card
@@ -8,7 +8,7 @@
 use super::*;
 use crate::palette::Palette;
 use crate::voice::call::VoiceReply;
-use crate::voice::relay::{Relay, Relayed, session_message};
+use crate::voice::relay::{Relay, session_message};
 use crate::voice::{VoiceEvent, VoicePane};
 use gpui_kit::prelude::*;
 use std::rc::Rc;
@@ -121,7 +121,7 @@ impl SideChat {
         if self.voice_pane(cx).is_some() {
             return;
         }
-        let pane = cx.new(|cx| VoicePane::for_session(senses, speaker, window, cx));
+        let pane = cx.new(|cx| VoicePane::for_place(senses, speaker, PLACE, window, cx));
         let subscription = cx.subscribe_in(&pane, window, |this: &mut SideChat, pane, event, window, cx| {
             this.on_voice_event(pane, event, window, cx)
         });
@@ -180,6 +180,10 @@ impl SideChat {
         if let Some(why) = refusal(self.can_compose(), card, self.budget.as_deref()) {
             return answer(pane, turn, problem(why), cx);
         }
+        // A turn talked over is no longer followed: the side agent still answers it, unspoken.
+        if let Some(earlier) = self.voice.call.as_mut().and_then(|call| call.relay.take()) {
+            answer(pane, earlier.turn, VoiceReply::unanswered(), cx);
+        }
         let since = self.events.last().map_or(0, |event| event.seq);
         let typed = self.input.read(cx).value().to_string();
         let draft = std::mem::take(&mut self.draft);
@@ -198,20 +202,19 @@ impl SideChat {
         call.relay = Some(Relay::in_place(turn, since, PLACE));
     }
 
-    /// The log moved: say what it gives the spoken turn, the end of the side agent's turn above all.
+    /// The log moved, or the text the side agent is still writing: the spoken turn hears its answer so far.
     pub(super) fn follow_voice(&mut self, cx: &mut App) {
         let Some(call) = self.voice.call.as_mut() else { return };
         let Some(relay) = call.relay.as_mut() else { return };
         let turn = relay.turn;
-        let reply = match relay.follow(&self.blocks) {
-            Some(Relayed::Finished(reply)) => {
-                call.relay = None;
-                reply
-            }
-            Some(Relayed::NeedsYou(reply)) => reply,
-            None => return,
+        let streaming = self.streamed.as_ref().map(|(text, _)| text.as_str());
+        let Some(answer) = relay.follow(&self.blocks, streaming) else {
+            return;
         };
-        answer(&call.pane, turn, reply, cx);
+        if answer.end.is_some() {
+            call.relay = None;
+        }
+        call.pane.update(cx, |pane, cx| pane.relayed(turn, answer, cx));
     }
 
     /// A message the core did not take: a spoken turn waiting on it hears so, and the person can say it again.
