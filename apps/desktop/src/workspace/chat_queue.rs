@@ -306,9 +306,9 @@ impl Workspace {
             } else {
                 format!("{current}\n\n{text}")
             };
-            self.composer
-                .text
-                .update(cx, |input, cx| input.set_value(merged, window, cx));
+            self.composer.text.update(cx, |input, cx| {
+                input.set_value(super::slash::mention::pills::content(&merged), window, cx)
+            });
         }
     }
 

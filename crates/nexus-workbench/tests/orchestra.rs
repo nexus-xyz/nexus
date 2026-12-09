@@ -1106,6 +1106,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
+                "mcp__nexus_app__edit_message",
+                "mcp__nexus_app__message_status",
                 "mcp__nexus_app__list_schedules",
             ]
         );
@@ -1389,7 +1391,9 @@ async fn a_lead_messages_its_child_through_the_server() {
     let args = json!({"session_id": c.id, "text": "And the tests"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);
     assert!(!error, "{data}");
-    assert_eq!(data, json!({"session_id": c.id, "status": "started"}));
+    assert_eq!(data["session_id"], json!(c.id));
+    assert_eq!(data["status"], "started");
+    assert!(data["message_id"].is_i64(), "{data}");
     let events = wait_for(&lead.s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(users(&events)[1].0, "And the tests");
     // The lead is not its own child.

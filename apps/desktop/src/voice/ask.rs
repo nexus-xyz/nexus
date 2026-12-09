@@ -1,20 +1,20 @@
 //! How a voice turn is asked (Nexus UI's `voice/voice-ask.ts`): the same `POST /agent/ask` the typed chat sends
-//! (`crate::agent`), in the same conversation, marked as spoken. Its text is cut into sentences as it streams, so the
-//! voice starts with the first one; the `done` event's reply is what lands in the thread. A conversation the ask
+//! (`crate::agent`), in the same conversation, marked as spoken. Its text is cut into sentences as it streams
+//! (`stream.rs`, the same cut every relayed turn uses), so the voice starts with the first one; the `done` event's reply is what lands in the thread. A conversation the ask
 //! starts is kept, so the next turn and the thread continue it.
 
 use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 use serde_json::Value;
 
 use super::call::{POOR_CONNECTION, VoiceReply};
-use super::sentences::{Splitter, spoken};
 use super::spoken::spoken_reply;
+use super::stream::AnswerStream;
 use crate::agent::Chunk;
 
 const CUT: &str = "The answer stopped before it finished. Say it again.";
 
 /// One voice ask's answer as it arrives.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AskReading {
     status: Option<u16>,
     events: Option<EventReader>,
@@ -22,7 +22,21 @@ pub struct AskReading {
     reply: Option<Reply>,
     failed: Option<VoiceReply>,
     broken: bool,
-    sentences: Splitter,
+    sentences: AnswerStream,
+}
+
+impl Default for AskReading {
+    fn default() -> AskReading {
+        AskReading {
+            status: None,
+            events: None,
+            body: Vec::new(),
+            reply: None,
+            failed: None,
+            broken: false,
+            sentences: AnswerStream::whole(),
+        }
+    }
 }
 
 /// What one chunk of the answer gave.
@@ -73,13 +87,7 @@ impl AskReading {
                 Event::Started { conversation } => read.kept = Some(conversation),
                 Event::Text { delta } => {
                     read.text = true;
-                    read.sentences.extend(
-                        self.sentences
-                            .push(&delta)
-                            .iter()
-                            .map(|piece| spoken(piece))
-                            .filter(|said| !said.is_empty()),
-                    );
+                    read.sentences.extend(self.sentences.push(&delta));
                 }
                 Event::Done { reply } => {
                     if !reply.conversation.is_empty() {

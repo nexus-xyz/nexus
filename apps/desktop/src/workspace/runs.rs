@@ -900,6 +900,10 @@ impl Workspace {
             .collect();
         let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
         let agents = view.stream_agents(drafts);
+        // A spoken turn hears the answer as the agent writes it (`session_voice.rs`).
+        self.code_state
+            .voice
+            .follow(&view.id, &view.blocks, text.as_deref(), cx);
         view.stream(text, cx) | agents
     }
 

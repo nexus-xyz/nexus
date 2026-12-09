@@ -833,10 +833,11 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// `message_session` answers `busy` while a non-steering child has a turn, and `not_your_session` for any session
-/// that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
+/// `message_session` queues a message while a non-steering child has a turn, and answers `not_your_session` for any
+/// session that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts
+/// it again.
 #[tokio::test]
-async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() {
+async fn message_child_queues_for_a_busy_child_and_refuses_a_session_that_is_not_its_own() {
     let s = setup_all_agents("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
@@ -852,7 +853,16 @@ async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() 
                 .map(|e| e.code)
         }
     };
-    assert_eq!(message(&lead.id, &c.id).await, Some(OrchCode::Busy));
+    let queued = s
+        .workbench
+        .message_child(&lead.id, &c.id, "Hi")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(queued.status, nexus_workbench::MessageStatus::Queued);
+    // Taken back before its turn: the rest of this test is about the stop.
+    s.workbench
+        .queue_cancel(&c.id, queued.message_id.expect("logged"))
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(message(&lead.id, &other.id).await, Some(OrchCode::NotYourSession));
     assert_eq!(message(&other.id, &c.id).await, Some(OrchCode::NotYourSession));
     assert_eq!(
@@ -876,7 +886,10 @@ async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() 
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
-    assert_eq!(users(&events)[1], ("Go on".to_string(), from(&lead.id, &lead.title)));
+    assert_eq!(
+        users(&events).last(),
+        Some(&("Go on".to_string(), from(&lead.id, &lead.title)))
+    );
     assert_eq!(launches_of(&s, &c.id).len(), 2);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
