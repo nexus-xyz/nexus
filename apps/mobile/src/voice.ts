@@ -1,5 +1,6 @@
 import { answerConnects, connectAsk, isNo, isYes, type AgentConnect, type AgentMessage } from "@nexus/kit";
 import { answerText } from "./answer-text";
+import { refusalWords } from "./plan";
 import type { VoiceState } from "./voice-motion";
 
 export type { VoiceState };
@@ -100,19 +101,24 @@ export const HEARING_TEXT: Record<Hearing, string> = {
 
 /**
  * What the agent's reply gives voice mode: the words to say, or why there are none. `connect`: the accounts the answer
- * needs first, which voice mode asks to connect (A6·e).
+ * needs first, which voice mode asks to connect (A6·e). `next`: what the person does next, shown on screen and never
+ * said.
  */
-export type VoiceReply = { say: string; needsYou: boolean; connect?: AgentConnect[] } | { problem: string };
+export type VoiceReply = { say: string; needsYou: boolean; connect?: AgentConnect[]; next?: string } | { problem: string };
 
 export const UNANSWERED: VoiceReply = { problem: "Nexus did not answer. Try again, or tap Type." };
 
+/** What Nexus says for a refusal. The refusal's words go on screen (`next`), because they are written to be read. */
+export const REFUSED = "I can't do that yet. The next step is on screen.";
+
 /**
- * The words Nexus says for a reply: its answers as plain text, a refusal's reason, and, for a write it asks for, that
- * it needs you. The phone never approves a write (Nexus never writes from here), so it says where to approve. An
+ * The words Nexus says for a reply: its answers as plain text, and, for a refusal or a write it asks for, that it needs
+ * you. A refusal is never read out: Nexus says `REFUSED`, and its reason shows on screen in the phone's words. The phone never approves a write (Nexus never writes from here), so it says where to approve. An
  * answer that needs an account first is replaced by a question to connect it.
  */
 export function spokenReply(messages: AgentMessage[]): VoiceReply {
   const parts: string[] = [];
+  const refusals: string[] = [];
   let needsYou = false;
   const connect: AgentConnect[] = [];
   for (const message of messages) {
@@ -124,16 +130,21 @@ export function spokenReply(messages: AgentMessage[]): VoiceReply {
     // An answer that needs an account is asked as a question, not read out (A6·e).
     if (message.kind === "answer" && connect.length) continue;
     if (message.kind === "answer") parts.push(answerText(message.text));
-    else if (message.kind === "refused") parts.push(message.detail);
+    else if (message.kind === "refused") refusals.push(refusalWords(message.detail));
     else if (message.kind === "pending_action") {
       needsYou = true;
       parts.push(`${message.write.summary}. That needs your approval in Nexus UI.`);
     }
   }
   if (connect.length) parts.unshift(connectAsk(connect));
+  if (refusals.length) {
+    needsYou = true;
+    parts.push(REFUSED);
+  }
   const say = parts.filter(Boolean).join("\n\n");
-  if (connect.length) return { say, needsYou, connect };
-  return say || needsYou ? { say, needsYou } : UNANSWERED;
+  const next = refusals.length ? { next: [...new Set(refusals)].join("\n\n") } : {};
+  if (connect.length) return { say, needsYou, connect, ...next };
+  return say || needsYou ? { say, needsYou, ...next } : UNANSWERED;
 }
 
 /** The phone's speech recognizer, as the engine drives it. */
@@ -298,6 +309,7 @@ export function createVoiceMode(env: VoiceEnv, events: VoiceEvents): VoiceMode {
     const after: VoiceState = reply.needsYou ? "needs-you" : "ready";
     offer(reply.connect ?? []);
     events.said(reply.say);
+    if (reply.next) events.problem(reply.next);
     if (!reply.say) return set(after);
     set("speaking");
     env.speaker.speak(reply.say, {

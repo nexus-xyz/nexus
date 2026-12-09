@@ -149,6 +149,7 @@ pub(crate) mod find_query;
 mod find_reveal;
 mod floating_dock;
 mod folder_motion;
+mod foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
@@ -226,6 +227,7 @@ mod pane;
 mod pane_motion;
 mod panel_view;
 mod pay_bar;
+mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
@@ -311,6 +313,7 @@ mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
+mod sidebar_folds;
 mod sidebar_groups;
 mod sidebar_history;
 mod sidebar_hold;
@@ -318,6 +321,7 @@ mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
+mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
@@ -331,6 +335,7 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_view;
 mod team_following;
 mod team_presence;
 mod team_sessions;
@@ -403,8 +408,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
-    ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
+    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -1127,7 +1132,8 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
@@ -1214,7 +1220,7 @@ impl Workspace {
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
             chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
-            open_chat: open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify()),
+            open_chat,
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1239,7 +1245,8 @@ impl Workspace {
             model: None,
             sidebar: sidebar::SidebarFrame {
                 view: sidebar,
-                open: !panel,
+                // Open or shut as the person left it at the last quit; a panel has none.
+                open: !panel && crate::paths::sidebar_open().unwrap_or(true),
                 size: sidebar_resize::SidebarSize::new(cx),
                 toggles: 0,
             },
@@ -1350,7 +1357,9 @@ impl Workspace {
         if self.handle_detached_chat(&event, cx) {
             return;
         }
-        if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
+        // The entries tell the transcript themselves, which draws it again (`transcript/view.rs`).
+        let entries_told = live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some();
+        if entries_told {
             self.open_chat
                 .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
@@ -1596,6 +1605,9 @@ impl Workspace {
                     && before.as_deref() != self.org_scope.account(cx).map(|account| account.org.as_str())
                 {
                     self.org_entered(cx);
+                } else if !self.org_scope.had_account(cx) && self.sidebar.state(cx).archived_open {
+                    // The "Archived" group was left open at the last quit (`sidebar_folds.rs`): read its rows.
+                    self.load_archived(cx);
                 }
                 self.org_scope.entity.update(cx, |scope, _| scope.mark_had_account());
                 match self.view {
@@ -2000,7 +2012,10 @@ impl Workspace {
             | Event::AnswerFailed { .. } => {}
         }
         if streamed {
-            self.notify_main(cx);
+            // A token the entries took draws the transcript already. Only one they did not take draws the main area.
+            if !entries_told {
+                self.notify_main(cx);
+            }
             return;
         }
         self.update_code_blocker();
@@ -2323,6 +2338,9 @@ impl Workspace {
         }
         self.sidebar.open = !self.sidebar.open;
         self.sidebar.toggles += 1;
+        if !self.panel {
+            crate::paths::save_sidebar_open(self.sidebar.open);
+        }
         cx.notify();
     }
 
@@ -2995,7 +3013,7 @@ impl Workspace {
                             bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(self.render_ide_toggle(palette, cx))
-                        .children(self.render_ide_terminal_toggle(palette, cx))
+                        .children(self.render_bottom_panel_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
@@ -3050,6 +3068,9 @@ impl Render for Workspace {
         }
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
+        // The window's wash and the pane's veil leave out the strip a Code session's transcript paints itself (`foot_fade.rs`); the dock
+        // marks it again as this frame lays out.
+        foot_fade::clear(window);
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
@@ -3103,6 +3124,13 @@ impl Render for Workspace {
         };
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
+        // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
+        let bottom = if ide || onboarding || !show_navigation {
+            None
+        } else {
+            self.render_bottom_panel(palette, window, cx)
+        };
+        let bottom_maximized = self.bottom_maximized();
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3116,7 +3144,12 @@ impl Render for Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_sidebar(cx))
-                .child(under_head(palette).children(side_pane))
+                .child(with_bottom_panel(
+                    palette,
+                    side_pane.into_iter().collect(),
+                    bottom,
+                    bottom_maximized,
+                ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
                 let landing = self.onboarding.landing();
@@ -3148,7 +3181,12 @@ impl Render for Workspace {
                     .relative()
                     .size_full()
                     .child(self.render_sidebar(cx))
-                    .child(under_head(palette).child(main).children(side_pane))
+                    .child(with_bottom_panel(
+                        palette,
+                        std::iter::once(main.into_any_element()).chain(side_pane).collect(),
+                        bottom,
+                        bottom_maximized,
+                    ))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3168,6 +3206,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_maximize_terminal))
+            .on_action(cx.listener(Self::on_reset_layout))
             .on_action(cx.listener(Self::on_toggle_chat_browser))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
@@ -3224,7 +3264,9 @@ impl Render for Workspace {
             .text_color(palette.foreground)
             // The window's wash (`frost.rs`). Off onboarding, the veil over all of it but the sidebar card, then the card.
             // First-run setup keeps its own layout: no card hole, no backdrop, no card.
-            .child(crate::frost::ground(look))
+            .child(crate::frost::ground(look, |window, paint| {
+                foot_fade::paint_ground(window, paint)
+            }))
             .when(!onboarding, |root| {
                 root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))
@@ -3458,6 +3500,23 @@ pub(super) fn under_head(palette: Palette) -> Div {
         .debug_selector(|| "under-head".into())
         .border_t(px(crate::tokens::HAIRLINE))
         .border_color(palette.border)
+}
+
+/// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
+fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+    let Some(panel) = panel else {
+        return under_head(palette).children(row);
+    };
+    under_head(palette).child(
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .when(!maximized, |column| {
+                column.child(h_flex().relative().flex_1().min_h(px(0.)).w_full().children(row))
+            })
+            .child(panel),
+    )
 }
 
 /// A 28px icon button in the title bar.

@@ -340,7 +340,13 @@ impl Workspace {
             .bg(palette.background)
             .text_color(palette.foreground)
             .child(self.render_panel_head(palette, cx))
-            .child(v_flex().flex_1().min_h(px(0.)).child(body))
+            .child(
+                v_flex()
+                    .debug_selector(|| "panel-body".into())
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(body),
+            )
             .when(self.overlay.attach_menu() || self.overlay.mic_menu(), |root| {
                 // A click outside the open "+" or microphone menu closes it, as in the app window.
                 root.child(

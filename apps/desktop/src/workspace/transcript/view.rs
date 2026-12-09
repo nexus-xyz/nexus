@@ -1,10 +1,12 @@
 //! The open chat's transcript as a view of its own, cached where the transcript sits (`transcript.rs`), as a Code
 //! session's is (`code_view/transcript_view.rs`).
 //!
-//! It draws again when the Workspace changes, and when the main area is told to draw again on its own
-//! (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it be.
+//! It draws again when the Workspace changes, when the open chat's entries change (a streamed token among them), and
+//! when the main area is told to draw again on its own (`Workspace::notify_main`). A caret blink in the composer leaves
+//! it be.
 //!
-//! The list's items draw through this view too (`render_item`). The chat's entries are an entity of their own
+//! It keeps the chat's list in step with the entries before it draws (`Workspace::sync_chat_list`). The list's items
+//! draw through this view too (`render_item`). The chat's entries are an entity of their own
 //! (`ChatEntries`, `open_chat.rs`): this view holds it while it draws, so a row reads its entry here and builds its
 //! views with the same context. The rows still draw through the Workspace, as the pane before it did (`pane.rs`).
 
@@ -24,18 +26,22 @@ pub(in crate::workspace) struct ChatTranscript {
     _workspace_changed: Subscription,
     /// The main area told to draw again on its own, as for a streamed answer.
     _center_changed: Subscription,
+    /// An entry came, went or changed (`OpenChat`'s methods notify the entries).
+    _entries_changed: Subscription,
 }
 
 impl ChatTranscript {
     pub(in crate::workspace) fn new<T: 'static>(
         workspace: &Entity<Workspace>,
         center: &Entity<T>,
+        entries: &Entity<super::super::open_chat::ChatEntries>,
         cx: &mut Context<Self>,
     ) -> ChatTranscript {
         ChatTranscript {
             workspace: workspace.downgrade(),
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
             _center_changed: cx.observe(center, |_, _, cx| cx.notify()),
+            _entries_changed: cx.observe(entries, |_, _, cx| cx.notify()),
         }
     }
 }
@@ -67,6 +73,9 @@ impl Render for ChatTranscript {
         crate::measure::renders::chat();
         // The list draws its items as they scroll in, through this view.
         let item = cx.processor(|this: &mut Self, ix: usize, window, cx| this.render_item(ix, window, cx));
+        // The list follows the entries before it draws them, here and not in the main area's draw, so a change that
+        // draws only this view keeps the list in step. The entries are not held yet.
+        workspace.update(cx, |workspace, cx| workspace.sync_chat_list(cx));
         let entries = workspace.read(cx).open_chat.entries_entity().clone();
         entries.update(cx, |entries, cx| {
             workspace.update(cx, |workspace, cx| {

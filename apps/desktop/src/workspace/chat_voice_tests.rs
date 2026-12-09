@@ -14,7 +14,7 @@ use crate::gateway::Event;
 use crate::voice::Hearing;
 use crate::voice::ears::Heard;
 use crate::voice::pane::Senses;
-use crate::voice::speaker::Speaker;
+use crate::voice::speaker::{BUILT, Speaker};
 use crate::workspace::gateway_chat::tests::{Probe, fixture};
 
 #[derive(Default)]
@@ -96,16 +96,26 @@ fn the_panels_composer_has_the_voice_button_and_a_call_takes_the_chats_place(cx:
     let probe = Probe::new();
     let (panel, cx) = panel(cx, &probe);
     draw(cx);
-    assert!(cx.debug_bounds("panel-voice").is_some(), "the voice button shows");
+    assert_eq!(
+        cx.debug_bounds("panel-voice").is_some(),
+        BUILT,
+        "the voice button shows on a build with voice (macOS) only"
+    );
     assert!(cx.debug_bounds("voice-pane").is_none());
 
     let fake = Fake::default();
     call(&panel, &fake, cx);
     let pane = cx.debug_bounds("voice-pane").expect("the call view shows");
-    // In place of the chat: the panel's full width, from under its head to its foot.
+    // In place of the chat: the bounds of the panel's body, under its head, measured in the same frame. Off macOS the
+    // content drops in as the panel opens (`panel_motion::WINDOW`), so the frame's offset applies to both.
+    let body = cx.debug_bounds("panel-body").expect("the panel's body");
+    assert_eq!(pane, body);
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(pane.size.width, window.width);
-    assert_eq!(pane.bottom(), window.height.into());
+    if crate::panel_motion::WINDOW {
+        // Where the window moves instead of its content, the body reaches the window's foot.
+        assert_eq!(pane.bottom(), window.height);
+    }
     assert!(cx.debug_bounds("voice-end").is_some(), "Mute · Type · End");
     assert!(
         cx.debug_bounds("panel-voice").is_none(),
@@ -168,7 +178,11 @@ fn esc_ends_the_call_before_it_closes_the_panel(cx: &mut TestAppContext) {
     assert!(panel.read_with(cx, |workspace, cx| pane(workspace, cx).is_none()));
     let closing = cx.cx.update(|cx| crate::windows::panel_state(cx).is_closing());
     assert!(!closing, "the panel stays open");
-    assert!(cx.debug_bounds("panel-voice").is_some(), "the chat is back");
+    assert_eq!(
+        cx.debug_bounds("panel-voice").is_some(),
+        BUILT,
+        "the chat is back, with its voice button on a build with voice"
+    );
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

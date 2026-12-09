@@ -178,8 +178,7 @@ impl Workspace {
 
     /// Pick a type chip for the session on show.
     pub(super) fn set_type_chip(&mut self, chip: artifact_list::TypeChip, cx: &mut Context<Self>) {
-        let key = self.artifact_scope_key(cx);
-        self.library.type_chips.insert(key, chip);
+        self.library.type_chips.insert(self.artifact_scope_key(cx), chip);
         self.library.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }

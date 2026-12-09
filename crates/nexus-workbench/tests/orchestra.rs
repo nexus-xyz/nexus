@@ -1581,6 +1581,17 @@ async fn new_starts_exactly_one_child_and_remembered_new_still_enforces_plan_mod
         .expect("valid test fixture");
     let started = result_data(&read_answer(&mut stream).await);
     let id = started["session_id"].as_str().expect("valid test fixture").to_string();
+    // The answer names the child's branch, though its worktree is made after it: the name is decided first.
+    let branch = started["branch"].as_str().expect("the child's branch").to_string();
+    assert!(branch.starts_with("nexus/build-the-changelog-"), "{branch}");
+    until("the child's worktree", || {
+        thread(&lead.s.workbench, &id).worktree.is_some()
+    })
+    .await;
+    assert_eq!(
+        thread(&lead.s.workbench, &id).worktree.map(|worktree| worktree.branch),
+        Some(branch)
+    );
     // The answer says what the child's agent runs with: Claude Code's own setting for the child's mode.
     let mode = thread(&lead.s.workbench, &id).permission_mode;
     assert_eq!(started["runsAs"], json!({"--permission-mode": mode.as_str()}));

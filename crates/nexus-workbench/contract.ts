@@ -293,6 +293,22 @@ export interface Worktree {
   pullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
+  /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
+  changes?: BranchChanges;
+}
+
+/** What a branch changed against its base (`branch_changes.rs`). */
+export interface BranchChanges {
+  /** At most 200, by path. */
+  files: { path: string; added: number; removed: number; status: "added" | "modified" | "deleted" | "renamed" }[];
+  /** Every changed file, past the cap too. */
+  fileCount: number;
+  added: number;
+  removed: number;
+  /** Some of it was not committed. Absent: false. */
+  uncommitted?: boolean;
+  /** The turn end it was measured at. */
+  seq: number;
 }
 
 /** What the pull request page's merge button does. */
@@ -704,7 +720,10 @@ export interface ThreadSummary {
   sourceThreadId?: string | null;
   /** A side chat (side-chat.ts): a fork of its session (`sourceThreadId`) in that session's folder, shown in the session's side pane and never in the sidebar. Absent: not one. */
   sideChat?: boolean;
-  /** Who started it: "agent" (its parent's agent) or "crew" (the person, from the new-session screen). */
+  /**
+   * Who started it: "agent" (its parent's agent), "person" (the person, under the parent: `wb_subsession_start`) or
+   * "crew" (the person, from the new-session screen).
+   */
   spawnedBy?: string | null;
   /** The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise. */
   handoffFrom?: HandoffFrom | null;
@@ -1696,6 +1715,13 @@ export interface Commands {
   wb_side_chat: { args: { threadId: string }; result: ThreadSummary };
   /** Closes a side chat: deleted (true) when the person never wrote in it, kept (false) otherwise. */
   wb_side_chat_close: { args: { threadId: string }; result: boolean };
+  /**
+   * Starts a subsession of the session that the person asked for ("Run in a subsession" on their message), with `text`
+   * as its first message: `spawnedBy` "person", the session's agent, model, effort and mode, a worktree of its own,
+   * and the same limits and refusals as an agent's `start_session`, with no consent card. Its result comes back to the
+   * session like any subsession's. A proposal that revisits design decision D4 (only agents start subsessions).
+   */
+  wb_subsession_start: { args: { threadId: string; text: string }; result: ThreadSummary };
 }
 
 /** Events the core emits to every window, for the signed-in organization's sessions only. */

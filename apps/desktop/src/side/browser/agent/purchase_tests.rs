@@ -1,8 +1,23 @@
 use super::*;
 use serde_json::json;
 
+const TAB: &str = "https://shop.example.com/product/1";
+
+/// A whole description, as `window.__nxPreview.purchase` gives it, with `fields` over a plain button's.
+fn described(fields: Value) -> Value {
+    let mut control = json!({
+        "text": "", "label": "", "title": "", "role": "", "tag": "button", "type": "", "form": "",
+        "submits": false, "near": "", "totals": "",
+        "page": {"url": TAB, "title": "Mug", "card": false},
+    });
+    for (key, value) in fields.as_object().expect("fields") {
+        control[key] = value.clone();
+    }
+    control
+}
+
 fn control(text: &str) -> Value {
-    json!({"text": text, "tag": "button", "page": {"url": "https://shop.example.com/product/1", "title": "Mug"}})
+    described(json!({"text": text}))
 }
 
 #[test]
@@ -20,10 +35,11 @@ fn controls_that_complete_a_purchase_are_found_by_their_words() {
         "Submit payment",
         "Buy with PayPal",
     ] {
-        assert!(detect(&control(text)).is_some(), "{text}");
+        assert!(detect(&control(text), TAB).is_some(), "{text}");
     }
     // The words may be the label or the title of an icon button.
-    assert!(detect(&json!({"text": "", "label": "Place order", "page": {"url": "https://a.example/"}})).is_some());
+    assert!(detect(&described(json!({"label": "Place order"})), TAB).is_some());
+    assert!(detect(&described(json!({"title": "Buy"})), TAB).is_some());
 }
 
 #[test]
@@ -40,25 +56,70 @@ fn controls_that_only_fill_a_cart_or_go_on_are_clicked() {
         "Search",
         "",
     ] {
-        assert_eq!(detect(&control(text)), None, "{text}");
+        assert_eq!(detect(&control(text), TAB), None, "{text}");
     }
 }
 
 #[test]
 fn a_form_submit_on_a_checkout_page_is_a_purchase() {
     let submit = |url: &str, title: &str, card: bool| {
-        detect(&json!({"text": "Continue", "submits": true, "page": {"url": url, "title": title, "card": card}}))
+        let page = json!({"url": url, "title": title, "card": card});
+        detect(
+            &described(json!({"text": "Continue", "submits": true, "page": page})),
+            url,
+        )
     };
     assert!(submit("https://shop.example.com/checkout/step-3", "Shop", false).is_some());
     assert!(submit("https://shop.example.com/s/1", "Payment details", false).is_some());
     assert!(submit("https://shop.example.com/s/1", "Shop", true).is_some());
     assert_eq!(submit("https://shop.example.com/contact", "Contact us", false), None);
     // A plain click on a checkout page that submits nothing is not a purchase.
+    let page = json!({"url": "https://shop.example.com/checkout", "title": "Checkout", "card": true});
     assert_eq!(
-        detect(
-            &json!({"text": "Edit address", "submits": false, "page": {"url": "https://shop.example.com/checkout"}})
-        ),
+        detect(&described(json!({"text": "Edit address", "page": page})), TAB),
         None
+    );
+}
+
+#[test]
+fn a_description_that_is_missing_or_broken_asks_without_a_price() {
+    let asked = Purchase {
+        merchant: "shop.example.com".into(),
+        price: None,
+    };
+    let unknown = Some(asked.clone());
+    // No description at all: the page script was missing, timed out or threw.
+    assert_eq!(detect(&Value::Null, TAB), unknown);
+    assert_eq!(detect(&json!("Clicked"), TAB), unknown);
+    assert_eq!(detect(&json!({}), TAB), unknown);
+    // One field missing, even on an ordinary-looking control: never "not a purchase" by default.
+    for key in ["text", "label", "title", "submits", "near", "totals", "page"] {
+        let mut control = control("Search");
+        control.as_object_mut().expect("object").remove(key);
+        assert_eq!(detect(&control, TAB), unknown, "without {key}");
+    }
+    for key in ["url", "title", "card"] {
+        let mut control = control("Search");
+        control["page"].as_object_mut().expect("page").remove(key);
+        assert_eq!(detect(&control, TAB), unknown, "without page.{key}");
+    }
+    // A field of the wrong type does not parse either.
+    assert_eq!(detect(&described(json!({"submits": "no"})), TAB), unknown);
+    assert_eq!(detect(&described(json!({"text": null})), TAB), unknown);
+    // It still says so in the prompt.
+    assert_eq!(
+        asked.prompt("Claude Code"),
+        "Claude Code wants to complete a purchase on shop.example.com. Price not shown on the page."
+    );
+    // The merchant is the tab's, whatever the page reports, and "this site" when the tab has no host.
+    let page = json!({"url": "https://elsewhere.example/", "title": "", "card": false});
+    let found = detect(&described(json!({"text": "Buy", "page": page})), TAB).expect("asks");
+    assert_eq!(found.merchant, "shop.example.com");
+    assert_eq!(
+        detect(&Value::Null, "about:blank")
+            .map(|found| found.merchant)
+            .as_deref(),
+        Some("this site")
     );
 }
 
@@ -96,11 +157,10 @@ fn the_total_is_the_price_after_the_last_total() {
 
 #[test]
 fn the_prompt_shows_the_price_from_the_control_or_its_summary() {
-    let found = detect(&json!({
-        "text": "Place order",
-        "near": "Subtotal $14.00 Total $15.12 Place order",
-        "page": {"url": "https://shop.example.com/checkout", "title": "Checkout"},
-    }))
+    let found = detect(
+        &described(json!({"text": "Place order", "near": "Subtotal $14.00 Total $15.12 Place order"})),
+        TAB,
+    )
     .expect("a purchase");
     assert_eq!(
         found,
@@ -114,21 +174,17 @@ fn the_prompt_shows_the_price_from_the_control_or_its_summary() {
         "Claude Code wants to pay $15.12 on shop.example.com."
     );
     // The control's own price wins over the summary's.
-    let own = detect(&json!({"text": "Pay €9.99", "totals": "Total €20.00", "page": {"url": "https://a.example/"}}));
+    let own = detect(&described(json!({"text": "Pay €9.99", "totals": "Total €20.00"})), TAB);
     assert_eq!(own.and_then(|found| found.price).as_deref(), Some("€9.99"));
 }
 
 #[test]
 fn a_purchase_without_a_price_still_asks() {
-    let found = detect(&json!({"text": "Subscribe", "page": {"url": "https://news.example.com/plans"}})).expect("asks");
+    let found = detect(&control("Subscribe"), "https://news.example.com/plans").expect("asks");
     assert_eq!(found.price, None);
     assert_eq!(
         found.prompt("Nexus"),
         "Nexus wants to complete a purchase on news.example.com. Price not shown on the page."
-    );
-    assert_eq!(
-        detect(&json!({"text": "Buy"})).map(|found| found.merchant).as_deref(),
-        Some("this site")
     );
 }
 

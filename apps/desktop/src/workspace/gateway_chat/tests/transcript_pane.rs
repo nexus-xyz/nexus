@@ -53,6 +53,17 @@ fn a_caret_blink_draws_the_composer_and_not_the_transcript(cx: &mut TestAppConte
         drawn::count(Region::ChatTranscript) > transcript_after_change,
         "the main area's own redraw reaches its transcript"
     );
+
+    // And so does a change to the chat's entries alone, with no Workspace or main area notify.
+    // GPUI also draws a notified view's parents, so the main area draws again too.
+    let transcript = drawn::count(Region::ChatTranscript);
+    let entries = workspace.read_with(cx, |workspace, _| workspace.open_chat.entries_entity().clone());
+    entries.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(
+        drawn::count(Region::ChatTranscript) > transcript,
+        "the transcript follows its entries"
+    );
 }
 
 /// The transcript holds the chat's entries while it draws (`transcript/view.rs`). A row with the message editor open
@@ -80,4 +91,94 @@ fn a_sent_question_opened_for_an_edit_draws_its_editor(cx: &mut TestAppContext) 
         drawn::count(Region::ChatTranscript) > transcript,
         "the transcript drew the open editor"
     );
+}
+
+/// The chat's list follows its entries where the transcript draws (`Workspace::sync_chat_list`): an entry added with
+/// no Workspace notify still gets its row, and the tail stays last.
+#[gpui_kit::test]
+fn an_entry_added_alone_gets_its_row_in_the_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An answer");
+    complete(&probe, &a, "An answer");
+    cx.run_until_parked();
+    let (items, entries) = workspace.read_with(cx, |workspace, cx| {
+        (
+            workspace.chat_list.list.item_count(),
+            workspace.open_chat.entries(cx).len(),
+        )
+    });
+    assert_eq!(items, entries + 1, "one row per entry, then the tail");
+
+    // Only the entries change (no Workspace notify): the transcript draws again and its list takes the new entry.
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_chat.push_new(cx, |id, _| {
+            crate::workspace::transcript::Entry::user(id, "Another question".into())
+        });
+    });
+    cx.run_until_parked();
+    let (items, entries_now) = workspace.read_with(cx, |workspace, cx| {
+        (
+            workspace.chat_list.list.item_count(),
+            workspace.open_chat.entries(cx).len(),
+        )
+    });
+    assert_eq!(entries_now, entries + 1);
+    assert_eq!(items, entries_now + 1, "the new entry has its row");
+}
+
+/// A streamed token reaches the transcript through the chat's entries, not by telling the main area to draw again.
+/// GPUI draws the transcript's parents with it, so the main area still draws the frame.
+#[gpui_kit::test]
+fn a_streamed_token_tells_the_entries_and_not_the_main_area(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An");
+    cx.run_until_parked();
+    let (center, entries) = workspace.read_with(cx, |workspace, _| {
+        (
+            workspace.panes.clone().expect("panes"),
+            workspace.open_chat.entries_entity().clone(),
+        )
+    });
+    let told = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let _watch = cx.update(|_, cx| {
+        let (main, entries_told) = (told.clone(), told.clone());
+        (
+            cx.observe(&center, move |_, _| main.set((main.get().0 + 1, main.get().1))),
+            cx.observe(&entries, move |_, _| {
+                entries_told.set((entries_told.get().0, entries_told.get().1 + 1))
+            }),
+        )
+    });
+    let transcript = drawn::count(Region::ChatTranscript);
+    let main = drawn::count(Region::Center);
+
+    delta(&probe, &a, " answer");
+    cx.run_until_parked();
+    let (main_told, entries_told) = told.get();
+    assert_eq!(main_told, 0, "the token does not tell the main area");
+    assert!(entries_told > 0, "the token tells the entries");
+    assert!(
+        drawn::count(Region::ChatTranscript) > transcript,
+        "the transcript draws the token"
+    );
+    assert!(
+        drawn::count(Region::Center) > main,
+        "the main area draws with it, as its parent"
+    );
+    let shown = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .open_chat
+            .entries(cx)
+            .last()
+            .map(|entry| entry.streamed.clone())
+    });
+    assert_eq!(shown.as_deref(), Some("An answer"));
 }
