@@ -322,6 +322,7 @@ impl Workspace {
             .history_head(sb, "Archived", Lucide::Archive, None, open, palette)
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
+                sb.save_folds();
                 if sb.archived_open {
                     cx.emit(SidebarEvent::LoadArchived);
                 }

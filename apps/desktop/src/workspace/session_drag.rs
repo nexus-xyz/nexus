@@ -517,6 +517,8 @@ impl Workspace {
                 super::session_drop::File::Project => None,
             };
             self.groups.groups.file_in_section(&one.id, section);
+            // A session still starting from a section's "+" stays where the person put it once it is made.
+            self.release_section_start(&one.id);
         }
         if !sections_before.is_empty() {
             self.save_groups();

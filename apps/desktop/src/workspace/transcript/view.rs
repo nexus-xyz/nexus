@@ -5,7 +5,8 @@
 //! draw again on its own (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it
 //! be.
 //!
-//! The list's items draw through this view too (`render_item`). The chat's entries are an entity of their own
+//! It keeps the chat's list in step with the entries before it draws (`Workspace::sync_chat_list`). The list's items
+//! draw through this view too (`render_item`). The chat's entries are an entity of their own
 //! (`ChatEntries`, `open_chat.rs`): this view holds it while it draws, so a row reads its entry here and builds its
 //! views with the same context. The rows still draw through the Workspace, as the pane before it did (`pane.rs`).
 
@@ -72,6 +73,9 @@ impl Render for ChatTranscript {
         crate::measure::renders::chat();
         // The list draws its items as they scroll in, through this view.
         let item = cx.processor(|this: &mut Self, ix: usize, window, cx| this.render_item(ix, window, cx));
+        // The list follows the entries before it draws them, here and not in the main area's draw, so a change that
+        // draws only this view keeps the list in step. The entries are not held yet.
+        workspace.update(cx, |workspace, cx| workspace.sync_chat_list(cx));
         let entries = workspace.read(cx).open_chat.entries_entity().clone();
         entries.update(cx, |entries, cx| {
             workspace.update(cx, |workspace, cx| {

@@ -92,3 +92,40 @@ fn a_sent_question_opened_for_an_edit_draws_its_editor(cx: &mut TestAppContext) 
         "the transcript drew the open editor"
     );
 }
+
+/// The chat's list follows its entries where the transcript draws (`Workspace::sync_chat_list`): an entry added with
+/// no Workspace notify still gets its row, and the tail stays last.
+#[gpui_kit::test]
+fn an_entry_added_alone_gets_its_row_in_the_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    let a = ask(&workspace, cx, &probe, "Question");
+    named(&probe, &a, "a");
+    delta(&probe, &a, "An answer");
+    complete(&probe, &a, "An answer");
+    cx.run_until_parked();
+    let (items, entries) = workspace.read_with(cx, |workspace, cx| {
+        (
+            workspace.chat_list.list.item_count(),
+            workspace.open_chat.entries(cx).len(),
+        )
+    });
+    assert_eq!(items, entries + 1, "one row per entry, then the tail");
+
+    // Only the entries change (no Workspace notify): the transcript draws again and its list takes the new entry.
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_chat.push_new(cx, |id, _| {
+            crate::workspace::transcript::Entry::user(id, "Another question".into())
+        });
+    });
+    cx.run_until_parked();
+    let (items, entries_now) = workspace.read_with(cx, |workspace, cx| {
+        (
+            workspace.chat_list.list.item_count(),
+            workspace.open_chat.entries(cx).len(),
+        )
+    });
+    assert_eq!(entries_now, entries + 1);
+    assert_eq!(items, entries_now + 1, "the new entry has its row");
+}
