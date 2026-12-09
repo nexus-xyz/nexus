@@ -458,7 +458,9 @@ impl Look {
         } else {
             [1., 0.78, 0.65, 0.55]
         };
-        let at = |points: [f32; 4]| along(points, level.see_through);
+        // Each alpha on a whole byte: the window stores 8 bits, and an alpha between two bytes (0.9 is 229.5) rounds
+        // either way, so what the pane stores could not be told ahead (`foot_fade.rs` matches it byte for byte).
+        let at = |points: [f32; 4]| (along(points, level.see_through) * 255.).round() / 255.;
         let ink = |color: u32, alpha: f32| Hsla::from(rgb(color)).opacity(alpha);
         let (wash_alpha, panel_alpha, veil_alpha, surface_alpha) =
             (at(wash), at(panel_alpha), at(veil_alpha), at(surface_alpha));
@@ -624,15 +626,16 @@ pub fn art_ground(palette: &Palette) -> [u8; 4] {
 }
 
 /// The window's ground: the stand-in wallpaper in preview, the wash, and the faint ring at the edge. Put it first in
-/// the window's root, and the pane's veil (`pane_ground`) over it.
-pub fn ground(look: Look) -> impl IntoElement {
+/// the window's root, and the pane's veil (`pane_ground`) over it. `wash` paints the wash's fill, given the paint: the
+/// workspace leaves out a strip that paints its own ground (`workspace/foot_fade.rs`).
+pub fn ground(look: Look, wash: fn(&mut Window, &dyn Fn(&mut Window))) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             if preview() && !shown().is_opaque() {
                 paint_wallpaper(bounds, look.dark, window);
             }
-            window.paint_quad(fill(bounds, look.wash));
+            wash(window, &|window| window.paint_quad(fill(bounds, look.wash)));
             if let Some(ring) = look.window_ring {
                 window.paint_quad(quad(
                     bounds,
@@ -672,25 +675,19 @@ pub fn panel(look: Look) -> impl IntoElement {
     .size_full()
 }
 
-/// `veil` over the whole window except a box the sidebar card's size and shape: a ring as wide as any window, whose
-/// inner edge is the card's rounded edge. Put it in a box of the card's size.
-pub fn around_panel(veil: Hsla) -> impl IntoElement {
+/// `veil` over the whole window except `card`, the sidebar card's box and shape: a ring as wide as any window, whose
+/// inner edge is the card's rounded edge.
+pub fn paint_around_panel(card: gpui_kit::Bounds<gpui_kit::Pixels>, veil: Hsla, window: &mut Window) {
     /// Wider than any window, so the ring's own rounded outer corners stay off screen.
     const REACH: f32 = 20_000.;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            window.paint_quad(quad(
-                bounds.dilate(px(REACH)),
-                Corners::all(px(PANEL_RADIUS + REACH)),
-                transparent_black(),
-                px(REACH),
-                veil,
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .size_full()
+    window.paint_quad(quad(
+        card.dilate(px(REACH)),
+        Corners::all(px(PANEL_RADIUS + REACH)),
+        transparent_black(),
+        px(REACH),
+        veil,
+        BorderStyle::Solid,
+    ));
 }
 
 /// A soft desktop for `NEXUS_FROST_PREVIEW`: a diagonal wash and a few blurred blobs, as a blurred wallpaper looks
@@ -864,8 +861,9 @@ mod tests {
             // As in Cursor's glass: the sidebar shows the desktop more than the pane, where the person reads.
             for look in [frost, glass] {
                 assert!(look.sidebar_cover() < look.pane_cover());
-                // Readable: the pane hides at least 94% of the desktop, the sidebar at least 80%.
-                assert!(look.pane_cover() >= 0.94 && look.sidebar_cover() >= 0.8);
+                // Readable: the pane hides at least 94% of the desktop, the sidebar at least 80% (each to within the
+                // byte its alphas are rounded to).
+                assert!(look.pane_cover() >= 0.939 && look.sidebar_cover() >= 0.799);
             }
         }
     }

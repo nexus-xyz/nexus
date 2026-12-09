@@ -168,6 +168,8 @@ pub(super) struct Sidebar {
     pub(super) hovered_chat: Option<String>,
     /// Projects the person folded in the sidebar.
     pub(super) folded_projects: std::collections::HashSet<String>,
+    /// Plain projects the person folded (`sidebar_groups.rs`).
+    pub(super) folded_plain_projects: std::collections::HashSet<String>,
     /// Projects whose session list is expanded past the default five rows.
     pub(super) project_show_all: std::collections::HashSet<String>,
     /// Sections (`sidebar_sections.rs`) whose list is expanded past the default five rows, by the section's id.
@@ -200,6 +202,8 @@ pub(super) struct Sidebar {
     pub(super) history_hover_motion: std::collections::HashMap<&'static str, super::folder_motion::Transition>,
     /// The More place's menu (`sidebar_more.rs`).
     pub(super) more: super::sidebar_more::MoreMenu,
+    /// The folds as last kept for the next start (`sidebar_folds.rs`).
+    pub(super) saved_folds: super::sidebar_folds::Folds,
 }
 
 impl Sidebar {
@@ -210,7 +214,8 @@ impl Sidebar {
         edge_cue: Entity<super::sidebar_edge_cue::EdgeCue>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Sidebar {
+        let saved_folds = super::sidebar_folds::Folds::load();
+        let mut sidebar = Sidebar {
             // The rows read the Workspace's data, so they draw again when it changes.
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
             workspace: workspace.downgrade(),
@@ -221,6 +226,7 @@ impl Sidebar {
             hold: Default::default(),
             hovered_chat: None,
             folded_projects: Default::default(),
+            folded_plain_projects: Default::default(),
             project_show_all: Default::default(),
             section_show_all: Default::default(),
             section_hover_motion: Default::default(),
@@ -238,7 +244,12 @@ impl Sidebar {
             aside_fold_motion: Default::default(),
             history_hover_motion: Default::default(),
             more: Default::default(),
-        }
+            saved_folds: Default::default(),
+        };
+        // The folds the person left at the last quit.
+        saved_folds.apply(&mut sidebar);
+        sidebar.saved_folds = saved_folds;
+        sidebar
     }
 
     /// A handler that changes the sidebar, for an element the Workspace builds while it draws the rows. It draws the
@@ -278,6 +289,7 @@ impl Sidebar {
         if folded {
             self.project_show_all.remove(id);
         }
+        self.save_folds();
         let open = !folded;
         self.project_fold_motion
             .entry(id.to_string())
@@ -454,8 +466,10 @@ impl Workspace {
 
     /// The window's ground around the sidebar card (`frost::Look::veil`), over the wash: everything but the card, so
     /// the gutters around the card match the pane and only the card shows the desktop more. It follows the card as the
-    /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color.
+    /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color. It leaves out the strip a Code
+    /// session's transcript paints itself at its foot, as the wash does (`foot_fade.rs`).
     pub(super) fn render_pane_ground(&self, look: crate::frost::Look) -> Option<AnyElement> {
+        use super::foot_fade::paint_ground;
         use crate::frost::INSET;
         if look.wash == look.veil {
             return None;
@@ -464,16 +478,27 @@ impl Workspace {
         if !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
             || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
-            return Some(div().absolute().inset_0().bg(veil).into_any_element());
+            let ground = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_ground(window, |window| window.paint_quad(fill(bounds, veil))),
+            );
+            return Some(ground.absolute().inset_0().into_any_element());
         }
         let open = self.sidebar.open;
         let sidebar_width = self.sidebar_width();
+        let ring = canvas(
+            |_, _, _| {},
+            move |card, _, window, _| {
+                paint_ground(window, |window| crate::frost::paint_around_panel(card, veil, window))
+            },
+        )
+        .size_full();
         let around = div()
             .absolute()
             .top(px(INSET))
             .bottom(px(INSET))
             .left(px(INSET))
-            .child(crate::frost::around_panel(veil));
+            .child(ring);
         if self.sidebar.toggles == 0 {
             return Some(around.w(px(sidebar_width)).into_any_element());
         }
@@ -1413,6 +1438,7 @@ impl Workspace {
                 super::sidebar_sections::show_more_link(format!("project-show-more-{}", project_id), palette)
                     .on_click(sb.on(move |sb, _, _, cx| {
                         sb.project_show_all.insert(project_id.clone());
+                        sb.save_folds();
                         cx.notify();
                     }))
                     .child(div().underline().child(super::sessions_list::show_more_label(hidden)))

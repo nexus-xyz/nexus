@@ -585,6 +585,7 @@ impl Workspace {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
                 }
+                sb.save_folds();
                 let open = sb.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
                 sb.aside_fold_motion
@@ -773,7 +774,7 @@ impl Workspace {
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
             ) {
-                340.
+                crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
                 // Its longest row, "Until tomorrow morning" with its wake time, and the custom time page in its place.
                 crate::tokens::menu::SNOOZE_WIDTH

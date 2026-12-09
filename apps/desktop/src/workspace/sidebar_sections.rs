@@ -63,6 +63,7 @@ impl Sidebar {
         if folded {
             self.section_show_all.remove(id);
         }
+        self.save_folds();
         let open = !folded;
         self.section_fold_motion
             .entry(id.to_string())
@@ -366,6 +367,14 @@ impl Workspace {
         }
     }
 
+    /// The person moved `session` to another list (a drop, or Move to section) before its runner said it was made: the
+    /// start that holds it for a section lets it go, so `file_section_start` does not file it back there.
+    pub(super) fn release_section_start(&mut self, session: &str) {
+        self.groups
+            .section_starts
+            .retain(|draft, start| draft != session && start.claimed.as_deref() != Some(session));
+    }
+
     /// Move up or Move down in a section's menu: one place among the sections.
     pub(super) fn move_section(&mut self, id: &str, up: bool, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
@@ -389,7 +398,9 @@ impl Workspace {
             sidebar.section_fold_motion.remove(id);
             sidebar.section_show_all.remove(id);
             sidebar.section_hover_motion.remove(id);
-            sidebar.folded_sections.remove(id)
+            let folded = sidebar.folded_sections.remove(id);
+            sidebar.save_folds();
+            folded
         });
         let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
         Some(self.show_notice(
@@ -412,6 +423,7 @@ impl Workspace {
             let id = removed.section.id.clone();
             self.sidebar.edit(cx, move |sidebar, cx| {
                 sidebar.folded_sections.insert(id);
+                sidebar.save_folds();
                 cx.notify();
             });
         }
@@ -667,6 +679,7 @@ impl Workspace {
             show_more_link(format!("section-show-more-{id}"), palette)
                 .on_click(sb.on(move |sb, _, _, cx| {
                     sb.section_show_all.insert(id.clone());
+                    sb.save_folds();
                     cx.notify();
                 }))
                 .child(div().underline().child(super::sessions_list::show_more_label(hidden)))

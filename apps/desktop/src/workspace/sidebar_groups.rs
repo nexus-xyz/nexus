@@ -55,8 +55,6 @@ pub(super) struct GroupsState {
     pub adding: Option<(Entity<InputState>, Subscription)>,
     /// The name field is in the new session's project menu: Enter makes the project and starts a chat in it.
     pub adding_in_menu: bool,
-    /// Plain projects the person folded.
-    pub folded: std::collections::HashSet<String>,
     /// The New project dialog, while open (`new_project.rs`).
     pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
     /// The Import local projects sheet, while open (`project_import_run.rs`).
@@ -93,7 +91,6 @@ impl Default for GroupsState {
             section_scroll: ScrollHandle::new(),
             adding: None,
             adding_in_menu: false,
-            folded: Default::default(),
             new_project: None,
             import_sheet: None,
             unread: false,
@@ -815,7 +812,7 @@ impl Workspace {
         let home = Home::Plain(project.id.clone());
         let chat_rows = self.chat_sessions.rows(cx);
         let chats = self.chats_in(&home, &chat_rows);
-        let folded = self.groups.folded.contains(&project.id);
+        let folded = sb.folded_plain_projects.contains(&project.id);
         // The head is a Code project's (`render_projects`): the cloud slot and the count at rest, and on hover "+" and
         // "⋯" slide in on the right while they make room. The "⋯" menu holds what a plain project can do: Remove.
         let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
@@ -888,10 +885,11 @@ impl Workspace {
             .text_color(palette.secondary)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.groups.folded.remove(&id) {
-                    this.groups.folded.insert(id.clone());
+            .on_click(sb.on(move |sb, _, _, cx| {
+                if !sb.folded_plain_projects.remove(&id) {
+                    sb.folded_plain_projects.insert(id.clone());
                 }
+                sb.save_folds();
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, {

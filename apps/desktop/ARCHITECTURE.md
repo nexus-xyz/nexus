@@ -108,9 +108,9 @@ Where step 3 stands for the chat:
   with `edit_entries`. The transcript view holds that entity while it draws, so each row reads its entry there and
   builds its views with the same `cx`.
 - `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
+- The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
 - Next: a streamed token notifies the entries, not the main area.
   GPUI still draws a notified view's parents, so the main area's own draw must get cheap first.
-  Start with the chat list's `sync_open`: move it out of `render_chat`, which draws in the main area.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -155,9 +155,11 @@ How each move ships:
 - A moved module stays reachable at its old path with a `pub use` re-export, as in step 2, so open branches keep
   compiling.
 - One crate per PR, move only.
-- Before the first split, extend `scripts/architecture_check.py` to print, per folder, what it imports from the
-  app's top level, its `impl Workspace` files and its `crate::workspace` uses.
-  A folder at zero on all three is ready to move.
+- Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
+  Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
+  A lower layer does not count. A folder at zero on all three is ready to move.
+- On 2026-12-09 it also shows `src/ui` importing `agents` and `model`, in the tests of `ui/assets.rs`.
+  Those tests stay in the app crate when `ui` moves.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
 
@@ -175,6 +177,9 @@ These stay in render, because each reads this frame or follows something that ca
   It picks the bar's step from the last frame's measures.
 - `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
   An animation moves by frames, so its clock reads each frame.
+- `sync_chat_list` runs in the chat transcript's own draw, not in `Workspace::render`.
+  It measures the list again for the entries, the open editor, the loading line and the notice.
+  The notice alone has about 40 writers, so no event covers every input yet.
 - `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
   Those change without notifying this window.
 - `pages::Theme` is one global for all windows. Each window sets it before its pages draw.
