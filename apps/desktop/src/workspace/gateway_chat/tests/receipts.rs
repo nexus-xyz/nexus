@@ -296,7 +296,7 @@ fn parked_created_receipt_promotes_its_snapshot_once_without_stealing_reused_hom
     cx.run_until_parked();
     fresh.update_in(cx, |workspace, window, cx| {
         workspace.sync_draft(window, cx);
-        assert!(workspace.open_chat.id().is_none());
+        assert!(workspace.open_chat.head(cx).id().is_none());
         assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "new Home draft");
         workspace.open(&chat("old-chat"), window, cx);
         assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "old pending draft");

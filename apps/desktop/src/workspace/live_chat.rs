@@ -150,22 +150,23 @@ impl Workspace {
         let choices = self.chat_choices(cx);
         let queue_key = self
             .open_chat
+            .head(cx)
             .id()
             .map(String::from)
             .unwrap_or_else(|| format!("pending-chat:{turn}"));
-        if self.open_chat.id().is_none() {
+        if self.open_chat.head(cx).id().is_none() {
             self.chat_queue.queues.rename("", &queue_key);
         }
         self.chat_queue.editing = None;
         let run = DetachedChat {
             turn,
             draft: self.detach_draft(),
-            id: self.open_chat.id().map(String::from),
-            title: self.open_chat.title().clone(),
+            id: self.open_chat.head(cx).id().map(String::from),
+            title: self.open_chat.head(cx).title().clone(),
             entries: self.open_chat.take_entries(),
             model: self.model.clone(),
             choices,
-            archived: self.open_chat.archived(),
+            archived: self.open_chat.head(cx).archived(),
             running: true,
             queue_key,
             sent: self.chat_queue.sent.take(),
@@ -177,11 +178,11 @@ impl Workspace {
     }
 
     /// Whether chat `id` is answering now: the open chat while it asks, or one left running in the background.
-    pub(super) fn chat_answering(&self, id: &str) -> bool {
+    pub(super) fn chat_answering(&self, id: &str, cx: &App) -> bool {
         if self.gateway_chat_answering(id) {
             return true;
         }
-        (self.chat_turns.asking.is_some() && self.open_chat.is(id))
+        (self.chat_turns.asking.is_some() && self.open_chat.head(cx).is(id))
             || self
                 .chat_turns
                 .detached
@@ -190,11 +191,11 @@ impl Workspace {
     }
 
     /// Deleting a chat is an explicit cancellation, unlike leaving its page.
-    pub(super) fn cancel_chat(&mut self, id: &str) {
+    pub(super) fn cancel_chat(&mut self, id: &str, cx: &App) {
         if self.cancel_gateway_chat(id) {
             return;
         }
-        if self.open_chat.is(id)
+        if self.open_chat.head(cx).is(id)
             && let Some(turn) = self.chat_turns.asking.take()
         {
             if let Some(account) = self.account_gateway() {
@@ -337,14 +338,14 @@ impl Workspace {
         if run.id.is_none() {
             self.chat_queue.queues.rename(&run.queue_key, "");
         }
-        self.open_chat.show(run.id, run.title);
+        self.open_chat.edit_head(cx, |head| head.show(run.id, run.title));
         self.open_chat.set_entries(run.entries);
         self.chat_turns.asking = run.running.then_some(turn);
         self.model = run.model;
         self.choices.team = Some(run.choices.team.unwrap_or_default());
         self.choices.web_search = Some(run.choices.web_search);
         self.choices.session_web_search = Some(run.choices.web_search);
-        self.open_chat.set_archived(run.archived);
+        self.open_chat.edit_head(cx, |head| head.set_archived(run.archived));
         self.chat_queue.sent = run.sent;
         self.chat_edits.edit_sent = run.edit;
         self.chat_open.loading = false;
@@ -461,16 +462,16 @@ impl Workspace {
         self.composer
             .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
         let mut leaving = self.open_chat.take_entries();
-        self.chat_open.kept.leave(self.open_chat.id(), &mut leaving);
+        self.chat_open.kept.leave(self.open_chat.head(cx).id(), &mut leaving);
         self.open_chat.set_entries(leaving);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
         self.composer.edit(cx, |composer, _| composer.note = None);
         if !self.detach_live_chat(cx) {
-            self.chat_queue_leave();
+            self.chat_queue_leave(cx);
         }
-        self.open_chat.leave();
+        self.open_chat.edit_head(cx, |head| head.leave());
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
@@ -489,7 +490,7 @@ impl Workspace {
         if self.rename.as_ref().is_some_and(|open| open.chat_title().is_some()) {
             self.rename = None;
         }
-        self.open_chat.set_archived(false);
+        self.open_chat.edit_head(cx, |head| head.set_archived(false));
         self.overlay.close_launch_menu();
         self.reset_chat_choices();
     }
@@ -576,7 +577,7 @@ impl Workspace {
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
-        self.chat_open.read.mutated(self.open_chat.id());
+        self.chat_open.read.mutated(self.open_chat.head(cx).id());
         self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
         self.chat_turns.turn = turn;
@@ -694,7 +695,7 @@ impl Workspace {
         self.cancel_navigation_restore();
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
         self.groups.pending = None;
-        if !matches!(self.view, View::Chat) || self.open_chat.id().is_some() {
+        if !matches!(self.view, View::Chat) || self.open_chat.head(cx).id().is_some() {
             self.visit(Place::Chat(None), cx);
         }
         self.reset_chat(cx);
@@ -718,14 +719,15 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        if matches!(self.view, View::Chat) && self.open_chat.is(&session.id) {
+        if matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&session.id) {
             return;
         }
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.open_chat
-            .show(Some(session.id.clone()), session.title.clone().into());
+        self.open_chat.edit_head(cx, |head| {
+            head.show(Some(session.id.clone()), session.title.clone().into())
+        });
         self.chat_open.loading = true;
         if self.resume_live_chat(Some(&session.id), window, cx) {
             return;

@@ -655,7 +655,7 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
 
 /// The chat the app window focused last shows, for the panel's Move here; none on any other page.
 pub fn app_chat(cx: &App) -> Option<SessionSummary> {
-    front(cx)?.workspace.read(cx).shown_chat()
+    front(cx)?.workspace.read(cx).shown_chat(cx)
 }
 
 /// The app windows' workspaces: the panel watches them for Move here.
@@ -902,7 +902,7 @@ fn closed(cx: &mut App, id: WindowId) {
         || crate::workspace::commands_detach::keeps_app_alive(cx);
     let shell = cx.global_mut::<Shell>();
     if let Some(panel) = shell.panel.take_if(|panel| panel.window.window_id() == id) {
-        let chat = panel.workspace.read(cx).panel_chat();
+        let chat = panel.workspace.read(cx).panel_chat(cx);
         panel
             .workspace
             .update(cx, |workspace, _| workspace.retire_gateway_chat_view());

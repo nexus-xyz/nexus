@@ -133,7 +133,7 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
     let _data = hold_test_runner(&workspace, cx, "http://127.0.0.1:9|org-a");
     assert_eq!(
         workspace
-            .read_with(cx, |workspace, _| workspace.open_chat.id().map(String::from))
+            .read_with(cx, |workspace, cx| workspace.open_chat.head(cx).id().map(String::from))
             .as_deref(),
         Some("a")
     );
@@ -145,7 +145,11 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
         Event::Account(account("org-b", "person-a")),
     );
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.open_chat.id(), None, "org A's chat is not open in org B");
+        assert_eq!(
+            workspace.open_chat.head(cx).id(),
+            None,
+            "org A's chat is not open in org B"
+        );
         assert_eq!(workspace.free_start_max, None);
         assert!(workspace.chat_sessions.state(cx).archived().is_none());
         assert_eq!(

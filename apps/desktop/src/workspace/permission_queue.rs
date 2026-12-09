@@ -716,7 +716,7 @@ impl Workspace {
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
                 let cwd = directory(input)
                     .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label());
+                    .unwrap_or_else(|| self.agents_folder_label(cx));
                 let mut row = v_flex().w_full().gap(px(6.)).child(header);
                 let mut remembered = None;
                 if !open {

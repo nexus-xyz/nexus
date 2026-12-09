@@ -157,7 +157,7 @@ fn made(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String
 }
 
 fn filter_on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |workspace, _| workspace.session_filter_on())
+    workspace.read_with(cx, |workspace, cx| workspace.session_filter_on(cx))
 }
 
 #[gpui_kit::test]
@@ -204,10 +204,10 @@ fn the_session_read_grows_as_it_writes(cx: &mut TestAppContext) {
 
 /// The Artifacts tab on show, and whether it is on the Library page though the session made nothing.
 fn artifacts_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         (
             workspace.side.showing(Tool::Artifacts),
-            workspace.shows_artifacts_page(),
+            workspace.shows_artifacts_page(cx),
         )
     })
 }

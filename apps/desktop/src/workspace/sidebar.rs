@@ -339,7 +339,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
-            SidebarEvent::PreloadChat(id) => self.preload_chat(id),
+            SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
@@ -499,8 +499,8 @@ impl Workspace {
         if let View::Settings(section) = &self.view {
             return self.render_settings_nav(*section, palette, window, cx);
         }
-        let chat_selected =
-            (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
+        let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
+            || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);

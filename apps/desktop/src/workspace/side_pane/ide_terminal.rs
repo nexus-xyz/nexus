@@ -79,7 +79,7 @@ impl Workspace {
         if !self.ide_active() {
             return;
         }
-        let scope = self.side_scope();
+        let scope = self.side_scope(cx);
         let (key, set) = match self.ide_shell_set(&scope, new, window, cx) {
             Ok(set) => set,
             Err(error) => {
