@@ -4582,9 +4582,8 @@ impl Workbench {
             })
             .await;
         }
-        let started = self
-            .start(record, say, user.seq, StartTurn::message(person), admitted_execution)
-            .await;
+        // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
+        let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
             && let Some(batch) = batch
         {
