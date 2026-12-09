@@ -303,6 +303,17 @@ impl AccountGateway {
             .unwrap_or_else(crate::voice::Hearing::unavailable)
     }
 
+    /// Voice mode's voice: the Gateway's, while this account is signed in, with the system voice to fall back on.
+    pub(crate) fn voice(&self) -> Box<dyn crate::voice::speaker::Speaker> {
+        let gateway = self.clone();
+        let say: crate::voice::gateway_voice::Say = std::rc::Rc::new(move |text| {
+            gateway.dispatch(|gate| gate.say(text)).unwrap_or_else(|| {
+                crate::voice::gateway_voice::Fetching::refused(crate::voice::gateway_voice::Refusal::Failed)
+            })
+        });
+        crate::voice::gateway_voice::voice(say, crate::voice::speaker::system())
+    }
+
     fn live_client(&self) -> Option<nexus_client::Client> {
         self.dispatch(|gate| gate.session_client()()).flatten()
     }

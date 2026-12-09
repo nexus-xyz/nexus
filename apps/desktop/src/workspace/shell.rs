@@ -129,7 +129,7 @@ impl Workspace {
             .active;
         crate::tray::sync(
             cx,
-            MenuState::new(signed_in, self.chat_sessions.list())
+            MenuState::new(signed_in, self.chat_sessions.state(cx).list())
                 .with_shortcut(shortcut)
                 .with_record(crate::record::available(), record_shortcut),
         );
