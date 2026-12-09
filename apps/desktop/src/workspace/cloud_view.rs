@@ -570,12 +570,14 @@ impl Workspace {
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
         let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
         let new = NewSession {
             project_id: String::new(),
             agent: form.agent,
-            model: form.model.clone(),
+            model,
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort,
             via: form.effective_via(),
             provider: None,
             worktree: false,
