@@ -35,7 +35,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use futures::future::BoxFuture;
-use nexus_workbench::api::HostInfo;
+use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -588,6 +588,11 @@ impl Inner {
         let (connection, host, pushed) = match client::open(opened.stream, &opened.token, opened.sign_in.as_ref()).await
         {
             Ok(open) => open,
+            Err(HelloError::Protocol { host, .. }) if opened.version.is_none() && host.protocol > PROTOCOL => {
+                return Err(Failure::Stopped(
+                    "The Nexus host is still running. Update Desktop to connect to it.".into(),
+                ));
+            }
             Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
             Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
         };

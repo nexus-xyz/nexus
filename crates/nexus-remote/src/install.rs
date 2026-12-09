@@ -2,7 +2,8 @@
 //! trips as possible: one when the host is already there and running, four the first time a server cannot download.
 //!
 //! The host lives in `~/.nexus/host/<version>/nexus-host`, one folder per version, so the app always asks for exactly
-//! its own version and an update installs beside the running one. Where it comes from ([`Source`]):
+//! its own version and an update installs beside the running one. On managed machines, SSH keeps a running host
+//! at the same or a newer release version. Where it comes from ([`Source`]):
 //!
 //! - **A release** (the default): the version's own manifest on the downloads host,
 //!   `desktop/<channel>/<semver>/latest.json`, lists `linux-x86_64-nexus-host` and `linux-aarch64-nexus-host`
@@ -40,11 +41,15 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use nexus_desktop_updates::Channel;
 use nexus_desktop_updates::verify::verify_signed_file;
+use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::ssh::{Output, Target, ssh_error};
+
+mod cloud_host;
+use cloud_host::CloudHost;
 
 /// Downloads a URL on this computer (the app's own HTTP client), refusing a body above the given size: the manifest,
 /// and a host the server could not fetch. [`CappedBody`] holds the bytes as they arrive.
@@ -219,8 +224,7 @@ pub struct Ready {
     pub dir: String,
     /// That binary's own version (`nexus-host version`): what a host of this app's version says in its hello.
     pub version: String,
-    /// Whether `dir` is this app's own version. False when another host stands in for an unpublished one: then
-    /// nothing should replace the running host, since this app's own cannot be installed.
+    /// Whether the app selected its own version for installation. A kept host does not prompt an update.
     pub exact: bool,
     /// The token for the hello.
     pub token: String,
@@ -326,6 +330,7 @@ start() {
 /// the SHA-256 check. Three curl attempts of 90 s fit inside the 300 s that `ensure_once` allows; a server too slow for
 /// that gets this computer's bytes over SSH.
 const ENSURE: &str = r#"
+check_cloud_host "${9:-}"
 dir="$2"
 os="$(uname -s)"; arch="$(uname -m)"
 case "$arch" in x86_64|amd64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; esac
@@ -383,13 +388,15 @@ if running "$bin"; then
   while [ "$(date +%s)" -lt "$end" ] && ! { answering "$bin" && listening; }; do nap; done
   echo "started=already"
 else
-  start "$bin" || exit 0
+  claim_cloud_change "${9:-}"
+  start "$bin" 9>&- || exit 0
 fi
 echo "token=$(cat "$root/token" 2>/dev/null)"
 "#;
 
 /// `upload <dir> <gz>`: the file on standard input (gzipped when `<gz>` is 1) becomes `<dir>/nexus-host`.
 const UPLOAD: &str = r#"
+check_cloud_host "${3:-}"
 mkdir -p "$root/$1" && chmod 700 "$root" "$root/$1" 2>/dev/null
 part="$root/$1/nexus-host.part.$$"
 if [ "$2" = 1 ]; then gzip -dc > "$part"; else cat > "$part"; fi \
@@ -400,6 +407,7 @@ rm -f "$part"
 /// `update <dir>`: stop the running host, copy its database aside, start `<dir>`'s; roll back when it does not start;
 /// keep the two newest versions.
 const UPDATE: &str = r#"
+claim_cloud_change "${2:-}"
 dir="$1"
 bin="$root/$dir/nexus-host"
 [ -x "$bin" ] || { echo "error=The new Nexus host is not installed."; exit 0; }
@@ -411,13 +419,13 @@ rm -f "$root"/workbench.sqlite3*.before-*
 for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
   if [ -f "$root/$f" ]; then cp -p "$root/$f" "$root/$f.before-$dir"; fi
 done
-if start "$bin"; then
+if start "$bin" 9>&-; then
   echo "updated=yes"
 else
   for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
     if [ -f "$root/$f.before-$dir" ]; then cp -p "$root/$f.before-$dir" "$root/$f"; else rm -f "$root/$f"; fi
   done
-  if [ -n "$old" ] && [ -x "$old" ]; then start "$old" >/dev/null; fi
+  if [ -n "$old" ] && [ -x "$old" ]; then start "$old" 9>&- >/dev/null; fi
   echo "updated=rolled-back"
   exit 0
 fi
@@ -453,41 +461,15 @@ fn not_published(error: &str) -> bool {
 /// Whether `host` is an older version than `latest`, by semver precedence (build metadata after `+` ignored). A
 /// version that does not read as one is older: nothing says it is fit to serve.
 fn older(host: &str, latest: &str) -> bool {
-    fn parse(version: &str) -> Option<([u64; 3], Vec<String>)> {
-        let version = version.trim().split('+').next()?;
-        let (core, pre) = match version.split_once('-') {
-            Some((core, pre)) => (core, pre.split('.').map(str::to_string).collect()),
-            None => (version, Vec::new()),
-        };
-        let mut numbers = core.split('.').map(|n| n.parse::<u64>().ok());
-        let found = [numbers.next()??, numbers.next()??, numbers.next()??];
-        numbers.next().is_none().then_some((found, pre))
-    }
-    let (Some((host, host_pre)), Some((latest, latest_pre))) = (parse(host), parse(latest)) else {
-        return true;
-    };
-    if host != latest {
-        return host < latest;
-    }
-    // Same numbers: a release outranks its pre-releases; pre-release parts compare one by one.
-    match (host_pre.is_empty(), latest_pre.is_empty()) {
-        (true, _) => false,
-        (false, true) => true,
-        (false, false) => {
-            for (a, b) in host_pre.iter().zip(&latest_pre) {
-                let order = match (a.parse::<u64>(), b.parse::<u64>()) {
-                    (Ok(a), Ok(b)) => a.cmp(&b),
-                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-                    (Err(_), Err(_)) => a.cmp(b),
-                };
-                if order != std::cmp::Ordering::Equal {
-                    return order == std::cmp::Ordering::Less;
-                }
-            }
-            host_pre.len() < latest_pre.len()
-        }
-    }
+    compare_versions(host, latest).is_none_or(|order| order.is_lt())
+}
+
+fn compare_versions(host: &str, wanted: &str) -> Option<std::cmp::Ordering> {
+    Some(
+        Version::parse(host.trim())
+            .ok()?
+            .cmp_precedence(&Version::parse(wanted.trim()).ok()?),
+    )
 }
 
 /// One download on this computer, with a deadline and a size limit, even for a [`Fetch`] that ignores its limit.
@@ -511,7 +493,7 @@ pub struct Installer {
 
 impl Installer {
     fn script(body: &str) -> String {
-        format!("{COMMON}{body}")
+        format!("{COMMON}{}{body}", cloud_host::SCRIPT)
     }
 
     async fn run(&self, body: &str, args: &[&str], input: Option<Vec<u8>>, limit: Duration) -> Result<Output> {
@@ -543,12 +525,21 @@ impl Installer {
     }
 
     /// Copies `bytes` over as `<dir>/nexus-host`; a release's file is gzipped (`gz`), a local build is not.
-    async fn upload(&self, dir: &str, bytes: Vec<u8>, gz: bool) -> Result<()> {
+    async fn upload(&self, dir: &str, bytes: Vec<u8>, gz: bool, cloud: Option<&CloudHost>) -> Result<()> {
         let gz = if gz { "1" } else { "0" };
         let output = self
-            .run(UPLOAD, &[dir, gz], Some(bytes), Duration::from_secs(600))
+            .run(
+                UPLOAD,
+                &[dir, gz, CloudHost::expected(cloud)],
+                Some(bytes),
+                Duration::from_secs(600),
+            )
             .await?;
-        if parse(&output.stdout).get("uploaded").map(String::as_str) != Some("yes") {
+        let fields = parse(&output.stdout);
+        if let Some(error) = fields.get("error") {
+            return Err(error.clone());
+        }
+        if fields.get("uploaded").map(String::as_str) != Some("yes") {
             return Err(format!(
                 "Could not copy the Nexus host to {}: {}",
                 self.target.name(),
@@ -564,6 +555,7 @@ impl Installer {
         dir: &str,
         downloads: &[Option<Download>; 2],
         reuse: bool,
+        cloud: Option<&CloudHost>,
     ) -> Result<HashMap<String, String>> {
         let field = |i: usize, f: fn(&Download) -> &str| downloads[i].as_ref().map(f).unwrap_or("").to_string();
         let args = [
@@ -575,6 +567,7 @@ impl Installer {
             field(1, |d| &d.sha256),
             HOST_MAX.to_string(),
             if reuse { "1" } else { "0" }.to_string(),
+            CloudHost::expected(cloud).to_string(),
         ];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = self.run(ENSURE, &args, None, Duration::from_secs(300)).await?;
@@ -640,9 +633,13 @@ impl Installer {
         dir: &str,
         release: Option<(&str, &str, Option<&str>)>,
         reuse: bool,
+        cloud: Option<&CloudHost>,
     ) -> Result<HashMap<String, String>> {
+        if let Some(fields) = CloudHost::keep(cloud, dir)? {
+            return Ok(fields.clone());
+        }
         let installed = |fields: &HashMap<String, String>| fields.get("installed").map(String::as_str) == Some("yes");
-        let fields = self.ensure_once(want, dir, &[None, None], reuse).await?;
+        let fields = self.ensure_once(want, dir, &[None, None], reuse, cloud).await?;
         if installed(&fields) {
             return Ok(fields);
         }
@@ -660,7 +657,7 @@ impl Installer {
                 let (download, verified) = self.release_file(dir, &arch, release).await?;
                 let mut downloads = [None, None];
                 downloads[usize::from(arch == "aarch64")] = Some(download.clone());
-                let fields = self.ensure_once(want, dir, &downloads, reuse).await?;
+                let fields = self.ensure_once(want, dir, &downloads, reuse, cloud).await?;
                 if installed(&fields) {
                     return Ok(fields);
                 }
@@ -672,8 +669,8 @@ impl Installer {
             }
             (Source::Release { .. }, None) => return Err(format!("The Nexus host {dir} has no release to install.")),
         };
-        self.upload(dir, bytes, gz).await?;
-        self.ensure_once(want, dir, &[None, None], reuse).await
+        self.upload(dir, bytes, gz, cloud).await?;
+        self.ensure_once(want, dir, &[None, None], reuse, cloud).await
     }
 
     /// The channel's latest release: its version, and that version's own manifest.
@@ -695,7 +692,12 @@ impl Installer {
 
     /// Installs the channel's latest release, signature checked as any release is, when `want` is not published.
     /// `problem` is why `want` cannot be installed.
-    async fn install_latest(&self, want: &str, problem: &str) -> Result<(String, HashMap<String, String>)> {
+    async fn install_latest(
+        &self,
+        want: &str,
+        problem: &str,
+        cloud: Option<&CloudHost>,
+    ) -> Result<(String, HashMap<String, String>)> {
         let name = self.target.name();
         let problem = problem
             .strip_prefix(&format!("The Nexus host {want} is not available: "))
@@ -705,7 +707,7 @@ impl Installer {
             format!("The Nexus host {want} is not available, and {name} has no other Nexus host: {problem}; the channel's latest release: {error}")
         })?;
         let fields = self
-            .install(want, &version, Some((&version, &manifest, pubkey)), false)
+            .install(want, &version, Some((&version, &manifest, pubkey)), false, cloud)
             .await
             .map_err(|error| {
                 format!("The Nexus host {want} is not available, and {name} has no other Nexus host: {problem}; the channel's latest release: {error}")
@@ -713,33 +715,25 @@ impl Installer {
         Ok((version, fields))
     }
 
-    /// Installs this app's own host: the one of its version, else the channel's latest when that is not published.
-    /// Never a host already there. Its folder, and the script's fields.
-    async fn install_own_or_latest(&self) -> Result<(String, HashMap<String, String>)> {
-        let want = self.dir().await?;
-        match self.install(&want, &want, self.own_release(), false).await {
-            Ok(fields) => Ok((want, fields)),
-            Err(error) if self.own_release().is_some() && not_published(&error) => {
-                self.install_latest(&want, &error).await
-            }
-            Err(error) => Err(error),
-        }
+    /// Makes sure a host runs there and reads its token. Keeps a managed host at the same or a newer version.
+    /// Otherwise uses this app's release, or falls back when that release is unpublished.
+    pub async fn ensure(&self) -> Result<Ready> {
+        let cloud = CloudHost::observe(self).await?;
+        self.ensure_observed(cloud.as_ref()).await
     }
 
-    /// Makes sure a host is installed and running there, and reads its token: this app's own version, or, when that
-    /// is not published, a host already there or the channel's latest release.
-    pub async fn ensure(&self) -> Result<Ready> {
+    async fn ensure_observed(&self, cloud: Option<&CloudHost>) -> Result<Ready> {
         let want = self.dir().await?;
-        let problem = match self.install(&want, &want, self.own_release(), false).await {
+        let problem = match self.install(&want, &want, self.own_release(), false, cloud).await {
             Ok(fields) => return Installer::ready(&want, &want, &fields, self.target.name()),
             // Only "not published" lets another host stand in. A network failure or an error page may be a published
             // version that could not be read: that connection fails, as it did before reuse existed.
             Err(error) if self.own_release().is_some() && not_published(&error) => error,
             Err(error) => return Err(error),
         };
-        let fields = self.ensure_once(&want, &want, &[None, None], true).await?;
+        let fields = self.ensure_once(&want, &want, &[None, None], true, cloud).await?;
         if fields.get("installed").map(String::as_str) != Some("yes") {
-            let (dir, fields) = self.install_latest(&want, &problem).await?;
+            let (dir, fields) = self.install_latest(&want, &problem, cloud).await?;
             return Installer::ready(&want, &dir, &fields, self.target.name());
         }
         if fields.get("reused").map(String::as_str) == Some("yes") {
@@ -781,7 +775,7 @@ impl Installer {
         Ok(Ready {
             os: get("os"),
             arch: get("arch"),
-            exact: dir == want,
+            exact: dir == want && get("kept") != "yes",
             dir: dir.to_string(),
             version: get("binary"),
             token,
@@ -806,14 +800,40 @@ impl Installer {
         Ok(bytes)
     }
 
-    /// "Update now": replaces whatever host runs with this app's (installing it first if needed). Running sessions
-    /// stop as when the app quits. Returns the new host's token.
+    /// "Update now": installs and starts this app's host, or keeps a managed host at the same or a newer version.
+    /// Replacing a host stops its sessions, as when the app quits. Returns the running host's token.
     pub async fn update(&self) -> Result<Ready> {
+        let cloud = CloudHost::observe(self).await?;
+        self.update_observed(cloud.as_ref()).await
+    }
+
+    async fn update_observed(&self, cloud: Option<&CloudHost>) -> Result<Ready> {
         let want = self.dir().await?;
-        // Installed (and, since a host already runs, not started): ensure only installs here. Never the host already
-        // there: an update installs this app's version, or the channel's latest when that is not published.
-        let (dir, mut fields) = self.install_own_or_latest().await?;
-        let output = self.run(UPDATE, &[&dir], None, Duration::from_secs(120)).await?;
+        let (dir, mut fields) = match self.install(&want, &want, self.own_release(), false, cloud).await {
+            Ok(fields) => (want.clone(), fields),
+            Err(error) if self.own_release().is_some() && not_published(&error) => {
+                self.install_latest(&want, &error, cloud).await?
+            }
+            Err(error) => return Err(error),
+        };
+        if CloudHost::keep(cloud, &dir)?.is_some() {
+            return Installer::ready(&want, &dir, &fields, self.target.name());
+        }
+        // Installation can start a host on an empty machine. It already runs the selected version.
+        if let Some(cloud) = cloud
+            && cloud.was_stopped()
+            && fields.get("started").is_some_and(|started| started != "already")
+        {
+            return Installer::ready(&want, &dir, &fields, self.target.name());
+        }
+        let output = self
+            .run(
+                UPDATE,
+                &[&dir, CloudHost::expected(cloud)],
+                None,
+                Duration::from_secs(120),
+            )
+            .await?;
         let updated = parse(&output.stdout);
         if let Some(error) = updated.get("error") {
             return Err(error.clone());
@@ -854,7 +874,7 @@ mod tests {
     /// Writes the script `body` at `path` with `mode`. Written by a child `sh`, so this process never holds the file
     /// open while another test's child runs it (ETXTBSY), as the probe tests' fake agents are.
     #[cfg(unix)]
-    fn write_script(path: &std::path::Path, body: &str, mode: &str) {
+    pub(super) fn write_script(path: &std::path::Path, body: &str, mode: &str) {
         let written = nexus_workbench::process::command("sh")
             .arg("-c")
             .arg(r#"printf '%s' "$2" > "$1" && chmod "$3" "$1""#)
