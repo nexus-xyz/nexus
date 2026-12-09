@@ -1830,7 +1830,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         menu_box(id, width, palette)
             // Over the art, the menu is frosted glass: the art blurred under a tint of the menu's color.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     crate::tokens::radius::CARD,
                     palette.solid().menu.opacity(0.8),
@@ -1872,7 +1872,7 @@ impl Workspace {
             })
             .flatten();
         let open = self.overlay.launch_menu();
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         self.menu_side.track(open);
         let side = self.menu_side.side();
         // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
@@ -3410,7 +3410,7 @@ impl Workspace {
             .rounded(px(12.))
             .bg(palette.menu)
             // Over the art, the panel is frosted glass, as the other menus.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     12.,
                     palette.solid().menu.opacity(0.8),
@@ -4167,7 +4167,7 @@ impl Workspace {
                     .child("All sessions"),
             );
         // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         Some(
             v_flex()
                 .w_full()

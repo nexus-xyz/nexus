@@ -661,7 +661,7 @@ impl Workspace {
                     ..row(icon, title, action)
                 };
                 let mut rows = Vec::new();
-                if !self.open_chat.entries().is_empty() {
+                if !self.open_chat.entries(cx).is_empty() {
                     if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
