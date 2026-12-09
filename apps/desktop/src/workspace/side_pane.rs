@@ -93,6 +93,23 @@ enum Tab {
     SideChat,
 }
 
+impl Tab {
+    /// A native tab has no close button: the pane shows it while its tool has content. Terminal is native while it
+    /// shows the session's commands, and closable while it holds the person's own shells.
+    fn native(self, commands: bool) -> bool {
+        match self {
+            Tab::Tool(Tool::Changes | Tool::Files | Tool::Agents) => true,
+            Tab::Tool(Tool::Terminal) => commands,
+            Tab::Tool(Tool::Browser | Tool::Artifacts) | Tab::SideChat => false,
+        }
+    }
+}
+
+/// Move native tabs left of the closable ones. Each group keeps its creation order.
+fn natives_first(tabs: &mut [Tab], commands: bool) {
+    tabs.sort_by_key(|tab| !tab.native(commands));
+}
+
 impl Tool {
     /// Default order and fixed shortcut mapping. Open tabs keep their creation order.
     pub(in crate::workspace) const ALL: [Tool; 6] = [
@@ -524,9 +541,10 @@ impl SidePane {
     }
 
     /// Reconcile visibility without sorting existing tabs back into the shortcut order. A tab that joins a strip
-    /// that already has tabs grows in (`tab_motion.rs`).
+    /// that already has tabs grows in (`tab_motion.rs`). Native tabs stay left of the tabs the person can close.
     fn ordered_tabs(&self, available: Vec<Tab>) -> Vec<Tab> {
         let key = self.browser_key();
+        let commands = self.shows_commands();
         let mut scopes = self.tab_order.borrow_mut();
         let tabs = scopes.entry(key.clone()).or_default();
         tabs.retain(|tool| available.contains(tool));
@@ -539,6 +557,7 @@ impl SidePane {
                 tabs.push(tool);
             }
         }
+        natives_first(tabs, commands);
         tabs.clone()
     }
 
@@ -1495,6 +1514,8 @@ impl Workspace {
         }
         // Read even while the tab hides: its label's badge and ring, and `Workspace::crew`, follow the crew.
         self.sync_agents_tool(cx);
+        // The open session's subsession cards read their live children (`subsession_card.rs`).
+        super::subsession_card::poll(self, cx);
         // Side chats follow the screen, except a saved one still waiting for its machine or store.
         if screen || !self.side.side_chat_waiting.is_empty() {
             self.sync_side_chat(window, cx);
@@ -3893,6 +3914,44 @@ mod page_tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn native_tabs_that_appear_later_stay_left_of_closable_tabs() {
+        let side = SidePane::new();
+        let changes = Tab::Tool(Tool::Changes);
+        let files = Tab::Tool(Tool::Files);
+        let browser = Tab::Tool(Tool::Browser);
+        let terminal = Tab::Tool(Tool::Terminal);
+        let agents = Tab::Tool(Tool::Agents);
+        side.ordered_tabs(vec![changes, files, browser]);
+        side.ordered_tabs(vec![changes, files, browser, terminal, Tab::SideChat]);
+        assert_eq!(
+            side.ordered_tabs(vec![changes, files, browser, terminal, agents, Tab::SideChat]),
+            [changes, files, agents, browser, terminal, Tab::SideChat]
+        );
+    }
+
+    #[test]
+    fn natives_first_keeps_creation_order_within_each_group() {
+        let mut tabs = vec![
+            Tab::Tool(Tool::Browser),
+            Tab::Tool(Tool::Changes),
+            Tab::Tool(Tool::Terminal),
+            Tab::SideChat,
+            Tab::Tool(Tool::Agents),
+        ];
+        natives_first(&mut tabs, true);
+        assert_eq!(
+            tabs,
+            [
+                Tab::Tool(Tool::Changes),
+                Tab::Tool(Tool::Terminal),
+                Tab::Tool(Tool::Agents),
+                Tab::Tool(Tool::Browser),
+                Tab::SideChat,
+            ]
+        );
     }
 
     #[test]
