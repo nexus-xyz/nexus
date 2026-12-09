@@ -33,6 +33,8 @@ use crate::side::terminals::{RetainedTerminalSet, TerminalSet, TerminalSetEvent}
 use nexus_browser::place::Place;
 use nexus_browser::profile::Profile;
 
+mod bottom_layout;
+mod bottom_panel;
 mod browser_detach;
 mod commands_controls;
 mod commands_detach;
@@ -43,7 +45,6 @@ mod files_detach;
 mod fix_terminal;
 mod ide_project;
 pub(super) mod ide_selection;
-mod ide_terminal;
 pub(super) mod navigation;
 mod overview;
 mod server_terminal;
@@ -57,6 +58,8 @@ actions!(
     [
         ToggleSidePane,
         ToggleTerminal,
+        MaximizeTerminal,
+        ResetLayout,
         ToggleChatBrowser,
         NewTerminal,
         ToggleMaximizeWorkbench,
@@ -181,6 +184,8 @@ pub(super) enum Command {
     Changes,
     Files,
     Maximize,
+    /// View › Reset Layout, where there is no menu bar.
+    ResetLayout,
 }
 
 /// Private terminal owners and their Workbench presentation, without any window-bound entities.
@@ -304,7 +309,7 @@ pub(super) struct SidePane {
     pub maximized: bool,
     pub(super) ide_beta: bool,
     ide: Option<BeforeIde>,
-    ide_terminal: ide_terminal::Panel,
+    bottom: bottom_panel::Panel,
     width: f32,
     resize_focus: Option<FocusHandle>,
     tool: Tool,
@@ -411,7 +416,7 @@ impl SidePane {
     pub(super) fn clear_private_terminals(&mut self) {
         self.terminals.clear();
         self.ide = None;
-        self.ide_terminal = Default::default();
+        self.bottom.close_all();
         self.project_editor = Default::default();
         self.scope = None;
         self.restoring_scope = None;
@@ -461,7 +466,7 @@ impl SidePane {
             maximized: false,
             ide_beta: crate::services::config::ide_beta_enabled(),
             ide: None,
-            ide_terminal: Default::default(),
+            bottom: bottom_panel::Panel::load(),
             width: crate::paths::side_pane_width().unwrap_or(DEFAULT_WIDTH),
             tool: Tool::Changes,
             tab_order: RefCell::default(),
@@ -623,9 +628,10 @@ impl SidePane {
         !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
     }
 
-    /// Whether the terminal tool shows: a folder's shells here, or a server's note.
+    /// Whether the terminal tool shows: a session's Commands, or a server's note. A folder's own shells are the bottom
+    /// panel's (`side_pane/bottom_panel.rs`).
     fn has_terminal(&self) -> bool {
-        self.shows_commands() || self.terminal().is_some() || (self.server.is_some() && self.tool == Tool::Terminal)
+        self.shows_commands() || (self.server.is_some() && self.tool == Tool::Terminal)
     }
 
     /// A page appeared, on any screen: the Workbench opens on its Artifacts tab.
@@ -682,7 +688,7 @@ impl SidePane {
     /// The tab to show when `tool` goes: Changes where there is a folder, else another open tool.
     fn fallback(&self) -> Option<Tool> {
         if self.home.home {
-            return if self.terminal().is_some() {
+            return if self.has_terminal() {
                 Some(Tool::Terminal)
             } else if self.browser().is_some() {
                 Some(Tool::Browser)
@@ -692,7 +698,7 @@ impl SidePane {
         }
         if self.has_folder() {
             Some(Tool::Changes)
-        } else if self.terminal().is_some() {
+        } else if self.has_terminal() {
             Some(Tool::Terminal)
         } else if self.browser().is_some() {
             Some(Tool::Browser)
@@ -941,11 +947,15 @@ impl Workspace {
 
     /// Whether a Workbench terminal has the keys, so the workspace's own keys (Esc stops the agent) leave them.
     pub(super) fn side_terminal_focused(&self, window: &Window, cx: &App) -> bool {
-        self.side.open
+        let in_workbench = self.side.open
             && self.side.tool == Tool::Terminal
             && self
                 .side
                 .terminal()
+                .is_some_and(|set| set.read(cx).contains_focus(window, cx));
+        in_workbench
+            || self
+                .bottom_terminal()
                 .is_some_and(|set| set.read(cx).contains_focus(window, cx))
     }
 
@@ -1482,9 +1492,11 @@ impl Workspace {
 
         self.ensure_shared_terminal(window, cx);
         // The folder's shells are a draft's Commands, or terminals of their own elsewhere.
+        self.restore_bottom_panel(window, cx);
         let draft_commands = self.side.draft_commands() && !ide;
         if let Some(set) = self.side.terminal().cloned() {
-            set.update(cx, |set, cx| set.set_commands_look(draft_commands, cx));
+            let in_panel = self.bottom_terminal() == Some(&set);
+            set.update(cx, |set, cx| set.set_commands_look(draft_commands && !in_panel, cx));
         }
         let active = match &self.view {
             View::Code(view) => Some(view.id.as_str()),
@@ -1562,11 +1574,7 @@ impl Workspace {
         if missing {
             match self.side.fallback() {
                 Some(tool) => self.side.tool = tool,
-                // Nothing open outside a folder: a terminal, as Ctrl+` would. With no session, the empty Workbench.
-                None if self.side.open && !home => {
-                    self.side.tool = Tool::Terminal;
-                    self.ensure_terminal(window, cx);
-                }
+                // Nothing open: the empty Workbench lists what it can open. Shells are the bottom panel's.
                 None => {}
             }
         }
@@ -1936,15 +1944,15 @@ impl Workspace {
             return;
         }
         let shown = dir == self.side.terminal_key();
-        let in_ide = self.ide_terminal().is_some_and(|terminal| terminal == set);
+        let in_ide = self.bottom_terminal().is_some_and(|terminal| terminal == set);
         self.side.terminals.remove(&dir);
-        self.side.ide_terminal.close(&dir);
+        self.side.bottom.close(&dir);
         if in_ide {
             if self.private_terminal_in_workbench() {
                 self.side.open = false;
                 self.side.maximized = false;
             }
-            self.hide_ide_terminal(window, cx);
+            self.hide_bottom_panel(window, cx);
         }
         // A Code session can show its shared Commands while its separate IDE shell closes.
         if shown && self.side.has_commands() {
@@ -2088,6 +2096,11 @@ impl Workspace {
         self.manual_workbench();
         // First, so tools for another screen have started over.
         self.sync_side(window, cx);
+        // Without a session's Commands, Terminal is the folder's own shells: the bottom panel's.
+        if tool == Tool::Terminal && !self.side.shows_commands() {
+            self.open_bottom_panel(false, window, cx);
+            return;
+        }
         // Files also opens without a folder when its pane shows an error, or when this screen's files are in a
         // window of their own (`files_detach`), so it can say so or bring that window back.
         let files_elsewhere = matches!(tool, Tool::Files)
@@ -2155,7 +2168,7 @@ impl Workspace {
             Tool::Terminal => {
                 let key = self.side.terminal_key();
                 self.side.terminals.remove(&key);
-                self.side.ide_terminal.close(&key);
+                self.side.bottom.close(&key);
             }
             Tool::Browser => {
                 let key = self.side.browser_key();
@@ -2184,7 +2197,7 @@ impl Workspace {
     /// A new terminal in the folder's set, shown and focused.
     pub(super) fn new_side_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ide_active() {
-            self.open_ide_terminal(true, window, cx);
+            self.open_bottom_panel(true, window, cx);
             return;
         }
         self.reveal_manual_workbench();
@@ -2197,6 +2210,10 @@ impl Workspace {
             return;
         }
         if self.route_commands_action(window, cx, |commands, cx| commands.open_shell(cx)) {
+            return;
+        }
+        if !self.side.shows_commands() {
+            self.open_bottom_panel(true, window, cx);
             return;
         }
         let fresh = self.side.terminal().is_none();
@@ -2243,6 +2260,16 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| {
             commands.run(detached_command, detached_name, cx)
         }) {
+            return;
+        }
+        if !self.side.shows_commands() {
+            if let Some((set, fresh)) = self.place_bottom_panel(false, true, window, cx) {
+                set.update(cx, |set, cx| {
+                    set.run(command, name, !fresh, cx);
+                    set.focus(window, cx);
+                });
+            }
+            cx.notify();
             return;
         }
         let fresh = self.side.terminal().is_none();
@@ -2293,6 +2320,7 @@ impl Workspace {
             Command::Changes => self.pick_tool(Tool::Changes, window, cx),
             Command::Files => self.pick_tool(Tool::Files, window, cx),
             Command::Maximize => self.toggle_maximize_side(window, cx),
+            Command::ResetLayout => self.on_reset_layout(&ResetLayout, window, cx),
         }
     }
 
@@ -2300,11 +2328,14 @@ impl Workspace {
         self.can_show_ide() && self.side.ide.is_some()
     }
 
+    /// Whether the Workbench's tool is drawn elsewhere: Files as the IDE's editor, or the folder's shells (a draft's
+    /// Commands) in the bottom panel.
     pub(super) fn ide_places_workbench_tool(&self) -> bool {
-        self.ide_active()
-            && (self.side.tool == Tool::Files
-                || (self.private_terminal_in_workbench()
-                    && self.ide_terminal().is_some_and(|set| self.side.terminal() == Some(set))))
+        (self.ide_active() && self.side.tool == Tool::Files)
+            || (self.private_terminal_in_workbench()
+                && self
+                    .bottom_terminal()
+                    .is_some_and(|set| self.side.terminal() == Some(set)))
     }
 
     fn workbench_visible(&self) -> bool {
@@ -2428,23 +2459,12 @@ impl Workspace {
         self.toggle_side_pane(window, cx);
     }
 
-    /// Ctrl+`: toggle the IDE terminal, or focus and hide the Workbench's terminal in the session layout.
+    /// Ctrl+`: show or hide the bottom panel, in every layout.
     pub(super) fn on_toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
         if self.workbench_hidden() {
             return;
         }
-        if self.ide_active() {
-            self.toggle_ide_terminal(window, cx);
-            return;
-        }
-        if self.side.tool == Tool::Terminal && self.side_terminal_focused(window, cx) {
-            self.side.open = false;
-            self.side.maximized = false;
-            self.focus_composer(window, cx);
-            cx.notify();
-        } else {
-            self.pick_tool(Tool::Terminal, window, cx);
-        }
+        self.toggle_bottom_panel(window, cx);
     }
 
     pub(super) fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
@@ -3459,6 +3479,8 @@ impl Workspace {
 #[cfg(test)]
 mod command_key_tests;
 
+#[cfg(test)]
+mod bottom_panel_tests;
 #[cfg(test)]
 mod home_tests;
 #[cfg(test)]

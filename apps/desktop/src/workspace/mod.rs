@@ -403,8 +403,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
-    ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
+    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -2982,7 +2982,7 @@ impl Workspace {
                             bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(self.render_ide_toggle(palette, cx))
-                        .children(self.render_ide_terminal_toggle(palette, cx))
+                        .children(self.render_bottom_panel_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
@@ -3092,6 +3092,13 @@ impl Render for Workspace {
         };
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
+        // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
+        let bottom = if ide || onboarding || !show_navigation {
+            None
+        } else {
+            self.render_bottom_panel(palette, window, cx)
+        };
+        let bottom_maximized = self.bottom_maximized();
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3105,7 +3112,12 @@ impl Render for Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_sidebar(cx))
-                .child(under_head(palette).children(side_pane))
+                .child(with_bottom_panel(
+                    palette,
+                    side_pane.into_iter().collect(),
+                    bottom,
+                    bottom_maximized,
+                ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
                 let landing = self.onboarding.landing();
@@ -3137,7 +3149,12 @@ impl Render for Workspace {
                     .relative()
                     .size_full()
                     .child(self.render_sidebar(cx))
-                    .child(under_head(palette).child(main).children(side_pane))
+                    .child(with_bottom_panel(
+                        palette,
+                        std::iter::once(main.into_any_element()).chain(side_pane).collect(),
+                        bottom,
+                        bottom_maximized,
+                    ))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3157,6 +3174,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_maximize_terminal))
+            .on_action(cx.listener(Self::on_reset_layout))
             .on_action(cx.listener(Self::on_toggle_chat_browser))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
@@ -3441,6 +3460,23 @@ pub(super) fn under_head(palette: Palette) -> Div {
         .debug_selector(|| "under-head".into())
         .border_t(px(crate::tokens::HAIRLINE))
         .border_color(palette.border)
+}
+
+/// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
+fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+    let Some(panel) = panel else {
+        return under_head(palette).children(row);
+    };
+    under_head(palette).child(
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .when(!maximized, |column| {
+                column.child(h_flex().relative().flex_1().min_h(px(0.)).w_full().children(row))
+            })
+            .child(panel),
+    )
 }
 
 /// A 28px icon button in the title bar.
