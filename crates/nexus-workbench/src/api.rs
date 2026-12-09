@@ -576,6 +576,9 @@ struct PullRequestArgs {
     thread_id: String,
     title: String,
     body: String,
+    /// The Nexus footer, when the person turned it on; absent from an older app.
+    #[serde(default)]
+    footer: Option<crate::attribution::PrFooter>,
 }
 
 #[derive(Deserialize)]
@@ -1073,7 +1076,10 @@ impl Api {
             }
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
-                json(self.pull_request(&a.thread_id, &a.title, &a.body).await)
+                json(
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                        .await,
+                )
             }
             "wb_git_state" => {
                 let a: RepoArgs = args_of(name, args)?;
@@ -1613,6 +1619,11 @@ impl Api {
         self.setup.view(|id| self.wb.project(id).ok())
     }
 
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
+    }
+
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
     /// only `.agents/setup` when that failed and the clone stands. Answers where it stands; a setup that had not
     /// failed goes on as it was.
@@ -1984,6 +1995,7 @@ impl Api {
                 base: w.base,
                 review,
                 branch_prefix: w.branch_prefix,
+                repo: None,
             }),
             parent: None,
             orchestration,
@@ -2122,9 +2134,15 @@ impl Api {
     }
 
     /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&crate::attribution::PrFooter>,
+    ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path).await
+        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
     /// The session's folder as git sees it (its git panel).

@@ -192,6 +192,8 @@ pub(super) struct Dock {
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (`Workspace::on_code_events`).
     pub(super) acting: HashSet<i64>,
+    /// Nexus commands typed during the turn, in order: they run when it ends (`slash.rs`).
+    pub(super) commands: Vec<super::slash::QueuedCommand>,
     /// The options picked, by question.
     picked: HashMap<String, Vec<String>>,
     /// The questions answered (also) with your own words.
@@ -277,6 +279,7 @@ impl Dock {
             edit,
             editing: None,
             acting: HashSet::new(),
+            commands: Vec::new(),
             picked: HashMap::new(),
             custom: HashMap::new(),
             draft_for: None,
@@ -1428,9 +1431,25 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if sent.is_empty() && queued.is_empty() {
+        if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
+        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies.
+        let command_rows = view.dock.commands.iter().map(|command| {
+            let id = command.id;
+            on_queue_row(("queued-command", id), &command.line(), None, palette)
+                .child(
+                    icon_button(("queued-command-take-back", id), Lucide::X, palette)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.take_back_command(id, cx);
+                            this.focus_composer(window, cx);
+                        })),
+                )
+                .into_any_element()
+        });
         let agent: SharedString = self
             .code_session()
             .map(|session| nexus_workbench::driver::label(session.agent).into())
@@ -1578,7 +1597,8 @@ impl Workspace {
                         .max_h(px(168.))
                         .overflow_y_scroll()
                         .children(sent_rows)
-                        .children(queued_rows),
+                        .children(queued_rows)
+                        .children(command_rows),
                 )
                 .into_any_element(),
         )

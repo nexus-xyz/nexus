@@ -14,6 +14,7 @@ import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, t
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
+import { RowLead } from "@/drawer-row-lead";
 import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
@@ -246,7 +247,7 @@ export function DrawerSessions({
     // the row's actions.
     const draw = (onLongPress?: () => void) => (
       <NavRow
-        leading={<NavIcon name={session.source === "chat" ? "comment" : "agents"} />}
+        leading={session.source === "chat" ? <RowLead agent={null} chat /> : <RowLead agent={session.thread.agent} />}
         label={title}
         trailing={state === "idle" ? undefined : <SessionMark state={state} current={selected} />}
         selected={selected}
@@ -297,7 +298,7 @@ export function DrawerSessions({
             <View style={{ backgroundColor: theme.sidebar }}>
               <RowMenu title={cloudSession.title} actions={rowActions}>{(onLongPress) => (
                 <NavRow
-                  leading={<NavIcon name="agents" />}
+                  leading={<RowLead agent={cloudSession.agent} />}
                   label={cloudSession.title}
                   trailing={cloudSession.state === "idle" ? undefined : <SessionMark state={cloudSession.state} current={selected} />}
                   selected={selected}

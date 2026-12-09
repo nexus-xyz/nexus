@@ -372,6 +372,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 

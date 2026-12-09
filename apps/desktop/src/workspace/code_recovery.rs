@@ -50,7 +50,8 @@ impl Workspace {
                 )
                 .child(
                     div().text_size(px(13.)).text_color(palette.muted).child(
-                        self.code_error
+                        self.code_list
+                            .error
                             .clone()
                             .unwrap_or_else(|| "The app's core did not answer.".into()),
                     ),

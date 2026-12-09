@@ -1,8 +1,8 @@
 //! First-run onboarding: after sign-in, three optional steps about this computer, then
 //! the app. Its saved state and its rules are `crate::onboarding`.
 //!
-//! - Look: theme, text size, transparency (its presets and Fine-tune), conversation width, reduce motion and open at
-//!   login, beside a live screen of the app. The theme, the text size, the transparency and the motion apply to the
+//! - Look: theme, text size, transparency (its presets and Fine-tune), conversation width, reduce motion, agent logos
+//!   and open at login, beside a live screen of the app. The theme, the text size, the transparency and the motion apply to the
 //!   whole window at once; the width shows on the screen.
 //! - Plan: Settings › Agents and plans, embedded, so linking a Claude, ChatGPT or Google AI plan runs the same sign-in.
 //! - Project: the projects on this computer, or a new folder.
@@ -533,6 +533,12 @@ impl Workspace {
                     .map(SharedString::from);
                 cx.notify();
             }));
+        let logos = crate::paths::agent_logos();
+        let logos_switch =
+            switch("onboarding-agent-logos", logos, palette).on_click(cx.listener(move |this, _, _, cx| {
+                this.onboarding.note = crate::paths::save_agent_logos(!logos).err().map(SharedString::from);
+                cx.notify();
+            }));
         let login = crate::prefs::launch_at_login(cx);
         let login_switch = switch("onboarding-login", login, palette).on_click(cx.listener(move |this, _, _, cx| {
             this.onboarding.note = crate::prefs::set_launch_at_login(cx, !login)
@@ -590,6 +596,12 @@ impl Workspace {
                     "Loops stop, and changes show at once"
                 },
                 motion_switch.into_any_element(),
+                palette,
+            ))
+            .child(row_top(
+                "Agent logos",
+                "Show which agent runs each session, as Claude's or Codex's mark",
+                logos_switch.into_any_element(),
                 palette,
             ))
             .child(row_top(

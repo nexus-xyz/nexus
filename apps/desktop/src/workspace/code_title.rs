@@ -86,7 +86,7 @@ impl Workspace {
         self.projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .find(|session| session.id == id)
     }
 
