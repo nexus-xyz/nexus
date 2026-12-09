@@ -53,6 +53,17 @@ fn a_caret_blink_draws_the_composer_and_not_the_transcript(cx: &mut TestAppConte
         drawn::count(Region::ChatTranscript) > transcript_after_change,
         "the main area's own redraw reaches its transcript"
     );
+
+    // And so does a change to the chat's entries alone, with no Workspace or main area notify.
+    // GPUI also draws a notified view's parents, so the main area draws again too.
+    let transcript = drawn::count(Region::ChatTranscript);
+    let entries = workspace.read_with(cx, |workspace, _| workspace.open_chat.entries_entity().clone());
+    entries.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(
+        drawn::count(Region::ChatTranscript) > transcript,
+        "the transcript follows its entries"
+    );
 }
 
 /// The transcript holds the chat's entries while it draws (`transcript/view.rs`). A row with the message editor open
