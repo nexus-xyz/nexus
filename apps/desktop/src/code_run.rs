@@ -393,6 +393,7 @@ where
 mod projects;
 mod service_handoff;
 mod team_sessions;
+pub(crate) mod secret_request;
 pub use projects::{Projects, project_defaults};
 pub(crate) use service_handoff::State as ServiceHandoff;
 

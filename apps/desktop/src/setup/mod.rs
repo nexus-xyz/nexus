@@ -18,6 +18,7 @@ pub mod plans_off;
 pub mod quiet;
 pub mod setting_locks;
 pub mod state;
+pub(crate) mod github_cli;
 
 use std::rc::Rc;
 
