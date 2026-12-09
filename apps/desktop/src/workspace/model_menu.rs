@@ -197,7 +197,7 @@ mod tests {
     use super::listed_models;
 
     #[test]
-    #[cfg(not(nexus_marks_held))]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
     fn maker_mark_draws_colored_marks_as_untinted_images() {
         use super::{Img, Palette, Svg, maker_mark};
 

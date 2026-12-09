@@ -353,7 +353,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(not(nexus_marks_held))]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
     fn xai_models_and_grok_agents_use_distinct_colored_marks() {
         #[cfg(feature = "grok")]
         let grok_maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Grok).brand_slug();
@@ -392,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(nexus_marks_held))]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
     fn colored_mark_files_match_the_artwork() {
         use sha2::{Digest, Sha256};
 
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(nexus_marks_held))]
+    #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]
     fn opencode_agent_uses_the_colored_mark_for_each_theme() {
         let maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Opencode).brand_slug();
         for (dark, path, fill) in [
