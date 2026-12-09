@@ -49,7 +49,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .collect();
         let crews = Crews::new(sessions.iter().map(|session| Session {
             id: &session.id,
