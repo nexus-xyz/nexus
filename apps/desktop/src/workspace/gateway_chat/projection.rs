@@ -483,9 +483,11 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
-        if streamed
-            && shown_before
-                == (
+        // A streamed token changed only the entries, which tell the transcript themselves (`transcript/view.rs`).
+        // GPUI draws the transcript's parents with it, the main area included. Anything else draws the whole window.
+        if !streamed
+            || shown_before
+                != (
                     self.chat_sessions.state(cx).list().len(),
                     self.open_chat.head(cx).id().map(String::from),
                     self.chat_turns.asking,
@@ -493,8 +495,6 @@ impl Workspace {
                     self.open_chat.entries(cx).len(),
                 )
         {
-            self.notify_main(cx);
-        } else {
             cx.notify();
         }
     }

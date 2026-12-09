@@ -180,6 +180,7 @@ const SHARING: [&str; 2] = [
 fn more_link(id: &'static str, label: SharedString, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .debug_selector(move || id.into())
         .h(px(28.))
         .px(px(8.))
         .rounded(px(8.))
@@ -671,6 +672,7 @@ impl Workspace {
             body = body.child(
                 div()
                     .id("team-presence-preference")
+                    .debug_selector(|| "team-presence-preference".into())
                     .mt(px(6.))
                     .ml(px(6.))
                     .mr(px(8.))
@@ -951,6 +953,10 @@ fn avatar(member: &Member, stack: bool, palette: Palette) -> Stateful<Div> {
             )
         })
 }
+
+#[cfg(test)]
+#[path = "team_presence_layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

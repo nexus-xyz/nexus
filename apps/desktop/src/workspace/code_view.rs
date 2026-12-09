@@ -1912,6 +1912,25 @@ impl Workspace {
                 button.opacity(0.4)
             }
         });
+        // A proposal (design decision D4): the message's text starts a subsession of this session
+        // (`person_subsession.rs`). It does not wait for the agent; one start at a time.
+        let subsession = self
+            .code_session()
+            .filter(|session| editing.is_none() && super::person_subsession::offered(session, actionable, text))
+            .map(|session| {
+                let button = action(
+                    ("user-subsession", seq as u64),
+                    Lucide::GitBranch,
+                    super::person_subsession::RUN_IN_SUBSESSION,
+                );
+                if self.subsession_starting() {
+                    return button.opacity(0.4);
+                }
+                let (parent, text) = (session.id.clone(), text.to_string());
+                live(button).on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_in_subsession(parent.clone(), text.clone(), window, cx)
+                }))
+            });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
         // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
@@ -1941,8 +1960,13 @@ impl Workspace {
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
-        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
-        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some()) + usize::from(subsession.is_some());
+        let actions = h_flex()
+            .gap(px(2.))
+            .children(rewind)
+            .children(edit)
+            .children(subsession)
+            .child(copy);
         // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
         let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
             Box::new(cx.listener(move |this, _, _, cx| {

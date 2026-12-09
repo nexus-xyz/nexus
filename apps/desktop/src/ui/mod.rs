@@ -5,6 +5,7 @@ pub(crate) mod assets;
 pub(crate) mod chat_width;
 pub(crate) mod crew_route;
 pub(crate) mod external_link;
+pub(crate) mod file_icons;
 pub(crate) mod format;
 pub(crate) mod frost;
 pub(crate) mod i18n;
