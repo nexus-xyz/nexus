@@ -306,7 +306,10 @@ impl Client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
         if path == "/v1/agents/access" {
-            request = request.header(nexus_agents::AGENT_LAUNCHERS_HEADER, nexus_agents::Agent::commands(","));
+            request = request.header(
+                nexus_agents::AGENT_LAUNCHERS_HEADER,
+                nexus_agents::Agent::setup_commands(","),
+            );
         }
         if let Some(body) = body {
             if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
@@ -461,7 +464,8 @@ impl Client {
     }
 
     /// Send a request and hand back the answer's status, headers and body as it arrives (server-sent events, a
-    /// download). Sent once: a stream is never retried, though a write carries an `Idempotency-Key`.
+    /// download). Sent once: a stream is never retried, though a write carries an `Idempotency-Key`. A key the caller
+    /// gives among `extra` is sent instead of a fresh one, so a caller that sends again repeats the same write.
     pub async fn stream(
         &self,
         method: Method,
@@ -474,9 +478,10 @@ impl Client {
         impl Stream<Item = Result<Bytes>> + Send + use<>,
     )> {
         let write = method != Method::GET && method != Method::HEAD;
-        let key = (write && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string());
+        let (given, extra) = take_key(extra);
+        let key = given.or_else(|| (write && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string()));
         let response = self
-            .request(&method, path, extra, body, key.as_deref())
+            .request(&method, path, &extra, body, key.as_deref())
             .timeout(self.options.stream_timeout)
             .send()
             .await
@@ -497,11 +502,14 @@ impl Client {
 
     /// Post a chat message and read the answer as it streams. `on_chunk` gets every event as it arrives (the
     /// first carries the stored question, the deltas the text, the last the stored answer). A refusal (403, 402) or a
-    /// failure mid-way is Gateway's error, with `details` naming the session and the stored message.
+    /// failure mid-way is Gateway's error, with `details` naming the session and the stored message. `key` is the
+    /// send's own `Idempotency-Key`, kept by a caller that sends it again; None takes a fresh one. A busy model's
+    /// refusal (429, 529) carries its `Retry-After` in seconds as `interval`.
     pub async fn stream_chat_message(
         &self,
         id: &str,
         body: Value,
+        key: Option<&str>,
         mut on_chunk: impl FnMut(&Value),
     ) -> Result<ChatOutcome> {
         let mut body = body;
@@ -510,8 +518,11 @@ impl Client {
         }
         let path = crate::chat::messages(id);
         let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
-        let accept = [("accept".to_string(), "text/event-stream".to_string())];
-        let (status, headers, mut stream) = self.stream(Method::POST, &path, &accept, Some(bytes)).await?;
+        let mut extra = vec![("accept".to_string(), "text/event-stream".to_string())];
+        if let Some(key) = key {
+            extra.push(("idempotency-key".to_string(), key.to_string()));
+        }
+        let (status, headers, mut stream) = self.stream(Method::POST, &path, &extra, Some(bytes)).await?;
         let event_stream = headers
             .iter()
             .any(|(name, value)| name == "content-type" && value.contains("text/event-stream"));
@@ -521,7 +532,10 @@ impl Client {
                 text.extend_from_slice(&chunk?);
             }
             let mut error = failed_answer(status, &String::from_utf8_lossy(&text));
-            error.interval = None;
+            error.interval = matches!(status, 429 | 529)
+                .then(|| retry_after(&headers)?.trim().parse::<u64>().ok())
+                .flatten()
+                .map(|seconds| seconds as f64);
             return Err(error.into());
         }
         let mut decoder = Decoder::new();
@@ -582,6 +596,7 @@ mod tests {
         assert!(rest.is_empty());
     }
 
+    /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.
     #[test]
     fn advertises_launchers_on_agent_access_requests() {
         let client = Client::new(ClientOptions::new("http://localhost"));
@@ -592,9 +607,9 @@ mod tests {
                 .expect("build agent access request");
             // Grok is listed only with nexus-agents' `grok` feature.
             let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
-                "claude,codex,agy,grok"
+                "claude,codex,agy,opencode,grok"
             } else {
-                "claude,codex,agy"
+                "claude,codex,agy,opencode"
             };
             assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }

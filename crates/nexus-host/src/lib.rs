@@ -20,6 +20,7 @@
 
 pub mod agent_files;
 pub mod app_relay;
+mod child_gateway;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
@@ -33,11 +34,14 @@ pub mod mcp;
 pub mod outputs;
 pub mod provision;
 pub mod relay;
+mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+#[cfg(test)]
+mod test_http;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -405,6 +409,17 @@ pub async fn serve_as(
             (Listening::Port(port), accept)
         }
     };
+    let history_inputs = host.history_inputs();
+    let credential_recorder =
+        history_inputs.as_ref().and_then(|(_, secrets)| {
+            match git_push::CredentialRecorder::start(&paths, secrets.clone()) {
+                Ok(recorder) => Some(recorder),
+                Err(error) => {
+                    eprintln!("nexus-host: could not listen for GitHub credential registration: {error}");
+                    None
+                }
+            }
+        });
     ready(&listening);
 
     let upkeep = tokio::spawn({
@@ -481,25 +496,33 @@ pub async fn serve_as(
 
     // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
     // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.
-    let pushing = local.is_none().then(|| {
+    let pushing = history_inputs.as_ref().map(|(_, secrets)| {
         (
             tokio::spawn(git_push::begin(paths.clone())),
-            tokio::spawn(git_push::keep_token(paths.clone())),
+            tokio::spawn(git_push::keep_token(paths.clone(), secrets.clone())),
         )
     });
 
     // A cloud machine's session history, sent to Gateway so the apps read it while the machine sleeps. A
     // server without `cloud.json` looks for one, as the setup does; the app's own service never sends it.
-    let history = local
-        .is_none()
-        .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
+    let history = history_inputs.map(|(files, secrets)| {
+        tokio::spawn(cloud_history::begin(
+            log,
+            paths.cloud(),
+            paths.credentials(),
+            home,
+            files,
+            secrets,
+        ))
+    });
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
-    let outputs = local.is_none().then(|| {
+    let outputs = host.upload_secrets().map(|secrets| {
         tokio::spawn(outputs::begin(
             paths.cloud(),
             paths.credentials(),
             paths.dir.join("outputs.json"),
+            secrets,
         ))
     });
 
@@ -572,6 +595,7 @@ pub async fn serve_as(
         idle.abort();
     }
     workbench.shutdown().await;
+    drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.
         if let Err(error) = tokio::task::spawn_blocking(move || shells.close_all()).await {

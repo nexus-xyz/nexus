@@ -54,7 +54,8 @@
 # post: the secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `release`. Without either it posts
 # nothing, and a Slack failure is only a warning. An internal build posts none: `release-internal` holds no secret.
 #
-# Cost: three desktop builds with thin LTO and two host builds, with no cache (a release does not trust one).
+# Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
+# builds, with no cache (a release does not trust one). The `release` job signs and notarizes two Mac disk images.
 # Configuration: apps/desktop/packaging/RELEASE.md lists the environment's secrets and variables.
 name: release
 
@@ -327,7 +328,15 @@ jobs:
           # Ubuntu 22.04 for its glibc: a package built on a newer one does not start on older distributions.
           - platform: linux
             runner: ubuntu-22.04
+          # Both Macs build on one Apple silicon runner. The Intel build is a cross-compile to x86_64-apple-darwin, with
+          # CEF's Intel distribution (cef-dll-sys picks it from the target), and a separate disk image: a universal app
+          # would carry CEF twice in every download.
           - platform: macos
+            arch: arm64
+            runner: macos-26
+          - platform: macos
+            arch: x86_64
+            target: x86_64-apple-darwin
             runner: macos-26
           - platform: windows
             runner: windows-2022
@@ -413,17 +422,49 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
           # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
           Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
-      # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both.
+      # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both. A cross build
+      # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET.
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         working-directory: apps/desktop
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
+          dist=dist
+          if [[ -n "$TARGET" ]]; then
+            rustup target add "$TARGET"
+            export CARGO_BUILD_TARGET="$TARGET"
+            dist="$TARGET/dist"
+          fi
           cargo build --profile dist --locked --bins
+          for binary in nexus-desktop-gpui nexus-desktop-gpui-helper; do
+            archs="$(lipo -archs "target/$dist/$binary")"
+            [[ " $archs " == *" $ARCH "* ]] || { echo "::error::$binary is built for $archs, not $ARCH."; exit 1; }
+          done
           mkdir -p "$RUNNER_TEMP/out"
-          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" dist/nexus-desktop-gpui dist/nexus-desktop-gpui-helper cef
+          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" "$dist/nexus-desktop-gpui" "$dist/nexus-desktop-gpui-helper" cef
+      # The Intel binary starts under Rosetta: it loads its libraries and exits cleanly. `resources --help` prints its
+      # usage and exits 2, before any window or CEF. GitHub's Apple silicon images may come without Rosetta.
+      - name: Start the Intel build under Rosetta
+        if: matrix.platform == 'macos' && matrix.arch == 'x86_64'
+        working-directory: apps/desktop
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          status=0
+          said="$(arch -x86_64 "target/$TARGET/dist/nexus-desktop-gpui" resources --help 2>&1)" || status=$?
+          echo "$said"
+          if [[ "$status" != 2 || "$said" != *resources* ]]; then
+            echo "::error::The x86_64 app did not start under Rosetta (exit $status)."
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.platform == 'macos' && 'unsigned-macos' || format('package-{0}', matrix.platform) }}
+          name: ${{ matrix.platform == 'macos' && format('unsigned-macos-{0}', matrix.arch) || format('package-{0}', matrix.platform) }}
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 3
@@ -585,7 +626,7 @@ jobs:
   release:
     needs: [plan, build, host]
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     # `release`, for every run that builds.
     environment: ${{ needs.plan.outputs.environment }}
     permissions:
@@ -615,9 +656,10 @@ jobs:
           pattern: package-*
           path: ${{ runner.temp }}/out
           merge-multiple: true
+      # One folder per Mac arch: `unsigned-macos-arm64/` and `unsigned-macos-x86_64/`.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned-macos
+          pattern: unsigned-macos-*
           path: ${{ runner.temp }}/macos
       # A release without a secret would publish an ad hoc signed app or stop halfway: stop before the first step. A
       # rehearsal goes on without the ones that are missing and says what it skipped.
@@ -709,8 +751,10 @@ jobs:
               exit 1
             fi
           done
-      # Without the Developer ID (a rehearsal only), package.sh signs ad hoc and does not notarize.
-      - name: Sign, notarize and package the macOS app
+      # Without the Developer ID (a rehearsal only), package.sh signs ad hoc and does not notarize. It runs once per
+      # arch: `nexus-desktop-<version>-macos-arm64.dmg` (Apple silicon) and `-macos-x86_64.dmg` (Intel). Each run
+      # empties target/package, so each disk image moves out before the next run.
+      - name: Sign, notarize and package the macOS apps
         env:
           NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
           APPLE_SIGNING_IDENTITY: ${{ steps.secrets.outputs.apple == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
@@ -723,15 +767,22 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
         run: |
           mkdir -p apps/desktop/target
-          tar -C apps/desktop/target -xf "$RUNNER_TEMP/macos/macos-unsigned.tar"
+          # The two archives hold different paths (dist/ and x86_64-apple-darwin/dist/, CEF's cef_macos_aarch64/ and
+          # cef_macos_x86_64/), so both unpack into one target folder.
+          for arch in arm64 x86_64; do
+            tar -C apps/desktop/target -xf "$RUNNER_TEMP/macos/unsigned-macos-$arch/macos-unsigned.tar"
+          done
           if [[ -n "$APPLE_API_KEY_P8" ]]; then
             export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
             (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH")
           fi
           unset APPLE_API_KEY_P8
+          # The arm64 build is the runner's own, in target/dist. The Intel one is in target/x86_64-apple-darwin/dist.
           apps/desktop/packaging/package.sh
-          rm -f "$RUNNER_TEMP/notary.p8"
           mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-arm64.dmg" "$OUT/"
+          CARGO_BUILD_TARGET=x86_64-apple-darwin apps/desktop/packaging/package.sh
+          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-x86_64.dmg" "$OUT/"
+          rm -f "$RUNNER_TEMP/notary.p8"
       # minisign at a fixed release, checked by its SHA-256 before it runs next to the keys: not whatever a package
       # manager serves today. The hash is of minisign-0.12-macos.zip (an arm64 binary), whose own minisign signature
       # verifies with its author's key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3. To move to a new

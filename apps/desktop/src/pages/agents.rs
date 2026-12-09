@@ -1285,6 +1285,54 @@ mod tests {
         );
     }
 
+    /// Gateway's answer for OpenCode: a `gateway` route that an organization key pays for (it names no provider, the
+    /// model picks one), and a subscription route. Settings › Agents shows it, and its section refuses nothing.
+    #[test]
+    fn reads_an_opencode_row_with_both_routes() {
+        let answer = serde_json::json!({
+            "agentSubscriptions": true,
+            "agents": [{
+                "agent": "opencode", "name": "OpenCode",
+                "install": "curl -fsSL https://opencode.ai/install | bash",
+                "route": "gateway", "from": "default",
+                "routes": [
+                    {"route": "gateway", "access": "byok", "available": true},
+                    {"route": "subscription", "access": "subscription", "available": true,
+                     "plan": "configured provider", "vendor": "OpenCode", "login": "opencode auth login"}
+                ]
+            }]
+        });
+        let access = read_access(&answer);
+        assert!(!access.unsupported);
+        let opencode = access.agents.first().expect("the OpenCode row");
+        assert_eq!(opencode.agent, "opencode");
+        assert_eq!(opencode.name, "OpenCode");
+        assert_eq!(opencode.route, Route::Gateway);
+        let routes: Vec<Route> = opencode.routes.iter().map(|view| view.route).collect();
+        assert_eq!(routes, [Route::Gateway, Route::Subscription]);
+        assert!(opencode.routes.iter().all(|view| view.available));
+        assert_eq!(route_button(opencode, Route::Gateway), "Nexus");
+        assert_eq!(route_button(opencode, Route::Subscription), "configured provider plan");
+        assert_eq!(plan_locked(opencode, &access), None);
+        assert_eq!(
+            pays_line(opencode),
+            "Your organization's own provider key (BYOK) pays. Nexus meters and checks every call."
+        );
+        // Its section's steps run on that row without a refusal.
+        let steps = agent_setup::setup_steps(
+            &opencode.raw,
+            opencode.route,
+            SetupOptions {
+                local: None,
+                signed_in: Some(true),
+                agent_subscriptions: Some(true),
+                cli_install: None,
+            },
+        );
+        assert!(!steps.iter().any(|step| step.id == "route_unsupported"));
+        assert_eq!(heading_status(&steps).0, "1 step left");
+    }
+
     #[test]
     fn a_gateway_without_routes_gets_the_catalog() {
         let access = read_access(&Value::Null);

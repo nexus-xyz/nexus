@@ -5,6 +5,7 @@
 
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{SessionAgent, Via};
+use std::collections::HashSet;
 
 use super::code_picker::Source;
 use super::{Auth, View, Workspace};
@@ -50,7 +51,7 @@ pub(super) fn row_sets(new_session: bool, offered: bool, signed_in: bool, catalo
 /// OpenCode's two row sets with the ids they share removed: an id both list belongs to the set of the route it runs
 /// now, which is what a pick of that id runs.
 pub(super) fn split_rows(mut own: Vec<Model>, mut gateway: Vec<Model>, route: Via) -> (Vec<Model>, Vec<Model>) {
-    let ids = |models: &[Model]| -> Vec<String> { models.iter().map(|model| model.id.clone()).collect() };
+    let ids = |models: &[Model]| -> HashSet<String> { models.iter().map(|model| model.id.clone()).collect() };
     match route {
         // The budget runs Gateway's rows, so a shared id is Gateway's.
         Via::Nexus => {

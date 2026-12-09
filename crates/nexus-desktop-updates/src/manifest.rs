@@ -144,6 +144,7 @@ mod tests {
     #[test]
     fn names_each_platforms_package() {
         assert_eq!(package_key("darwin-aarch64").as_deref(), Some("darwin-aarch64-dmg"));
+        assert_eq!(package_key("darwin-x86_64").as_deref(), Some("darwin-x86_64-dmg"));
         assert_eq!(package_key("windows-x86_64").as_deref(), Some("windows-x86_64-exe"));
         assert_eq!(package_key("linux-x86_64").as_deref(), Some("linux-x86_64-tarball"));
         assert_eq!(package_key("freebsd-x86_64"), None);

@@ -1,6 +1,9 @@
-import { agentEntry, type AgentAccessEntry, type ProviderKeySummary } from "@nexus/kit";
+import { agentEntry, CoreError, type AgentAccessEntry, type ProviderKeySummary } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt } from "./cloud-session-start";
+import {
+  cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt, cloudStartSources, cloudStartTarget, noRepoRefusal,
+  shownCloudStartSource,
+} from "./cloud-session-start";
 
 const draft = {
   target: { kind: "project", projectId: "prj_1" },
@@ -33,12 +36,67 @@ describe("Cloud session requests", () => {
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, payer: "plan" }), attempt).id).not.toBe(attempt.id);
   });
 
+  it("sends neither a repository nor a project for a start with no repository", () => {
+    const body = cloudSessionBody({ ...draft, target: { kind: "none" } });
+    expect(body).toEqual({ agent: "claude", model: "anthropic/model", prompt: "Review the setup", title: "Setup review", payer: "nexus" });
+    const attempt = cloudStartAttempt(body, null);
+    expect(cloudStartAttempt(cloudSessionBody(draft), attempt).id).not.toBe(attempt.id);
+  });
+
   it("offers only Gateway projects with repositories", () => {
     expect(cloudProjectChoices([
       { id: "prj_1", name: "Cloud tools", repos: ["tools/cloud", "tools/runner"], errands: 0 },
       { name: "Assistant only", repos: [], errands: 1, link: { id: "prj_1", name: "Cloud tools" } },
       { id: "prj_2", name: "Empty", repos: [], errands: 0 },
     ])).toEqual([{ id: "prj_1", name: "Cloud tools" }]);
+  });
+});
+
+describe("Cloud start sources", () => {
+  const ids = (refused: boolean) => cloudStartSources(refused).map(({ id }) => id);
+
+  it("offers No repository until Gateway refuses it", () => {
+    expect(ids(false)).toEqual(["repository", "project", "none"]);
+    expect(ids(true)).toEqual(["repository", "project"]);
+  });
+
+  it("shows a remembered choice while it is offered, else Repository", () => {
+    expect(shownCloudStartSource("none", cloudStartSources(false))).toBe("none");
+    expect(shownCloudStartSource("none", cloudStartSources(true))).toBe("repository");
+    expect(shownCloudStartSource("project", cloudStartSources(true))).toBe("project");
+    expect(shownCloudStartSource(undefined, cloudStartSources(false))).toBe("repository");
+    expect(shownCloudStartSource("other", cloudStartSources(false))).toBe("repository");
+  });
+
+  it("needs a repository or project only for those sources", () => {
+    const form = { repo: " ", manual: false, projectId: undefined };
+    expect(cloudStartTarget({ ...form, source: "none" })).toEqual({ kind: "none" });
+    expect(cloudStartTarget({ ...form, source: "repository" })).toBeUndefined();
+    expect(cloudStartTarget({ ...form, source: "project" })).toBeUndefined();
+    expect(cloudStartTarget({ ...form, source: "repository", repo: "tools/cloud" })).toEqual({ kind: "repository", repo: "tools/cloud", manual: false });
+    expect(cloudStartTarget({ ...form, source: "project", projectId: "prj_1" })).toEqual({ kind: "project", projectId: "prj_1" });
+  });
+});
+
+describe("No repository refusals", () => {
+  const plain = cloudSessionBody({ ...draft, target: { kind: "none" } });
+
+  it("reads Gateway's repository codes and a bare 400 or 422 as a refusal of a start with no repository", () => {
+    expect(noRepoRefusal(new CoreError(400, "invalid repo", "invalid_repo"), plain)).toBe(true);
+    expect(noRepoRefusal(new CoreError(400, "repo is required", "repo_required"), plain)).toBe(true);
+    expect(noRepoRefusal(new CoreError(400, "repo is required"), plain)).toBe(true);
+    expect(noRepoRefusal(new CoreError(422, "unprocessable", "invalid_request"), plain)).toBe(true);
+  });
+
+  it("ignores other errors and starts that name a repository or project", () => {
+    expect(noRepoRefusal(new CoreError(400, "bad model", "invalid_model"), plain)).toBe(false);
+    expect(noRepoRefusal(new CoreError(422, "key reused", "idempotency_key_reused"), plain)).toBe(false);
+    expect(noRepoRefusal(new CoreError(403, "off", "cloud_not_enabled"), plain)).toBe(false);
+    expect(noRepoRefusal(new CoreError(502, "provider", "cloud_provider_error"), plain)).toBe(false);
+    expect(noRepoRefusal(new Error("offline"), plain)).toBe(false);
+    expect(noRepoRefusal(new CoreError(400, "invalid repo", "invalid_repo"), cloudSessionBody(draft))).toBe(false);
+    expect(noRepoRefusal(new CoreError(400, "invalid repo", "invalid_repo"),
+      cloudSessionBody({ ...draft, target: { kind: "repository", repo: "tools/cloud", manual: false } }))).toBe(false);
   });
 });
 

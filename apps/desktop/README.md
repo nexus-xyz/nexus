@@ -54,7 +54,7 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 - Shows a Code session's GitHub pull request on a page of its own: checks, reviews and review threads. It replies,
   resolves, reopens and merges through `gh`. The topbar's link and a pull request notification open it.
 - Has a browser in each Code session's Workbench, as the Nexus app: up to 20 tabs, each with its own history, and
-  Reopen closed tab. A sign-in popup opens in a window of its own and keeps its opener. Pages go only to web addresses,
+  Reopen closed tab. At 20, a new tab offers to close the oldest idle tab first. A sign-in popup opens in a window of its own and keeps its opener. Pages go only to web addresses,
   and download nothing. Import sign-ins copies the chosen sites' cookies from your browser into this browser only.
   It checks the dev servers the agent printed and opens the first that answers. The camera button puts a screenshot of
   the page in your message.
@@ -86,6 +86,8 @@ Following changes navigation only. Permission requests stay in the conversation,
 
 Workbench Terminal opens the computer's shell in the current folder.
 Use New for another terminal, up to 10 per session.
+At 10, the strip and "+" offer to close the oldest terminal that runs nothing but its shell.
+Each terminal keeps 10,000 lines of scrollback.
 Use Split right or Split down for another shell beside or under the current one, up to 4 per terminal.
 Normal shell keys, including Ctrl+C, reach the focused shell.
 The terminal strip supports selection, double-click rename, and Close.
@@ -337,7 +339,7 @@ GNOME marks it "Not Responding" as soon as a move or a resize asks it for an ans
 Package a build with CEF, from this folder:
 
 ```sh
-packaging/package.sh        # Linux (x86_64) and macOS (arm64)
+packaging/package.sh        # Linux (x86_64) and macOS (arm64; x86_64 with CARGO_BUILD_TARGET=x86_64-apple-darwin)
 pwsh packaging/package.ps1  # Windows (x86_64)
 ```
 
@@ -373,8 +375,8 @@ On Windows, SmartScreen warns on an unsigned installer: choose "More info", then
 ### Updates
 
 The app updates through `nexus-desktop-updates` (`src/services/updates.rs`). It reads a channel's `latest.json`, picks its
-package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `windows-x86_64-exe`, `linux-x86_64-tarball`),
-and installs it only when the package's minisign signature checks against the public key compiled in.
+package by its key, `<os>-<arch>-<format>` (`darwin-aarch64-dmg`, `darwin-x86_64-dmg`, `windows-x86_64-exe`,
+`linux-x86_64-tarball`), and installs it only when the package's minisign signature checks against the public key compiled in.
 Settings › App shows the version, channel and state, with Check for updates and Restart to update.
 
 There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this

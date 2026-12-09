@@ -56,19 +56,36 @@ class FeedTest(unittest.TestCase):
     def test_the_manifest_is_the_golden_file(self):
         manifest, sums = build(self.folder)
         self.assertEqual(manifest, json.loads(GOLDEN.read_text()))
-        self.assertEqual(len(sums.splitlines()), 5)
+        self.assertEqual(len(sums.splitlines()), 6)
         self.assertTrue(all(line.split("  ")[1] in {f.name for f in self.folder.iterdir()} for line in sums.splitlines()))
 
     def test_the_app_keys_and_the_host_entries(self):
         manifest, _ = build(self.folder)
         self.assertEqual(
-            sorted(manifest["platforms"]), ["darwin-aarch64-dmg", "linux-x86_64-tarball", "windows-x86_64-exe"]
+            sorted(manifest["platforms"]),
+            ["darwin-aarch64-dmg", "darwin-x86_64-dmg", "linux-x86_64-tarball", "windows-x86_64-exe"],
         )
         for arch in ("x86_64", "aarch64"):
             host = manifest["downloads"][f"linux-{arch}-nexus-host"]
             self.assertEqual(host["url"], f"{BASE}/nexus-host_{VERSION}_linux-{arch}.gz")
             self.assertIn("signature", host)
         self.assertNotIn("signature", manifest["downloads"]["macos-arm64-dmg"])
+
+    def test_each_mac_arch_has_its_own_dmg(self):
+        # An Intel Mac asks for darwin-x86_64-dmg, an Apple silicon Mac for darwin-aarch64-dmg. The arm64 names stay.
+        manifest, _ = build(self.folder)
+        for key, kind, suffix in (
+            ("darwin-aarch64-dmg", "macos-arm64-dmg", "macos-arm64.dmg"),
+            ("darwin-x86_64-dmg", "macos-x86_64-dmg", "macos-x86_64.dmg"),
+        ):
+            url = f"{BASE}/nexus-desktop-{VERSION}-{suffix}"
+            self.assertEqual(manifest["platforms"][key]["url"], url)
+            self.assertEqual(manifest["downloads"][kind]["url"], url)
+
+    def test_a_release_without_the_intel_dmg_stops_the_feed(self):
+        (self.folder / feed.package_file(VERSION, "macos-x86_64.dmg")).unlink()
+        with self.assertRaisesRegex(feed.FeedError, "macos-x86_64.dmg is missing"):
+            build(self.folder)
 
     def test_a_missing_package_or_signature_stops_the_feed(self):
         dmg = feed.package_file(VERSION, "macos-arm64.dmg")
@@ -147,7 +164,8 @@ class StableFeedTest(unittest.TestCase):
         self.assertEqual(manifest["channel"], "stable")
         self.assertEqual(manifest["notes"], f"Nexus {version} (stable)")
         self.assertEqual(
-            list(manifest["platforms"]), ["darwin-aarch64-dmg", "windows-x86_64-exe", "linux-x86_64-tarball"]
+            list(manifest["platforms"]),
+            ["darwin-aarch64-dmg", "windows-x86_64-exe", "linux-x86_64-tarball", "darwin-x86_64-dmg"],
         )
         self.assertEqual(
             manifest["downloads"]["linux-x86_64-tarball"]["url"], f"{base}/nexus-desktop-{version}-linux-x86_64.tar.xz"

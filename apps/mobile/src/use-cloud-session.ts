@@ -32,7 +32,7 @@ export async function ownerOf(core: Pick<CoreClient, "cloudSession" | "cloudSess
     const guess = await core.cloudSession(`cs_${machineId.slice(3)}`, signal).catch(() => undefined);
     if (guess && holds(guess, machineId, thread)) return guess.id;
   }
-  const sessions = await core.cloudSessions(signal).then(({ sessions }) => sessions, () => []);
+  const sessions = await core.cloudSessions({}, signal).then(({ sessions }) => sessions, () => []);
   return sessions.find((session) => holds(session, machineId, thread))?.id ?? null;
 }
 

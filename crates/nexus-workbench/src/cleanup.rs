@@ -198,6 +198,7 @@ impl Workbench {
                 }
                 continue;
             }
+            let repo = crate::worktree_repo(&repo, &dir);
             if local.is_none() {
                 lookups += 1;
             }

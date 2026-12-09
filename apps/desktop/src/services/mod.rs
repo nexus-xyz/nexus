@@ -7,6 +7,7 @@ pub(crate) mod canon_keys;
 pub(crate) mod canon_preview;
 pub(crate) mod catalog;
 pub(crate) mod channel;
+pub(crate) mod client_notices;
 pub(crate) mod computer_name;
 pub(crate) mod config;
 pub(crate) mod connectivity;
