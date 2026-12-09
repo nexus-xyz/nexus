@@ -70,7 +70,7 @@ impl Render for ChatTranscript {
         };
         #[cfg(test)]
         super::super::pane::drawn::record(Region::ChatTranscript);
-        crate::measure::renders::chat();
+        let _timed = crate::measure::renders::chat();
         // The list draws its items as they scroll in, through this view.
         let item = cx.processor(|this: &mut Self, ix: usize, window, cx| this.render_item(ix, window, cx));
         // The list follows the entries before it draws them, here and not in the main area's draw, so a change that

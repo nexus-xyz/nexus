@@ -555,6 +555,7 @@ impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         super::pane::drawn::record(super::pane::Region::Composer);
+        let _timed = crate::measure::renders::composer();
         let Some(workspace) = self.workspace.upgrade() else {
             return div().into_any_element();
         };
