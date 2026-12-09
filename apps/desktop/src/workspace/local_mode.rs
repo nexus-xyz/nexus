@@ -140,6 +140,8 @@ impl Workspace {
         } else {
             window.focus(&self.focus, cx);
         }
+        // Signed in now: the team presence may start (`team_presence.rs`).
+        self.team_presence_changed(cx);
         cx.notify();
     }
 
