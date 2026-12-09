@@ -26102,14 +26102,12 @@ For these and/or other purposes and motivations, and without any expectation of 
 For more information, please see <https://creativecommons.org/publicdomain/zero/1.0>.
 --------------------------------------------------------------------------------
 
-Z.ai, xAI and Grok marks from lobe-icons, @lobehub/icons-static-svg (MIT)
+Z.ai mark from lobe-icons, @lobehub/icons-static-svg (MIT)
 
 Z.ai mark (assets/marks/zai.svg)
-xAI mark (assets/marks/xai.svg)
-Grok mark (assets/marks/grok.svg)
 
-The drawing paths are unaltered. The SVG files omit titles and presentation attributes.
-The MIT license covers only the drawings. Each mark is a trademark of its owner.
+The drawing paths are unaltered. The SVG file omits titles and presentation attributes.
+The MIT license covers only the drawing. The mark is a trademark of its owner.
 
 MIT License
 
@@ -26139,6 +26137,18 @@ OpenCode logo (assets/marks/opencode-light.svg, opencode-dark.svg) (trademark of
 The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
 Drawn as OpenCode's brand page asks: https://opencode.ai/brand
 The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
+--------------------------------------------------------------------------------
+
+Grok logomark and SpaceXAI symbol (assets/marks/grok-on-light.svg, grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg) (trademark of SpaceX Super Intelligence LLC, no license)
+
+Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
+The drawings are the official files from its brand kit, unaltered.
+The Grok logomark names the Grok agent. The SpaceXAI symbol names xAI's models.
+Used under https://spacexsi.com/legal/brand-guidelines, which allow use of the marks to refer accurately
+to xAI and its services, unaltered.
+xAI's consumer terms also mention permission for logo use.
+This repository has not recorded a separate permission.
+Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses this product.
 --------------------------------------------------------------------------------
 
 OpenAI mark, from OpenAI's brand kit (assets/marks/openai.svg) (trademark of OpenAI, no license)

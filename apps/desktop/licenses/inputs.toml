@@ -66,14 +66,12 @@ here does not mean that the owner sponsors or endorses this product. See NOTICE.
 license_file = "licenses/third-party/simple-icons-LICENSE.md"
 
 [[assets]]
-name = "Z.ai, xAI and Grok marks from lobe-icons, @lobehub/icons-static-svg"
+name = "Z.ai mark from lobe-icons, @lobehub/icons-static-svg"
 license = "MIT"
 notice = """Z.ai mark (assets/marks/zai.svg)
-xAI mark (assets/marks/xai.svg)
-Grok mark (assets/marks/grok.svg)
 
-The drawing paths are unaltered. The SVG files omit titles and presentation attributes.
-The MIT license covers only the drawings. Each mark is a trademark of its owner."""
+The drawing paths are unaltered. The SVG file omits titles and presentation attributes.
+The MIT license covers only the drawing. The mark is a trademark of its owner."""
 # lobehub/lobe-icons' LICENSE (the static-svg package ships none), byte for byte.
 license_file = "licenses/third-party/lobe-icons-LICENSE"
 
@@ -83,6 +81,18 @@ license = "trademark of Anomaly, no license"
 notice = """The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
 Drawn as OpenCode's brand page asks: https://opencode.ai/brand
 The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product."""
+
+[[assets]]
+name = "Grok logomark and SpaceXAI symbol (assets/marks/grok-on-light.svg, grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)"
+license = "trademark of SpaceX Super Intelligence LLC, no license"
+notice = """Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
+The drawings are the official files from its brand kit, unaltered.
+The Grok logomark names the Grok agent. The SpaceXAI symbol names xAI's models.
+Used under https://spacexsi.com/legal/brand-guidelines, which allow use of the marks to refer accurately
+to xAI and its services, unaltered.
+xAI's consumer terms also mention permission for logo use.
+This repository has not recorded a separate permission.
+Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses this product."""
 
 [[assets]]
 name = "OpenAI mark, from OpenAI's brand kit (assets/marks/openai.svg)"

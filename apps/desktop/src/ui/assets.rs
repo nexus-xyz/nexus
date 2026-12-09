@@ -1,7 +1,7 @@
 //! The app's assets: GPUI Kit's Lucide icons, Nexus's wordmark, the panel's resize grip, and the model makers' marks the model menu draws (`assets/marks/`,
-//! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA is
-//! simple-icons' too; Z.ai, which simple-icons lacks, is lobe-icons' (`@lobehub/icons-static-svg`, MIT),
-//! as are xAI and Grok. OpenCode uses the light and dark logos from its brand kit.
+//! from Nexus UI's `model-mark.ts`: simple-icons, CC0, and OpenAI's monochrome Blossom from its brand kit). NVIDIA also comes from simple-icons.
+//! Z.ai comes from lobe-icons (`@lobehub/icons-static-svg`, MIT). OpenCode, Grok and SpaceXAI use their official
+//! light- and dark-theme artwork.
 
 use std::borrow::Cow;
 
@@ -80,8 +80,6 @@ const MARKS: &[(&str, &[u8])] = &[
     ("zai", held!("marks/zai.svg")),
     ("z-ai", held!("marks/zai.svg")),
     ("zhipu", held!("marks/zai.svg")),
-    ("xai", held!("marks/xai.svg")),
-    ("grok", held!("marks/grok.svg")),
     ("nexus", held!("marks/nexus.svg")),
 ];
 
@@ -91,11 +89,23 @@ const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../assets/held/stand-in.sv
 type MarkFile = (&'static str, &'static [u8]);
 
 // Maker, light theme, dark theme.
-const COLORED_MARKS: &[(&str, MarkFile, MarkFile)] = &[(
-    "opencode",
-    ("marks/opencode-light.svg", held!("marks/opencode-light.svg")),
-    ("marks/opencode-dark.svg", held!("marks/opencode-dark.svg")),
-)];
+const COLORED_MARKS: &[(&str, MarkFile, MarkFile)] = &[
+    (
+        "opencode",
+        ("marks/opencode-light.svg", held!("marks/opencode-light.svg")),
+        ("marks/opencode-dark.svg", held!("marks/opencode-dark.svg")),
+    ),
+    (
+        "grok",
+        ("marks/grok-on-light.svg", held!("marks/grok-on-light.svg")),
+        ("marks/grok-on-dark.svg", held!("marks/grok-on-dark.svg")),
+    ),
+    (
+        "xai",
+        ("marks/spacexai-on-light.svg", held!("marks/spacexai-on-light.svg")),
+        ("marks/spacexai-on-dark.svg", held!("marks/spacexai-on-dark.svg")),
+    ),
+];
 
 /// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
 /// colours of Nexus UI's `session-timeline/mcp-marks.tsx` (simple-icons 16.35, CC0). Slack uses the same existing
@@ -343,21 +353,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xai_models_and_grok_agents_have_distinct_tinted_marks() {
-        assert_eq!(crate::model::provider_of("grok-4").as_deref(), Some("xai"));
+    #[cfg(not(nexus_marks_held))]
+    fn xai_models_and_grok_agents_use_distinct_colored_marks() {
         #[cfg(feature = "grok")]
+        let grok_maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Grok).brand_slug();
+        #[cfg(not(feature = "grok"))]
+        let grok_maker = "grok";
+
+        let xai_maker = crate::model::provider_of("grok-4").unwrap();
         assert_eq!(
-            crate::agents::ui(nexus_workbench::event::SessionAgent::Grok).brand_slug(),
-            "grok"
+            crate::model::provider_of("xai/grok-4").as_deref(),
+            Some(xai_maker.as_str())
         );
 
-        for maker in ["xai", "grok"] {
-            let path: SharedString = format!("marks/{maker}.svg").into();
-            for dark in [false, true] {
-                assert_eq!(mark(maker, dark), Some(Mark::Tinted(path.clone())));
-            }
-            assert!(Assets.load(&path).unwrap().is_some(), "missing mark for {maker}");
-            assert!(mark_color(maker).is_none(), "expected theme ink for {maker}");
+        for (maker, dark, path, fill) in [
+            (grok_maker, false, "marks/grok-on-light.svg", r##"fill="#0A0A0A""##),
+            (grok_maker, true, "marks/grok-on-dark.svg", r#"fill="white""#),
+            (
+                xai_maker.as_str(),
+                false,
+                "marks/spacexai-on-light.svg",
+                r#"fill="black""#,
+            ),
+            (
+                xai_maker.as_str(),
+                true,
+                "marks/spacexai-on-dark.svg",
+                r#"fill="white""#,
+            ),
+        ] {
+            assert_eq!(mark(maker, dark), Some(Mark::Colored(path)));
+            let loaded = Assets.load(path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&loaded).unwrap();
+            let (_, element) = svg.split_once("<path").expect("symbol path");
+            let (attributes, _) = element.split_once('>').expect("symbol path end");
+            assert!(attributes.contains(fill), "{path} lacks {fill} on its symbol");
         }
     }
 

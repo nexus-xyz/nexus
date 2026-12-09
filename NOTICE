@@ -94,12 +94,20 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
     A trademark of Anomaly. The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
     Drawn as OpenCode's brand page asks: https://opencode.ai/brand
     The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
+  Grok logomark and SpaceXAI symbol (apps/desktop/assets/marks/grok-on-light.svg,
+    grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)
+    Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
+    The drawings are the official files from its brand kit, unaltered.
+    The Grok logomark names the Grok agent. The SpaceXAI symbol names xAI's models.
+    Used under https://spacexsi.com/legal/brand-guidelines, which allow use of the marks to refer accurately
+    to xAI and its services, unaltered.
+    xAI's consumer terms also mention permission for logo use.
+    This repository has not recorded a separate permission.
+    Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses this product.
   Z.ai mark (apps/desktop/assets/marks/zai.svg)
-  xAI mark (apps/desktop/assets/marks/xai.svg)
-  Grok mark (apps/desktop/assets/marks/grok.svg)
-    The drawings come from lobe-icons `@lobehub/icons-static-svg` (MIT).
-    The drawing paths are unaltered. The SVG files omit titles and presentation attributes.
-    Each mark is a trademark of its owner.
+    The drawing comes from lobe-icons `@lobehub/icons-static-svg` (MIT).
+    The drawing paths are unaltered. The SVG file omits titles and presentation attributes.
+    The mark is a trademark of its owner.
     https://github.com/lobehub/lobe-icons
     Copyright (c) 2023 LobeHub
     The MIT license covers only the drawings.
