@@ -22,6 +22,7 @@ use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
 mod explorer_resize;
+pub(crate) mod recent;
 mod tabs;
 use explorer_resize::MAX_EXPLORER_SHARE;
 use tabs::{SavedTabs, Tabs};

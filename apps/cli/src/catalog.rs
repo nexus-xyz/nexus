@@ -1037,6 +1037,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your cloud machines: which run, why one sleeps; put one to sleep",
             ),
             (
+                "notices [list|dismiss|send|history|withdraw|switch]",
+                "Notices from Nexus: an update to install, a service that is degraded; read and dismiss them",
+            ),
+            (
                 "notifications [list|read|done|kinds]",
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
@@ -1195,6 +1199,47 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 
 /// What a flag means, by command (`"team create --level"`), then by name.
 const FLAG_TEXT: &[(&str, &str)] = &[
+    ("notices --title", "The notice's first line, at most 80 characters"),
+    ("notices --message", "What to do or know, at most 280 characters"),
+    (
+        "notices --url",
+        "A link the notice opens: https, on nexus.inc or this project's GitHub repository",
+    ),
+    (
+        "notices --ends",
+        "When the notice stops: a time from now such as 7d or 12h, or an ISO time",
+    ),
+    (
+        "notices --starts",
+        "When the notice starts, as an ISO time (default: now)",
+    ),
+    (
+        "notices --reason",
+        "Why: kept with the notice, the withdrawal or the switch, for staff to read later",
+    ),
+    ("notices --severity", "info, warning or critical (default: warning)"),
+    (
+        "notices --surface",
+        "Who sees it: cli, desktop or both, comma-separated (default: cli)",
+    ),
+    (
+        "notices --channel",
+        "Only these release channels, comma-separated (default: every channel)",
+    ),
+    ("notices --from", "Only from this version up"),
+    (
+        "notices --below",
+        "Only below this version; a block lets this version through",
+    ),
+    (
+        "notices --orgs",
+        "Only these organizations, by id, comma-separated (default: everyone)",
+    ),
+    (
+        "notices --block",
+        "Refuse the versions below --below until they update; critical and one surface only",
+    ),
+    ("notices --dry-run", "Check the notice and show it, and send nothing"),
     ("memory --repo", "Choose the repository whose notes to use"),
     (
         "memory list --all",
@@ -2790,6 +2835,24 @@ pub fn command_catalog(version: &str) -> Value {
                     "nexus machines show cm_…",
                     "nexus machines sleep cm_…",
                     "nexus machines --json",
+                ],
+            )
+        }),
+        command(Literal {
+            flags: Some(vec![]),
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows("notices", crate::notices::NOTICE_COMMANDS)),
+            )],
+            ..lit(
+                "notices",
+                "nexus notices [list|dismiss|send|history|withdraw|switch] [<id>]",
+                "Notices from Nexus to people who use the CLI and the desktop app: an update to install, a service that is degraded, an action needed. They show once after a command. Read and dismiss them; Nexus staff send, withdraw and switch them",
+                &[
+                    "nexus notices",
+                    "nexus notices dismiss ntc_…",
+                    "nexus notices send --title \"Update now\" --message \"This version fixes sign-in.\" --ends 7d --reason \"Fix for sign-in\" --dry-run",
+                    "nexus notices switch off --reason \"Wrong notice live\"",
                 ],
             )
         }),

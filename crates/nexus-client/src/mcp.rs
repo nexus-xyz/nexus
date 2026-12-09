@@ -813,8 +813,8 @@ fn page_source(tool: &Tool, args: &Value, send: &Gateway<'_>, files: &PageFiles)
     answer
 }
 
-/// The request a tool call stands for, and its answer.
-fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
+/// The path and headers a tool call stands for, from the contract's parameters, or the tool error for a missing one.
+fn contract_request(tool: &Tool, args: &Value) -> std::result::Result<(String, Vec<(String, String)>), Value> {
     let mut path = tool.path.clone();
     let mut query = Vec::new();
     let mut headers = Vec::new();
@@ -827,7 +827,10 @@ fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
         };
         let Some(value) = value else {
             if tool.required.contains(name) {
-                return text(&json!({ "error": { "message": format!("{name} is required") } }), true);
+                return Err(text(
+                    &json!({ "error": { "message": format!("{name} is required") } }),
+                    true,
+                ));
             }
             continue;
         };
@@ -840,6 +843,21 @@ fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
     }
     if !query.is_empty() {
         path = format!("{path}?{}", query.join("&"));
+    }
+    Ok((path, headers))
+}
+
+/// The request a tool call stands for, and its answer.
+fn request(tool: &Tool, args: &Value, send: &Gateway<'_>) -> Value {
+    let (mut path, mut headers) = match contract_request(tool, args) {
+        Ok(request) => request,
+        Err(refused) => return refused,
+    };
+    // A read the shared core owns builds its own path, the one the CLI sends too (`crate::ops`).
+    if tool.method == Method::GET
+        && let Some(own) = crate::ops::read_path(&tool.name, args)
+    {
+        path = own;
     }
     let body = match &args["body"] {
         Value::Null => None,
@@ -2113,5 +2131,36 @@ mod session_tests {
         let calls = seen.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0.as_deref(), Some("nxo_own"));
+    }
+
+    #[test]
+    fn a_read_the_core_owns_sends_the_path_the_contract_would() {
+        let tools = tools();
+        let tool = |name: &str| tools.iter().find(|t| t.name == name).expect(name);
+        let cases = [
+            ("listTeams", json!({})),
+            (
+                "listTeams",
+                json!({ "tree": "1", "depth": 2, "limit": "50", "cursor": "a b/c" }),
+            ),
+            ("listTeams", json!({ "tree": "", "cursor": "" })),
+            ("listModels", json!({})),
+            ("listModels", json!({ "status": "all", "team": "web & ops" })),
+            ("listModels", json!({ "status": "coming_soon" })),
+        ];
+        for (name, args) in cases {
+            let own = crate::ops::read_path(name, &args).expect("the core reads it");
+            let (contract, _) = contract_request(tool(name), &args).expect("a request");
+            assert_eq!(own, contract, "{name} {args}");
+        }
+        // Arguments of another type are the contract's request, untouched: Gateway answers them.
+        for (name, args) in [
+            ("listTeams", json!({ "tree": true })),
+            ("listTeams", json!({ "depth": "07" })),
+            ("listTeams", json!({ "limit": 0 })),
+            ("listModels", json!({ "status": "everything" })),
+        ] {
+            assert_eq!(crate::ops::read_path(name, &args), None, "{name} {args}");
+        }
     }
 }

@@ -72,6 +72,9 @@ impl MemoryPage {
     }
 
     pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_if_locked(cx) {
+            return;
+        }
         self.import = Some(Importing::new());
         self.paste.update(cx, |state, cx| state.set_value("", window, cx));
         window.focus(&self.focus, cx);
@@ -226,6 +229,10 @@ impl MemoryPage {
 
     /// Add the kept rows.
     pub fn send_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_if_locked(cx) {
+            self.import = None;
+            return;
+        }
         self.commit_edit(cx);
         let Some(import) = &mut self.import else { return };
         let Some(made) = Call::import_memory(import.origin, &import.prepared.rows) else {

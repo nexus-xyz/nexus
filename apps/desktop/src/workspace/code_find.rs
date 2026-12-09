@@ -1,7 +1,10 @@
 //! Find in a Code session (Ctrl+F, Cmd+F on macOS), as the Nexus app's (`find-bar.tsx`,
 //! `find-logic.ts` and `find-marks.ts`): a bar over the transcript that finds text in the whole session, its older pages
 //! too. It opens at the newest match. Enter and Shift+Enter (or the arrows) step through the matches, each scrolled to
-//! and marked as the one shown. Esc closes it and gives the message box its focus back.
+//! and marked as the one shown; F3 and Mod+G (Shift for the previous) do too, and with find closed they open it again
+//! with the last query. Esc closes it, leaves open what it opened for the match shown, so the match stays in view, and
+//! gives the message box its focus back. Alt+C, Alt+W and Alt+R flip the bar's toggles (match case, whole word,
+//! regular expression); a pattern that does not parse keeps the last good matches and says why under the field.
 //!
 //! It reads every part of the session (`find_parts`): your prompts, the agent's answers and thinking, each tool call's
 //! summary and output, errors, and what each sub-agent was asked and did. A linked session's messages stay out. The
@@ -27,15 +30,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use smallvec::{SmallVec, smallvec};
 
+use super::code_dock::{MenuTrigger, menu_box, menu_row};
 use super::code_view::CodeView;
-use super::find_bar::{Bar, find_bar, mark_colors, reveal_bounds, step};
+use super::find_bar::{Bar, BarOptions, Toggle, find_bar, mark_colors, reveal_bounds, step};
 use super::find_query::{FindOptions, Query};
+use super::find_reveal::Opening;
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 use crate::palette::Palette;
 
-/// How many frames a step waits for its answer's text view to be made and laid out before it gives up marking it.
-const REVEAL_TRIES: u8 = 8;
+/// How many frames a step waits for its block to be laid out (after find opened what hid it) and its answer's text view
+/// to be made, before it gives up scrolling to it.
+const REVEAL_TRIES: u8 = 12;
 
 /// A pass that reads more text not counted before than this counts on the background executor.
 const BACKGROUND_BYTES: usize = 4 << 20;
@@ -76,8 +82,6 @@ impl Part {
 
 /// What find reads: everything, or one kind of part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-// The bar's scope menu picks the narrower ones.
-#[allow(dead_code)]
 pub(super) enum Scope {
     #[default]
     Everywhere,
@@ -89,6 +93,24 @@ pub(super) enum Scope {
 }
 
 impl Scope {
+    /// The scope menu's rows, in order.
+    pub(super) const ALL: [Scope; 4] = [
+        Scope::Everywhere,
+        Scope::MessagesAndAnswers,
+        Scope::Tools,
+        Scope::Thinking,
+    ];
+
+    /// What the scope chip and its menu say.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Scope::Everywhere => "Everywhere",
+            Scope::MessagesAndAnswers => "Messages and answers",
+            Scope::Tools => "Tools",
+            Scope::Thinking => "Thinking",
+        }
+    }
+
     /// Whether this scope reads `part`. Errors are read only Everywhere.
     pub(super) fn holds(self, part: Part) -> bool {
         match self {
@@ -224,11 +246,31 @@ pub(super) fn breakdown(counts: &[(Part, usize)]) -> String {
         .join(" · ")
 }
 
-/// The bar's count: "3 of 12", "No matches" for none, "Searching…" while the older pages are read. Empty with no text
-/// (`countLabel`). `at` is the place of the match shown.
+/// What the other scopes hold, for a scope that holds no match: each other scope with its count, in the menu's order,
+/// without the empty ones. `counts`: how many matches each part holds, in every scope.
+pub(super) fn other_scopes(counts: &[(Part, usize)], scope: Scope) -> Vec<(Scope, usize)> {
+    Scope::ALL
+        .into_iter()
+        .filter(|other| *other != scope)
+        .map(|other| {
+            let count = counts
+                .iter()
+                .filter(|(part, _)| other.holds(*part))
+                .map(|(_, count)| count)
+                .sum();
+            (other, count)
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+/// The bar's count: "3 of 12", "No matches" for none, "Searching… 12" while the older pages are read, with the matches
+/// found so far. Empty with no text (`countLabel`). `at` is the place of the match shown.
 pub(super) fn count_label(query: &str, at: Option<usize>, count: usize, searching: bool) -> String {
     if query.is_empty() {
         String::new()
+    } else if searching && count > 0 {
+        format!("Searching… {count}")
     } else if searching {
         "Searching…".into()
     } else if count == 0 {
@@ -242,6 +284,43 @@ pub(super) fn count_label(query: &str, at: Option<usize>, count: usize, searchin
 /// (`find-marks.ts`'s `placeOf`).
 pub(super) fn place_of(drawn: &[Range<usize>], occurrence: usize) -> Option<Range<usize>> {
     drawn.get(occurrence.min(drawn.len().checked_sub(1)?)).cloned()
+}
+
+/// What a key in the find field does, before the session sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldKey {
+    /// Esc: find closes.
+    Close,
+    /// Up and Down: the previous or next match.
+    Step(isize),
+    /// Alt+C, Alt+W, Alt+R: a toggle flips.
+    Toggle(Toggle),
+}
+
+/// The find field's own keys: Esc, Up and Down with no modifier, and Alt (alone) with C, W or R. None for any other
+/// key, which goes on to the session.
+pub(super) fn field_key(keystroke: &Keystroke) -> Option<FieldKey> {
+    let modifiers = &keystroke.modifiers;
+    let plain = !modifiers.modified();
+    let alt = modifiers.alt && !modifiers.control && !modifiers.platform && !modifiers.shift && !modifiers.function;
+    match keystroke.key.as_str() {
+        "escape" if plain => Some(FieldKey::Close),
+        "up" if plain => Some(FieldKey::Step(-1)),
+        "down" if plain => Some(FieldKey::Step(1)),
+        "c" if alt => Some(FieldKey::Toggle(Toggle::Case)),
+        "w" if alt => Some(FieldKey::Toggle(Toggle::Word)),
+        "r" if alt => Some(FieldKey::Toggle(Toggle::Regex)),
+        _ => None,
+    }
+}
+
+/// What a window keeps of its Code sessions' find: the toggles, the scope, and the last query (for Find next with find
+/// closed). Each session's find starts with them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Kept {
+    pub options: FindOptions,
+    pub scope: Scope,
+    pub query: String,
 }
 
 /// Find's state in the open Code session. A new session's view starts it closed and empty.
@@ -280,6 +359,12 @@ pub(super) struct CodeFind {
     counting: Option<(u64, Task<()>)>,
     /// The answers' text views with marks painted, and what they were painted for.
     painted: HashMap<EntityId, (WeakEntity<TextViewState>, u64)>,
+    /// What find opened to show the match shown (`find_reveal.rs`), outermost first.
+    pub opened: Vec<Opening>,
+    /// Why the regular expression typed does not parse. `compiled` stays the last good one meanwhile.
+    error: Option<String>,
+    /// The scope menu is open.
+    scope_menu: bool,
 }
 
 /// A part's place in `CodeFind::cache`: its block's anchor, its kind, and which text of that kind in the block.
@@ -324,9 +409,29 @@ impl CodeFind {
     fn active(&self) -> bool {
         self.open && !self.query.is_empty()
     }
+
+    /// The query, compiled with the bar's options.
+    pub(super) fn query(&self) -> &Query {
+        &self.compiled
+    }
+
+    /// Close find. What it opened for the match shown stays open, now the person's, so the match stays in view and
+    /// the transcript does not move. Returns the texts it marked, for the caller to clear.
+    fn close(&mut self) -> HashMap<EntityId, (WeakEntity<TextViewState>, u64)> {
+        self.open = false;
+        self.scope_menu = false;
+        self.opened.clear();
+        std::mem::take(&mut self.painted)
+    }
 }
 
 impl CodeView {
+    /// Show `found`: open what hides it, close what find opened for the match before, and scroll to it.
+    fn show_match(&mut self, found: FindMatch) {
+        self.reveal_match(found);
+        self.find.show(found, self.shifted);
+    }
+
     /// The marks in your message at block `ix`, as its text draws them.
     pub(super) fn find_marks(&self, ix: usize, text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
         self.find_marks_in(ix, Part::Prompt, text)
@@ -359,9 +464,13 @@ impl CodeView {
 
 impl Workspace {
     pub(super) fn open_code_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.find.code.clone();
         let View::Code(view) = &mut self.view else { return };
         let find = &mut view.find;
         if find.input.is_none() {
+            // This session's first find: the window's toggles and scope.
+            find.options = kept.options;
+            find.scope = kept.scope;
             let input =
                 cx.new(|cx| InputState::new(window, cx).placeholder(format!("Find in the session ({})", key())));
             let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
@@ -395,8 +504,7 @@ impl Workspace {
         if !find.open {
             return;
         }
-        find.open = false;
-        for (text, _) in std::mem::take(&mut find.painted).into_values() {
+        for (text, _) in find.close().into_values() {
             if let Some(text) = text.upgrade() {
                 text.update(cx, |state, cx| state.clear_range_highlights(cx));
             }
@@ -405,9 +513,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc and the arrows in the find field, before the session sees them: Esc there closes find, not the agent's
-    /// turn. True when it took the key.
-    pub(super) fn code_find_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Esc, the arrows and Alt+C, W and R in the find field, before the session sees them: Esc there closes find, not
+    /// the agent's turn, and the Alt keys flip the toggles. True when it took the key.
+    pub(super) fn code_find_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let View::Code(view) = &self.view else { return false };
         let Some((input, _)) = view.find.input.as_ref().filter(|_| view.find.open) else {
             return false;
@@ -415,33 +523,114 @@ impl Workspace {
         if !input.focus_handle(cx).is_focused(window) {
             return false;
         }
+        let Some(key) = field_key(keystroke) else {
+            return false;
+        };
         match key {
-            "escape" => self.close_code_find(window, cx),
-            "up" => self.code_find_step(-1, cx),
-            "down" => self.code_find_step(1, cx),
-            _ => return false,
+            FieldKey::Close => self.close_code_find(window, cx),
+            FieldKey::Step(delta) => self.code_find_step(delta, cx),
+            FieldKey::Toggle(toggle) => self.code_find_toggle(toggle, cx),
         }
         true
     }
 
     fn code_find_typed(&mut self, query: String, cx: &mut Context<Self>) {
         let View::Code(view) = &mut self.view else { return };
-        let find = &mut view.find;
-        if query == find.query {
+        if query == view.find.query {
             return;
         }
-        match Query::new(&query, find.options) {
-            Ok(compiled) => find.compiled = compiled,
-            // A pattern that does not parse finds nothing.
-            Err(_) => find.compiled = Query::Empty,
+        if !query.is_empty() {
+            self.find.code.query = query.clone();
         }
-        find.query = query;
-        find.version += 1;
-        find.stamp = 0;
-        find.shown = None;
-        find.cache.clear();
-        find.counting = None;
+        view.find.query = query;
+        self.compile_code_find(cx);
+    }
+
+    /// Flip one of the bar's toggles, for this session and the window's next ones.
+    fn code_find_toggle(&mut self, toggle: Toggle, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        view.find.options = view.find.options.toggled(toggle);
+        self.find.code.options = view.find.options;
+        self.compile_code_find(cx);
+    }
+
+    /// Compile the query with the toggles and find again. A pattern that does not parse keeps the last good matches,
+    /// with its error under the field.
+    fn compile_code_find(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        let find = &mut view.find;
+        match Query::new(&find.query, find.options) {
+            Ok(compiled) => {
+                find.compiled = compiled;
+                find.error = None;
+                find.version += 1;
+                find.stamp = 0;
+                find.shown = None;
+                find.cache.clear();
+                find.counting = None;
+            }
+            Err(error) => find.error = Some(error),
+        }
         cx.notify();
+    }
+
+    /// Read only `scope`, for this session and the window's next ones.
+    fn set_code_find_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let View::Code(view) = &mut self.view else { return };
+        let find = &mut view.find;
+        find.scope_menu = false;
+        if find.scope != scope {
+            find.scope = scope;
+            // Counted again for the scope, from the cache; the newest match in it shows.
+            find.stamp = 0;
+            find.shown = None;
+            self.find.code.scope = scope;
+        }
+        cx.notify();
+    }
+
+    fn set_code_find_scope_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        if let View::Code(view) = &mut self.view
+            && view.find.scope_menu != open
+        {
+            view.find.scope_menu = open;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_find_next(&mut self, _: &super::FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_again(1, window, cx);
+    }
+
+    pub(super) fn on_find_previous(&mut self, _: &super::FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_again(-1, window, cx);
+    }
+
+    /// Find next or previous: a step while find is open; with it closed, find opens again with the last query.
+    fn find_again(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.view {
+            View::Code(view) if view.find.open => self.code_find_step(delta, cx),
+            View::Code(_) => self.reopen_code_find(window, cx),
+            View::Chat if self.find.open => self.find_step(delta, cx),
+            _ => self.open_find(window, cx),
+        }
+    }
+
+    /// Open find with the window's last query in the field, at its newest match.
+    fn reopen_code_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.find.code.query.clone();
+        self.open_code_find(window, cx);
+        let View::Code(view) = &self.view else { return };
+        if last.is_empty() || view.find.query == last {
+            return;
+        }
+        if let Some((input, _)) = &view.find.input {
+            input.clone().update(cx, |state, cx| {
+                state.set_value(last.clone(), window, cx);
+                state.select_all(window, cx);
+            });
+        }
+        self.code_find_typed(last, cx);
     }
 
     pub(super) fn code_find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -453,7 +642,7 @@ impl Workspace {
         }
         let at = step(find.at(shifted).unwrap_or(0), find.matches.len(), delta);
         let found = find.matches[at];
-        find.show(found, shifted);
+        view.show_match(found);
         cx.notify();
     }
 
@@ -497,7 +686,7 @@ impl Workspace {
                     if view.find.at(view.shifted).is_none()
                         && let Some(newest) = view.find.matches.last().copied()
                     {
-                        view.find.show(newest, view.shifted);
+                        view.show_match(newest);
                     }
                 }
                 Counted::Later(texts) => self.count_in_background(texts, cx),
@@ -581,6 +770,75 @@ impl Workspace {
         } else {
             String::new()
         };
+        // A narrow scope that holds nothing says what the others hold; a click there reads that scope.
+        let others = if find.active() && !searching && find.matches.is_empty() && find.scope != Scope::Everywhere {
+            other_scopes(&find.counts, find.scope)
+        } else {
+            Vec::new()
+        };
+        let elsewhere = (!others.is_empty()).then(|| {
+            h_flex()
+                .min_w(px(0.))
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .child("No matches here ·")
+                .children(others.into_iter().map(|(scope, count)| {
+                    div()
+                        .id(("find-elsewhere", scope as usize))
+                        .flex_none()
+                        .text_color(palette.muted)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(palette.foreground))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_code_find_scope(scope, cx)))
+                        .child(format!("{count} in {}", scope.label()))
+                }))
+        });
+        let scope_open = find.scope_menu;
+        let current = find.scope;
+        let scope_chip = div()
+            .relative()
+            .flex_none()
+            .child(
+                h_flex()
+                    .id("find-scope")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .gap(px(4.))
+                    .items_center()
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover))
+                    .child(current.label())
+                    .child(glyph(Lucide::ChevronDown, palette.faint).size(px(12.)))
+                    .menu_trigger(
+                        scope_open,
+                        cx,
+                        |this: &Workspace| matches!(&this.view, View::Code(view) if view.find.scope_menu),
+                        move |this, _, cx| this.set_code_find_scope_menu(!scope_open, cx),
+                    ),
+            )
+            .when(scope_open, |chip| {
+                chip.child(deferred(
+                    menu_box("find-scope-menu", 220., palette)
+                        .absolute()
+                        .top(px(26.))
+                        .left_0()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_code_find_scope_menu(false, cx)))
+                        .children(Scope::ALL.into_iter().map(|scope| {
+                            menu_row(
+                                ("find-scope-row", scope as usize),
+                                scope.label().into(),
+                                None,
+                                scope == current,
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_code_find_scope(scope, cx)))
+                        })),
+                ))
+            });
         let handoff = h_flex()
             .id("find-handoff")
             .ml_auto()
@@ -604,6 +862,8 @@ impl Workspace {
             .mb(px(6.))
             .gap(px(8.))
             .items_center()
+            .child(scope_chip)
+            .children(elsewhere)
             .when(!split.is_empty(), |row| {
                 row.child(
                     div()
@@ -625,6 +885,11 @@ impl Workspace {
                 step: |this: &mut Workspace, delta, cx| this.code_find_step(delta, cx),
                 close: |this, window, cx| this.close_code_find(window, cx),
                 footer: Some(footer.into_any_element()),
+                options: Some(BarOptions {
+                    options: find.options,
+                    toggle: |this: &mut Workspace, toggle, cx| this.code_find_toggle(toggle, cx),
+                    error: find.error.clone(),
+                }),
             },
             palette,
             cx,
@@ -788,7 +1053,8 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
             });
             true
         }
-        _ => true,
+        // A block find just opened is laid out at the next frame: scroll again until it is.
+        _ => view.list.bounds_for_item(ix).is_some(),
     }
 }
 
@@ -804,7 +1070,9 @@ fn palette_key() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{FindMatch, Part, Scope, breakdown, count_label, find_matches, find_parts, part_counts, place_of};
+    use super::{
+        FindMatch, Part, Scope, breakdown, count_label, find_matches, find_parts, other_scopes, part_counts, place_of,
+    };
     use crate::code::{AgentEnd, AgentRow, Block, ToolCall, ToolOutput};
 
     fn user(seq: i64, text: &str, linked: bool) -> Block {
@@ -1051,8 +1319,76 @@ mod tests {
     fn the_count_says_which_match_of_how_many_none_or_that_it_is_still_reading() {
         assert_eq!(count_label("login", Some(2), 12, false), "3 of 12");
         assert_eq!(count_label("login", None, 0, false), "No matches");
-        assert_eq!(count_label("login", Some(0), 3, true), "Searching…");
+        // While the older pages are read, the matches found so far: they can be stepped through already.
+        assert_eq!(count_label("login", Some(0), 3, true), "Searching… 3");
+        assert_eq!(count_label("login", None, 0, true), "Searching…");
         assert_eq!(count_label("", None, 0, false), "");
+    }
+
+    #[test]
+    fn the_field_takes_esc_the_arrows_and_alt_c_w_r() {
+        use super::{FieldKey, field_key};
+        use crate::workspace::find_bar::Toggle;
+        use gpui_kit::Keystroke;
+        let key = |stroke: &'static str| field_key(&Keystroke::parse(stroke).expect(stroke));
+        assert_eq!(key("escape"), Some(FieldKey::Close));
+        assert_eq!(key("up"), Some(FieldKey::Step(-1)));
+        assert_eq!(key("down"), Some(FieldKey::Step(1)));
+        assert_eq!(key("alt-c"), Some(FieldKey::Toggle(Toggle::Case)));
+        assert_eq!(key("alt-w"), Some(FieldKey::Toggle(Toggle::Word)));
+        assert_eq!(key("alt-r"), Some(FieldKey::Toggle(Toggle::Regex)));
+        // Anything else goes on to the session or the field: typing, Shift+Esc, Ctrl+Alt+C, Alt+Shift+R.
+        for stroke in [
+            "c",
+            "r",
+            "shift-escape",
+            "ctrl-up",
+            "ctrl-alt-c",
+            "alt-shift-r",
+            "cmd-alt-w",
+            "alt-x",
+        ] {
+            assert_eq!(key(stroke), None, "{stroke}");
+        }
+    }
+
+    #[test]
+    fn closing_leaves_open_what_find_opened_for_the_match_shown() {
+        use super::CodeFind;
+        use crate::workspace::find_reveal::Opening;
+        let mut find = CodeFind {
+            open: true,
+            scope_menu: true,
+            opened: vec![Opening::Thought(4)],
+            ..CodeFind::default()
+        };
+        assert!(find.close().is_empty());
+        assert!(!find.open && !find.scope_menu);
+        // Forgotten, not undone: the next step or find does not close it under the person.
+        assert!(find.opened.is_empty());
+    }
+
+    #[test]
+    fn a_scope_with_no_match_says_what_the_others_hold() {
+        let counts = [(Part::Answer, 2), (Part::ToolOutput, 9), (Part::Error, 1)];
+        assert_eq!(
+            other_scopes(&counts, Scope::Thinking),
+            [
+                (Scope::Everywhere, 12),
+                (Scope::MessagesAndAnswers, 2),
+                (Scope::Tools, 9)
+            ]
+        );
+        // An error is read only Everywhere.
+        assert_eq!(
+            other_scopes(&[(Part::Error, 1)], Scope::Tools),
+            [(Scope::Everywhere, 1)]
+        );
+        assert!(other_scopes(&[], Scope::Tools).is_empty());
+        assert_eq!(
+            Scope::ALL.map(Scope::label),
+            ["Everywhere", "Messages and answers", "Tools", "Thinking"]
+        );
     }
 
     #[test]

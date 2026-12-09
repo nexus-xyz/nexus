@@ -12,7 +12,7 @@ import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
 import { rememberCloudRepo } from "@/cloud-repo-picker";
 import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
-import { cloudSessionBody, cloudStartAttempt, type CloudStartAttempt, type CloudStartTarget } from "@/cloud-session-start";
+import { cloudSessionBody, cloudStartAttempt, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, type CloudStartAttempt } from "@/cloud-session-start";
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
@@ -44,7 +44,7 @@ function CloudForm() {
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [handoff] = useState(() => cloudDraft(core));
   useEffect(() => { forgetCloudDraft(core, handoff); }, [core, handoff]);
-  const { source, select: selectSource } = useCloudStartSource(!!handoff?.repo);
+  const { source, sources, select: selectSource, refuseNoRepo } = useCloudStartSource(!!handoff?.repo);
   const recentRepos = useStored<string[]>("choice", "cloud-recent-repos");
   const savedRecents = useMemo(() => recentRepos.load() ?? [], [recentRepos]);
   const [recentPicks, setRecentPicks] = useState<string[]>();
@@ -104,6 +104,7 @@ function CloudForm() {
   const pay = useCloudPayer(ready, agent);
   const projectPicker = useCloudProjectPicker(ready && source === "project");
   const project = projectPicker.selected;
+  const target = cloudStartTarget({ source, repo, manual: manualRepo, projectId: project?.id });
   const chooseGithubAccount = async () => {
     setGithubAction("choose");
     try {
@@ -114,11 +115,7 @@ function CloudForm() {
     } catch (error) { if (active.current) setError(cloudError(error)); }
   };
   const submit = async () => {
-    if (pending.current || !ready || !model || !agent || !pay.payer || !prompt.trim() || attachments.preparing || fileProblem) return;
-    const target: CloudStartTarget | undefined = source === "repository"
-      ? { kind: source, repo, manual: manualRepo }
-      : project && { kind: source, projectId: project.id };
-    if (!target) return;
+    if (pending.current || !ready || !target || !model || !agent || !pay.payer || !prompt.trim() || attachments.preparing || fileProblem) return;
     const body = cloudSessionBody({ target, agent, model: model.id, prompt, title, payer: pay.payer });
     if (body.repo !== undefined && !isValidRepo(body.repo)) { haptic("error"); setError("Enter a GitHub repository as owner/name."); return; }
     const files = cloudRelayFiles(attachments.items);
@@ -147,6 +144,12 @@ function CloudForm() {
       router.replace({ pathname: "/cloud-sessions/[id]", params: { id: session.id } });
     } catch (error) {
       if (!active.current) return;
+      if (noRepoRefusal(error, body)) {
+        refuseNoRepo();
+        setError(NO_REPO_UNAVAILABLE);
+        haptic("error");
+        return;
+      }
       const projectMissing = source === "project" && sessionMissing(error);
       if (projectMissing) projectPicker.retry();
       else if (cloudOff(error)) { setOff(true); return; }
@@ -172,12 +175,12 @@ function CloudForm() {
       <Row label="Retry" onPress={cloud.refresh} />
     </Section> : null}
     {ready ? <>
-      <CloudStartSourceRows source={source} disabled={submitting} onSelect={(next) => {
+      <CloudStartSourceRows source={source} sources={sources} disabled={submitting} onSelect={(next) => {
         selectSource(next);
         setError("");
         setGithubAction(undefined);
       }} />
-      <Section title={source === "repository" ? "GitHub repository" : "Nexus project"}>
+      {source !== "none" ? <Section title={source === "repository" ? "GitHub repository" : "Nexus project"}>
         {source === "project" ? <CloudProjectPickerRow picker={projectPicker} disabled={submitting} /> :
           <CloudRepoPickerRow selected={manualRepo ? undefined : repo} recents={recents} disabled={submitting}
             onPick={(fullName) => {
@@ -190,7 +193,7 @@ function CloudForm() {
           autoCorrect={false} autoCapitalize="none" editable={!submitting} maxLength={320} /> : null}
         <Row label="GitHub account" detail={accounts?.find((account) => account.account === githubAccount)?.name ?? "Automatic"}
           disabled={submitting || connecting} onPress={() => { haptic("tap"); void chooseGithubAccount(); }} chevron />
-      </Section>
+      </Section> : null}
       <Section title="Model">
         <Row label={model?.name ?? "Choose a model"} leading={model ? <ProviderMark model={model.id} /> : undefined}
           detail={groups.find((group) => group.agent === agent)?.agentLabel}
@@ -220,7 +223,7 @@ function CloudForm() {
         {githubAction === "connect" ? <Row label={connecting ? "Opening GitHub…" : "Connect GitHub"} tone="primary" disabled={connecting}
           onPress={() => { haptic("tap"); void connect(); }} /> : null}
         <Row label={submitting ? "Starting…" : "Start in Cloud"} tone="primary"
-          disabled={submitting || connecting || attachments.preparing || !!fileProblem || (source === "repository" ? !repo.trim() : !project) || !prompt.trim() || !model || !pay.payer}
+          disabled={submitting || connecting || attachments.preparing || !!fileProblem || !target || !prompt.trim() || !model || !pay.payer}
           onPress={() => void submit()} />
       </Section>
     </> : null}

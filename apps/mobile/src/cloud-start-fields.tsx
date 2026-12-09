@@ -1,30 +1,37 @@
 import { useMemo, useState } from "react";
 import { Keyboard } from "react-native";
 import { useStored } from "@/auth";
-import type { CloudStartSource } from "@/cloud-session-start";
+import { cloudStartSources, shownCloudStartSource, type CloudStartSource } from "@/cloud-session-start";
 import { haptic } from "@/haptics";
 import { Field, Row, Section } from "@/list";
 
-const SOURCES: { id: CloudStartSource; label: string }[] = [
-  { id: "repository", label: "Repository" },
-  { id: "project", label: "Project" },
-];
+/** Gateway refused a start with no repository: the choice stays hidden until the app restarts. */
+let noRepoRefused = false;
 
 export function useCloudStartSource(fromRepository: boolean) {
   const stored = useStored<CloudStartSource>("choice", "cloud-start-source");
   const [picked, setPicked] = useState<CloudStartSource>();
+  const [refused, setRefused] = useState(noRepoRefused);
   const saved = useMemo(() => fromRepository ? undefined : stored.load(), [fromRepository, stored]);
-  const source = picked ?? SOURCES.find(({ id }) => id === saved)?.id ?? "repository";
-  return { source, select: (next: CloudStartSource) => { setPicked(next); stored.save(next); } };
+  const sources = cloudStartSources(refused);
+  const source = shownCloudStartSource(picked ?? saved, sources);
+  const select = (next: CloudStartSource) => { setPicked(next); stored.save(next); };
+  const refuseNoRepo = () => {
+    noRepoRefused = true;
+    setRefused(true);
+    select("repository");
+  };
+  return { source, sources, select, refuseNoRepo };
 }
 
-export function CloudStartSourceRows({ source, onSelect, disabled }: {
+export function CloudStartSourceRows({ source, sources, onSelect, disabled }: {
   source: CloudStartSource;
+  sources: readonly { id: CloudStartSource; label: string }[];
   onSelect: (source: CloudStartSource) => void;
   disabled: boolean;
 }) {
   return <Section title="Start from">
-    {SOURCES.map(({ id: choice, label }) => <Row key={choice} label={label}
+    {sources.map(({ id: choice, label }) => <Row key={choice} label={label}
       selected={choice === source} disabled={disabled} accessibilityRole="radio"
       accessibilityState={{ checked: choice === source }}
       onPress={() => {
