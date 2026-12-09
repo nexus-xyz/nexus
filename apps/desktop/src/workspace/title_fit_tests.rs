@@ -31,7 +31,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        workspace.open_chat.set_title(TITLE.into());
+        workspace.open_chat.edit_head(cx, |head| head.set_title(TITLE.into()));
         let mut open = session("fit");
         open.title = TITLE.into();
         open.branch = Some(BRANCH.into());

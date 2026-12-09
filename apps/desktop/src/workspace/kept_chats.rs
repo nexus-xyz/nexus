@@ -116,16 +116,16 @@ impl Workspace {
             return;
         }
         for session in self.chat_sessions.state(cx).list().iter().take(PRELOAD) {
-            self.preload_chat(&session.id);
+            self.preload_chat(&session.id, cx);
         }
     }
 
     /// Read chat `id` ahead, unless it is open: the pointer is on its row. Gateway skips one already saved.
-    pub(super) fn preload_chat(&self, id: &str) {
+    pub(super) fn preload_chat(&self, id: &str, cx: &App) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        if self.open_chat.is(id) {
+        if self.open_chat.head(cx).is(id) {
             return;
         }
         account_gateway.preload_session(id.into());

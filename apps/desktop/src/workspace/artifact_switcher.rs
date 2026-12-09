@@ -201,19 +201,19 @@ impl Workspace {
 
     /// Note that the person opened the Artifacts tab here: with nothing of the session's to show, it stays on the
     /// Library page.
-    pub(super) fn mark_artifacts_page(&mut self) {
-        self.side.artifacts_page = self.offers_artifacts_page().then(|| self.artifact_scope_key());
+    pub(super) fn mark_artifacts_page(&mut self, cx: &App) {
+        self.side.artifacts_page = self.offers_artifacts_page().then(|| self.artifact_scope_key(cx));
     }
 
     /// Whether the Artifacts tab shows the Library page though the session made nothing: the person opened it here.
-    pub(super) fn shows_artifacts_page(&self) -> bool {
+    pub(super) fn shows_artifacts_page(&self, cx: &App) -> bool {
         self.page.is_none()
             && !self.side.lists_artifacts()
             && self
                 .side
                 .artifacts_page
                 .as_ref()
-                .is_some_and(|key| *key == self.artifact_scope_key())
+                .is_some_and(|key| *key == self.artifact_scope_key(cx))
             && self.offers_artifacts_page()
     }
 

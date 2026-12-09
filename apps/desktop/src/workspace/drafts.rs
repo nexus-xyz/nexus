@@ -333,7 +333,7 @@ impl Workspace {
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.id())).ok()?
+                serde_json::to_string(&(&self.org_scope.account(cx)?.org, self.open_chat.head(cx).id())).ok()?
             )),
             _ => None,
         }
