@@ -68,6 +68,8 @@ struct Seen {
     /// What the last removal did, under its agent's card.
     removed_note: Option<(SessionAgent, String)>,
     reduce_motion: bool,
+    /// The logins left out of switching, by `fold_key` (`Settings::rotation_skips`).
+    skips: HashSet<String>,
 }
 
 impl Seen {
@@ -126,6 +128,7 @@ fn seen(page: &AgentsPage, cx: &App) -> Seen {
         removed: plans.removed.keys().cloned().collect(),
         removed_note: plans.removed_note.clone(),
         reduce_motion: cx.reduce_motion(),
+        skips: HashSet::new(),
     }
 }
 
@@ -140,7 +143,7 @@ pub(super) fn section(
     cx: &mut Context<AgentsPage>,
 ) -> Option<Div> {
     let palette = palette(cx);
-    let seen = seen(page, cx);
+    let mut seen = seen(page, cx);
     let local = page.account.is_none();
     let plan_open = local || (plan_locked(entry, access).is_none() && !access.unsupported);
     let agent_ui = crate::agents::ui(agent);
@@ -252,6 +255,7 @@ pub(super) fn section(
     }
     let settings = crate::desktop_settings::load();
     let writable = crate::desktop_settings::writable();
+    seen.skips = settings.rotation_skips.iter().cloned().collect();
 
     // Each part of the card opens and closes in place, a rule above it when something shows above it.
     let mut parts: Vec<AnyElement> = Vec::new();
@@ -466,11 +470,14 @@ fn account_row(
     let detail = if copy {
         "Added twice: this login is already above".to_string()
     } else if plan.signed_in {
+        let mut detail = plan_name(plan);
         if plan.active && choosing {
-            format!("{} · Active", plan_name(plan))
-        } else {
-            plan_name(plan)
+            detail.push_str(" · Active");
         }
+        if choosing && seen.skips.contains(&key) {
+            detail.push_str(" · Not in switching");
+        }
+        detail
     } else if plan.error.is_some() {
         // A failed check says nothing of the sign-in, so the row does not say signed out.
         "The check failed".into()
@@ -856,6 +863,30 @@ fn menu(
                     plans.update(cx, |plans, cx| plans.sign_in(&target, cx));
                 }))
                 .into_any_element(),
+        );
+        // An account kept for other work: no session switches to it near a limit.
+        let skipped = seen.skips.contains(key);
+        let plans = page.plans.clone();
+        let account = plan.account.clone();
+        items.push(
+            row::menu_item(
+                id("skip"),
+                if skipped {
+                    "Include in switching"
+                } else {
+                    "Leave out of switching"
+                },
+                false,
+                0,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                plans.update(cx, |plans, cx| {
+                    plans.skip_rotation(agent, account.clone(), !skipped, cx)
+                });
+            }))
+            .into_any_element(),
         );
     }
     if !seen.busy && (plan.account.is_some() || (plan.signed_in && keeps_accounts(agent))) {

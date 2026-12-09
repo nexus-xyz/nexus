@@ -42,6 +42,16 @@ pub(super) fn account_choices(plans: &[PlanUsage], agent: SessionAgent) -> Vec<&
     choices
 }
 
+/// The account after the one the chip shows, wrapping round: what Next account picks. The chip shows the active one,
+/// else the first. None with fewer than two.
+pub(super) fn next_account(choices: &[&PlanUsage]) -> Option<Option<String>> {
+    if choices.len() < 2 {
+        return None;
+    }
+    let at = choices.iter().position(|plan| plan.active).unwrap_or(0) + 1;
+    Some(choices[at % choices.len()].account.clone())
+}
+
 /// What is left (0 to 100) of the account's busiest limit, when one is known.
 pub(super) fn left(plan: &PlanUsage) -> Option<i64> {
     plan.limits
@@ -71,6 +81,18 @@ impl Workspace {
         };
         let choices = account_choices(plans, agent);
         if choices.len() > 1 { choices } else { vec![] }
+    }
+
+    /// Whether the New session composer shows the account chip (the agent has two or more plan accounts here).
+    pub(super) fn has_account_chip(&self) -> bool {
+        !self.chip_accounts().is_empty()
+    }
+
+    /// Next account's key: new sessions start on the account after the active one, saved as a pick in the menu.
+    pub(super) fn next_account(&mut self, cx: &mut Context<Self>) {
+        if let Some(account) = next_account(&self.chip_accounts()) {
+            self.pick_account(account, cx);
+        }
     }
 
     /// "[dot] work@example.com ⌄" before the model chip, with its menu. None while the agent has one account here.

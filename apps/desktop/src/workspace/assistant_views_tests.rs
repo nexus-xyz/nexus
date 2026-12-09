@@ -316,6 +316,45 @@ fn what_nexus_knows_shows_files_edits_a_line_away_and_opens_its_errand(cx: &mut 
     assert_eq!(calls(&backend).last(), Call::errand("i7").as_ref(), "the errand opens");
 }
 
+/// With personal memory locked by an admin, Add a note sends nothing and says memory is off and who locked it;
+/// forgetting still goes.
+#[gpui_kit::test]
+fn locked_personal_memory_saves_nothing_and_says_who_locked_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentMemory, cx)
+        .downcast::<MemoryPage>()
+        .expect("Memory");
+    let body = json!({ "savedModel": "auto", "controls": true, "learning": { "paused": false }, "notes": [
+        { "id": "n1", "text": "Aisle seats.", "createdAt": "2026-11-03T09:00:00Z", "audience": "dm", "kind": "preferences" }
+    ]});
+    answer(&backend, |call| *call == Call::Memory, 200, body, cx);
+    cx.update(|_, cx| {
+        let settings = json!({ "personalLocks": [
+            { "setting": "personalMemory", "value": false, "lockedBy": { "name": "Ana Souza" } }
+        ]});
+        crate::setup::setting_locks::set(Some(&settings), cx);
+    });
+    let before = calls(&backend).len();
+    page.update_in(cx, |page, window, cx| page.add_note("Window seats.", window, cx));
+    cx.run_until_parked();
+    assert_eq!(calls(&backend).len(), before, "nothing is saved");
+    page.read_with(cx, |page, _| {
+        let status = page.status().expect("says why");
+        assert!(status.starts_with("Memory is off in "), "{status}");
+        assert!(status.ends_with(". Ana Souza locked it."), "{status}");
+    });
+
+    page.update_in(cx, |page, window, cx| page.delete((0, 0), window, cx));
+    assert_eq!(
+        calls(&backend).last(),
+        Call::forget(Some("n1")).as_ref(),
+        "forgetting still goes"
+    );
+    cx.update(|_, cx| crate::setup::setting_locks::set(None, cx));
+}
+
 fn errand(status: &str, need: Option<&str>, actions: Value) -> Value {
     json!({
         "errand": { "id": "i3", "goal": "Dinner Friday", "status": status, "need": need, "steps": 1, "at": "2026-11-17T08:00:00Z" },

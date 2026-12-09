@@ -716,6 +716,13 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",

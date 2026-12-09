@@ -366,15 +366,21 @@ fn git_config(places: &Places, key: &str, value: &str) -> &'static str {
     }
 }
 
+fn gh_command(home: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = nexus_workbench::process::command("gh");
+    command.args(args).env("HOME", home);
+    command
+}
+
+pub(crate) fn github_token_command(home: &Path) -> std::process::Command {
+    gh_command(home, &["auth", "token", "--hostname", crate::git_push::HOST])
+}
+
 /// `gh` signed in with `token`, and git using it for github.com: `no-gh`, `already`, `set` or `failed`, and
 /// `failed` for `gh auth setup-git` when only that failed.
 fn gh_login(places: &Places, token: &str) -> (&'static str, Option<&'static str>) {
-    let gh = |args: &[&str]| {
-        let mut command = nexus_workbench::process::command("gh");
-        command.args(args).env("HOME", &places.home);
-        command
-    };
-    let Some((_, current)) = run(gh(&["auth", "token", "--hostname", "github.com"]), None) else {
+    let gh = |args: &[&str]| gh_command(&places.home, args);
+    let Some((_, current)) = run(github_token_command(&places.home), None) else {
         return ("no-gh", None);
     };
     if current.trim() == token {

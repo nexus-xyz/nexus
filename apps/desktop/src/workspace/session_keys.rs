@@ -50,6 +50,8 @@ actions!(
         CycleModel,
         CycleEffort,
         CycleMode,
+        AccountMenu,
+        NextAccount,
         ArchiveSession,
         SnoozeSession,
         CopyBranch,
@@ -294,6 +296,20 @@ impl Workspace {
         }
     }
 
+    /// Mod+Alt+P: the account chip's menu, on New session when the agent has two or more plan accounts here.
+    fn on_account_menu(&mut self, _: &AccountMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_code_key(window, cx) && self.open_session().is_none() && self.has_account_chip() {
+            self.toggle_launch_menu(LaunchMenu::Account, window, cx);
+        }
+    }
+
+    /// Mod+Alt+Shift+P: new sessions start on the next plan account, as a pick in the chip's menu.
+    fn on_next_account(&mut self, _: &NextAccount, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_code_key(window, cx) && self.open_session().is_none() {
+            self.next_account(cx);
+        }
+    }
+
     /// Mod+Shift+E: the next effort the model takes, the default among them.
     fn on_cycle_effort(&mut self, _: &CycleEffort, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
@@ -469,6 +485,8 @@ impl Workspace {
             .on_action(cx.listener(Self::on_cycle_model))
             .on_action(cx.listener(Self::on_cycle_effort))
             .on_action(cx.listener(Self::on_cycle_mode))
+            .on_action(cx.listener(Self::on_account_menu))
+            .on_action(cx.listener(Self::on_next_account))
             .on_action(cx.listener(Self::on_archive_session))
             .on_action(cx.listener(Self::on_snooze_session))
             .on_action(cx.listener(Self::on_copy_branch))
