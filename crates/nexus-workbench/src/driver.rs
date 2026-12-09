@@ -64,15 +64,9 @@ pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions l
 pub fn instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
-    let mut text = format!(
+    format!(
         "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
-    );
-    // The person's Made with Nexus footer applies to pull requests the agent opens too, only while it is on.
-    if let Some(footer) = crate::attribution::agent_instruction() {
-        text.push_str("\n\n");
-        text.push_str(&footer);
-    }
-    text
+    )
 }
 
 /// Session guidance for the built-in Nexus and browser servers.

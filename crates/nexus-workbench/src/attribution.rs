@@ -23,28 +23,39 @@ pub fn set_agent_footer(footer: Option<PrFooter>) {
     *AGENT_FOOTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = footer;
 }
 
-/// The line the agents' instructions carry about the footer, for a pull request the agent opens itself (`gh pr create`):
-/// None while the footer is off. In `ownRepos` it names the limit, which an agent can check from the repository.
-pub fn agent_instruction() -> Option<String> {
-    instruction_for(
-        AGENT_FOOTER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref(),
-    )
+fn agent_footer() -> Option<PrFooter> {
+    AGENT_FOOTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The line a session working in `dir` is given about the footer, for a pull request the agent opens itself
+/// (`gh pr create`). None while the footer is off. In `ownRepos` the app decides it here, with the same check as its
+/// own pull requests ([`crate::git::may_carry_footer`]): None unless `dir` is a GitHub repository the person owns
+/// that is not a fork, and then the line is only about this repository, so the agent has no ownership call to make.
+/// Runs the GitHub CLI in that mode (`path` finds it), so call it off the async workers.
+pub fn agent_instruction_for(dir: &std::path::Path, path: &str) -> Option<String> {
+    let footer = agent_footer()?;
+    if !crate::git::may_carry_footer(dir, footer.own_repos_only, path) {
+        return None;
+    }
+    instruction_for(Some(&footer))
 }
 
 fn instruction_for(footer: Option<&PrFooter>) -> Option<String> {
     let footer = footer?;
-    let limit = if footer.own_repos_only {
-        " Only on repositories you own that are not forks; leave it off anywhere else."
+    Some(if footer.own_repos_only {
+        format!(
+            "When you open a pull request into this repository yourself, for example with `gh pr create` here, end its body with this line on its own: `{}`. Leave it off pull requests into any other repository.",
+            footer.text
+        )
     } else {
-        ""
-    };
-    Some(format!(
-        "When you open a pull request yourself, for example with `gh pr create`, end its body with this line on its own: `{}`.{limit}",
-        footer.text
-    ))
+        format!(
+            "When you open a pull request yourself, for example with `gh pr create`, end its body with this line on its own: `{}`.",
+            footer.text
+        )
+    })
 }
 
 /// The address the footer links to: the person's invite page while their handle is known, else Nexus's home.
@@ -109,13 +120,42 @@ mod tests {
             own_repos_only: true,
         }))
         .expect("on");
-        assert!(own.contains(&text) && own.contains("not forks"));
+        assert!(own.contains(&text) && own.contains("into this repository"));
         let always = instruction_for(Some(&PrFooter {
-            text,
+            text: text.clone(),
             own_repos_only: false,
         }))
         .expect("on");
-        assert!(!always.contains("not forks"));
+        assert!(always.contains(&text) && !always.contains("this repository"));
+    }
+
+    #[test]
+    fn a_session_hears_of_the_footer_only_where_the_app_would_put_it() {
+        // One test owns the process-wide choice, so nothing else races it.
+        let dir = std::env::temp_dir().join(format!("nexus-footer-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let text = footer_text(&footer_link(None));
+        set_agent_footer(None);
+        assert_eq!(agent_instruction_for(&dir, ""), None, "off");
+        set_agent_footer(Some(PrFooter {
+            text: text.clone(),
+            own_repos_only: true,
+        }));
+        assert_eq!(
+            agent_instruction_for(&dir, ""),
+            None,
+            "my repositories: a folder that is no GitHub repository of the person's"
+        );
+        set_agent_footer(Some(PrFooter {
+            text: text.clone(),
+            own_repos_only: false,
+        }));
+        assert!(
+            agent_instruction_for(&dir, "").is_some_and(|line| line.contains(&text)),
+            "always"
+        );
+        set_agent_footer(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
