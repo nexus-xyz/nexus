@@ -62,7 +62,7 @@ name = "simple-icons 16.35 marks (assets/marks/)"
 license = "CC0-1.0"
 notice = """The drawings are CC0-1.0. Each mark is a trademark of its owner. CC0 does not cover the trademark.
 The Anthropic mark names the Claude agent and Anthropic models in direct model slots and in the catalog.
-Google's mark also identifies the Antigravity agent.
+Google's Gemini mark also identifies the Antigravity agent.
 Use of these marks does not mean that their owners sponsor or endorse this product. See NOTICE."""
 # simple-icons 16.35.0's LICENSE.md, byte for byte.
 license_file = "licenses/third-party/simple-icons-LICENSE.md"
