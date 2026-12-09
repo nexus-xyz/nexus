@@ -78,7 +78,9 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 
 fn terminal_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, _| {
-        workspace.side.open && workspace.side.tool == Tool::Terminal && !workspace.side.terminals.is_empty()
+        // A draft's or session's Commands tab, else the bottom panel.
+        (workspace.side.open && workspace.side.tool == Tool::Terminal && !workspace.side.terminals.is_empty())
+            || workspace.bottom_terminal().is_some()
     })
 }
 
