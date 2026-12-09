@@ -496,9 +496,12 @@ impl Workspace {
     /// The editor in a question's place, when it is open on `entry`, as a session's (`message_editor.rs`): the
     /// composer's field, the message's attachments as chips (or, until they load, the line that says they stay), then
     /// the + that attaches, Esc, Cancel and Send, and under it the line that says what Send replaces. Esc cancels.
+    /// The editor open on sent question `entry`, in the transcript's draw. `entries` are the chat's, as that draw holds
+    /// them: reading `open_chat.entries(cx)` here would panic.
     pub(super) fn render_prompt_editor(
         &self,
         entry: &Entry,
+        entries: &[Entry],
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
@@ -564,9 +567,7 @@ impl Workspace {
                 message_editor::Escape::Cancel => this.cancel_chat_rewind(window, cx),
             }
         }));
-        let replies = self
-            .open_chat
-            .entries(cx)
+        let replies = entries
             .iter()
             .filter(|later| later.id > entry.id && matches!(later.role, Role::Assistant))
             .count();

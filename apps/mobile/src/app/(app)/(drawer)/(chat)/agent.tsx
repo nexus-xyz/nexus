@@ -7,7 +7,6 @@ import Reanimated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CUT, entriesOf, phoneProblem, UNREACHABLE, type Entry } from "@/agent-chat";
 import { offersHistory } from "@/agent-conversations";
-import { errandsOn } from "@/agent-errands";
 import { AgentFirstOpen, Tile } from "@/agent-first-open";
 import { AnswerSheet, type AnswerMenuTarget } from "@/answer-sheet";
 import type { DecideWrite, EditWrite } from "@/approval-card";
@@ -29,8 +28,7 @@ import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
 import { ConversationsSheet, useHistory } from "@/conversations-sheet";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
-import { errandCard, lastSuggestions } from "@/assistant-cards";
-import { ErrandsStrip } from "@/errands-strip";
+import { lastSuggestions } from "@/assistant-cards";
 import { GlassButton } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -43,7 +41,6 @@ import { PressScale } from "@/press-scale";
 import { CHROME_FONT_SCALE } from "@/text-size";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { swapIn } from "@/thinking";
-import { useErrandStates } from "@/thread-cards";
 import { BAR_HEIGHT, SidebarButton, TopBar } from "@/top-bar";
 import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
@@ -60,8 +57,6 @@ const INPUT_PAD = 22;
 const NEAR_END = 48;
 /** The dock's height before it is measured: the composer's padding (6 + 4 + 6), its 44 pt row, and the line under it. */
 const ONE_LINE_DOCK = 6 + 4 + 44 + 6 + 6 + 17;
-/** Errands and Projects in the menu, in a build with errands. */
-const ERRANDS = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
 
 /**
  * The Assistant (Agent Interfaces S2.5, A21): a chat with Nexus, the person's own agent,
@@ -219,10 +214,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // Quick replies go under the thread's last answer only, while nothing is sent after it (A1·D).
   const lastEntry = entries.at(-1);
   const replies = lastEntry?.role === "agent" && !lastEntry.readBack && !busy && !loading ? lastSuggestions(lastEntry.messages) : [];
-  // The errand cards show each errand as it is now: the list is read while the thread has one (A1·5).
-  const hasErrandCard = entries.some((entry) => entry.role === "agent" && entry.messages.some((message) => errandCard(message) !== undefined));
-  const errandStates = useErrandStates(agent, hasErrandCard, entries.length);
-  const errandNow = (id: string) => errandStates.get(id);
 
   // The conversation kept from last time, read back while the agent still holds it.
   useEffect(() => {
@@ -553,7 +544,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
 
   // History and New stay in the menu while an answer runs, dimmed, so the thread never changes under the finger.
   const still = busy || loading;
-  const rows = menuRows({ history: offersHistory(history.history), conversation: entries.length > 0, errands: ERRANDS });
+  const rows = menuRows({ history: offersHistory(history.history), conversation: entries.length > 0 });
   const act = (action: MenuAction) => {
     if (action === "new") return startOver();
     history.refresh();
@@ -591,8 +582,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
         >
           {/* The profile header: the start of the thread's history, always first. */}
           <ProfileHeader org={orgName} theme={theme} />
-          {/* Errands on top (A12), behind EXPO_PUBLIC_NEXUS_AGENT_ERRANDS: read again as each answer lands. */}
-          <ErrandsStrip agent={agent} revision={entries.length} />
           {/* Today's brief (A1·A): the thread's first message, unless another conversation is open. */}
           {brief ? <BriefTurn brief={brief} theme={theme} /> : null}
           {loading ? <ActivityIndicator style={styles.loading} color={theme.muted} accessibilityLabel="Loading the conversation" /> : null}
@@ -643,7 +632,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                   decide={decide}
                   edit={edit}
                   fresh={isFresh}
-                  errandNow={errandNow}
                   replies={entry === lastEntry ? replies : undefined}
                   onReply={(reply) => void send(reply, "reply")}
                 />
