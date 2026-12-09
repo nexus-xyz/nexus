@@ -394,11 +394,27 @@ mod tests {
     #[test]
     #[cfg(not(nexus_marks_held))]
     fn colored_mark_files_match_the_artwork() {
+        use sha2::{Digest, Sha256};
+
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         for &(maker, light, dark) in COLORED_MARKS {
             for (path, _) in [light, dark] {
                 let loaded = Assets.load(path).unwrap().unwrap();
                 assert_eq!(&*loaded, std::fs::read(assets.join(path)).unwrap(), "{maker}: {path}");
+                let expected = match path {
+                    "marks/opencode-light.svg" => "0192e1384d474d2d2d4fef81c02bf6aa0d75d2d47b28a529e86c01a1664c842a",
+                    "marks/opencode-dark.svg" => "c6e736136fe3c57f98ea73228907c6ac7cc1ced6216ddef1feb637d84737a2b5",
+                    "marks/grok-on-light.svg" => "a127a7cd42b0450f7d3827a331b0730aab49fd99c3fe920d172475b9ffc83992",
+                    "marks/grok-on-dark.svg" => "b20648e2f111d7fbc91f58b22d1e76e9885b68a163cb5a1010f7f11bf5840491",
+                    "marks/spacexai-on-light.svg" => "77f8fc9ff4e67c7410b684041eb2d5724b2a7882fc58fc4dc779c5d2cfa36d01",
+                    "marks/spacexai-on-dark.svg" => "ccd3c6b1d961ffdb6db2c08d45185dc01368922ba2d0b8abb7cd7ad3b3bed2a6",
+                    _ => panic!("missing SHA-256 for {path}"),
+                };
+                let digest: String = Sha256::digest(&*loaded)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(digest, expected, "{maker}: official artwork changed at {path}");
             }
         }
     }

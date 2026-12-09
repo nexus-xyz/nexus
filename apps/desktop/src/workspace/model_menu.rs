@@ -198,12 +198,17 @@ mod tests {
 
     #[test]
     #[cfg(not(nexus_marks_held))]
-    fn maker_mark_draws_opencode_as_an_untinted_image() {
+    fn maker_mark_draws_colored_marks_as_untinted_images() {
         use super::{Img, Palette, Svg, maker_mark};
 
         for dark in [false, true] {
             let palette = Palette::solid_for(dark);
-            assert!(maker_mark("opencode", 16., palette).downcast_mut::<Img>().is_some());
+            for maker in ["opencode", "grok", "xai"] {
+                assert!(
+                    maker_mark(maker, 16., palette).downcast_mut::<Img>().is_some(),
+                    "{maker}"
+                );
+            }
             assert!(maker_mark("openai", 16., palette).downcast_mut::<Svg>().is_some());
         }
     }
