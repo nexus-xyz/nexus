@@ -4338,6 +4338,11 @@ export interface ReferralList {
   /** False while the referral program is stopped. Absent on older Gateways. */
   enabled?: boolean;
   code: string;
+  /**
+   * The person's handle: their link is `/r/<handle>` while they have one. Absent on older
+   * Gateways and for a person with no handle: then the link is `/r/<code>`.
+   */
+  handle?: string;
   referred: ReferredPerson[];
   /**
    * Lifetime referral rewards for the person's personal organization, across all pages, against its limit. Absent for a

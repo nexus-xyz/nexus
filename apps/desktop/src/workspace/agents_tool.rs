@@ -3,6 +3,7 @@
 #[path = "agent_view.rs"]
 mod agent_view;
 mod detail;
+mod environment;
 mod facts;
 
 mod crew_status;

@@ -910,7 +910,7 @@ impl Workspace {
     /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
     /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
     pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
-        (self.code_scope.is_some() && !self.code_overview_loaded) || self.org_scope.projects_mode.read(cx).loading()
+        (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
@@ -949,7 +949,7 @@ impl Workspace {
         if self.sidebar_loading(cx) && !self.filtering(sb) {
             return group.child(super::gateway_rows::loading(palette));
         }
-        if let Some(error) = self.code_error.clone() {
+        if let Some(error) = self.code_list.error.clone() {
             return group.child(note(error, palette.faint)).child(
                 Button::new("sidebar-code-retry")
                     .ghost()
@@ -1369,7 +1369,6 @@ impl Workspace {
                 super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
                     .iter()
                     .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -1381,16 +1380,12 @@ impl Workspace {
                     .collect();
                 let rows: Vec<(AnyElement, usize)> = tree
                     .iter()
-                    .zip(crews)
                     .zip(&families)
                     .zip(&summaries)
                     .filter(|_| expansion.visible())
-                    .map(|((((session, depth), crew), (top, last)), family)| {
-                        // A folded parent still names its agent, as its crew's rows do.
-                        let crew = crew || family.children > 0;
-                        let row = self.render_session_row_at(
-                            sb, session, *depth, crew, *family, None, now_ms, palette, window, cx,
-                        );
+                    .map(|(((session, depth), (top, last)), family)| {
+                        let row =
+                            self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
                         let open = super::sidebar_filter::Open::Code(session.id.clone());
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {

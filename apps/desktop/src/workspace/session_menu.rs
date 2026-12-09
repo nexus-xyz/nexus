@@ -180,21 +180,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let family = super::session_tree::Family::default();
-        self.render_session_row_at(sb, session, 0, false, family, aside, now, palette, window, cx)
+        self.render_session_row_at(sb, session, 0, family, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
-    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). A row in a crew (`session_tree::in_crew`)
-    /// or handed off to names its agent; a handed-off one says under its title which agent it came from. A parent's row
-    /// (`family`) has the caret that folds its subsessions after its title, then their count, and the needs-you mark of
-    /// any subsession under it that waits on the person (board P2, canon `session_row` "parent-chevron").
+    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from. A
+    /// parent's row (`family`) has the caret that folds its subsessions after its title, then their count, and the
+    /// needs-you mark of any subsession under it that waits on the person (board P2, canon `session_row`
+    /// "parent-chevron").
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
-        crew: bool,
         family: super::session_tree::Family,
         aside: Option<Aside>,
         now: i64,
@@ -354,7 +354,7 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crew || session.handoff_from.is_some();
+        let agent_name = crate::paths::agent_logos();
         let pull = pull_icon_of(&session.id, palette);
         let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
@@ -752,7 +752,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .filter(|candidate| candidate.machine == session.machine)
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)

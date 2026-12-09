@@ -238,6 +238,14 @@ pub struct Settings {
         deserialize_with = "lenient_chat_width"
     )]
     pub chat_width: Option<ChatWidth>,
+    /// The "Made with Nexus" footer on pull requests Nexus opens from a session: `off` (the default),
+    /// `ownRepos` (only repositories the person owns) or `always`. A value that does not read is off.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_pr_footer"
+    )]
+    pub pr_footer: Option<PrFooterMode>,
     /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance, the GPUI app's `i18n.rs`).
     /// None: the computer's language when the app has it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -674,6 +682,38 @@ fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
 ) -> Result<std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Whether new pull requests carry the Nexus footer, and where (`Settings::pr_footer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrFooterMode {
+    #[default]
+    Off,
+    OwnRepos,
+    Always,
+}
+
+fn lenient_pr_footer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<PrFooterMode>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+impl Settings {
+    /// What a new pull request carries: nothing while off, else the footer, limited to the person's own repositories
+    /// in `ownRepos`. `handle` is the person's handle when the app knows it, for the link's `via`.
+    pub fn pr_footer_for(&self, handle: Option<&str>) -> Option<nexus_workbench::attribution::PrFooter> {
+        let own_repos_only = match self.pr_footer.unwrap_or_default() {
+            PrFooterMode::Off => return None,
+            PrFooterMode::OwnRepos => true,
+            PrFooterMode::Always => false,
+        };
+        let link = nexus_workbench::attribution::footer_link(handle);
+        Some(nexus_workbench::attribution::PrFooter {
+            text: nexus_workbench::attribution::footer_text(&link),
+            own_repos_only,
+        })
+    }
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -1491,6 +1531,24 @@ mod tests {
         std::fs::write(&path, r#"{"org": "acme", "orchestration": {"maxStarts": "lots"}}"#).expect("write");
         assert_eq!(load(&path).org.as_deref(), Some("acme"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_pull_request_footer_is_off_unless_chosen_and_a_bad_value_is_off() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("settings");
+        assert_eq!(read("{}").pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"nonsense"}"#).pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"off"}"#).pr_footer_for(None), None);
+        let own = read(r#"{"prFooter":"ownRepos"}"#)
+            .pr_footer_for(Some("maya"))
+            .expect("own repos footer");
+        assert!(own.own_repos_only);
+        assert_eq!(own.text, "Made with Nexus · https://nexus.inc?via=maya");
+        let always = read(r#"{"prFooter":"always"}"#)
+            .pr_footer_for(None)
+            .expect("always footer");
+        assert!(!always.own_repos_only);
+        assert_eq!(always.text, "Made with Nexus · https://nexus.inc");
     }
 
     #[test]
