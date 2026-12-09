@@ -12,7 +12,7 @@ mod layout;
 
 #[cfg(test)]
 use layout::MAX_TERMINALS;
-pub use layout::{FULL, SplitAxis};
+pub use layout::{FULL, NONE_IDLE, SplitAxis, close_offer};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -285,6 +285,34 @@ impl TerminalSet {
     /// Whether New terminal may add one: the set holds fewer than [`layout::MAX_TERMINALS`].
     pub fn can_add(&self) -> bool {
         layout::has_room(self.groups.len())
+    }
+
+    /// At the limit, what New terminal offers to close: the oldest idle terminal's id and name. None while there is
+    /// room, and when every terminal runs something.
+    pub fn idle_offer(&self, cx: &App) -> Option<(usize, SharedString)> {
+        if self.can_add() {
+            return None;
+        }
+        let idle = self
+            .groups
+            .iter()
+            .map(|group| group.shells.iter().all(|shell| shell.read(cx).idle()));
+        let group = &self.groups[layout::oldest_idle(idle)?];
+        Some((group.id, group.name.clone()))
+    }
+
+    /// Take the offer: close terminal `id` if it is still idle, since something may have started in it since it was
+    /// offered. Whether it closed.
+    pub fn close_idle(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.groups.iter().position(|group| group.id == id) else {
+            return false;
+        };
+        if !self.groups[ix].shells.iter().all(|shell| shell.read(cx).idle()) {
+            cx.notify();
+            return false;
+        }
+        self.close_group(ix, window, cx);
+        true
     }
 
     /// New terminal: one more at the end of the strip, chosen, while [`TerminalSet::can_add`]. False when full.
@@ -659,6 +687,42 @@ impl TerminalSet {
             .gap(px(4.))
             .overflow_x_scroll()
             .children(tabs.collect::<Vec<_>>())
+            .children((!self.can_add()).then(|| self.render_full(palette, cx)))
+    }
+
+    /// At the limit, after the tabs: why New terminal is off, and the offer to close the oldest idle terminal, or that
+    /// every one runs something.
+    fn render_full(&self, palette: crate::palette::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let offer = self.idle_offer(cx).map(|(id, name)| {
+            div()
+                .id("terminal-close-idle")
+                .debug_selector(|| "terminal-close-idle".into())
+                .flex_none()
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(palette.border)
+                .text_color(palette.foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_idle(id, window, cx);
+                }))
+                .child(close_offer(&name))
+        });
+        let none_idle = offer.is_none();
+        h_flex()
+            .flex_none()
+            .ml(px(8.))
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .child(div().whitespace_nowrap().child(FULL))
+            .when(none_idle, |full| full.child(div().whitespace_nowrap().child(NONE_IDLE)))
+            .children(offer)
     }
 }
 
@@ -938,6 +1002,30 @@ mod tests {
             set.run("npm test", None, true, cx);
             assert_eq!(set.groups.len(), MAX_TERMINALS + 1, "the person asked for this one");
             assert!(!set.can_add());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_full_set_offers_its_oldest_idle_terminal_and_closes_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                WindowAppearance::Light,
+            )))
+        });
+        let (set, cx) = cx.add_window_view(|_, cx| TerminalSet::for_view_test(std::env::temp_dir(), cx));
+        set.update_in(cx, |set, window, cx| {
+            assert_eq!(set.idle_offer(cx), None, "room left: nothing to offer");
+            while set.add(cx) {}
+            // A session's shared terminal can't say what runs in it: it stands in for a busy one.
+            let busy = cx.new(|cx| Terminal::attached(std::rc::Rc::new(|_, _| {}), cx));
+            set.groups[0].shells = vec![busy];
+            assert_eq!(set.idle_offer(cx), Some((2, "Terminal 2".into())));
+            assert!(!set.close_idle(1, window, cx), "a busy terminal stays");
+            assert!(set.close_idle(2, window, cx));
+            assert_eq!(set.groups.len(), MAX_TERMINALS - 1);
+            assert!(set.can_add(), "New terminal works again");
         });
     }
 

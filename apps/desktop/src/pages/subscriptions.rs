@@ -1048,6 +1048,23 @@ impl Plans {
         );
     }
 
+    /// Leaves `account` of `agent` (None: its own login) out of switching, or puts it back: no session moves to it.
+    pub(crate) fn skip_rotation(
+        &mut self,
+        agent: SessionAgent,
+        account: Option<String>,
+        skip: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_controls(
+            move |settings| {
+                settings.set_rotation_skip(agent.as_str(), account.as_deref(), skip);
+                Ok(())
+            },
+            cx,
+        );
+    }
+
     /// Serialize changes and keep settings I/O off the UI thread.
     fn save_controls(
         &mut self,

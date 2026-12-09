@@ -22,6 +22,7 @@ use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
 use nexus_desktop_core::agent_compaction;
 use nexus_desktop_core::agent_memory::{self as words, MemoryFile, MemoryView, Note};
+use nexus_desktop_core::org_locks::{self, LockedSetting, OrgLock};
 
 /// A line of a file: its note's index in the view, and its place in that note.
 pub type LineKey = (usize, usize);
@@ -184,6 +185,22 @@ impl MemoryPage {
         self.view.as_ref().is_some_and(|view| view.controls)
     }
 
+    /// The organization's lock on personal memory, when an admin locked it off.
+    fn memory_lock(&self, cx: &App) -> Option<OrgLock> {
+        crate::setup::setting_locks::lock(LockedSetting::PersonalMemory, cx)
+    }
+
+    /// With personal memory locked, nothing is saved: the page says why and sends nothing. Forgetting still goes.
+    pub(super) fn refuse_if_locked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lock) = self.memory_lock(cx) else {
+            return false;
+        };
+        self.adding = false;
+        self.status = Some(org_locks::memory_off_text(&self.ctx.org_name, &lock));
+        cx.notify();
+        true
+    }
+
     #[cfg(test)]
     pub fn files(&self) -> &[MemoryFile] {
         &self.files
@@ -210,6 +227,12 @@ impl MemoryPage {
         self.delete_line(key, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn add_note(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.adder.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.add(window, cx);
+    }
+
     fn pick_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.open = Some(path);
         self.picked = None;
@@ -226,7 +249,7 @@ impl MemoryPage {
         done: impl FnOnce(&mut Self, serde_json::Value, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(made) = made else { return };
-        if self.working {
+        if self.working || (!forgetting && self.refuse_if_locked(cx)) {
             return;
         }
         self.working = true;
@@ -328,6 +351,9 @@ impl MemoryPage {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_if_locked(cx) {
+            return;
+        }
         let text = self.adder.read(cx).value().to_string();
         let text = match words::note_draft(&text) {
             Ok(text) => text,
@@ -592,8 +618,11 @@ impl Render for MemoryPage {
             );
         }
 
-        // The head of the open file: its name, facts and last change, then the switches.
+        // The head of the open file: its name, facts and last change, then the switches. With personal memory locked
+        // off, what would save a note goes, and the lock names who locked it.
+        let lock = self.memory_lock(cx);
         let controls = view.controls;
+        let saving = controls && lock.is_none();
         let name = self.moves.name();
         let paused = view.learning.as_ref().is_some_and(|learning| learning.paused);
         let working = self.working;
@@ -635,19 +664,27 @@ impl Render for MemoryPage {
                     ),
             );
         }
+        if let Some(lock) = &lock {
+            head = head.child(crate::setup::setting_locks::reason(lock, palette));
+        }
+        if saving {
+            head = head.child(
+                h_flex().gap(px(8.)).text_color(palette.muted).child("Learning").child(
+                    ui::switch("memory-learning", !paused, working, palette)
+                        .on_click(cx.listener(move |page, _, window, cx| page.pause(!paused, window, cx))),
+                ),
+            );
+        }
         if controls {
-            head = head
-                .child(
-                    h_flex().gap(px(8.)).text_color(palette.muted).child("Learning").child(
-                        ui::switch("memory-learning", !paused, working, palette)
-                            .on_click(cx.listener(move |page, _, window, cx| page.pause(!paused, window, cx))),
-                    ),
-                )
-                .child(pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))))
-                .child(
-                    pill("memory-import", "Import", palette)
-                        .on_click(cx.listener(|page, _, window, cx| page.open_import(window, cx))),
-                );
+            head = head.child(
+                pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))),
+            );
+        }
+        if saving {
+            head = head.child(
+                pill("memory-import", "Import", palette)
+                    .on_click(cx.listener(|page, _, window, cx| page.open_import(window, cx))),
+            );
         }
         if !self.files.is_empty() && !self.forget_all {
             head = head.child(pill("memory-forget-all", "Forget all", palette).on_click(cx.listener(
@@ -662,6 +699,9 @@ impl Render for MemoryPage {
         let mut notes = v_flex().w_full().gap(px(10.)).px(px(16.)).pt(px(12.));
         if let Some(bar) = self.import_bar(cx, palette) {
             notes = notes.child(bar);
+        }
+        if let (Some(lock), None) = (&lock, &self.status) {
+            notes = notes.child(quiet(org_locks::memory_off_text(&self.ctx.org_name, lock), palette));
         }
         if let Some(status) = &self.status {
             notes = notes.child(quiet(status.clone(), palette));
@@ -682,7 +722,7 @@ impl Render for MemoryPage {
                 palette,
             ));
         }
-        if controls && paused {
+        if saving && paused {
             let since = view
                 .learning
                 .as_ref()
@@ -701,7 +741,7 @@ impl Render for MemoryPage {
                     .child(primary_pill("memory-resume", "Resume", palette).on_click(cx.listener(|page, _, window, cx| page.pause(false, window, cx)))),
             );
         }
-        if controls {
+        if saving {
             if self.adding {
                 notes = notes.child(self.editor_view(
                     "memory-add",

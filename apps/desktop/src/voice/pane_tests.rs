@@ -102,6 +102,19 @@ fn pane(
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,
 ) {
+    open(cx, false)
+}
+
+/// [`pane`], for the Assistant or, with `session`, for a Code session.
+fn open(
+    cx: &mut TestAppContext,
+    session: bool,
+) -> (
+    Entity<VoicePane>,
+    Fake,
+    Rc<RefCell<Vec<VoiceEvent>>>,
+    &mut VisualTestContext,
+) {
     let fake = Fake::default();
     let (senses, speaker) = (fake.clone(), fake.clone());
     cx.update(|cx| {
@@ -111,8 +124,10 @@ fn pane(
             gpui_kit::WindowAppearance::Dark,
         )));
     });
-    let (pane, cx) =
-        cx.add_window_view(move |window, cx| VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx));
+    let (pane, cx) = cx.add_window_view(move |window, cx| match session {
+        true => VoicePane::for_session(Rc::new(senses), Box::new(speaker), window, cx),
+        false => VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx),
+    });
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|_, cx| {
@@ -194,6 +209,39 @@ fn a_spoken_turn_is_asked_in_the_conversation_said_and_captioned_both_sides(cx: 
     cx.run_until_parked();
     let body = fake.0.borrow().asks[1].0.clone();
     assert!(body.contains("\"conversation\":\"c-1\""), "{body}");
+}
+
+#[gpui_kit::test]
+fn a_code_sessions_turn_is_relayed_not_asked_and_its_answer_said(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = open(cx, true);
+    fake.hear(Heard::Turn("Run the tests.".into()));
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Thinking);
+    assert!(
+        fake.0.borrow().asks.is_empty(),
+        "a session's turn never goes to the agent API"
+    );
+    let relayed = events.borrow().iter().find_map(|event| match event {
+        VoiceEvent::Relay { turn, words } => Some((*turn, words.clone())),
+        _ => None,
+    });
+    let (turn, words) = relayed.expect("the turn goes to the session");
+    assert_eq!(words, "Run the tests.");
+    pane.update(cx, |pane, cx| {
+        pane.answered(
+            turn,
+            crate::voice::call::VoiceReply::Said {
+                say: "All tests pass.".into(),
+                needs_you: false,
+                messages: Vec::new(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Speaking);
+    assert_eq!(fake.0.borrow().said, ["All tests pass."]);
+    assert!(shows("voice-caption-you", cx) && shows("voice-caption-nexus", cx));
 }
 
 #[gpui_kit::test]

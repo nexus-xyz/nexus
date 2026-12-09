@@ -1156,10 +1156,49 @@ pub enum WbEvent {
     Notice {
         text: String,
     },
+    /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
+    /// the agent, and no agent reads it.
+    VoiceCall(VoiceCall),
     Error {
         text: String,
         detail: Option<String>,
     },
+}
+
+/// A session's voice call as its end-of-call card shows it: how long, what it did or asked, and what each side said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCall {
+    /// When the call started, ms since 1970.
+    pub started_at: i64,
+    /// "4 min", or "40 s" for a call under a minute.
+    pub length: String,
+    /// The line under the card's title: "4 min · 2 questions".
+    pub line: String,
+    /// Whether `done` names things done or asked for, not only questions.
+    pub acted: bool,
+    /// One line each: what was done, or what was asked.
+    pub done: Vec<String>,
+    /// What each side said, in order.
+    pub turns: Vec<VoiceLine>,
+}
+
+/// One side of a voice call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceLine {
+    pub who: VoiceSide,
+    pub text: String,
+    /// When it was said, ms since 1970.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceSide {
+    /// The person.
+    You,
+    Nexus,
 }
 
 impl WbEvent {

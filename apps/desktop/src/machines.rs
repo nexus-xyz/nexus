@@ -1144,6 +1144,18 @@ impl Machines {
         }
     }
 
+    /// Where `machine`'s connection stands ([`nexus_remote::machine::Remote::retry_state`]); None when it has no relay
+    /// here.
+    pub fn retry_state(&self, machine: &str) -> Option<nexus_remote::retry::Retry> {
+        self.remote(machine).ok().map(|remote| remote.retry_state())
+    }
+
+    /// A saved server's next try, once its wait is over ([`nexus_remote::machine::Remote::retry_if_due`]). The view
+    /// that shows `machine` calls it while open.
+    pub fn retry_if_due(&self, machine: &str) -> bool {
+        self.remote(machine).is_ok_and(|remote| remote.retry_if_due())
+    }
+
     /// "Retry": connect again now. A cloud machine wakes when it sleeps.
     pub fn reconnect(&self, machine: &str) -> Result<(), String> {
         match self.caller(machine)? {

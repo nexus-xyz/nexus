@@ -102,6 +102,37 @@ impl Workspace {
         }
     }
 
+    /// Under a refused New terminal in "+": the offer to close the oldest idle terminal, or that every one runs
+    /// something. Closing it keeps the menu open, so New terminal is there again.
+    pub(super) fn render_terminal_offer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let offer = self.side.terminal().and_then(|set| set.read(cx).idle_offer(cx));
+        let row = h_flex()
+            .id("side-plus-close-idle-terminal")
+            .debug_selector(|| "side-plus-close-idle-terminal".into())
+            .h(px(32.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .text_size(px(13.));
+        match offer {
+            Some((id, name)) => row
+                .text_color(palette.foreground)
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(set) = this.side.terminal().cloned() {
+                        set.update(cx, |set, cx| set.close_idle(id, window, cx));
+                    }
+                    cx.notify();
+                }))
+                .child(Icon::new(Lucide::X).size(px(15.)).text_color(palette.icon))
+                .child(crate::side::terminals::close_offer(&name)),
+            None => row.text_color(palette.faint).child(crate::side::terminals::NONE_IDLE),
+        }
+        .into_any_element()
+    }
+
     /// Its name, as its tab says it: the terminal tool is Commands while the session shares its commands.
     pub(super) fn entry_label(&self, entry: Entry) -> &'static str {
         match entry {

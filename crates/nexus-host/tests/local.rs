@@ -28,7 +28,8 @@ use tokio::sync::mpsc;
 
 const APP_TOKEN: &str = "nxc_the_apps_own_token";
 
-/// Gateway's stand-in: every call answered with the same small JSON; what was asked, with its `Authorization`, kept.
+/// Gateway's stand-in: every call answered with the same small JSON, except the agent session token route, which
+/// it does not have; what was asked, with its `Authorization`, kept.
 struct Gateway {
     url: String,
     seen: Arc<Mutex<Vec<(String, String)>>>,
@@ -106,12 +107,21 @@ async fn answer(mut stream: tokio::net::TcpStream, seen: Arc<Mutex<Vec<(String, 
         request.extend_from_slice(&chunk[..read]);
     }
     let line = head.lines().next().unwrap_or_default().to_string();
+    // A Gateway with agent session keys off: the token route is not there.
+    let minting = line.starts_with("POST /v1/agents/sessions/") && line.contains("/token ");
     if let Ok(mut seen) = seen.lock() {
         seen.push((line, header("authorization")));
     }
-    let body = r#"{"id":"ns_local","data":[]}"#;
+    let (status, body) = if minting {
+        (
+            "404 Not Found",
+            r#"{"error":{"message":"no such endpoint","code":"not_found"}}"#,
+        )
+    } else {
+        ("200 OK", r#"{"id":"ns_local","data":[]}"#)
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes()).await;
