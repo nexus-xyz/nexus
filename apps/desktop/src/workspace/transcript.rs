@@ -889,10 +889,14 @@ impl Workspace {
                                                     .text_size(px(12.))
                                                     .text_color(palette.faint)
                                                     .when_some(entry.meta.model.as_deref(), |meta, model| {
-                                                        let maker = super::model_menu::model_row_maker(
-                                                            None,
+                                                        let catalog_maker = self
+                                                            .models
+                                                            .iter()
+                                                            .find(|choice| choice.id == model)
+                                                            .map(|choice| choice.maker.as_str());
+                                                        let maker = super::model_menu::provider_model_maker(
                                                             Some(model),
-                                                            &self.models,
+                                                            catalog_maker,
                                                         );
                                                         meta.when_some(maker, |meta, maker| {
                                                             meta.child(super::model_menu::maker_mark(

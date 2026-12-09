@@ -813,7 +813,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
-                Some(crate::workspace::new_code::agent_maker(agent)),
+                Some((agent, model)),
                 status == TurnStatus::Error,
                 frame,
                 p,

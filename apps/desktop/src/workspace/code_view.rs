@@ -2881,7 +2881,7 @@ impl Workspace {
                         (!about.is_empty()).then(|| about.into()),
                         agent
                             .or_else(|| self.code_session().map(|session| session.agent))
-                            .map(super::new_code::agent_maker),
+                            .map(|agent| (agent, model.as_deref())),
                         status == TurnStatus::Error,
                         frame,
                         palette,

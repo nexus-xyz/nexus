@@ -12,7 +12,7 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::code_picker::{Catalog, Model, Source};
-use super::model_menu::{maker_mark, model_row_maker};
+use super::model_menu::{maker_mark, provider_model_maker};
 use super::new_code::{LaunchMenu, LaunchRow};
 use super::overlay::OverlaySlot;
 use super::{View, Workspace};
@@ -98,7 +98,7 @@ impl Workspace {
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
         let choice = self.model.as_ref();
-        let maker = super::model_menu::provider_model_maker(
+        let maker = provider_model_maker(
             choice.map(|choice| choice.id.as_str()),
             choice.map(|choice| choice.maker.as_str()),
         );
@@ -126,7 +126,7 @@ impl Workspace {
             .model
             .as_deref()
             .and_then(|id| self.models.iter().find(|model| model.id == id));
-        let maker = model_row_maker(None, row.model.as_deref(), choice.map_or(&[], std::slice::from_ref));
+        let maker = provider_model_maker(row.model.as_deref(), choice.map(|choice| choice.maker.as_str()));
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let fact = |label: &'static str, value: String| {
             h_flex()

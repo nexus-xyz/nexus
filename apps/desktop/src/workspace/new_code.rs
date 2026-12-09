@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
-use super::model_menu::{bottom_fade, maker_mark};
+use super::model_menu::{bottom_fade, harness_model_maker, maker_mark, model_row_maker};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
@@ -2491,7 +2491,11 @@ impl Workspace {
             Payer::Plan => div()
                 .flex_none()
                 .when(!pinned, |mark| mark.opacity(0.55))
-                .child(maker_mark(agent_maker(form.agent), 14., palette))
+                .child(maker_mark(
+                    harness_model_maker(form.agent, form.model.as_deref()),
+                    14.,
+                    palette,
+                ))
                 .into_any_element(),
             Payer::Checking => Icon::new(Lucide::LoaderCircle)
                 .size(px(14.))
@@ -3310,11 +3314,15 @@ impl Workspace {
                 .filter(|ix| *ix < PINNED_MAX)
                 .map(|ix| (ix + 1).to_string());
             let pick_row = row.clone();
-            let maker = super::model_menu::model_row_maker(
-                (!gateway_chat).then_some(row.agent),
-                row.model.as_deref(),
-                &self.models,
-            );
+            let model = row.model.as_deref();
+            let catalog_maker = if gateway_chat {
+                model
+                    .and_then(|id| self.models.iter().find(|choice| choice.id == id))
+                    .map(|choice| choice.maker.as_str())
+            } else {
+                None
+            };
+            let maker = model_row_maker((!gateway_chat).then_some(row.agent), model, catalog_maker);
             list = list.child(
                 h_flex()
                     .id(("launch-row", ix))
@@ -3577,7 +3585,11 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(agent_maker(row.agent), 16., palette)),
+                    .child(maker_mark(
+                        harness_model_maker(row.agent, row.model.as_deref()),
+                        16.,
+                        palette,
+                    )),
             )
             .child(
                 div()
