@@ -55,3 +55,11 @@ it("renders an insight's text as Markdown", () => {
   show({ kind: "insight", text: "**Heads up**: the deploy is late." } as AgentMessage);
   expect(host.querySelector("article")?.textContent).toBe("**Heads up**: the deploy is late.");
 });
+
+it("shows a missing-key refusal in the phone's words, never Gateway's CLI command", () => {
+  const detail = "no Anthropic key for this organization: an owner or admin adds one with `nexus keys add anthropic <key>`";
+  show({ kind: "refused", rule: "r", code: "provider_key_required", detail } as AgentMessage);
+  expect(host.textContent).toContain("No Anthropic key for this organization");
+  expect(host.textContent).toContain("Settings → API keys");
+  expect(host.textContent).not.toContain("nexus keys add");
+});

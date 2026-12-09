@@ -1,6 +1,6 @@
 import { CREDITS_SHORT_TITLE, PAY_NOTICE_FALLBACK_TITLE, PAY_NOTICE_TITLE, type NexusPaysReason, type SubsidyView } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { explainRefusal, freeStartPays, payNotice, planLabel, planOf, storedDetails, usageLine, usageOf, usedUpNotice, type Plan } from "./plan";
+import { assistantRefusal, explainRefusal, freeStartPays, payNotice, planLabel, planOf, storedDetails, usageLine, usageOf, usedUpNotice, type Plan } from "./plan";
 
 const free: Plan = { kind: "free" };
 const payg: Plan = { kind: "payg", credits: true, afterTheFact: false };
@@ -13,6 +13,22 @@ const subsidy = (remainingUsd: number, usableForModelCalls = true): SubsidyView 
   remainingUsd,
   fundedBy: "nexus",
   usableForModelCalls,
+});
+
+describe("an Assistant refusal", () => {
+  it("is the phone's notice when the person can act on it", () => {
+    const detail = "no Anthropic key for this organization: an owner or admin adds one with `nexus keys add anthropic <key>`";
+    expect(assistantRefusal({ code: "provider_key_required", detail }, free)).toEqual({
+      title: "No Anthropic key for this organization",
+      body: "An owner or admin adds one under Settings → API keys.",
+    });
+    expect(assistantRefusal({ code: "credit_exhausted", detail: "" }, payg).title).toBe(CREDITS_SHORT_TITLE);
+  });
+
+  it("is the agent's words otherwise, and never sends the person to pay", () => {
+    expect(assistantRefusal({ detail: "GitHub was connected to read only." }, free)).toEqual({ body: "GitHub was connected to read only." });
+    expect(assistantRefusal({ detail: "Buy more credits in Billing." }, member).body).toMatch(/^Models Nexus runs are paused/);
+  });
 });
 
 describe("plan", () => {

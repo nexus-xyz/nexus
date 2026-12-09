@@ -10,6 +10,7 @@ import { Icon } from "@/icon";
 import { Markdown } from "@/markdown";
 import { BUBBLE, spring } from "@/motion";
 import { NexusMark } from "@/nexus-mark";
+import type { Plan } from "@/plan";
 import { font, mono, text, type Theme } from "@/theme";
 import { QuickReplies, StepLine } from "@/thread-cards";
 import { useAssistantName } from "@/use-assistant-name";
@@ -149,8 +150,11 @@ export function NexusTurn({
   replies,
   onReply,
   onMore,
+  plan,
 }: {
   id?: string;
+  /** How the organization pays, which decides a refusal's words. */
+  plan?: Plan;
   onMore?: (answer: AnswerMenuTarget) => void;
   messages: AgentMessage[];
   name: (model: string) => string;
@@ -167,7 +171,7 @@ export function NexusTurn({
     <NexusSide fresh={fresh}>
       {messages.map((message, i) => (
         <Fragment key={i}>
-          <AgentReply message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} />
+          <AgentReply message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} plan={plan} />
           {onMore && message.kind === "answer" && message.text.trim() ? (
             <Pressable
               style={styles.more}

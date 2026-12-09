@@ -43,6 +43,7 @@ import { font, text, useTheme, type Theme } from "@/theme";
 import { swapIn } from "@/thinking";
 import { BAR_HEIGHT, SidebarButton, TopBar } from "@/top-bar";
 import { useToast } from "@/toast";
+import { usePlan } from "@/use-plan";
 import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
@@ -150,6 +151,8 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   const top = insets.top + BAR_HEIGHT;
   const [dock, setDock] = useState(() => ONE_LINE_DOCK + Math.max(insets.bottom, 12));
   const models = useModels(core);
+  // How the organization pays: a refusal says what to do in its words, not Gateway's (`assistantRefusal`).
+  const { plan } = usePlan();
   const kept = useStored<string>("cache", "agent-conversation");
   // What the screen showed, for the drawer's unread count (`assistant-row.ts`).
   const seen = useStored<Seen>("cache", "assistant-seen");
@@ -513,7 +516,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply.
   const voice = useVoiceMode(async (words) => {
     const messages = await send(words, "spoken");
-    return messages ? spokenReply(messages) : UNANSWERED;
+    return messages ? spokenReply(messages, plan) : UNANSWERED;
   });
   // Type leaves voice mode with the composer focused.
   const [typing, setTyping] = useState(false);
@@ -634,6 +637,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                   fresh={isFresh}
                   replies={entry === lastEntry ? replies : undefined}
                   onReply={(reply) => void send(reply, "reply")}
+                  plan={plan}
                 />
               </Fragment>
             );

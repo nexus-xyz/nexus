@@ -324,6 +324,13 @@ describe("what Nexus says for a reply", () => {
     expect(spokenReply([{ kind: "refused", rule: "r", detail: "Your budget is used up." }])).toEqual({ say: "Your budget is used up.", needsYou: false });
     expect(spokenReply([])).toBe(UNANSWERED);
   });
+  it("says a refusal the person can act on in the phone's words, never Gateway's words for the CLI", () => {
+    const detail =
+      "no Anthropic key for this organization: the Gateway API and coding agents run on the organization's own key, never on Nexus credit; an owner or admin adds one with `nexus keys add anthropic <key>`";
+    const { say } = spokenReply([{ kind: "refused", rule: "r", code: "provider_key_required", detail }], { kind: "free" }) as { say: string };
+    expect(say).toBe("No Anthropic key for this organization. An owner or admin adds one under Settings, API keys.");
+    expect(say).not.toMatch(/nexus keys|`|→/);
+  });
 });
 
 describe("the voice", () => {

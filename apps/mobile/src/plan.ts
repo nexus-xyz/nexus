@@ -196,6 +196,15 @@ export const PAYMENT_REFUSAL = "Models Nexus runs are paused for this organizati
  */
 export const refusalWords = (detail: string): string => (PAYMENT_WORDS.test(detail) ? PAYMENT_REFUSAL : detail);
 
+/**
+ * An Assistant refusal as the phone says it: `explainRefusal`'s plain words when the reason is one the person can act
+ * on, never Gateway's words for the CLI (`nexus keys add …`). Any other refusal is the agent's words (`refusalWords`).
+ */
+export function assistantRefusal(refused: { detail: string; code?: string }, plan: Plan): { title?: string; body: string } {
+  const explained = explainRefusal({ code: refused.code, message: refused.detail }, plan);
+  return explained ? { title: explained.title, body: explained.body } : { body: refusalWords(refused.detail) };
+}
+
 export interface Explained extends Notice {
   /** The refusal says the Nexus usage is used up: read it again. */
   usedUp: boolean;

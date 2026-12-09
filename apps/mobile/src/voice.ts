@@ -1,5 +1,6 @@
 import { answerConnects, connectAsk, isNo, isYes, type AgentConnect, type AgentMessage } from "@nexus/kit";
 import { answerText } from "./answer-text";
+import { assistantRefusal, type Plan } from "./plan";
 import type { VoiceState } from "./voice-motion";
 
 export type { VoiceState };
@@ -107,11 +108,12 @@ export type VoiceReply = { say: string; needsYou: boolean; connect?: AgentConnec
 export const UNANSWERED: VoiceReply = { problem: "Nexus did not answer. Try again, or tap Type." };
 
 /**
- * The words Nexus says for a reply: its answers as plain text, a refusal's reason, and, for a write it asks for, that
- * it needs you. The phone never approves a write (Nexus never writes from here), so it says where to approve. An
- * answer that needs an account first is replaced by a question to connect it.
+ * The words Nexus says for a reply: its answers as plain text, a refusal's reason as the screen shows it
+ * (`assistantRefusal`), and, for a write it asks for, that it needs you. The phone never approves a write (Nexus never
+ * writes from here), so it says where to approve. An answer that needs an account first is replaced by a question to
+ * connect it. `plan`: how the organization pays, which decides a refusal's words.
  */
-export function spokenReply(messages: AgentMessage[]): VoiceReply {
+export function spokenReply(messages: AgentMessage[], plan: Plan = { kind: "unknown" }): VoiceReply {
   const parts: string[] = [];
   let needsYou = false;
   const connect: AgentConnect[] = [];
@@ -124,7 +126,7 @@ export function spokenReply(messages: AgentMessage[]): VoiceReply {
     // An answer that needs an account is asked as a question, not read out (A6·e).
     if (message.kind === "answer" && connect.length) continue;
     if (message.kind === "answer") parts.push(answerText(message.text));
-    else if (message.kind === "refused") parts.push(message.detail);
+    else if (message.kind === "refused") parts.push(spokenRefusal(assistantRefusal(message, plan)));
     else if (message.kind === "pending_action") {
       needsYou = true;
       parts.push(`${message.write.summary}. That needs your approval in Nexus UI.`);
@@ -134,6 +136,15 @@ export function spokenReply(messages: AgentMessage[]): VoiceReply {
   const say = parts.filter(Boolean).join("\n\n");
   if (connect.length) return { say, needsYou, connect };
   return say || needsYou ? { say, needsYou } : UNANSWERED;
+}
+
+/** A refusal said aloud: its title, then its body, with a path's arrow ("Settings → API keys") said as a pause. */
+function spokenRefusal({ title, body }: { title?: string; body: string }): string {
+  return [title, body]
+    .filter((part): part is string => Boolean(part))
+    .map((part) => part.replace(/\s*→\s*/g, ", ").trim())
+    .map((part) => (/[.!?]$/.test(part) ? part : `${part}.`))
+    .join(" ");
 }
 
 /** The phone's speech recognizer, as the engine drives it. */

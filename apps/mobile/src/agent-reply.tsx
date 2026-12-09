@@ -8,7 +8,7 @@ import { connectCards, sessionCards } from "@/assistant-cards";
 import { ConnectCard } from "@/connect-card";
 import { Markdown, open } from "@/markdown";
 import { messageStyles } from "@/messages";
-import { refusalWords } from "@/plan";
+import { assistantRefusal, type Plan } from "@/plan";
 import { ProviderMark } from "@/provider-mark";
 import { afterUndo, rememberedRow, type RememberedState } from "@/remembered";
 import { TextCard } from "@/text-card";
@@ -28,7 +28,8 @@ import { WriteConsentPrompt } from "@/write-consent-prompt";
  * width with no bubble (`assistant-bubbles.tsx`). An answer's sessions end it with their link cards
  * (A1·5, `thread-cards.tsx`). A text Nexus prepared is its text card (`text-card.tsx`). A refusal of a write that needs the person's
  * consent at the service ends with the write consent prompt. A note Nexus kept, told or learned, ends the reply with
- * its "Remembered" row and Undo (P-156, `remembered.ts`).
+ * its "Remembered" row and Undo (P-156, `remembered.ts`). `plan`: how the organization pays, which decides a refusal's
+ * words (`assistantRefusal`).
  */
 export function AgentReply({
   message,
@@ -37,6 +38,7 @@ export function AgentReply({
   line = true,
   decide,
   edit,
+  plan = { kind: "unknown" },
 }: {
   message: AgentMessage;
   name: (model: string) => string;
@@ -44,6 +46,7 @@ export function AgentReply({
   line?: boolean;
   decide?: DecideWrite;
   edit?: EditWrite;
+  plan?: Plan;
 }) {
   const assistant = useAssistantName();
   switch (message.kind) {
@@ -74,7 +77,7 @@ export function AgentReply({
     case "refused": {
       // A write that needs the person's consent at the service first: the prompt under the refusal.
       const consent = messageConsent(message);
-      const refused = <Refused detail={message.detail} theme={theme} />;
+      const refused = <Refused said={assistantRefusal(message, plan)} theme={theme} />;
       if (!consent) return refused;
       return (
         <View>
@@ -216,13 +219,14 @@ function Note({ theme, label, children }: { theme: Theme; label?: string; childr
 }
 
 /**
- * A refusal, in the agent's words, unless they send the person to pay (`refusalWords`). No link to billing: the app
- * points to no purchase outside it (App Review 3.1.1).
+ * A refusal as `assistantRefusal` says it: the plain-words title and what to do, or the agent's words. No link to
+ * billing: the app points to no purchase outside it (App Review 3.1.1).
  */
-function Refused({ detail, theme }: { detail: string; theme: Theme }) {
+function Refused({ said, theme }: { said: { title?: string; body: string }; theme: Theme }) {
   return (
     <Note theme={theme} label="Refused">
-      <Text style={[styles.body, { color: theme.foreground }]}>{refusalWords(detail)}</Text>
+      {said.title ? <Text style={[styles.body, styles.title, { color: theme.foreground }]}>{said.title}</Text> : null}
+      <Text style={[styles.body, { color: said.title ? theme.muted : theme.foreground }]}>{said.body}</Text>
     </Note>
   );
 }
@@ -240,6 +244,7 @@ const styles = StyleSheet.create({
   quiet: { ...text.sm, fontFamily: font.regular },
   code: { ...text.xs, fontFamily: mono },
   label: { ...text.xs, fontFamily: font.medium },
+  title: { fontFamily: font.medium },
   underline: { textDecorationLine: "underline" },
   error: { marginBottom: 20, paddingHorizontal: 4 },
   note: { marginBottom: 20, padding: 14, gap: 6, borderRadius: 16, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth },

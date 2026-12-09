@@ -123,6 +123,7 @@ vi.mock("@/markdown", () => ({ Markdown: ({ source }: { source: string }) => cre
 vi.mock("@/messages", () => ({ messageStyles: {}, Question: ({ content }: { content: string }) => createElement("div", null, content) }));
 vi.mock("@/meta", () => ({ AUTO: "nexus/auto" }));
 vi.mock("@/use-share-inbox", () => ({ useSharedHandoff: () => undefined }));
+vi.mock("@/use-plan", () => ({ usePlan: () => ({ plan: { kind: "unknown" } }) }));
 // The paused bar reads the agent API on its own (`paused-bar.tsx`); it draws nothing here.
 vi.mock("@/paused-bar", () => ({ PausedBar: () => null }));
 vi.mock("@/models", () => ({ nameOf: (_: unknown, model: string) => model, useModels: () => [] }));
