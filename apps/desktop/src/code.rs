@@ -1616,6 +1616,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             WbEvent::VoiceCall(call) => {
                 blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
             }
+            // An approved purchase's receipt, at its place (`side/browser/agent/purchase.rs`).
+            WbEvent::Receipt(receipt) => {
+                blocks.place((seq, Block::Notice(receipt.line())), None);
+            }
             WbEvent::ModeChanged { agent, mode, .. } => {
                 blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
             }

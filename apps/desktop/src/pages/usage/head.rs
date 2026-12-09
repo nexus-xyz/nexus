@@ -3,16 +3,18 @@
 use super::*;
 
 pub(super) fn range_buttons(palette: Palette, mut live: Option<(Range, &mut Context<UsagePage>)>) -> Div {
-    ui::tabs(palette).children(Range::ALL.into_iter().enumerate().map(|(ix, range)| {
-        let id = ("usage-range", ix);
-        let Some((picked, cx)) = live.as_mut() else {
-            return ui::disabled_button(id, range.label(), palette);
-        };
-        let tip = range.tip();
-        ui::tab(id, range.label(), *picked == range, palette)
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_range(range, cx)))
-    }))
+    ui::tabs(palette)
+        .debug_selector(|| "usage-range".into())
+        .children(Range::ALL.into_iter().enumerate().map(|(ix, range)| {
+            let id = ("usage-range", ix);
+            let Some((picked, cx)) = live.as_mut() else {
+                return ui::disabled_button(id, range.label(), palette);
+            };
+            let tip = range.tip();
+            ui::tab(id, range.label(), *picked == range, palette)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_range(range, cx)))
+        }))
 }
 
 impl UsagePage {
@@ -35,10 +37,18 @@ impl UsagePage {
             (Tab::Calls, Some(day)) => format!("{org} · {}, UTC", short_date(day)),
             _ => format!("{org} · {} – {}, UTC", short_date(&span.from), short_date(&span.to)),
         };
+        // The title keeps its line whole: when the controls do not fit beside it, they wrap onto a row of their own.
         h_flex()
+            .flex_wrap()
             .items_end()
-            .gap(px(12.))
-            .child(parts::title(subtitle, palette).flex_1().min_w(px(0.)))
+            .gap_x(px(12.))
+            .gap_y(px(12.))
+            .child(
+                parts::title(subtitle, palette)
+                    .debug_selector(|| "usage-title".into())
+                    .flex_grow(1.)
+                    .min_w(px(0.)),
+            )
             .when(self.tab == Tab::Calls && self.can("spend.read_all"), |head| {
                 head.child(
                     h_flex()

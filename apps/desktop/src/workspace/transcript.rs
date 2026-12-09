@@ -159,6 +159,8 @@ pub(super) struct Entry {
     /// Gateway's id, rewind mark and attachments: a question takes Rewind and Edit once it has an id, and a rewound
     /// message shows dimmed.
     pub stored: Stored,
+    /// A voice call that ended after this message: its end-of-call card shows under it (`chat_voice.rs`).
+    pub voice: Option<Box<crate::voice::VoiceSummary>>,
 }
 
 impl Entry {
@@ -182,6 +184,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -205,6 +208,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -261,7 +265,8 @@ impl Entry {
             self.page.as_ref().map(|page| (&page.page_id, page.version)),
             self.meta.line(),
             (self.attachments.images.len(), self.attachments.files.len()),
-            &self.attachment_load,
+            // A voice call's card under it (`chat_voice.rs`).
+            (&self.attachment_load, self.voice.is_some()),
         )
             .hash(&mut hasher);
         hasher.finish()
@@ -463,6 +468,7 @@ impl Workspace {
         ix: usize,
         entries: &[Entry],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
@@ -480,6 +486,12 @@ impl Workspace {
                         column.opacity(super::message_editor::REPLACED_OPACITY)
                     })
                     .child(self.render_entry(entry, entries, ix, last, self.chat_edits.versions.row(ix), palette, cx))
+                    // A voice call's end-of-call card, as the Assistant's thread draws it (`chat_voice.rs`).
+                    .children(entry.voice.as_ref().map(|summary| {
+                        div()
+                            .pt(px(24.))
+                            .child(crate::voice::summary_card(entry.id, summary, palette, window, cx))
+                    }))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -1113,28 +1125,6 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
             180.,
             linear_color_stop(ground, 0.),
             linear_color_stop(ground.opacity(0.), 1.),
-        ))
-}
-
-/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
-/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
-/// than 24px of room under its last line, so the newest text is never dimmed at rest.
-///
-/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
-/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
-/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
-pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
-    let ground = crate::frost::cover(&palette);
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(px(24.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(ground.opacity(0.), 0.),
-            linear_color_stop(ground, 1.),
         ))
 }
 

@@ -20,7 +20,7 @@ struct Preview {
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // A sidebar row truncates its text. The card must explicitly restore wrapping.
-        div().whitespace_nowrap().child(super::super::session_peek::frame(
+        let card = div().whitespace_nowrap().child(super::super::session_peek::frame(
             v_flex()
                 .w_full()
                 .p(px(12.))
@@ -28,7 +28,20 @@ impl Render for Preview {
             true,
             self.palette,
             window,
-        ))
+        ));
+        // The card floats over the open session, as the sidebar draws it: a scroller sits behind it.
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("behind")
+                    .absolute()
+                    .inset_0()
+                    .overflow_y_scroll()
+                    .child(div().h(px(4000.)).debug_selector(|| "behind-content".into())),
+            )
+            .child(deferred(anchored().position(point(px(0.), px(0.))).child(card)).with_priority(1))
     }
 }
 
@@ -69,6 +82,7 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
         );
     }
     let before = cx.debug_bounds("session-peek-review-0").unwrap();
+    let behind = cx.debug_bounds("behind-content").unwrap();
     cx.simulate_mouse_move(card.center(), None, Modifiers::none());
     cx.simulate_event(ScrollEvent {
         position: card.center(),
@@ -83,4 +97,6 @@ fn pull_previews_wrap_inside_the_card_and_scroll_without_clipping(cx: &mut TestA
         cx.debug_bounds("session-peek-review-0")
             .is_none_or(|after| after.top() < before.top())
     );
+    // The wheel scrolls the card alone, not the session under it.
+    assert_eq!(cx.debug_bounds("behind-content").unwrap(), behind);
 }

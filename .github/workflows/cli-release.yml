@@ -45,6 +45,10 @@
 # (the App that may push to the Homebrew tap), and AUR_SSH_PRIVATE_KEY (the AUR account's SSH key). Without them, the
 # tap or the AUR package is not moved and the release still succeeds.
 #
+# Each publishing run posts one Slack notice at its end, from a Slack app that can only post: the secret
+# RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `cli-release`. Without either it posts nothing, and a
+# Slack failure is only a warning. A dry run or a signing rehearsal posts none.
+#
 # Cost per release: one macOS, one Linux and one Windows build (about 15 runner minutes each), and two short jobs.
 name: cli-release
 
@@ -353,6 +357,7 @@ jobs:
       contents: write # the tag and the GitHub release
       id-token: write # the bucket's identity (Workload Identity Federation, no key), and provenance
       attestations: write
+      actions: read # who approved the run, for the Slack notice
     defaults:
       run:
         shell: bash
@@ -631,3 +636,47 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Nexus CLI $VERSION" --notes-file "$notes" "$files"/*
           echo "GitHub release $TAG: ${#names[@]} binaries, their checksums and signatures." >> "$GITHUB_STEP_SUMMARY"
+
+      # One notice per publishing run, as this job's last step. A dry run or a signing rehearsal posts none. A run that
+      # fails before this job posts nothing; its page shows the failure. A Slack failure is a warning: the notice never
+      # fails the release.
+      - name: Post the release notice to Slack
+        if: ${{ !cancelled() && env.PUBLISH == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [[ -z "$SLACK_TOKEN" || -z "$SLACK_CHANNEL" ]]; then
+            echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the cli-release environment."
+            exit 0
+          fi
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ "$OUTCOME" == success ]]; then
+            result="$DOWNLOADS_URL/cli/$CHANNEL/$VERSION/ is published, with the GitHub release $TAG."
+          else
+            result="The release failed. See the run for what it published."
+          fi
+          text="Nexus CLI $VERSION, $CHANNEL. $asked${approvers:+, approved by $approvers}."
+          text+=$'\n'"$result"$'\n'"$run"
+          body="$RUNNER_TEMP/slack-notice.json"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" \
+            '{channel: $channel, text: $text, unfurl_links: false}' > "$body"
+          # The token reaches curl on stdin, never in its arguments, which `ps` shows.
+          reply="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+            curl --silent --max-time 20 --config - -H 'Content-Type: application/json; charset=utf-8' \
+              --data-binary @"$body" https://slack.com/api/chat.postMessage)" || reply=""
+          rm -f "$body"
+          ok="$(jq -r '.ok // false' <<< "$reply" 2> /dev/null)" || ok=false
+          if [[ "$ok" == true ]]; then
+            echo "Slack notice posted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
+            echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
+          fi

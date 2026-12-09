@@ -1105,10 +1105,14 @@ impl Workspace {
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
+        let draft = view.id.clone();
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
     }
 
@@ -1228,6 +1232,8 @@ impl Workspace {
             self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
         }
         view.id = id.to_string();
+        // A voice call in the new session follows its id (`session_voice.rs`).
+        self.code_state.voice.renamed(draft, id);
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
         view.navigation_fresh = true;
@@ -1402,18 +1408,26 @@ impl Workspace {
             .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices. It lies on the fill the
-            // transcript's foot fades into (`transcript::bottom_fade`), across the pane's width.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the pane's ground,
+            // as the transcript does, and marks the strip over it that the transcript's foot fades in (`foot_fade.rs`).
             .child(
-                div().flex_shrink_0().w_full().bg(crate::frost::cover(&palette)).child(
-                    div()
-                        .w_full()
-                        .max_w(px(self.composer_width()))
-                        .mx_auto()
-                        .px(px(24.))
-                        .pb(px(28.))
-                        .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
-                ),
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w_full()
+                    .child(super::foot_fade::mark(super::foot_fade::foot(
+                        &crate::frost::Look::now(&palette),
+                        self.ide_active(),
+                    )))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.composer_width()))
+                            .mx_auto()
+                            .px(px(24.))
+                            .pb(px(28.))
+                            .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                    ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1431,11 +1445,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and the jump to the
-    /// latest. Drawn in its own pane (`pane.rs`).
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and
+    /// the jump to the latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use super::foot_fade::{Layer, layer};
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
+        let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
         let unseen = view.scrollback.unseen();
         // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
         let pinned = super::code_scrollback::pinned_prompt(view);
@@ -1445,6 +1461,8 @@ impl Workspace {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
+            // The foot's fade lies under the text and over it (`foot_fade.rs`).
+            .child(layer(foot, Layer::Under))
             .child(
                 list(
                     view.list.clone(),
@@ -1456,7 +1474,7 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
-            .child(transcript::bottom_fade(palette))
+            .child(layer(foot, Layer::Over))
             .when_some(pinned, |area, (ix, line)| {
                 let pin = super::code_scrollback::render_pinned(line, palette)
                     .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
@@ -1900,6 +1918,25 @@ impl Workspace {
                 button.opacity(0.4)
             }
         });
+        // A proposal (design decision D4): the message's text starts a subsession of this session
+        // (`person_subsession.rs`). It does not wait for the agent; one start at a time.
+        let subsession = self
+            .code_session()
+            .filter(|session| editing.is_none() && super::person_subsession::offered(session, actionable, text))
+            .map(|session| {
+                let button = action(
+                    ("user-subsession", seq as u64),
+                    Lucide::GitBranch,
+                    super::person_subsession::RUN_IN_SUBSESSION,
+                );
+                if self.subsession_starting() {
+                    return button.opacity(0.4);
+                }
+                let (parent, text) = (session.id.clone(), text.to_string());
+                live(button).on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_in_subsession(parent.clone(), text.clone(), window, cx)
+                }))
+            });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
         // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
@@ -1929,8 +1966,13 @@ impl Workspace {
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
-        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
-        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some()) + usize::from(subsession.is_some());
+        let actions = h_flex()
+            .gap(px(2.))
+            .children(rewind)
+            .children(edit)
+            .children(subsession)
+            .child(copy);
         // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
         let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
             Box::new(cx.listener(move |this, _, _, cx| {

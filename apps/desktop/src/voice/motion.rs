@@ -102,11 +102,12 @@ pub fn mark_opacity(state: VoiceState) -> f32 {
     }
 }
 
-/// The voice ring's opacity: 45 % while Nexus speaks, 28 % while it hears you, none otherwise.
+/// The voice ring's opacity: 45 % while Nexus speaks, 28 % while it hears you, 20 % while it thinks, none otherwise.
 pub fn ring_opacity(state: VoiceState) -> f32 {
     match state {
         VoiceState::Speaking => 0.45,
         VoiceState::Listening => 0.28,
+        VoiceState::Thinking => 0.2,
         _ => 0.,
     }
 }
@@ -125,6 +126,22 @@ pub fn ring_ticks(radius: f32, level: f32, clock: f32, reduce: bool) -> [Tick; T
             0.55 + 0.45 * (clock * (0.002 + 0.0007 * (k % 5) as f32) + k as f32 * 2.4).sin()
         };
         let inner = radius - (3. + 9. * clamp(level) * wobble);
+        let (x, y) = (angle.cos(), angle.sin());
+        [(x * radius, y * radius), (x * inner, y * inner)]
+    })
+}
+
+/// Thinking's ring: every tick alike, breathing with the mark (one breath in 2.4 s), from 3 to 6 units long. No
+/// oscillators, so it reads as calm. Under reduced motion, the still, short ring.
+pub fn breathing_ticks(radius: f32, clock: f32, reduce: bool) -> [Tick; TICKS] {
+    let breath = if reduce {
+        0.
+    } else {
+        (1. - (2. * PI * clock / THINK_BREATH).cos()) / 2.
+    };
+    let inner = radius - (3. + 3. * breath);
+    std::array::from_fn(|k| {
+        let angle = 2. * PI * k as f32 / TICKS as f32;
         let (x, y) = (angle.cos(), angle.sin());
         [(x * radius, y * radius), (x * inner, y * inner)]
     })
@@ -198,7 +215,8 @@ mod tests {
     fn the_ring_shows_at_45_percent_speaking_and_28_listening_as_64_ticks() {
         assert_eq!(ring_opacity(VoiceState::Speaking), 0.45);
         assert_eq!(ring_opacity(VoiceState::Listening), 0.28);
-        assert_eq!(ring_opacity(VoiceState::Thinking), 0.);
+        assert_eq!(ring_opacity(VoiceState::Thinking), 0.2);
+        assert_eq!(ring_opacity(VoiceState::Ready), 0.);
         let ticks = ring_ticks(85., 0.5, 100., false);
         assert_eq!(ticks.len(), TICKS);
         for [(ox, oy), (ix, iy)] in ticks {
@@ -211,6 +229,23 @@ mod tests {
         for [(ox, oy), (ix, iy)] in ring_ticks(85., 1., 100., true) {
             assert!(close((ox * ox + oy * oy).sqrt() - (ix * ix + iy * iy).sqrt(), 3.));
         }
+    }
+
+    #[test]
+    fn thinking_breathes_a_calm_ring_of_equal_ticks_and_stands_still_under_reduced_motion() {
+        let length = |ticks: [Tick; TICKS]| {
+            ticks.map(|[(ox, oy), (ix, iy)]| (ox * ox + oy * oy).sqrt() - (ix * ix + iy * iy).sqrt())
+        };
+        for clock in [0., 600., 1200., 2000.] {
+            let lengths = length(breathing_ticks(85., clock, false));
+            assert!(lengths.iter().all(|l| close(*l, lengths[0])), "all ticks alike");
+            assert!((3. - 1e-3..=6. + 1e-3).contains(&lengths[0]));
+        }
+        assert!(
+            close(length(breathing_ticks(85., 1200., false))[0], 6.),
+            "the breath's top"
+        );
+        assert!(close(length(breathing_ticks(85., 1200., true))[0], 3.));
     }
 
     #[test]

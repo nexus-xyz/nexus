@@ -257,7 +257,10 @@ mod tests {
             String::from_utf8(request).unwrap()
         });
         nexus_client::install_tls();
-        let client = nexus_client::Client::new(crate::gateway::client_options(&url, Some("key".into())));
+        let client = nexus_client::Client::new(crate::services::gateway_identity::client_options(
+            &url,
+            Some("key".into()),
+        ));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

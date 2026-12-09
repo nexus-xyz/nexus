@@ -28,27 +28,8 @@ use serde_json::{Value, json};
 use crate::dictation::{self, Dictation, DictationEvent, Problem, Socket};
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
 
-/// `x-nexus-client` on every Gateway call from this build: `desktop/<version>`, the desktop app's surface and this
-/// build's own version ([`crate::channel::VERSION`], such as `0.11.0`). Gateway's desktop
-/// revocations (`desktop_revoked.rs`), logs and metrics read it.
-pub fn client() -> String {
-    format!("desktop/{}", crate::channel::VERSION)
-}
-
-/// `user-agent` on this build's own HTTP calls: `nexus-desktop/<version>`.
-pub fn user_agent() -> String {
-    format!("nexus-desktop/{}", crate::channel::VERSION)
-}
-
-/// The options every Gateway call from this build starts from: [`client`] and [`user_agent`].
-pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
-    ClientOptions {
-        api_key: token,
-        client: Some(client()),
-        user_agent: Some(user_agent()),
-        ..ClientOptions::new(gateway)
-    }
-}
+// Who this build says it is to Gateway, and the options every call starts from (`services/gateway_identity.rs`).
+pub use crate::services::gateway_identity::{client, client_options};
 
 /// A chat as `GET /v1/chat/sessions/{id}` answers it, for [`Event::Opened`].
 #[derive(Debug, Clone)]
@@ -1300,9 +1281,9 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
-    /// Voice mode's voice: one piece of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
-    pub fn say(&self, text: String) -> crate::voice::gateway_voice::Fetching {
-        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), text)
+    /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
+    pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)
     }
 
     /// Search Gateway for the palette (`GET /v1/search`): chats, artifacts, people, teams and models.
@@ -2786,8 +2767,8 @@ mod tests {
                 all
             })
         };
-        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then an
-        // errand's action, refused in Gateway's own shape.
+        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then a
+        // new note, refused in Gateway's own shape.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (read_first, first_read) = std::sync::mpsc::channel::<()>();
@@ -2847,9 +2828,8 @@ mod tests {
         );
         assert_eq!(streamed.last(), Some(&Chunk::End));
 
-        let act = Call::Act {
-            path: "/agent/errands/i1".into(),
-            body: r#"{"action":"done"}"#.into(),
+        let act = Call::AddNote {
+            body: r#"{"text":"Aisle seats"}"#.into(),
         };
         let refused = read(
             gateway.agent_via(true, Some("https://agents.test".into()), act),
@@ -2876,7 +2856,7 @@ mod tests {
             requests[0]
         );
         assert!(
-            requests[1].starts_with("post /v1/agent/errands/i1 http/1.1\r\n"),
+            requests[1].starts_with("post /v1/agent/memory/notes http/1.1\r\n"),
             "{}",
             requests[1]
         );

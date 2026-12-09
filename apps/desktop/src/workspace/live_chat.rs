@@ -17,6 +17,8 @@ pub(super) struct ChatTurns {
     pub(super) asking: Option<u64>,
     /// Chats whose answer goes on after the person left them, by turn.
     pub(super) detached: HashMap<u64, DetachedChat>,
+    /// The panel's voice call, whose spoken turns are the chat's (`chat_voice.rs`).
+    pub(super) voice: super::chat_voice::ChatVoice,
 }
 
 pub(super) struct DetachedChat {
@@ -485,6 +487,8 @@ impl Workspace {
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
+        // A voice call in the chat ends with it (`session_voice.rs`).
+        self.code_state.voice.end_chat(cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
         if !self.detach_live_chat(cx) {
             self.chat_queue_leave(cx);
@@ -658,6 +662,8 @@ impl Workspace {
         self.edit_not_sent(turn, window, cx);
         // The queue holds, or sends the message asked for with Send now.
         self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Stopped, cx);
+        // A spoken turn hears that its answer stopped (`session_voice.rs`).
+        super::session_voice::follow_chat(self, cx);
         cx.notify();
     }
 

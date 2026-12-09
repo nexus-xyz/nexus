@@ -51,6 +51,10 @@ jobs:
       - name: app typecheck
         working-directory: apps/mobile
         run: npm run typecheck
+      # Builds the production bundle a Release build embeds and fails if it holds the debug-only API-key sign-in.
+      - name: release bundle has no debug sign-in
+        working-directory: apps/mobile
+        run: node scripts/release-bundle-check.mjs
       # The config a fork builds with: it resolves, and it names no store account and no host but nexus.inc's.
       # Nexus's own come from the release workflow's variables.
       - name: Expo config
@@ -199,6 +203,12 @@ jobs:
           (sleep 20; curl -sS --max-time 900 -o /dev/null \
             "http://localhost:8081/.expo/.virtual-metro-entry.bundle?platform=android&dev=true&minify=false" \
             >> "$RUNNER_TEMP/maestro/metro.log" 2>&1) &
+      # The debug-only API-key sign-in flow (apps/mobile/.maestro/test-gateway) signs in against this fake: it answers
+      # the one call that sign-in makes. The key is a fixed test value, not a secret.
+      - name: Start the fake Gateway
+        env:
+          FAKE_GATEWAY_KEY: nxk_aaaaaaaaaa
+        run: nohup node apps/mobile/.maestro/test-gateway/fake-gateway.mjs 8787 > "$RUNNER_TEMP/maestro/fake-gateway.log" 2>&1 &
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -215,7 +225,9 @@ jobs:
           script: |
             adb install -r "$RUNNER_TEMP/apk/app-debug.apk"
             adb reverse tcp:8081 tcp:8081
+            adb reverse tcp:8787 tcp:8787
             maestro test -e APP_ID=com.example.nexus --format junit --output "$RUNNER_TEMP/maestro/report.xml" --test-output-dir "$RUNNER_TEMP/maestro" apps/mobile/.maestro
+            maestro test -e APP_ID=com.example.nexus -e GATEWAY_URL=http://127.0.0.1:8787 -e API_KEY=nxk_aaaaaaaaaa --format junit --output "$RUNNER_TEMP/maestro/report-test-gateway.xml" --test-output-dir "$RUNNER_TEMP/maestro/test-gateway" apps/mobile/.maestro/test-gateway/key-sign-in.yaml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -89,6 +89,9 @@ impl Workspace {
         if let Some(session) = moving {
             self.move_to_section(&session, Some(id.clone()), cx);
         }
+        // Its head can be out of the list's sight: the list was scrolled down to the menu it came from.
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -171,7 +174,7 @@ impl Workspace {
             project: session.project_id.clone(),
             from: self.listed_place(session),
             pinned: session.pinned,
-            linked: session.parent.is_some(),
+            linked: super::session_tree::listed_parent(session).is_some(),
             with: Vec::new(),
         };
         let target = match to {
@@ -230,6 +233,8 @@ impl Workspace {
             .add_section(&tr("New section"), crate::code::now_ms());
         self.save_groups();
         self.groups.section_pending = Some(id.clone());
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.reveal(&section_key(&id), cx));
         self.begin_section_rename(&id, true, window, cx);
     }
 
@@ -587,6 +592,10 @@ impl Workspace {
         let expanded = sb.section_show_all.contains(&section.id);
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
+        // A parent's caret folds its subsessions (`session_tree::drawn`); a search folds nothing.
+        let no_folds = std::collections::HashSet::new();
+        let (tree, summaries) =
+            super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
         let gliding = sb.hold.moving(&key, moment);
         // A search folds nothing, as in a project.
         let folded = !filtering && sb.folded_sections.contains(&section.id);
@@ -619,9 +628,11 @@ impl Workspace {
             let rows: Vec<(AnyElement, usize)> = tree
                 .iter()
                 .zip(&families)
+                .zip(&summaries)
                 .filter(|_| expansion.visible())
-                .map(|((session, depth), (top, last))| {
-                    let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
+                .map(|(((session, depth), (top, last)), family)| {
+                    let row =
+                        self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
@@ -911,6 +922,11 @@ impl Workspace {
                 head.child(super::sidebar::status_mark(&mark, state, palette))
             })
             .child(actions)
+            // A section just made scrolls the list to its head (`sidebar_reveal.rs`).
+            .children(
+                sb.reveal
+                    .marker(|key| key == section_key(&section.id), &sb.filter.scroll),
+            )
             .when(menu_open, |head| {
                 head.child(self.render_section_menu(section, palette, cx))
             });

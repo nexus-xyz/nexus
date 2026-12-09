@@ -139,7 +139,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     fn client(url: &str, token: &str) -> Client {
-        Client::new(crate::gateway::client_options(url, Some(token.into())))
+        Client::new(crate::services::gateway_identity::client_options(
+            url,
+            Some(token.into()),
+        ))
     }
     fn temp() -> std::path::PathBuf {
         std::env::temp_dir()
@@ -169,7 +172,10 @@ mod tests {
         assert!(key(&client("http://one.invalid", "secret-one"), "/v1/cloud/account").is_none());
         assert!(
             key(
-                &Client::new(crate::gateway::client_options("http://one.invalid", None)),
+                &Client::new(crate::services::gateway_identity::client_options(
+                    "http://one.invalid",
+                    None
+                )),
                 "/v1/usage"
             )
             .is_none()

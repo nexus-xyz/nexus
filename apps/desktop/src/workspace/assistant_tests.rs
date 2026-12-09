@@ -633,8 +633,6 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
             ("passwords", "Nexus › Passwords and payments", PageId::AgentVault),
             ("memory", "Nexus › Memory", PageId::AgentMemory),
             ("discover", "Nexus › Discover", PageId::AgentDiscover),
-            ("errands", "Nexus › Errands", PageId::AgentErrands),
-            ("projects", "Nexus › Projects", PageId::AgentErrands),
         ] {
             workspace.palette_typed(typed.into(), cx);
             let rows = workspace.palette_rows(cx);
@@ -678,8 +676,8 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.accounts.orgs = vec![other_org("org-a", "Acme", false), other_org("me", "Personal", true)];
-        workspace.open_assistant(PageId::AgentErrands, None, window, cx);
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
+        workspace.open_assistant(PageId::AgentMemory, window, cx);
+        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)));
 
         // The switch leaves for Personal: the view is remembered, and the old account's late answer lands nothing.
         workspace.before_switch(cx);
@@ -689,9 +687,9 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         personal.org = "me".into();
         workspace.org_scope.put_account(Some(personal), cx);
         assert!(workspace.land_after_switch(window, cx));
-        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
+        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");
-        assert_eq!((back.id.as_str(), view), ("org-a", PageId::AgentErrands));
+        assert_eq!((back.id.as_str(), view), ("org-a", PageId::AgentMemory));
 
         // Anywhere else, ⌘[ is the history's.
         workspace.open_inbox(window, cx);
@@ -716,7 +714,6 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
             needs_you,
             unread: 0,
             paused: false,
-            off: false,
             at: now - ago,
         };
         workspace.accounts.set_peek("other", peek(true, 3_600_000));

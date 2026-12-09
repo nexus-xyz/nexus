@@ -1,5 +1,5 @@
 //! The mark is the voice: the app mark in one ink, its light carrying the state, and a quiet ring of 64 level ticks
-//! while Nexus speaks and while it hears you. `motion.rs` holds the maths, as Nexus UI's `voice-mark.tsx` draws it.
+//! while Nexus speaks (its voice's real loudness) and while it hears you; while it thinks, the ring breathes. `motion.rs` holds the maths, as Nexus UI's `voice-mark.tsx` draws it.
 //!
 //! A view of its own, so its frames redraw only the mark (AGENTS.md, render rules 4 to 6). It moves at most 30 times a
 //! second, and only while it has a reason to: a still state (needs you, muted, can't hear you, a poor connection, ended)
@@ -18,8 +18,8 @@ use gpui_kit::*;
 
 use super::call::VoiceState;
 use super::motion::{
-    self, FRAME_MS, LAYERS, RING_ROOM, THINK_TURN, TICKS, Tick, cross_fade, fade, follow, layer_opacity, layer_scale,
-    mark_opacity, mix, rest_angle, ring_opacity, ring_ticks,
+    self, FRAME_MS, LAYERS, RING_ROOM, THINK_TURN, TICKS, Tick, breathing_ticks, cross_fade, fade, follow,
+    layer_opacity, layer_scale, mark_opacity, mix, rest_angle, ring_opacity, ring_ticks,
 };
 
 /// The mark's size in the desktop voice pane.
@@ -222,7 +222,9 @@ impl VoiceMark {
         self.frame = Frame {
             layers,
             ring,
-            ticks: if ring > 0.001 {
+            ticks: if ring > 0.001 && state == VoiceState::Thinking {
+                breathing_ticks(RADIUS, clock, reduce)
+            } else if ring > 0.001 {
                 ring_ticks(RADIUS, smooth, clock, reduce)
             } else {
                 self.frame.ticks
