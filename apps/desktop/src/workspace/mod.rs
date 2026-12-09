@@ -2317,8 +2317,10 @@ impl Workspace {
         };
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
+        // waiting on the card takes the keys (`approval_keys.rs`).
         self.probe_controlled_from(cx);
+        self.dock_request_changed(cx);
         // Cloud machines and organization notifications only run for an account.
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
@@ -2337,8 +2339,10 @@ impl Workspace {
         self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
+        // waiting on the card takes the keys (`approval_keys.rs`).
         self.probe_controlled_from(cx);
+        self.dock_request_changed(cx);
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
         }
@@ -2759,6 +2763,8 @@ impl Workspace {
         }
         // A session key that waited on an older page finishes its move (`code_nav.rs`).
         self.move_code(code_view::CodeView::nav_landed, cx);
+        // A request may have arrived: its card takes the keys (`code_dock.rs`).
+        self.dock_request_changed(cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -2911,6 +2917,7 @@ impl Workspace {
         self.refresh_code(cx);
         // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
         self.follow_secret_request(window, cx);
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -4338,10 +4345,6 @@ impl Render for Workspace {
             }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        if due {
-            self.prepare_question_fields(window, cx);
-            self.focus_approval(window, cx);
-        }
         if self.panel {
             if due {
                 self.sync_chat_column(window, cx);
