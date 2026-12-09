@@ -753,7 +753,7 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// A turn's end, as the session's: the maker's mark and how it ended, then Copy on hover.
+    /// A turn's end, as the session's: the agent's mark and how it ended, then Copy on hover.
     #[allow(clippy::too_many_arguments)]
     fn history_turn(
         &self,
@@ -810,7 +810,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
-                model,
+                Some(crate::workspace::new_code::agent_maker(self.summary.agent)),
                 status == TurnStatus::Error,
                 frame,
                 p,

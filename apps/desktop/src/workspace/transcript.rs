@@ -882,13 +882,21 @@ impl Workspace {
                                         .children(sources)
                                         .when_some(line, |row, line| {
                                             row.child(
-                                                div()
+                                                h_flex()
                                                     .id(("meta", entry.id))
                                                     .min_w(px(0.))
-                                                    .truncate()
+                                                    .gap(px(4.))
                                                     .text_size(px(12.))
                                                     .text_color(palette.faint)
-                                                    .child(line)
+                                                    .when_some(entry.meta.model.as_deref(), |meta, model| {
+                                                        let maker = super::model_menu::model_row_maker(
+                                                            None,
+                                                            Some(model),
+                                                            &self.models,
+                                                        );
+                                                        meta.child(super::model_menu::maker_mark(&maker, 12., palette))
+                                                    })
+                                                    .child(div().min_w(px(0.)).truncate().child(line))
                                                     .when_some(time, |meta, time| {
                                                         meta.tooltip(move |window, cx| {
                                                             Tooltip::new(time.clone()).build(window, cx)

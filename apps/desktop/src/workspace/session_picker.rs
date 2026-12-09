@@ -12,8 +12,8 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::code_picker::{Catalog, Model, Source};
-use super::model_menu::maker_mark;
-use super::new_code::{LaunchMenu, LaunchRow, model_row_maker};
+use super::model_menu::{maker_mark, model_row_maker};
+use super::new_code::{LaunchMenu, LaunchRow};
 use super::overlay::OverlaySlot;
 use super::{View, Workspace};
 use crate::model::{AUTO, ModelChoice, maker_name};
@@ -89,7 +89,7 @@ impl Workspace {
         self.pick_model(model, window, cx);
     }
 
-    /// The open chat's model chip shows the Nexus agent's mark and opens the model panel.
+    /// The open chat's model chip shows the model's maker and opens the model panel.
     pub(super) fn render_chat_model_chip(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = self.overlay.launch_menu() == Some(LaunchMenu::Model);
         let label: SharedString = self
@@ -97,7 +97,10 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, label, open, palette)
+        let maker = self.model.as_ref().map_or_else(String::new, |choice| {
+            model_row_maker(None, Some(&choice.id), std::slice::from_ref(choice))
+        });
+        let chip = super::code_dock::chip("chat-model-chip", &maker, label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -121,7 +124,7 @@ impl Workspace {
             .model
             .as_deref()
             .and_then(|id| self.models.iter().find(|model| model.id == id));
-        let maker = model_row_maker(&row, choice.map_or(&[], std::slice::from_ref));
+        let maker = model_row_maker(None, row.model.as_deref(), choice.map_or(&[], std::slice::from_ref));
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let fact = |label: &'static str, value: String| {
             h_flex()
@@ -139,11 +142,10 @@ impl Workspace {
         let mut facts = v_flex().gap(px(6.));
         facts = facts.child(fact(
             "Maker",
-            if choice.is_some() {
-                maker_name(&maker)
-            } else {
-                "Nexus picks per message".into()
-            },
+            choice.map_or_else(
+                || "Nexus picks per message".into(),
+                |choice| maker_name(if maker.is_empty() { &choice.maker } else { &maker }),
+            ),
         ));
         if let Some(price) = choice.and_then(|choice| choice.output_usd) {
             facts = facts.child(fact("Output", format!("${price:.2} per million tokens")));

@@ -1,13 +1,14 @@
-//! What the model picker (`new_code.rs`'s model panel, the only one) shares with the rest of the app: its search and
-//! cursor across catalog refreshes, the models a picker lists beside an agent's Default row, the list's foot fade
-//! and the makers' marks.
+//! Model picker state, model list helpers, and model and agent marks.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Workspace;
 use super::overlay::OverlaySlot;
-use crate::model::maker_name;
+use nexus_workbench::event::SessionAgent;
+
+use super::new_code::agent_maker;
+use crate::model::{AUTO, ModelChoice, maker_name, provider_of};
 use crate::palette::Palette;
 
 /// The model panel's search, whether it browses every model (More models), the row under the cursor and the list's
@@ -149,8 +150,61 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
         ))
 }
 
-/// Draws the maker's artwork or a tinted mark.
-/// Shows a neutral initial chip for a model maker without a mark, such as `example-ai`.
+/// The mark for a model slot. A harness supplies its own mark for every model.
+pub(super) fn model_row_maker(harness: Option<SessionAgent>, model: Option<&str>, catalog: &[ModelChoice]) -> String {
+    if let Some(agent) = harness {
+        return agent_maker(agent).into();
+    }
+    let Some(model) = model.filter(|id| !matches!(*id, AUTO | super::code_picker::AUTO)) else {
+        return String::new();
+    };
+    let maker = catalog
+        .iter()
+        .find(|choice| choice.id == model)
+        .map(|choice| choice.maker.as_str());
+    provider_model_maker(model, maker)
+}
+
+/// A raw provider model's mark. An empty key draws the neutral mark.
+pub(super) fn provider_model_maker(model: &str, catalog_maker: Option<&str>) -> String {
+    use crate::assets::has_mark;
+
+    catalog_maker
+        .filter(|maker| has_mark(maker))
+        .or_else(|| maker_of(model))
+        .map(str::to_owned)
+        .or_else(|| provider_of(model).filter(|maker| has_mark(maker)))
+        .or_else(|| {
+            let (route, _) = model.rsplit_once('/')?;
+            let (_, maker) = route.rsplit_once('/')?;
+            let maker = maker.to_ascii_lowercase();
+            has_mark(&maker).then_some(maker)
+        })
+        .unwrap_or_default()
+}
+
+/// Which maker's mark a model ID carries.
+fn maker_of(model: &str) -> Option<&'static str> {
+    let model = model.to_ascii_lowercase();
+    if model.starts_with("xai/") {
+        return Some("xai");
+    }
+    let model = model.rsplit('/').next().unwrap_or(&model);
+    if model.starts_with("claude") || ["opus", "sonnet", "haiku"].iter().any(|name| model.starts_with(name)) {
+        Some("anthropic")
+    } else if model.starts_with("gpt") || model.contains("codex") || model.starts_with("o3") || model.starts_with("o4")
+    {
+        Some("openai")
+    } else if model.starts_with("gemini") {
+        Some("google")
+    } else if model.starts_with("grok") {
+        Some("xai")
+    } else {
+        None
+    }
+}
+
+/// Draws a brand mark, or a neutral chip when the key has no artwork.
 pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
     match crate::assets::mark(maker, palette.dark) {
         Some(crate::assets::Mark::Colored(path)) => super::logo::colored_mark(path, size).into_any_element(),
@@ -194,7 +248,101 @@ pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement
 
 #[cfg(test)]
 mod tests {
-    use super::listed_models;
+    use super::{ModelChoice, SessionAgent, listed_models, maker_of, model_row_maker, provider_model_maker};
+
+    #[test]
+    fn harness_picker_rows_always_use_the_agent_mark() {
+        for (agent, model, maker) in [
+            (SessionAgent::Opencode, Some("anthropic/claude-opus-4"), "opencode"),
+            (SessionAgent::Opencode, Some("xai/grok-4"), "opencode"),
+            (SessionAgent::Opencode, None, "opencode"),
+            (SessionAgent::Opencode, Some("auto"), "opencode"),
+            (SessionAgent::Opencode, Some("mystery"), "opencode"),
+            (
+                SessionAgent::Opencode,
+                Some("openrouter/someone/unknown-model"),
+                "opencode",
+            ),
+            (SessionAgent::Antigravity, Some("gpt-5"), "google"),
+            (SessionAgent::Antigravity, Some("claude-opus-4"), "google"),
+            (SessionAgent::Claude, Some("claude-opus-5-5"), "anthropic"),
+            (SessionAgent::Codex, Some("gpt-5.1-codex"), "openai"),
+            #[cfg(feature = "grok")]
+            (SessionAgent::Grok, None, "grok"),
+            #[cfg(feature = "grok")]
+            (SessionAgent::Grok, Some("grok-4"), "grok"),
+        ] {
+            assert_eq!(model_row_maker(Some(agent), model, &[]), maker, "{agent:?} {model:?}");
+            assert!(crate::assets::has_mark(maker));
+        }
+    }
+
+    #[test]
+    fn gateway_picker_rows_use_the_raw_model_maker() {
+        for (model, maker) in [
+            ("grok-4", "xai"),
+            ("claude-opus-4", "anthropic"),
+            ("zai/glm-5.3", "zai"),
+            ("deepseek/deepseek-v4.1-flash", "deepseek"),
+            ("openrouter/anthropic/claude-sonnet-4", "anthropic"),
+            ("openrouter/x-ai/grok-4", "xai"),
+            ("openrouter/qwen/qwen3-coder", "qwen"),
+            ("openrouter/z-ai/glm-4.6", "z-ai"),
+            ("github-copilot/gpt-5", "openai"),
+            ("opencode/grok-code", "xai"),
+            ("xai/grok-4", "xai"),
+        ] {
+            let actual = model_row_maker(None, Some(model), &[]);
+            assert_eq!(actual, maker, "{model}");
+            assert!(crate::assets::has_mark(&actual));
+        }
+        for model in [None, Some("auto"), Some("nexus/auto"), Some("mystery")] {
+            assert_eq!(model_row_maker(None, model, &[]), "");
+        }
+    }
+
+    #[test]
+    fn gateway_picker_rows_prefer_a_known_catalog_maker() {
+        let mut choice = ModelChoice {
+            id: "deepseek/glm-5.3".into(),
+            name: "GLM 5.3".into(),
+            maker: "zai".into(),
+            hint: None,
+            usable: true,
+            off: false,
+            output_usd: None,
+        };
+        let model = Some("deepseek/glm-5.3");
+        assert_eq!(model_row_maker(None, model, std::slice::from_ref(&choice)), "zai");
+        assert_eq!(
+            model_row_maker(Some(SessionAgent::Opencode), model, std::slice::from_ref(&choice)),
+            "opencode"
+        );
+        choice.maker = "example-ai".into();
+        assert_eq!(model_row_maker(None, model, &[choice]), "deepseek");
+    }
+
+    #[test]
+    fn settings_model_catalog_uses_the_xai_mark() {
+        let row = crate::catalog::CatalogModel::from_json(&serde_json::json!({
+            "id": "grok-4",
+            "name": "Grok 4",
+            "owned_by": "xai",
+            "status": "supported"
+        }))
+        .unwrap();
+        assert_eq!(provider_model_maker(&row.id, Some(&row.maker)), "xai");
+    }
+
+    #[test]
+    fn a_model_id_names_its_maker() {
+        assert_eq!(maker_of("claude-opus-5-5"), Some("anthropic"));
+        assert_eq!(maker_of("anthropic/claude-sonnet-4-5"), Some("anthropic"));
+        assert_eq!(maker_of("gpt-5.1-codex"), Some("openai"));
+        assert_eq!(maker_of("grok-4"), Some("xai"));
+        assert_eq!(maker_of("xai/grok-4"), Some("xai"));
+        assert_eq!(maker_of("mystery"), None);
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]

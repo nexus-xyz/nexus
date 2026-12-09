@@ -7,7 +7,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::model_menu::maker_mark;
+use nexus_workbench::event::SessionAgent;
+
+use super::model_menu::{maker_mark, provider_model_maker};
+use super::new_code::agent_maker;
 use crate::model::{AUTO, ModelChoice};
 use crate::palette::Palette;
 use crate::setup::Fixer;
@@ -25,10 +28,11 @@ pub(super) fn blocked_models<'a>(models: &'a [ModelChoice], query: &str) -> Vec<
     rows
 }
 
-/// The blocked models' rows, after the panel's models: the maker, the name and the lock on a second line. `org` names
+/// The blocked models' rows, after the panel's models: the mark, the name and the lock on a second line. `org` names
 /// the organization in the request; `fixer` runs Request access, or the admin's link to the rule.
 pub(super) fn render_blocked_models(
     models: &[ModelChoice],
+    harness: Option<SessionAgent>,
     query: &str,
     org: &str,
     fixer: &Fixer,
@@ -38,6 +42,10 @@ pub(super) fn render_blocked_models(
     blocked_models(models, query)
         .into_iter()
         .map(|model| {
+            let maker = harness.map_or_else(
+                || provider_model_maker(&model.id, Some(&model.maker)),
+                |agent| agent_maker(agent).into(),
+            );
             let lock = org_lock(Item::Model, &model.id, &model.name, org);
             v_flex()
                 .id(SharedString::from(format!("blocked-model-{}", model.id)))
@@ -50,12 +58,7 @@ pub(super) fn render_blocked_models(
                     h_flex()
                         .gap(px(8.))
                         .text_color(palette.muted)
-                        .child(
-                            div()
-                                .flex_none()
-                                .opacity(0.6)
-                                .child(maker_mark(&model.maker, 13., palette)),
-                        )
+                        .child(div().flex_none().opacity(0.6).child(maker_mark(&maker, 13., palette)))
                         .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
                 )
                 .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))

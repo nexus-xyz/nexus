@@ -1677,7 +1677,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            session.agent,
+                            super::new_code::agent_maker(session.agent),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2683,21 +2683,9 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
-/// The session keeps its agent's mark across model changes.
-pub(super) fn session_model_chip_maker(agent: SessionAgent) -> &'static str {
-    super::new_code::agent_maker(agent)
-}
-
-/// The model in the session's toolbar: the agent's mark, then the name as plain text in the bright ink, no chevron,
-/// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
-pub(super) fn chip(
-    id: &'static str,
-    agent: SessionAgent,
-    label: SharedString,
-    open: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    let mark = super::model_menu::maker_mark(session_model_chip_maker(agent), 14., palette);
+/// The model in a session's toolbar, with its mark and name.
+pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    let mark = super::model_menu::maker_mark(maker, 14., palette);
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -2986,7 +2974,18 @@ pub(crate) fn menu_row(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_still(id, label, hint, picked, palette)
+    menu_row_with_mark(id, label, hint, picked, None, palette)
+}
+
+pub(super) fn menu_row_with_mark(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, maker, palette)
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
 }
@@ -2999,6 +2998,17 @@ pub(crate) fn menu_row_still(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, None, palette)
+}
+
+fn menu_row_content(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .w_full()
@@ -3007,6 +3017,13 @@ pub(crate) fn menu_row_still(
         .py(px(6.))
         .gap(px(8.))
         .rounded(px(8.))
+        .when_some(maker, |row, maker| {
+            row.child(
+                div()
+                    .pt(px(2.))
+                    .child(super::model_menu::maker_mark(maker, 13., palette)),
+            )
+        })
         .child(
             v_flex()
                 .flex_1()

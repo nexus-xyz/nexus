@@ -267,19 +267,28 @@ impl SideChat {
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let values = self.picker_values();
         let selected = values.model.as_deref();
+        let maker = Some(crate::workspace::new_code::agent_maker(self.summary.agent));
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
-                menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
+                code_dock::menu_row_with_mark(
+                    "side-model-default",
+                    "Default".into(),
+                    None,
+                    selected.is_none(),
+                    maker,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
-                menu_row(
+                code_dock::menu_row_with_mark(
                     SharedString::from(format!("side-model-{id}")),
                     model.name.clone().into(),
                     None,
                     selected == Some(id.as_str()),
+                    maker,
                     p,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))

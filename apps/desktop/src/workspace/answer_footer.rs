@@ -1,6 +1,4 @@
-//! The transcript parts Code and chat share: the quiet line under an answer (how it ended, and the model's
-//! friendly name and the cost on hover), and the 24px icon buttons that sit in transcript footers and message
-//! actions. One look in both: chat and Code call these rather than drawing their own.
+//! The answer footer shared by Code sessions and side chats, with hover buttons for transcript actions.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
@@ -48,27 +46,6 @@ pub(super) fn cost(usd: f64) -> String {
     }
 }
 
-/// Which maker's mark a model ID carries.
-pub(super) fn maker_of(model: &str) -> Option<&'static str> {
-    let model = model.to_ascii_lowercase();
-    if model.starts_with("xai/") {
-        return Some("xai");
-    }
-    let model = model.rsplit('/').next().unwrap_or(&model);
-    if model.starts_with("claude") || ["opus", "sonnet", "haiku"].iter().any(|name| model.starts_with(name)) {
-        Some("anthropic")
-    } else if model.starts_with("gpt") || model.contains("codex") || model.starts_with("o3") || model.starts_with("o4")
-    {
-        Some("openai")
-    } else if model.starts_with("gemini") {
-        Some("google")
-    } else if model.starts_with("grok") {
-        Some("xai")
-    } else {
-        None
-    }
-}
-
 /// The footer's words: "Opus 5.5 · $0.16", then " · Stopped" (or another ending) when the turn didn't finish.
 /// The cost drops when nothing was billed.
 pub(super) fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) -> String {
@@ -90,7 +67,7 @@ pub(super) fn line(
     id: impl Into<ElementId>,
     words: String,
     tip: Option<SharedString>,
-    model: Option<&str>,
+    mark: Option<&str>,
     failed: bool,
     frame: Option<super::message_actions::Frame>,
     palette: Palette,
@@ -113,7 +90,7 @@ pub(super) fn line(
                 let details = h_flex()
                     .min_w(px(0.))
                     .gap(px(4.))
-                    .when_some(model.and_then(maker_of), |details, maker| {
+                    .when_some(mark, |details, maker| {
                         details.child(super::model_menu::maker_mark(maker, 12., palette))
                     })
                     .child(words);
@@ -129,7 +106,7 @@ pub(super) fn line(
 
 #[cfg(test)]
 mod tests {
-    use super::{cost, maker_of, words};
+    use super::{cost, words};
 
     #[test]
     fn the_footer_reads_model_then_cost_then_how_it_ended() {
@@ -138,15 +115,5 @@ mod tests {
         assert_eq!(words(None, None, Some("Failed")), "Failed");
         assert_eq!(cost(0.004), "<$0.01");
         assert_eq!(cost(1.0), "$1.00");
-    }
-
-    #[test]
-    fn a_model_id_names_its_maker() {
-        assert_eq!(maker_of("claude-opus-5-5"), Some("anthropic"));
-        assert_eq!(maker_of("anthropic/claude-sonnet-4-5"), Some("anthropic"));
-        assert_eq!(maker_of("gpt-5.1-codex"), Some("openai"));
-        assert_eq!(maker_of("grok-4"), Some("xai"));
-        assert_eq!(maker_of("xai/grok-4"), Some("xai"));
-        assert_eq!(maker_of("mystery"), None);
     }
 }

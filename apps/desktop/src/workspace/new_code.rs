@@ -3154,7 +3154,7 @@ impl Workspace {
                 .into_any_element();
         }
         let session = self.session_pick();
-        let plain = self.chat_picker();
+        let gateway_chat = self.chat_picker();
         let panel = self.launch_panel(cx);
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
         let mut groups = panel.groups.into_iter().peekable();
@@ -3180,12 +3180,15 @@ impl Workspace {
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
         // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
-        let lists_gateway = plain
-            || self
-                .launch_picker_catalog()
-                .iter()
-                .any(|catalog| self.opencode_on_gateway(catalog.agent));
-        let blocked = if !calm && lists_gateway {
+        let blocked_harness = (!gateway_chat)
+            .then(|| self.launch_picker_catalog())
+            .and_then(|catalogs| {
+                catalogs
+                    .into_iter()
+                    .map(|catalog| catalog.agent)
+                    .find(|&agent| self.opencode_on_gateway(agent))
+            });
+        let blocked = if !calm && (gateway_chat || blocked_harness.is_some()) {
             let query = self.composer.state(cx).picker.query.clone();
             let org = self
                 .org_scope
@@ -3194,7 +3197,15 @@ impl Workspace {
                 .filter(|org| !org.is_empty())
                 .unwrap_or_else(|| "our organization".into());
             let fixer = self.fixer(cx);
-            super::blocked_models::render_blocked_models(&self.models, &query, &org, &fixer, palette, cx)
+            super::blocked_models::render_blocked_models(
+                &self.models,
+                blocked_harness,
+                &query,
+                &org,
+                &fixer,
+                palette,
+                cx,
+            )
         } else {
             Vec::new()
         };
@@ -3211,7 +3222,7 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(if searching {
                         "No model matches."
-                    } else if plain {
+                    } else if gateway_chat {
                         "Loading models…"
                     } else {
                         "No agent is installed here."
@@ -3318,7 +3329,11 @@ impl Workspace {
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
                     .child(maker_mark(
-                        &model_row_maker(row, if plain { &self.models } else { &[] }),
+                        &super::model_menu::model_row_maker(
+                            (!gateway_chat).then_some(row.agent),
+                            row.model.as_deref(),
+                            &self.models,
+                        ),
                         13.,
                         palette,
                     ))
@@ -3409,10 +3424,8 @@ impl Workspace {
             })
             .child("esc close");
         let detail = match rows.get(self.composer.state(cx).picker.cursor) {
-            Some(row) if plain && row.agent == SessionAgent::Nexus => {
-                Some(self.render_gateway_detail(row.clone(), palette, cx))
-            }
-            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some() && !plain, palette, cx)),
+            Some(row) if gateway_chat => Some(self.render_gateway_detail(row.clone(), palette, cx)),
+            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
             None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
@@ -3555,7 +3568,7 @@ impl Workspace {
         };
         let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
 
-        // The head: the maker, the model's name and, for a new session, its pin.
+        // The head shows the agent's mark, the model's name and its pin.
         let head = h_flex()
             .gap(px(10.))
             .child(
@@ -3567,7 +3580,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(&model_row_maker(&row, &[]), 16., palette)),
+                    .child(maker_mark(agent_maker(row.agent), 16., palette)),
             )
             .child(
                 div()
@@ -4120,30 +4133,6 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
 
-pub(super) fn model_row_maker(row: &LaunchRow, catalog: &[crate::model::ModelChoice]) -> String {
-    use crate::assets::has_mark;
-    match row.model.as_deref() {
-        None | Some(super::code_picker::AUTO) => agent_maker(row.agent).into(),
-        Some(model) => catalog
-            .iter()
-            .find(|choice| choice.id == model && has_mark(&choice.maker))
-            .map(|choice| choice.maker.clone())
-            .or_else(|| {
-                super::answer_footer::maker_of(model)
-                    .filter(|maker| has_mark(maker))
-                    .map(str::to_owned)
-            })
-            .or_else(|| crate::model::provider_of(model).filter(|maker| has_mark(maker)))
-            .or_else(|| {
-                let (route, _) = model.rsplit_once('/')?;
-                let (_, maker) = route.rsplit_once('/')?;
-                let maker = maker.to_ascii_lowercase();
-                has_mark(&maker).then_some(maker)
-            })
-            .unwrap_or_else(|| agent_maker(row.agent).into()),
-    }
-}
-
 /// A chip of the where line: an icon, a value and, when it opens a menu, a chevron. The label truncates, its tooltip has it whole.
 fn context_chip(
     id: &'static str,
@@ -4480,94 +4469,6 @@ fn payer_name(payer: Payer, agent: SessionAgent, org: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn session_model_chip_and_picker_use_different_mark_sources() {
-        use super::*;
-        use crate::workspace::code_dock::session_model_chip_maker;
-
-        for (agent, model, chip_maker, model_maker) in [
-            (SessionAgent::Opencode, "xai/grok-4", "opencode", "xai"),
-            (SessionAgent::Claude, "claude-opus-5-5", "anthropic", "anthropic"),
-            (SessionAgent::Antigravity, "claude-opus-5-5", "google", "anthropic"),
-            #[cfg(feature = "grok")]
-            (SessionAgent::Grok, "grok-4", "grok", "xai"),
-        ] {
-            let row = LaunchRow {
-                agent,
-                model: Some(model.into()),
-            };
-            assert_eq!(session_model_chip_maker(row.agent), chip_maker);
-            assert_eq!(model_row_maker(&row, &[]), model_maker);
-        }
-    }
-
-    #[test]
-    fn picker_rows_show_marks_for_qualified_model_ids() {
-        use super::*;
-
-        for (model, maker) in [
-            ("zai/glm-5.3", "zai"),
-            ("deepseek/deepseek-v4.1-flash", "deepseek"),
-            ("openrouter/anthropic/claude-sonnet-4", "anthropic"),
-            ("openrouter/x-ai/grok-4", "xai"),
-            ("openrouter/qwen/qwen3-coder", "qwen"),
-            ("openrouter/z-ai/glm-4.6", "z-ai"),
-            ("github-copilot/gpt-5", "openai"),
-            ("opencode/grok-code", "xai"),
-            ("xai/grok-4", "xai"),
-        ] {
-            let row = LaunchRow {
-                agent: SessionAgent::Opencode,
-                model: Some(model.into()),
-            };
-            let actual = model_row_maker(&row, &[]);
-            assert_eq!(actual, maker, "{model}");
-            assert!(crate::assets::has_mark(&actual));
-        }
-    }
-
-    #[test]
-    fn picker_rows_fall_back_to_the_agent_mark() {
-        use super::*;
-
-        for model in [
-            None,
-            Some("auto"),
-            Some("mystery"),
-            Some("openrouter/someone/unknown-model"),
-        ] {
-            let row = LaunchRow {
-                agent: SessionAgent::Opencode,
-                model: model.map(str::to_owned),
-            };
-            let actual = model_row_maker(&row, &[]);
-            assert_eq!(actual, "opencode", "{model:?}");
-            assert!(crate::assets::has_mark(&actual));
-        }
-    }
-
-    #[test]
-    fn gateway_picker_rows_use_the_catalog_maker() {
-        use super::*;
-
-        let mut choice = crate::model::ModelChoice {
-            id: "deepseek/glm-5.3".into(),
-            name: "GLM 5.3".into(),
-            maker: "zai".into(),
-            hint: None,
-            usable: true,
-            off: false,
-            output_usd: None,
-        };
-        let row = LaunchRow {
-            agent: SessionAgent::Nexus,
-            model: Some(choice.id.clone()),
-        };
-        assert_eq!(model_row_maker(&row, std::slice::from_ref(&choice)), "zai");
-        choice.maker = "example-ai".into();
-        assert_eq!(model_row_maker(&row, &[choice]), "deepseek");
-    }
-
     fn server_form(models: &[&str]) -> super::CodeForm {
         use super::*;
         let id = nexus_workbench::provider::InstanceId::new("server:test".into());
