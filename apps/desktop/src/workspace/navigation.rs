@@ -140,6 +140,8 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.library.reader = None;
         }
+        // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
