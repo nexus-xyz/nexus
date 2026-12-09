@@ -73,16 +73,16 @@ fn primary_journal_restores_middle_cursor_then_real_back_forward_and_branching(c
         assert_eq!(workspace.journal.at, 2);
         assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
         workspace.go(-1, window, cx);
-        assert_eq!(workspace.open_chat.id(), Some("a"));
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("a"));
         workspace.go(1, window, cx);
         workspace.go(1, window, cx);
-        assert_eq!(workspace.open_chat.id(), Some("b"));
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("b"));
         workspace.go(-1, window, cx);
         workspace.open(&chat("c"), window, cx);
         assert_eq!(workspace.journal.places.len(), 4);
         assert!(matches!(&workspace.journal.places[3],Place::Chat(Some(chat)) if chat.id=="c"));
         workspace.go(1, window, cx);
-        assert_eq!(workspace.open_chat.id(), Some("c"));
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("c"));
     });
     assert!(
         backend
@@ -105,7 +105,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
         workspace.restore_navigation(saved, None, window, cx);
         assert!(matches!(workspace.view, View::Chat));
-        assert!(workspace.open_chat.id().is_none());
+        assert!(workspace.open_chat.head(cx).id().is_none());
         assert!(matches!(workspace.journal.places.last(), Some(Place::Chat(None))));
     });
     let saved = workspace.update_in(cx, |workspace, window, _| {
@@ -119,7 +119,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.open(&chat("tray-request"), window, cx);
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
         workspace.restore_navigation(saved, None, window, cx);
-        assert_eq!(workspace.open_chat.id(), Some("tray-request"));
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("tray-request"));
         assert!(matches!(workspace.journal.places.last(),Some(Place::Chat(Some(chat))) if chat.id=="tray-request"));
     });
 }
@@ -287,7 +287,7 @@ fn actual_primary_envelope_rebinds_fresh_views_and_rejects_a_different_identity(
         assert!(workspace.apply_primary_retained(saved, window, cx));
         assert_eq!(workspace.journal.places.len(), 3);
         workspace.go(-1, window, cx);
-        assert_eq!(workspace.open_chat.id(), Some("a"));
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("a"));
     });
     let saved = workspace.update_in(cx, |workspace, window, cx| {
         let saved = workspace.retain_primary_terminals(cx).expect("retained matching owner");

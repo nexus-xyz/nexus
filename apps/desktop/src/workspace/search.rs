@@ -463,7 +463,7 @@ impl Workspace {
         sessions.sort_by_key(|row| std::cmp::Reverse(row.0));
         PaletteSource {
             sessions,
-            session_rows: self.session_action_rows(),
+            session_rows: self.session_action_rows(cx),
             code_rows: self.code_action_rows(cx),
             new_project_rows: self.new_project_rows(cx),
             command_rows: self.project_command_rows(cx),
@@ -563,7 +563,7 @@ impl Workspace {
         self.overlay.palette()?.entity.read(cx).hand_off_text()
     }
     /// The open session's menu actions (`session_menu.rs` for a Code session, `chat_menu.rs` for a chat).
-    fn session_action_rows(&self) -> Vec<Row> {
+    fn session_action_rows(&self, cx: &App) -> Vec<Row> {
         let row = |icon: Lucide, title: &str, action: SessionAction| Row {
             group: "This session".into(),
             icon,
@@ -654,7 +654,7 @@ impl Workspace {
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.open_chat.id().is_some() => {
+            View::Chat if self.open_chat.head(cx).id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
@@ -691,7 +691,7 @@ impl Workspace {
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
                 rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
-                rows.push(if self.open_chat.archived() {
+                rows.push(if self.open_chat.head(cx).archived() {
                     row(
                         Lucide::ArchiveRestore,
                         "Restore chat from the archive",
@@ -914,7 +914,7 @@ impl Workspace {
                 }
             }
             (View::Chat, action) => {
-                let Some(id) = self.open_chat.id().map(String::from) else {
+                let Some(id) = self.open_chat.head(cx).id().map(String::from) else {
                     return;
                 };
                 match action {

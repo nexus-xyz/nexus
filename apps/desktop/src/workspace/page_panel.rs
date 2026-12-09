@@ -424,7 +424,7 @@ impl Workspace {
         self.keep_shown_page(cx);
         self.page = None;
         // The tab stays, on the page, though the session made nothing.
-        self.mark_artifacts_page();
+        self.mark_artifacts_page(cx);
         self.side.page_returned(false);
         cx.notify();
     }
@@ -1603,7 +1603,8 @@ impl Workspace {
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.open_chat.show(Some(session.id), session.title.into());
+        self.open_chat
+            .edit_head(cx, |head| head.show(Some(session.id), session.title.into()));
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }
