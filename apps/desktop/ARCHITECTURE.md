@@ -133,7 +133,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 
 1. `nexus-desktop-ui`: `src/ui`. No app state.
    It reads and writes its saved choices through the `Saved` trait (`ui/saved.rs`), which `main` installs.
-   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` and `file_icons` move into it.
+   So it no longer imports `desktop_settings` or `paths`. `frost` is in it. Before it moves, `file_icons` moves in.
 2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
    Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
    `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app

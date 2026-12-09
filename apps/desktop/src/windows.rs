@@ -1002,6 +1002,18 @@ pub fn runner(
     Ok(runner)
 }
 
+/// Give every main window the chosen transparency's background now (`frost::apply`). The panel and the detached
+/// windows stay opaque.
+pub(crate) fn apply_frost(cx: &mut App) {
+    let panel = panel(cx).map(|(window, _)| window);
+    let main: Vec<AnyWindowHandle> = windows(cx)
+        .into_iter()
+        .map(|(window, _)| window)
+        .filter(|window| Some(*window) != panel)
+        .collect();
+    crate::frost::apply(main, cx);
+}
+
 /// Every open window with its workspace, the panel's included.
 pub(crate) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
     let shell = cx.global::<Shell>();

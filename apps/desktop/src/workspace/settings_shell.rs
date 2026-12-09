@@ -230,7 +230,7 @@ impl Workspace {
         // The system's reduce transparency may have changed since launch: read it again, and the windows follow after
         // this event (this window is busy until then).
         if entering && crate::frost::read_system() {
-            cx.defer(crate::frost::apply);
+            cx.defer(crate::windows::apply_frost);
         }
         let dest = section.dest();
         let shown: Vec<SettingsSection> = if dest.sections().contains(&section) {

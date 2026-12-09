@@ -20,7 +20,6 @@ mod code_run;
 mod command_tray;
 mod editor_choice;
 mod file_icons;
-mod frost;
 mod gateway;
 mod inbox;
 mod keep_awake;
@@ -71,7 +70,7 @@ pub(crate) use services::stdio;
 pub(crate) use services::touch_id;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, frost, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -191,6 +190,8 @@ fn main() {
     logging::install();
     // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
     services::ui_saved::install();
+    // `NEXUS_FROST_PREVIEW=1`: the windows stay opaque over a painted desktop (`ui/frost.rs`).
+    frost::start_preview(services::config::frost_preview_is_on());
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
     // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
