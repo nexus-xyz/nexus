@@ -144,9 +144,9 @@ fn the_strip_lies_on_whole_device_pixels() {
     for pair in rows.windows(2) {
         assert_eq!(pair[0].bottom(), pair[1].top());
     }
-    for row in &rows {
+    for (index, row) in rows.iter().enumerate() {
         let top = f32::from(row.top()) * 1.6;
-        assert!((top - top.round()).abs() < 1e-3, "a row starts between pixels: {top}");
+        assert!((top - top.round()).abs() < 1e-3, "row {index} starts between pixels");
     }
 }
 
