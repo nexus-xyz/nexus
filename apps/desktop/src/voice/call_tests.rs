@@ -153,23 +153,23 @@ fn it_shows_the_live_words_asks_the_turn_says_the_answer_and_listens_again() {
     let mut h = listening();
     h.call.heard_level(0.4, h.clock);
     assert_eq!(h.call.level, 0.4);
-    h.call.heard_words("find a gift");
+    h.call.heard_words("find a gift", h.clock);
     assert_eq!(h.call.heard, "find a gift");
     h.turn("Find a gift for Ana.");
     assert_eq!(h.asked(), ["Find a gift for Ana."]);
     assert_eq!(h.state(), VoiceState::Thinking);
     assert_eq!(h.call.level, 0.);
-    h.reply(spoken_reply(vec![answer("On it. New errand: **Gift for Ana**.")]));
+    h.reply(spoken_reply(vec![answer("On it. New watch: **Gift for Ana**.")]));
     assert_eq!(h.state(), VoiceState::Speaking);
     assert!(h.log.contains(&Command::Speak {
         turn: h.speak_turn(),
-        text: "On it. New errand: Gift for Ana.".into()
+        text: "On it. New watch: Gift for Ana.".into()
     }));
-    assert_eq!(h.call.said, "On it. New errand: Gift for Ana.");
+    assert_eq!(h.call.said, "On it. New watch: Gift for Ana.");
     let turn = h.speak_turn();
     h.call.word(turn);
     assert_eq!(h.call.level, WORD_LEVEL);
-    h.call.spoken(turn);
+    h.call.spoken(turn, h.clock);
     assert_eq!(h.state(), VoiceState::Listening);
 }
 
@@ -179,9 +179,9 @@ fn it_rests_on_needs_you_after_a_write_that_waits_and_listens_once_the_person_sp
     h.turn("Tell them about Friday.");
     h.reply(spoken_reply(vec![write("Text Ana, Dev and Sam")]));
     let turn = h.speak_turn();
-    h.call.spoken(turn);
+    h.call.spoken(turn, h.clock);
     assert_eq!(h.state(), VoiceState::NeedsYou);
-    h.call.heard_words("and book");
+    h.call.heard_words("and book", h.clock);
     assert_eq!(h.state(), VoiceState::Listening);
 }
 
@@ -209,20 +209,20 @@ fn a_late_answer_of_an_older_turn_changes_nothing() {
     h.call.interrupt();
     h.run();
     h.call.answered(old, spoken_reply(vec![answer("Stale.")]), h.clock);
-    h.call.spoken(old);
+    h.call.spoken(old, h.clock);
     assert_eq!(h.state(), VoiceState::Interrupted);
 }
 
 #[test]
 fn talking_over_it_stops_at_once_yields_for_600_ms_then_listens() {
     let mut h = speaking();
-    h.call.heard_words("wait no stop please");
+    h.call.heard_words("wait no stop please", h.clock);
     h.run();
     assert_eq!(h.log[h.log.len() - 2], Command::Hush);
     assert_eq!(h.state(), VoiceState::Interrupted);
     // The voice's end of the turn it stopped changes nothing.
     let turn = h.speak_turn();
-    h.call.spoken(turn);
+    h.call.spoken(turn, h.clock);
     assert_eq!(h.state(), VoiceState::Interrupted);
     h.fire(YIELD_MS);
     assert_eq!(h.state(), VoiceState::Listening);
@@ -231,7 +231,7 @@ fn talking_over_it_stops_at_once_yields_for_600_ms_then_listens() {
 #[test]
 fn it_does_not_stop_for_its_own_voice_coming_back_through_the_microphone() {
     let mut h = speaking();
-    h.call.heard_words("the uber is about sixty four");
+    h.call.heard_words("the uber is about sixty four", h.clock);
     h.turn("The Uber is about sixty four dollars.");
     assert_eq!(h.state(), VoiceState::Speaking);
     assert_eq!(h.asked(), ["Book the Uber."]);
@@ -281,10 +281,10 @@ fn mute_closes_the_microphone_lets_nexus_finish_then_rests_muted_and_unmute_open
     assert!(h.call.muted());
     assert_eq!(h.last(), Some(&Command::Close));
     assert_eq!(h.state(), VoiceState::Speaking);
-    h.call.heard_words("ignored now because muted");
+    h.call.heard_words("ignored now because muted", h.clock);
     assert_eq!(h.state(), VoiceState::Speaking);
     let turn = h.speak_turn();
-    h.call.spoken(turn);
+    h.call.spoken(turn, h.clock);
     assert_eq!(h.state(), VoiceState::Muted);
     h.call.toggle_mute(h.clock);
     h.run();
@@ -425,4 +425,93 @@ fn every_state_has_one_word() {
     assert_eq!(VoiceState::CantHear.word(), "Can't hear you");
     assert_eq!(VoiceState::PoorConnection.word(), "Poor connection");
     assert_eq!(VoiceState::NeedsYou.word(), "Needs you");
+}
+
+/// A long answer, as the person heard it the day Nexus talked to itself.
+const POINCARE: &str = "The Poincaré conjecture says that every simply connected, closed three-dimensional \
+    manifold is a sphere. Grigori Perelman proved it in 2002 and 2003. He used Richard Hamilton's Ricci flow, \
+    with surgery, and he turned down the Fields Medal.";
+
+/// A call that just said [`POINCARE`] and whose voice stopped at `h.clock`.
+fn just_said_a_long_answer() -> Harness {
+    let mut h = listening();
+    h.turn("How was the Poincaré conjecture proved?");
+    h.reply(spoken_reply(vec![answer(POINCARE)]));
+    let turn = h.speak_turn();
+    h.call.spoken(turn, h.clock);
+    h.run();
+    assert_eq!(h.state(), VoiceState::Listening);
+    h
+}
+
+#[test]
+fn its_own_answer_heard_after_the_voice_stopped_is_not_asked() {
+    let mut h = just_said_a_long_answer();
+    // AssemblyAI ends the turn on silence: the tail of the answer arrives after the voice stopped.
+    h.clock += 800;
+    h.turn("2003. He used Richard Hamilton's Ricci flow, with surgery, and the Fields Medal.");
+    assert_eq!(h.asked(), ["How was the Poincaré conjecture proved?"]);
+    assert_eq!(h.state(), VoiceState::Listening);
+}
+
+#[test]
+fn its_own_words_heard_after_the_voice_stopped_do_not_show_as_yours() {
+    let mut h = just_said_a_long_answer();
+    h.clock += 800;
+    h.call
+        .heard_words("2003 he used richard hamilton's ricci flow", h.clock);
+    assert_eq!(h.call.heard, "How was the Poincaré conjecture proved?");
+    assert_eq!(h.state(), VoiceState::Listening);
+}
+
+#[test]
+fn a_new_question_right_after_the_answer_is_asked() {
+    let mut h = just_said_a_long_answer();
+    h.clock += 300;
+    h.call.heard_words("what about dimension four", h.clock);
+    assert_eq!(h.call.heard, "what about dimension four");
+    h.turn("What about dimension four?");
+    assert_eq!(h.asked().last().map(String::as_str), Some("What about dimension four?"));
+    assert_eq!(h.state(), VoiceState::Thinking);
+}
+
+#[test]
+fn its_own_words_while_it_speaks_neither_stop_it_nor_show_as_yours() {
+    let mut h = listening();
+    h.turn("How was the Poincaré conjecture proved?");
+    h.reply(spoken_reply(vec![answer(POINCARE)]));
+    h.call.heard_words("grigori perelman proved it in 2002", h.clock);
+    assert_eq!(h.state(), VoiceState::Speaking);
+    assert_eq!(h.call.heard, "How was the Poincaré conjecture proved?");
+    // The person talks over it: it stops, and their words are theirs from then on.
+    h.call.heard_words("wait who was hamilton", h.clock);
+    h.run();
+    assert_eq!(h.state(), VoiceState::Interrupted);
+    h.call.heard_words("wait who was hamilton then", h.clock);
+    assert_eq!(h.call.heard, "wait who was hamilton then");
+}
+
+#[test]
+fn the_turn_open_while_it_spoke_stays_its_echo_until_it_ends() {
+    let mut h = listening();
+    h.turn("How was the Poincaré conjecture proved?");
+    h.reply(spoken_reply(vec![answer(POINCARE)]));
+    // The ears' turn opens on the answer while the voice speaks, and ends well after the voice stops.
+    h.call.heard_words("he used richard hamilton's", h.clock);
+    let turn = h.speak_turn();
+    h.call.spoken(turn, h.clock);
+    h.clock += ECHO_TAIL_MS + 1_000;
+    h.turn("He used Richard Hamilton's Ricci flow, with surgery.");
+    assert_eq!(h.asked().len(), 1);
+    // That turn ended: past the tail, the next one is the person's.
+    h.turn("He used Ricci flow, with surgery?");
+    assert_eq!(h.asked().len(), 2);
+}
+
+#[test]
+fn past_the_tail_its_words_are_the_persons_again() {
+    let mut h = just_said_a_long_answer();
+    h.clock += ECHO_TAIL_MS;
+    h.turn("And the Fields Medal.");
+    assert_eq!(h.asked().last().map(String::as_str), Some("And the Fields Medal."));
 }

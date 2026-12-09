@@ -141,7 +141,7 @@ impl Workspace {
         if matches!(self.view, super::View::Code(_)) {
             return self.open_code_find(window, cx);
         }
-        if !matches!(self.view, super::View::Chat) || self.open_chat.entries().is_empty() {
+        if !matches!(self.view, super::View::Chat) || self.open_chat.entries(cx).is_empty() {
             return;
         }
         if self.find.input.is_none() {
@@ -180,10 +180,14 @@ impl Workspace {
         if let Some((input, _)) = &self.find.input {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        for entry in self.open_chat.entries() {
-            if let Some(answer) = &entry.answer {
-                answer.update(cx, |state, cx| state.clear_range_highlights(cx));
-            }
+        let answers: Vec<_> = self
+            .open_chat
+            .entries(cx)
+            .iter()
+            .filter_map(|entry| entry.answer.clone())
+            .collect();
+        for answer in answers {
+            answer.update(cx, |state, cx| state.clear_range_highlights(cx));
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -216,14 +220,14 @@ impl Workspace {
         self.find.version.hash(&mut hasher);
         let lengths: Vec<usize> = self
             .open_chat
-            .entries()
+            .entries(cx)
             .iter()
             .map(|entry| match &entry.answer {
                 Some(answer) => answer.read(cx).rendered_text().len(),
                 None => entry.text.len(),
             })
             .collect();
-        for (entry, length) in self.open_chat.entries().iter().zip(&lengths) {
+        for (entry, length) in self.open_chat.entries(cx).iter().zip(&lengths) {
             (entry.id, length).hash(&mut hasher);
         }
         let stamp = hasher.finish();
@@ -232,7 +236,7 @@ impl Workspace {
             let (query, version) = (self.find.query.clone(), self.find.version);
             let mut hits = Vec::new();
             let mut marks: HashMap<usize, Vec<Range<usize>>> = HashMap::new();
-            for (entry, length) in self.open_chat.entries().iter().zip(&lengths) {
+            for (entry, length) in self.open_chat.entries(cx).iter().zip(&lengths) {
                 let cached = self
                     .find
                     .cache
@@ -283,9 +287,15 @@ impl Workspace {
                 .or_default()
                 .push(RangeHighlight::new(hit.range.clone(), color));
         }
-        for entry in self.open_chat.entries() {
-            if let Some(answer) = &entry.answer {
-                let highlights = by_entry.remove(&entry.id).unwrap_or_default();
+        let answers: Vec<_> = self
+            .open_chat
+            .entries(cx)
+            .iter()
+            .filter_map(|entry| Some((entry.id, entry.answer.clone()?)))
+            .collect();
+        for (id, answer) in answers {
+            {
+                let highlights = by_entry.remove(&id).unwrap_or_default();
                 answer.update(cx, |state, cx| {
                     if highlights.is_empty() {
                         state.clear_range_highlights(cx);
@@ -303,12 +313,13 @@ impl Workspace {
         let Some(hit) = self.find.hits.get(self.find.current).cloned() else {
             return;
         };
-        let Some((ix, entry)) = self
+        let Some((ix, answer)) = self
             .open_chat
-            .entries()
+            .entries(cx)
             .iter()
             .enumerate()
             .find(|(_, entry)| entry.id == hit.entry)
+            .map(|(ix, entry)| (ix, entry.answer.clone()))
         else {
             return;
         };
@@ -316,7 +327,7 @@ impl Workspace {
         self.chat_list.list.scroll_to_reveal_item(ix);
         // The text view finds the line and tells the transcript (`on_reveal`, in `transcript.rs`). A question is one
         // bubble: showing its message shows the match.
-        if let Some(answer) = &entry.answer {
+        if let Some(answer) = answer {
             answer.update(cx, |state, cx| {
                 if let Err(error) = state.reveal_range(hit.range, cx) {
                     log::warn!("Chat find could not scroll to a match: {error:?}");

@@ -199,12 +199,11 @@ impl Workspace {
             .child(agent_tag(result.agent, palette))
             .child(div().flex_1())
             .child(motion::fade_to(
-                div().flex_none().child(self.open_button(
-                    ("session-result-open", key),
-                    &result.session_id,
-                    palette,
-                    cx,
-                )),
+                h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(self.beside_button(("session-result-beside", key), &result.session_id, palette, cx))
+                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
                 ("session-result-actions", key),
                 if shown { 1. } else { 0. },
             ))
@@ -321,6 +320,27 @@ impl Workspace {
                 this.open_code(&thread, window, cx);
             },
         ))
+    }
+
+    /// Show the child that wrote a result in this session's Workbench, beside the conversation (`subsession_view.rs`).
+    fn beside_button(
+        &self,
+        id: impl Into<ElementId>,
+        thread: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let thread = thread.to_string();
+        icon_button(
+            id,
+            Lucide::PanelRightOpen,
+            tr(super::subsession_view::OPEN_BESIDE),
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_subsession_beside(&thread, window, cx);
+        }))
     }
 
     /// Copy the message as written; a check and "Copied" for a moment after.

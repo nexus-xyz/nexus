@@ -187,6 +187,94 @@ fn it_listens_with_the_pane_focused_and_mute_type_end_in_order(cx: &mut TestAppC
     assert!(mute.left() < typing.left() && typing.left() < end.left());
 }
 
+/// Draws the window twice: the caption's fade follows the layout of the frame before.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn mute_type_end_are_round_buttons_in_one_row_with_their_names_under_them(cx: &mut TestAppContext) {
+    let (_, _, _, cx) = pane(cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let buttons = ["voice-mute", "voice-type", "voice-end"].map(|id| cx.debug_bounds(id).expect(id));
+    let [mute, typing, end] = buttons;
+    // One row, in order, the same size, and spaced alike.
+    assert!(mute.right() < typing.left() && typing.right() < end.left());
+    for button in [typing, end] {
+        assert!((button.top() - mute.top()).abs() < gpui_kit::px(0.5), "{button:?}");
+        assert_eq!(button.size, mute.size);
+    }
+    assert!(((typing.left() - mute.right()) - (end.left() - typing.right())).abs() < gpui_kit::px(0.5));
+    // Each holds a 52 px disc and its name under it: taller than the disc.
+    assert!(mute.size.width >= gpui_kit::px(super::DISC), "{mute:?}");
+    assert!(mute.size.height > gpui_kit::px(super::DISC + 8.), "{mute:?}");
+    // The row is centred in the pane.
+    let pane = cx.debug_bounds("voice-pane").expect("the pane");
+    let middle = (mute.left() + end.right()) / 2.;
+    assert!(
+        (middle - pane.center().x).abs() < gpui_kit::px(1.),
+        "{middle:?} in {pane:?}"
+    );
+    // Each name sits under its disc, centred on it.
+    for (id, disc, name) in [
+        ("voice-mute", "voice-mute-disc", "voice-mute-name"),
+        ("voice-type", "voice-type-disc", "voice-type-name"),
+        ("voice-end", "voice-end-disc", "voice-end-name"),
+    ] {
+        let disc = cx.debug_bounds(disc).expect("a disc");
+        let name = cx.debug_bounds(name).expect("a name");
+        assert_eq!(disc.size.width, gpui_kit::px(super::DISC));
+        assert!(
+            name.top() >= disc.bottom() + gpui_kit::px(8.) - gpui_kit::px(0.5),
+            "{name:?} under {disc:?}"
+        );
+        assert!((name.center().x - disc.center().x).abs() < gpui_kit::px(1.), "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_short_answer_has_no_fade_and_a_long_one_fades_its_top(cx: &mut TestAppContext) {
+    let (_, fake, _, cx) = pane(cx);
+    fake.hear(Heard::Turn("Is it raining?".into()));
+    cx.run_until_parked();
+    fake.answer(serde_json::json!([{ "kind": "answer", "text": "No.", "model": "m" }]));
+    cx.run_until_parked();
+    settle(cx);
+    assert!(cx.debug_bounds("voice-caption-said").is_some());
+    assert!(
+        cx.debug_bounds("voice-caption-fade").is_none(),
+        "nothing is cut, so nothing fades"
+    );
+    fake.finish_speaking();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    fake.hear(Heard::Turn("Tell me about Perelman.".into()));
+    cx.run_until_parked();
+    fake.answer(serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]));
+    cx.run_until_parked();
+    settle(cx);
+    let room = cx.debug_bounds("voice-caption-said-room").expect("the room");
+    let fade = cx.debug_bounds("voice-caption-fade").expect("the top fades");
+    assert_eq!(fade.top(), room.top());
+    assert_eq!(fade.size.width, room.size.width);
+    assert!((fade.size.height - gpui_kit::px(super::SAID_LINE)).abs() < gpui_kit::px(0.5));
+}
+
+#[test]
+fn the_caption_is_cut_only_when_it_starts_above_its_room() {
+    use gpui_kit::{Bounds, point, px, size};
+    let text = |top: f32| Bounds::new(point(px(0.), px(top)), size(px(300.), px(200.)));
+    assert!(super::cut_above(text(40.), px(100.)));
+    assert!(!super::cut_above(text(100.), px(100.)));
+    assert!(
+        !super::cut_above(text(99.8), px(100.)),
+        "half a pixel of rounding is not a cut"
+    );
+}
+
 #[gpui_kit::test]
 fn a_spoken_turn_is_asked_in_the_conversation_said_and_captioned_both_sides(cx: &mut TestAppContext) {
     let (pane, fake, events, cx) = speaking(cx);
@@ -338,3 +426,58 @@ fn mute_closes_the_ears_and_says_so(cx: &mut TestAppContext) {
 }
 
 use super::super::call::YIELD_MS;
+
+/// About 250 words, as the explanation that broke the pane.
+fn long_answer() -> String {
+    let sentence = "Perelman proved the Poincaré conjecture with Richard Hamilton's Ricci flow, cutting the \
+        manifold where the flow would pinch, and he turned down both the Fields Medal and the Millennium Prize. ";
+    let mut text = sentence.repeat(8);
+    text.push_str("The last words are these.");
+    text
+}
+
+#[gpui_kit::test]
+fn a_long_answer_in_a_short_pane_keeps_its_newest_lines_between_the_mark_and_the_foot(cx: &mut TestAppContext) {
+    let (pane, fake, _, cx) = pane(cx);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(560.)));
+    let question = "Can you explain to me, slowly and with all the history you know, how the Poincaré conjecture \
+        was finally proved, who proved it, what tools they used, and why it took a whole century to get there?";
+    fake.hear(Heard::Turn(question.into()));
+    cx.run_until_parked();
+    let messages = serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]);
+    fake.answer(messages);
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Speaking);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"))
+    };
+    let head = bounds("voice-head", cx);
+    let mark = bounds("voice-mark", cx);
+    let word = bounds("voice-word", cx);
+    let captions = bounds("voice-captions", cx);
+    let you = bounds("voice-caption-you", cx);
+    let room = bounds("voice-caption-said-room", cx);
+    let said = bounds("voice-caption-said", cx);
+    let foot = bounds("voice-mute", cx);
+    assert!(mark.top() >= head.bottom(), "the mark stays under the header");
+    assert!(
+        word.top() >= mark.bottom() - gpui_kit::px(1.),
+        "the word stays under the mark"
+    );
+    assert!(
+        captions.top() >= word.bottom(),
+        "the captions stay under the mark's word"
+    );
+    assert!(captions.bottom() <= foot.top(), "the captions stay above the foot");
+    assert!(you.top() >= captions.top() && room.bottom() <= captions.bottom());
+    // The person's line is two lines at most, under its label.
+    assert!(you.size.height <= gpui_kit::px(18. + 2. * 19.6 + 1.), "{you:?}");
+    // Nexus's caption shows the part said now: its last line sits at the bottom of the room, the older ones are cut.
+    assert!(room.size.height <= gpui_kit::px(6. * 23. + 1.), "{room:?}");
+    assert!(
+        (said.bottom() - room.bottom()).abs() < gpui_kit::px(1.),
+        "{said:?} in {room:?}"
+    );
+    assert!(said.top() < room.top(), "the start of a long answer is clipped");
+}

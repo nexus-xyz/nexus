@@ -251,7 +251,8 @@ impl Workspace {
 
     /// Once the store's first read is in, the waiting last place opens, or the home when its session is gone. Only
     /// while the window still shows the empty chat and its scope is the same: what the person opened meanwhile stays.
-    pub(super) fn settle_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The list's read calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_last_place(&mut self, cx: &mut Context<Self>) {
         if self.last_place_waiting.is_none() || !self.code_list.loaded {
             return;
         }
@@ -259,16 +260,25 @@ impl Workspace {
             return;
         };
         let idle = matches!(self.view, super::View::Chat)
-            && self.open_chat.id().is_none()
+            && self.open_chat.head(cx).id().is_none()
             && self.composer.text.read(cx).value().trim().is_empty();
         if waiting.scope != self.code_scope || !idle {
             return;
         }
-        cx.defer_in(window, move |this, window, cx| {
-            if !this.resume_last_place(waiting.place, false, window, cx) {
-                this.start_new_session(window, cx);
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let opened = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if !this.resume_last_place(waiting.place, false, window, cx) {
+                        this.start_new_session(window, cx);
+                    }
+                    cx.notify();
+                })
+            });
+            if let Err(error) = opened.and_then(|opened| opened) {
+                eprintln!("nexus-desktop-gpui: last place: {error}");
             }
-            cx.notify();
         });
     }
 }
@@ -498,7 +508,7 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
             workspace.code_list.loaded = true;
-            cx.notify();
+            workspace.settle_last_place(cx);
         });
         cx.run_until_parked();
         workspace.update(cx, |workspace, _| {
@@ -518,12 +528,33 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
             workspace.code_list.loaded = true;
-            cx.notify();
+            workspace.settle_last_place(cx);
         });
         cx.run_until_parked();
         workspace.update(cx, |workspace, _| {
             assert!(matches!(workspace.view, super::super::View::Library));
             assert!(workspace.last_place_waiting.is_none());
+        });
+    }
+
+    /// The store's first read settles the waiting place as it lands, with no frame drawn in between. Its session is
+    /// gone from the list, so the home opens.
+    #[gpui_kit::test]
+    fn the_first_read_landing_settles_the_waiting_place(cx: &mut gpui_kit::TestAppContext) {
+        let (workspace, cx) = fixture(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.resume_last_place(Place::Code("t_gone".into()), false, window, cx));
+            assert!(workspace.last_place_waiting.is_some());
+            workspace.refresh_code_overview(cx);
+        });
+        cx.executor().run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.code_list.loaded, "the read landed");
+            assert!(workspace.last_place_waiting.is_none(), "the landing settled the place");
+            assert!(
+                !matches!(workspace.view, super::super::View::Chat),
+                "the session is gone: the home opens"
+            );
         });
     }
 }

@@ -283,7 +283,7 @@ impl DiscoverPage {
     /// Open another view of the Assistant, after this view's update.
     fn open(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         let (moves, ctx) = (self.moves.clone(), self.ctx.clone());
-        window.defer(cx, move |window, cx| moves.open(&ctx, id, None, window, cx));
+        window.defer(cx, move |window, cx| moves.open(&ctx, id, window, cx));
     }
 
     /// Connect: the connector's card in Settings › Connectors, where its sign-in or key form starts.
@@ -625,7 +625,6 @@ impl DiscoverPage {
                     .into_any_element();
                 let opens = match item.opens {
                     View::Chat => PageId::Agent,
-                    View::Errands => PageId::AgentErrands,
                     View::Memory => PageId::AgentMemory,
                     View::Approvals => PageId::AgentApprovals,
                 };

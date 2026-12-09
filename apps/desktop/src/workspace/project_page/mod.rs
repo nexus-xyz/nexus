@@ -20,7 +20,8 @@ use gpui_kit::*;
 use crate::models::project_create::{Candidate, MemberPick, MemberRole};
 use crate::models::project_parts::Which;
 use crate::models::project_parts_parse::{MemberRow, secret_name_ok};
-use crate::models::project_store::{Kind, ProjectSummary, Role};
+use crate::models::project_repo_base::{shown_base, typed_base};
+use crate::models::project_store::{Kind, ProjectSummary, RepoRef, Role};
 use crate::models::projects_mode::ProjectsMode;
 
 /// A tab of the page.
@@ -88,6 +89,11 @@ pub(super) enum Dialog {
     Remove {
         row: MemberRow,
         name: String,
+    },
+    /// A repository's base branch: the branch a cloud machine clones it at.
+    Base {
+        repo: RepoRef,
+        branch: Entity<InputState>,
     },
 }
 
@@ -414,9 +420,48 @@ impl ProjectPage {
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = None;
         if let Some(id) = self.gateway_id().map(str::to_string) {
-            self.mode.update(cx, |mode, _| mode.clear_secret_save(&id));
+            self.mode.update(cx, |mode, _| {
+                mode.clear_secret_save(&id);
+                mode.clear_base_save(&id);
+            });
         }
         cx.notify();
+    }
+
+    // Repositories.
+
+    /// The base branch dialog for `repo`, its field holding the base it shows now.
+    pub fn open_base(&mut self, repo: RepoRef, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .gateway_id()
+            .and_then(|id| self.mode.read(cx).page(id))
+            .map(|page| page.writes.bases.clone())
+            .unwrap_or_default();
+        let current = shown_base(&repo, &saved).unwrap_or_default();
+        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("The default branch"));
+        branch.update(cx, |state, cx| {
+            state.set_value(current, window, cx);
+            state.focus(window, cx);
+        });
+        self.watch_field(&branch, cx);
+        if let Some(id) = self.gateway_id().map(str::to_string) {
+            self.mode.update(cx, |mode, _| mode.clear_base_save(&id));
+        }
+        self.open_dialog(Dialog::Base { repo, branch }, cx);
+    }
+
+    /// Save the dialog's base: the typed branch, or the default branch for an empty field.
+    pub fn save_base(&mut self, cx: &mut Context<Self>) {
+        let (Some(Dialog::Base { repo, branch }), Some(id)) = (&self.dialog, self.gateway_id().map(str::to_string))
+        else {
+            return;
+        };
+        let Ok(base) = typed_base(&branch.read(cx).value()) else {
+            return;
+        };
+        let (repo, project) = (repo.clone(), self.name(cx));
+        self.mode
+            .update(cx, |mode, cx| mode.set_repo_base(&id, &project, &repo, base, cx));
     }
 
     /// The secret dialog's name and value, when Save may send them.
