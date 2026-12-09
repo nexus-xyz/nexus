@@ -316,9 +316,8 @@ impl Workspace {
     }
 
     /// The chats filed in `home`, newest first.
-    pub(super) fn chats_in(&self, home: &Home) -> Vec<&SessionSummary> {
-        self.chat_sessions
-            .list()
+    pub(super) fn chats_in<'a>(&'a self, home: &Home, chats: &'a [SessionSummary]) -> Vec<&'a SessionSummary> {
+        chats
             .iter()
             .filter(|session| self.chat_project(&session.id).as_ref() == Some(home))
             .collect()
@@ -814,7 +813,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let home = Home::Plain(project.id.clone());
-        let chats = self.chats_in(&home);
+        let chat_rows = self.chat_sessions.rows(cx);
+        let chats = self.chats_in(&home, &chat_rows);
         let folded = self.groups.folded.contains(&project.id);
         // The head is a Code project's (`render_projects`): the cloud slot and the count at rest, and on hover "+" and
         // "⋯" slide in on the right while they make room. The "⋯" menu holds what a plain project can do: Remove.

@@ -55,8 +55,8 @@ TestFlight ("TestFlight" below).
   button in the Assistant. Tap Talk to talk and tap again to send, or hold it while you talk. The words go as a normal
   ask, and Nexus says the answer. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs
   the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
-  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a solo
-  ambient session, so the silent switch mutes it. Android speaks at the media volume. A tone picks one of A17's
+  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
+  playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
   module shows no voice button.
 - **Errands** (Assistant A12): a build with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on` shows the errands that

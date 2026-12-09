@@ -1,6 +1,8 @@
 //! Voice mode's pane (Nexus UI's `voice-pane.tsx`): beside the thread, or over it in a narrow window.
 //! The mark at 120 px with its voice ring, one word under it, then the last two turns as captions (You quiet, Nexus
 //! larger), and Mute · Type · End at the foot. End is the only filled button. Type opens a box under the captions.
+//! The captions are live: the person's last two lines, and the newest six lines of what Nexus says. They fill the room
+//! between the mark and the foot and are clipped there, so a long answer never moves the mark or covers the buttons.
 //! Esc or End leaves voice and keeps the conversation: the summary card and the writes the call asked for land in the
 //! thread ([`VoiceEvent::Ended`]). While Nexus speaks, Space talks over it. The pane itself takes the focus when it
 //! opens, not a button, so Space never presses End by accident.
@@ -36,6 +38,16 @@ const PULSE: Duration = Duration::from_millis(350);
 const SPEECH_GRACE: Duration = Duration::from_millis(300);
 /// The pane's width beside the thread.
 pub const WIDTH: f32 = 400.;
+/// The mark's room (its ring's) and the word under it: the centre never gets less, so nothing overlaps the mark.
+const CENTER_MIN: f32 = super::mark::SIZE * super::motion::RING_ROOM + 4. + 26.;
+/// Nexus's caption: its line height, and the lines it shows at most (the web's six), the newest at the bottom.
+const SAID_LINE: f32 = 23.;
+const SAID_LINES: f32 = 6.;
+/// The person's caption shows two lines at most, then an ellipsis.
+const HEARD_LINES: usize = 2;
+/// The captions' room: the person's two lines and Nexus's six, with their labels. It is fixed, so the mark does not move
+/// while Nexus speaks; in a short pane it shrinks, and the captions are clipped, never the mark or the foot.
+const CAPTIONS_ROOM: f32 = 18. + 2. * 19.6 + 10. + 18. + SAID_LINES * SAID_LINE;
 
 /// The ears and the agent the call uses: the Gateway backend in the app, fakes in the tests.
 pub trait Senses {
@@ -290,7 +302,8 @@ impl VoicePane {
             Command::Speak { turn, text } => {
                 if !self.speaker.speak(&text) {
                     self._speaking = None;
-                    self.call.spoken(turn);
+                    let now = self.now(cx);
+                    self.call.spoken(turn, now);
                     return;
                 }
                 self.call.word(turn);
@@ -303,7 +316,7 @@ impl VoicePane {
                         let go = this.update(cx, |pane, cx| {
                             let speaking = pane.speaker.speaking() || now.duration_since(started) < SPEECH_GRACE;
                             if !speaking {
-                                pane.act(cx, |call, _| call.spoken(turn));
+                                pane.act(cx, |call, now| call.spoken(turn, now));
                                 return false;
                             }
                             if now.duration_since(pulsed) >= PULSE {
@@ -340,7 +353,7 @@ impl VoicePane {
         self.act(cx, |call, now| match heard {
             Heard::Opened => call.ears_opened(opening, now),
             Heard::Failed(problem) => call.ears_failed(opening, problem),
-            Heard::Words(words) => call.heard_words(&words),
+            Heard::Words(words) => call.heard_words(&words, now),
             Heard::Turn(said) => call.heard_turn(&said, now),
             Heard::Level(value) => call.heard_level(value, now),
             Heard::Lost => call.heard_lost(),
@@ -565,6 +578,7 @@ impl Render for VoicePane {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .size_full()
+            .overflow_hidden()
             .pt(px(12.))
             .px(px(24.))
             .pb(px(20.))
@@ -572,6 +586,9 @@ impl Render for VoicePane {
             .text_color(palette.foreground)
             .child(
                 h_flex()
+                    .id("voice-head")
+                    .debug_selector(|| "voice-head".into())
+                    .flex_none()
                     .min_h(px(32.))
                     .justify_between()
                     .child(div().text_size(px(13.)).text_color(palette.faint).child("Voice"))
@@ -597,7 +614,7 @@ impl Render for VoicePane {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_h(px(0.))
+                    .min_h(px(CENTER_MIN))
                     .items_center()
                     .justify_center()
                     .gap(px(4.))
@@ -615,20 +632,27 @@ impl Render for VoicePane {
             .child(
                 v_flex()
                     .id("voice-captions")
+                    .debug_selector(|| "voice-captions".into())
+                    .flex_basis(px(CAPTIONS_ROOM))
+                    .flex_grow_0()
+                    .flex_shrink(1.)
+                    .min_h(px(0.))
+                    .overflow_hidden()
                     .gap(px(10.))
-                    .min_h(px(132.))
-                    .pb(px(20.))
                     .when(!self.call.heard.is_empty(), |captions| {
                         captions.child(
                             v_flex()
                                 .id("voice-caption-you")
                                 .debug_selector(|| "voice-caption-you".into())
+                                .flex_none()
                                 .child(label("You"))
                                 .child(
                                     div()
                                         .text_size(px(13.5))
                                         .line_height(relative(1.45))
                                         .text_color(palette.muted)
+                                        .line_clamp(HEARD_LINES)
+                                        .text_ellipsis()
                                         .child(self.call.heard.clone()),
                                 ),
                         )
@@ -638,20 +662,38 @@ impl Render for VoicePane {
                             v_flex()
                                 .id("voice-caption-nexus")
                                 .debug_selector(|| "voice-caption-nexus".into())
+                                .flex_shrink(1.)
+                                .min_h(px(0.))
                                 .child(label("Nexus"))
+                                // Live captions: the newest lines, as the voice says them. The box is bottom-aligned and
+                                // clips the older lines above; the whole answer is in the thread and the call's card.
                                 .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .line_height(relative(1.45))
-                                        .text_color(palette.strong)
-                                        .child(self.call.said.clone()),
+                                    v_flex()
+                                        .id("voice-caption-said-room")
+                                        .debug_selector(|| "voice-caption-said-room".into())
+                                        .flex_shrink(1.)
+                                        .min_h(px(0.))
+                                        .max_h(px(SAID_LINES * SAID_LINE))
+                                        .overflow_hidden()
+                                        .justify_end()
+                                        .child(
+                                            div()
+                                                .id("voice-caption-said")
+                                                .debug_selector(|| "voice-caption-said".into())
+                                                .flex_none()
+                                                .text_size(px(16.))
+                                                .line_height(px(SAID_LINE))
+                                                .text_color(palette.strong)
+                                                .child(self.call.said.clone()),
+                                        ),
                                 ),
                         )
                     })
-                    .children(problem)
+                    .children(problem.map(|line| line.flex_none()))
                     .when(muted && self.call.problem.is_none(), |captions| {
                         captions.child(
                             div()
+                                .flex_none()
                                 .text_size(px(13.))
                                 .text_color(palette.faint)
                                 .child("Muted. Unmute to talk."),
@@ -660,6 +702,7 @@ impl Render for VoicePane {
                     .children(self.typing.clone().map(|field| {
                         h_flex()
                             .id("voice-type-box")
+                            .flex_none()
                             .debug_selector(|| "voice-type-box".into())
                             .gap(px(8.))
                             .child(
@@ -688,6 +731,8 @@ impl Render for VoicePane {
             )
             .child(
                 h_flex()
+                    .flex_none()
+                    .pt(px(20.))
                     .flex_wrap()
                     .gap(px(8.))
                     .justify_between()

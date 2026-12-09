@@ -66,7 +66,7 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
     delta(&probe, &a, "two ");
     delta(&probe, &a, "three");
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.open_chat.entries().len(), 6);
         assert_eq!(workspace.open_chat.entries()[1].meta.cost_usd, Some(9.0));
         assert_eq!(workspace.open_chat.entries()[1].streamed, "Answer 2");
@@ -81,6 +81,7 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
         assert_eq!(
             workspace
                 .chat_sessions
+                .state(cx)
                 .list()
                 .iter()
                 .filter(|session| session.id == "a")
