@@ -330,12 +330,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.open_chat.entries(cx).is_empty() && !self.chat_open.loading;
-        if self.find.open && empty {
-            self.find.open = false;
-        }
-        self.refresh_find(cx);
+    /// Bring the chat's list and its message versions up to date with the open chat's entries, the open editor, the
+    /// loading line and the notice. The transcript's own view calls it before it draws (`transcript/view.rs`), so a
+    /// change that draws only the transcript keeps the list in step, and the main area's draw does not do it.
+    pub(super) fn sync_chat_list(&mut self, cx: &App) {
         let open = self.chat_edits.rewind.as_ref().map(|open| {
             let mut hasher = DefaultHasher::new();
             let lines = open
@@ -358,6 +356,14 @@ impl Workspace {
             self.chat_open.loading,
             &self.notice,
         );
+    }
+
+    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.open_chat.entries(cx).is_empty() && !self.chat_open.loading;
+        if self.find.open && empty {
+            self.find.open = false;
+        }
+        self.refresh_find(cx);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
