@@ -25,7 +25,9 @@ mod overview_tests;
 mod source_memo;
 mod subagents;
 pub mod versions;
-pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
+pub use subagents::{
+    AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
+};
 
 use crate::side::browser::auto_preview::{self, Signal};
 
@@ -478,6 +480,8 @@ pub enum Block {
         cost_usd: Option<f64>,
         tokens: u64,
         model: Option<String>,
+        /// The agent at this turn, when the transcript has switch events.
+        agent: Option<SessionAgent>,
         reverted: bool,
     },
     Text(String),
@@ -589,6 +593,9 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolOutput {
     pub handoff: Option<HandedOff>,
+    /// The subsession a `start_session` call started, by its session id: the transcript draws its card in place of
+    /// the call's row (`workspace/subsession_card.rs`).
+    pub subsession: Option<String>,
     pub text: String,
     pub error: bool,
     pub truncated: bool,
@@ -616,6 +623,30 @@ impl HandedOff {
     }
 }
 
+/// The subsession a completed `start_session` call started: its answer's `session_id` when the person (or a saved
+/// choice) picked a new session (`"choice": "new"`). None for "Do it here", a refusal or a failed call.
+pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String> {
+    if failed || !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
+        return None;
+    }
+    let text = text.trim();
+    // The answer as the agent got it; some agents hand it back inside a wrapper's text.
+    let json = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &text[start..=end],
+        _ => return None,
+    };
+    let answer: Value = serde_json::from_str(json).ok()?;
+    if answer
+        .get("choice")
+        .and_then(Value::as_str)
+        .is_some_and(|choice| choice != "new")
+    {
+        return None;
+    }
+    let id = answer.get("session_id")?.as_str()?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
 /// One step of the agent's plan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Todo {
@@ -633,7 +664,7 @@ pub enum TodoStatus {
 }
 
 /// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
-fn parse_todos(input: &Value) -> Vec<Todo> {
+pub(crate) fn parse_todos(input: &Value) -> Vec<Todo> {
     let Some(list) = input.get("todos").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1242,6 +1273,11 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
+    // Before the first switch in this page, its source agent ran the turns.
+    let mut agent = events.iter().find_map(|(_, _, event)| match event {
+        WbEvent::AgentSwitched { from, .. } => Some(*from),
+        _ => None,
+    });
     // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
     let crew = subagents::crew(&events);
     // A sub-agent's blocks go under the call that started it (`subagent.rs`).
@@ -1273,6 +1309,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
         match &event {
             WbEvent::TurnStart { .. } => running = true,
             WbEvent::TurnEnd { .. } => running = false,
+            WbEvent::AgentSwitched { to, .. } => agent = Some(*to),
             _ => {}
         }
         if !matches!(
@@ -1438,6 +1475,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                     *shown = crate::code_media::tool_images(images);
                     call.output = Some(ToolOutput {
                         handoff: HandedOff::parse(name, &output, is_error),
+                        subsession: started_subsession(name, &output, is_error),
                         text: output.clone(),
                         error: is_error,
                         truncated,
@@ -1521,6 +1559,7 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
                         cost_usd,
                         tokens: spent.1,
                         model: spent.2.take(),
+                        agent,
                         reverted: false,
                     };
                     turns.push(blocks.place((seq, turn), None));
@@ -1606,6 +1645,10 @@ fn read_blocks(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Bl
             // A voice call held in the session ended: its card, at its place (`workspace/session_voice.rs`).
             WbEvent::VoiceCall(call) => {
                 blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
+            }
+            // An approved purchase's receipt, at its place (`side/browser/agent/purchase.rs`).
+            WbEvent::Receipt(receipt) => {
+                blocks.place((seq, Block::Notice(receipt.line())), None);
             }
             WbEvent::ModeChanged { agent, mode, .. } => {
                 blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
@@ -2214,6 +2257,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: model.map(str::to_string),
+            agent: None,
             reverted: false,
         }
     }
@@ -3164,6 +3208,7 @@ mod tests {
                     cost_usd: None,
                     tokens: 0,
                     model: None,
+                    agent: None,
                     reverted: false,
                 },
                 said(3, "second"),
@@ -3303,6 +3348,7 @@ mod tests {
                     tokens,
                     model,
                     reverted,
+                    ..
                 } => Some((
                     *seq,
                     *status,
@@ -3748,5 +3794,25 @@ mod handoff_tests {
             "a refusal is a plain row"
         );
         assert_eq!(HandedOff::parse("handoff_session", "not json", false), None);
+    }
+
+    #[test]
+    fn a_start_names_its_subsession_only_when_a_new_session_was_made() {
+        use super::started_subsession;
+        let new = r#"{"choice":"new","session_id":"t_child","branch":"nexus/tax-a1b2","status":"starting"}"#;
+        let tool = "mcp__nexus_app__start_session";
+        assert_eq!(started_subsession(tool, new, false).as_deref(), Some("t_child"));
+        assert_eq!(
+            started_subsession("start_session", new, false).as_deref(),
+            Some("t_child")
+        );
+        // A wrapper's text around the answer still reads.
+        let wrapped = format!("Result:\n{new}\n");
+        assert_eq!(started_subsession(tool, &wrapped, false).as_deref(), Some("t_child"));
+        let here = r#"{"choice":"here","status":"continue_here","message":"No child session was created."}"#;
+        assert_eq!(started_subsession(tool, here, false), None, "Do it here starts nothing");
+        assert_eq!(started_subsession(tool, new, true), None, "a refusal keeps its row");
+        assert_eq!(started_subsession("mcp__nexus_app__handoff_session", new, false), None);
+        assert_eq!(started_subsession(tool, "not json", false), None);
     }
 }

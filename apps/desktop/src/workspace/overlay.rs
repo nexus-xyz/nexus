@@ -79,6 +79,8 @@ pub(super) enum Overlay {
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
     ConversationList,
+    /// A subsession block's ⋯ menu (Open, Discard), by the child's session id (`subsession_card/view.rs`).
+    SubsessionMenu(String),
 }
 
 impl Workspace {
@@ -248,5 +250,6 @@ slots! {
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
         Palette(PaletteOpen): palette, palette_mut, close_palette;
         Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
+        SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;
     }
 }

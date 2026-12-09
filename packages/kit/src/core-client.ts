@@ -682,6 +682,13 @@ export function createCoreClient(options: CoreClientOptions) {
     return "closed";
   }
 
+  /** `POST /v1/chat/voice-speech`; a refusal throws a `CoreError`. */
+  async function sayVoiceSpeech(request: VoiceSpeechRequest, signal?: AbortSignal): Promise<{ contentType: string; body: ArrayBuffer }> {
+    const response = await send("POST", "/v1/chat/voice-speech", request, undefined, undefined, signal, request.timestamps ? { accept: "application/json, audio/mpeg" } : undefined);
+    if (!response.ok) await read<never>(response);
+    return { contentType: response.headers.get("content-type") ?? "", body: await response.arrayBuffer() };
+  }
+
   return {
     /**
      * One typed request with this client's key, headers, retries and versions, as every method below sends it: for an
@@ -773,11 +780,10 @@ export function createCoreClient(options: CoreClientOptions) {
     createVoiceToken: () => call<VoiceToken>("POST", "/v1/chat/voice-token"),
     /** A piece of a voice-mode answer, said by the Gateway's ElevenLabs voice: MP3 bytes. A `CoreError` 503
      * `voice_speech_not_configured` means the Gateway has no key. `signal` stops it when the speaker stops. */
-    createVoiceSpeech: async (text: string, signal?: AbortSignal): Promise<ArrayBuffer> => {
-      const response = await send("POST", "/v1/chat/voice-speech", { text } satisfies VoiceSpeechRequest, undefined, undefined, signal);
-      if (!response.ok) await read<never>(response);
-      return response.arrayBuffer();
-    },
+    createVoiceSpeech: async (text: string, signal?: AbortSignal): Promise<ArrayBuffer> => (await sayVoiceSpeech({ text }, signal)).body,
+    /** `createVoiceSpeech` with the whole request, answered with its content type: JSON with word timings when
+     * `timestamps` is set and the Gateway has them, else MP3 bytes. */
+    sayVoiceSpeech,
     /** Rust only: the app's own error and crash reports, 1 to 20, each one a line in the Gateway's log. */
     sendDiagnosticReports: (reports: DiagnosticReport[]) => call<{ accepted: number }>("POST", "/v1/diagnostics/reports", { reports }),
     /** Rust only: feedback, or a crash the person chose to send, posted to Nexus's feedback channel. */

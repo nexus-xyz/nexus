@@ -148,7 +148,7 @@ impl Workspace {
         match entry {
             Entry::Tab(Tab::Tool(tool)) => crate::key_bindings::keystroke(tool.shortcut_id()),
             Entry::Tab(Tab::SideChat) => crate::key_bindings::keystroke("tool-side-chat"),
-            Entry::NewTerminal => Some(shortcut_label::NEW_TERMINAL.into()),
+            Entry::NewTerminal => None,
         }
     }
 

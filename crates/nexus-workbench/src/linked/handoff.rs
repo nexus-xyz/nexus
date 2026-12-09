@@ -171,7 +171,10 @@ impl Workbench {
         {
             return refuse(
                 OrchCode::StartsLimit,
-                format!("This crew reached its limit of {max} starts. Write to its lead to continue."),
+                format!(
+                    "The person's session and its subsessions reached their limit of {max} starts. They go on after \
+                     the person's next message."
+                ),
             );
         }
         Ok(HandoffAdmission {
@@ -199,7 +202,8 @@ impl Workbench {
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
+                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
+                 signed in.",
             );
         }
         let c = &caller.summary;

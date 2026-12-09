@@ -391,7 +391,8 @@ pub(super) fn waiting(crew: &Crew) -> Vec<&AgentNode> {
 
 /// What a waiting agent asks, in one line: its oldest open approval's own words, else the tool and what it would
 /// touch, else that it waits in the conversation.
-pub(super) fn need_line(node: &AgentNode) -> String {
+/// A subsession's card says it too (`subsession_card.rs`).
+pub(in crate::workspace) fn need_line(node: &AgentNode) -> String {
     let Some(need) = node.needs.first() else {
         return "Waiting on you, in the conversation".into();
     };

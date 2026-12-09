@@ -40,7 +40,7 @@ fn queue(owner: u64, window: AnyWindowHandle, workspace: Entity<Workspace>, cx: 
             }
             // Other tool tickets remain independent while sharing an exact-source destination.
             workspace.journal.explicit = true;
-            workspace.commands_return = Some(Ticket { owner, key });
+            workspace.returns.commands = Some(Ticket { owner, key });
             window.activate_window();
             cx.notify();
         })
@@ -168,17 +168,17 @@ pub(in crate::workspace) fn request(key: &Key, cx: &mut App) {
 }
 impl Workspace {
     pub(in crate::workspace) fn sync_commands_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ticket) = self.commands_return.clone() else {
+        let Some(ticket) = self.returns.commands.clone() else {
             return;
         };
         if !current(ticket.owner, cx) {
-            self.commands_return = None;
+            self.returns.commands = None;
             return;
         }
         if self.commands_key(&ticket.key.session, cx).as_ref() != Some(&ticket.key) {
             return;
         }
-        self.commands_return = None;
+        self.returns.commands = None;
         self.journal.restoring = true;
         self.open_code(&ticket.key.session, window, cx);
         self.journal.restoring = false;

@@ -598,9 +598,12 @@ impl Workspace {
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(words::session_title(&new.text).into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(words::session_title(&new.text).into()));
         let mut view = CodeView::pending(new, window, cx);
         if let Some(pending) = &mut view.pending {
             pending.cloud = Some(start.clone());
@@ -608,6 +611,7 @@ impl Workspace {
         let draft = view.id.clone();
         self.hold_section_start(&draft, None);
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true

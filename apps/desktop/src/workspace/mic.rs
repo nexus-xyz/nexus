@@ -422,7 +422,7 @@ impl Workspace {
                 let line = head.matches('\n').count() as u32;
                 let character = head.rsplit('\n').next().unwrap_or("").chars().count() as u32;
                 field.update(cx, |state, cx| {
-                    state.set_value(text.clone(), window, cx);
+                    state.set_value(super::slash::mention::pills::content(&text), window, cx);
                     state.set_cursor_position(Position { line, character }, window, cx);
                 });
                 if self.dictation.target.is_none() {

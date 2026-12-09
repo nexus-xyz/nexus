@@ -590,6 +590,10 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
     let s = setup("session");
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.api
+        .workbench()
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
     assert_eq!(keys(&project), ["id", "name", "path", "branch", "addedAt"]);
     let project_id = project["id"].as_str().unwrap_or_default().to_string();
@@ -1362,11 +1366,18 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
         ),
         ("wb_move_to_worktree", json!({ "threadId": t })),
+        ("wb_subsession_merge", json!({ "threadId": t })),
+        ("wb_subsession_keep", json!({ "threadId": t })),
+        ("wb_subsession_discard", json!({ "threadId": t })),
         ("wb_thread_delete", json!({ "threadId": t })),
         ("wb_thread_fork", json!({ "threadId": t, "turn": null })),
         ("wb_send_back", json!({ "threadId": t })),
         ("wb_side_chat", json!({ "threadId": t })),
         ("wb_side_chat_close", json!({ "threadId": t })),
+        (
+            "wb_subsession_start",
+            json!({ "threadId": t, "text": "Check the build" }),
+        ),
         ("wb_thread_events", json!({ "threadId": t, "afterSeq": 0 })),
         ("wb_thread_stream", json!({ "threadId": t, "afterSeq": 0 })),
         (
@@ -1419,6 +1430,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_voice_call",
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
                     "acted": false, "done": ["Asked: hi"], "turns": [{ "who": "you", "text": "hi", "at": 1 }] } }),
+        ),
+        (
+            "wb_receipt",
+            json!({ "threadId": t, "receipt": { "merchant": "shop.example.com", "amount": "$12.00",
+                    "url": "https://shop.example.com/thanks", "at": 1 } }),
         ),
     ];
     for name in COMMANDS {

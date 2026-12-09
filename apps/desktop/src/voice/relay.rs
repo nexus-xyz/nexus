@@ -1,37 +1,35 @@
 //! Voice in a Code session, without GPUI: each turn the person speaks goes to the session's agent as their message,
-//! exactly as typed, and when the agent's turn ends Nexus says a short version of its answer. The session's
-//! transcript (`code::Block`s) is the only source: the relay watches it for the person's message, then for the turn's
-//! end after it.
+//! exactly as typed, and Nexus says the agent's answer as it streams (`stream.rs`). The session's transcript
+//! (`code::Block`s) and the text the agent is still writing are the only sources: the relay watches them for the
+//! person's message, then reads the turn after it. Only the agent's prose is said: never its tools, their output, its
+//! thinking or a sub-agent's work.
 //!
 //! Voice never approves anything here either. A tool approval or a question the agent asks stays a card in the
 //! session; the call only says that it waits there.
+//!
+//! The chats relay the same way (`chat_relay.rs`): each spoken turn is a message in the chat, and its answer is said as
+//! it streams.
 
 use crate::code::Block;
 use nexus_workbench::event::TurnStatus;
 
 use super::call::VoiceReply;
-use super::spoken::{clip, sentence, spoken_text_in};
+use super::spoken::{clip, sentence};
+use super::stream::{Answer, Ending};
 
-/// Where the voice says the rest of an answer is.
-const PLACE: &str = "session";
-/// A spoken answer stops after the sentence that passes this many characters.
-const BRIEF_CHARS: usize = 280;
-const REST: &str = "The rest is in the session.";
-const DONE: &str = "Done. The details are in the session.";
+/// Where the voice says the rest of an answer is, in a Code session.
+pub const SESSION: &str = "session";
+/// Where the voice says the rest of an answer is, in a chat (the main chat, the panel's chat).
+pub const CHAT: &str = "chat";
 const STOPPED: &str = "The agent stopped before it finished.";
+/// What Nexus says for a chat answer stopped before it finished.
+pub const CHAT_STOPPED: &str = "The answer stopped before it finished.";
+/// What Nexus says in the panel's chat for an answer with no words.
+pub const CHAT_EMPTY: &str = "Nexus had nothing to say to that.";
 
 /// What a spoken turn sends to the session: the words as the person said them, as if typed in the composer.
 pub fn session_message(words: &str) -> String {
     words.trim().to_string()
-}
-
-/// What the transcript gives a turn's call.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Relayed {
-    /// The agent waits for the person in the session (an approval, a question): said once, and the turn goes on.
-    NeedsYou(VoiceReply),
-    /// The agent's turn ended: what Nexus says for it.
-    Finished(VoiceReply),
 }
 
 /// One spoken turn on its way through the session: sent after event `since`, answered as call turn `turn`.
@@ -39,6 +37,8 @@ pub enum Relayed {
 pub struct Relay {
     pub turn: u64,
     since: i64,
+    /// What the voice calls the place the answer is in: [`SESSION`], or a side chat.
+    place: &'static str,
     /// The approval already said, by its request id, so the next read does not say it again.
     said_waiting: Option<String>,
 }
@@ -46,31 +46,71 @@ pub struct Relay {
 impl Relay {
     /// A turn sent when the transcript's last event was `since`.
     pub fn new(turn: u64, since: i64) -> Relay {
+        Relay::in_place(turn, since, SESSION)
+    }
+
+    /// [`Relay::new`] for a log the voice names `place` ("side chat").
+    pub fn in_place(turn: u64, since: i64, place: &'static str) -> Relay {
         Relay {
             turn,
             since,
+            place,
             said_waiting: None,
         }
     }
 
-    /// What the transcript says of this turn now. None while the agent still works (or has not read the message).
-    pub fn follow(&mut self, blocks: &[Block]) -> Option<Relayed> {
+    /// What the session shows of this turn now: its prose so far, with `streaming`, the text the agent is still
+    /// writing; a card that waits; and its end. None before the agent read the message.
+    pub fn follow(&mut self, blocks: &[Block], streaming: Option<&str>) -> Option<Answer> {
         // The person's message, the first one after the send. Before the agent reads it, it is not a `User` block.
         let sent = blocks
             .iter()
             .position(|block| matches!(block, Block::User { seq, from: None, .. } if *seq > self.since))?;
         let after = &blocks[sent + 1..];
-        let mut answer: Option<&str> = None;
+        let mut texts: Vec<&str> = Vec::new();
         let mut error: Option<&str> = None;
+        let mut text_last = false;
+        let mut end = None;
         for block in after {
+            text_last = false;
             match block {
-                Block::Text(text) => answer = Some(text),
+                Block::Text(text) => {
+                    texts.push(text);
+                    text_last = true;
+                }
                 Block::Error(text, _) => error = Some(text),
-                Block::Turn { status, .. } => return Some(Relayed::Finished(finished(*status, answer, error))),
+                Block::Turn { status, .. } => {
+                    end = Some(ending(*status, error, self.place));
+                    break;
+                }
                 _ => {}
             }
         }
-        // No end yet: an approval or a question still unanswered waits for the person, a sub-agent's included.
+        let streaming = streaming.filter(|text| end.is_none() && !text.trim().is_empty());
+        if let (Some(stream), true) = (streaming, text_last) {
+            // The message being written landed while its stream is still held: it is said once.
+            if texts.last().is_some_and(|last| stream.starts_with(last.trim())) {
+                texts.pop();
+            }
+        }
+        let mut prose = texts.join("\n\n");
+        if let Some(stream) = streaming {
+            if !prose.is_empty() {
+                prose.push_str("\n\n");
+            }
+            prose.push_str(stream);
+        }
+        let waiting = if end.is_none() { self.waiting(after) } else { None };
+        Some(Answer {
+            prose,
+            writing: streaming.is_some(),
+            waiting,
+            end,
+        })
+    }
+
+    /// The line for an approval or a question still unanswered (a sub-agent's included), the first time it shows.
+    fn waiting(&mut self, after: &[Block]) -> Option<String> {
         let (request_id, summary) = after.iter().rev().find_map(|block| match block.inner() {
             Block::Approval {
                 request_id,
@@ -84,84 +124,42 @@ impl Relay {
             return None;
         }
         self.said_waiting = Some(request_id.clone());
-        Some(Relayed::NeedsYou(VoiceReply::Said {
-            say: waiting(summary),
-            needs_you: true,
-            messages: Vec::new(),
-        }))
+        Some(waiting(summary, self.place))
     }
 }
 
-/// What Nexus says for a turn that ended: the start of its last answer, or how it ended.
-fn finished(status: TurnStatus, answer: Option<&str>, error: Option<&str>) -> VoiceReply {
+/// How a turn that ended is said: done when no prose was said, or how it stopped.
+fn ending(status: TurnStatus, error: Option<&str>, place: &str) -> Ending {
     let say = match status {
-        TurnStatus::Completed => answer.map(brief).filter(|say| !say.is_empty()).unwrap_or(DONE.into()),
+        TurnStatus::Completed => return Ending::Done { quiet: done(place) },
         TurnStatus::Interrupted => STOPPED.into(),
         TurnStatus::Error => match error.and_then(|error| error.lines().find(|line| !line.trim().is_empty())) {
             Some(line) => format!(
-                "The agent hit an error: {} It's in the session.",
+                "The agent hit an error: {} It's in the {place}.",
                 sentence(&clip(line.trim(), 120))
             ),
             None => STOPPED.into(),
         },
     };
-    VoiceReply::Said {
+    Ending::Broke(VoiceReply::Said {
         say,
         needs_you: false,
         messages: Vec::new(),
-    }
+    })
 }
 
 /// What Nexus says while the agent waits on a card in the session. It never answers the card.
-fn waiting(summary: &str) -> String {
+fn waiting(summary: &str, place: &str) -> String {
     let summary = summary.trim();
     if summary.is_empty() {
-        return "The agent needs you in the session.".into();
+        return format!("The agent needs you in the {place}.");
     }
-    format!("The agent needs you in the session: {}", sentence(&clip(summary, 120)))
+    format!("The agent needs you in the {place}: {}", sentence(&clip(summary, 120)))
 }
 
-/// An answer's Markdown said short: its first sentences up to [`BRIEF_CHARS`], code and tables named, not read.
-pub fn brief(answer: &str) -> String {
-    let spoken = spoken_text_in(answer, PLACE);
-    let mut said = String::new();
-    let mut rest = spoken.as_str();
-    while let Some(end) = sentence_end(rest) {
-        let (head, tail) = rest.split_at(end);
-        if said.chars().count() + head.chars().count() > BRIEF_CHARS {
-            break;
-        }
-        said.push_str(head);
-        rest = tail;
-    }
-    if said.trim().is_empty() && !rest.trim().is_empty() {
-        // The first sentence alone is too long: it is cut short.
-        return format!("{} {REST}", clip(rest.trim(), BRIEF_CHARS));
-    }
-    let said = said.trim();
-    if rest.trim().is_empty() {
-        said.to_string()
-    } else {
-        format!("{said} {REST}")
-    }
-}
-
-/// The byte just after the first sentence of `text` (its mark and the space after), or the end. None when empty.
-fn sentence_end(text: &str) -> Option<usize> {
-    if text.trim().is_empty() {
-        return None;
-    }
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        if matches!(c, '.' | '!' | '?' | '…') {
-            match chars.peek() {
-                Some((next, space)) if space.is_whitespace() => return Some(next + space.len_utf8()),
-                None => return Some(at + c.len_utf8()),
-                _ => {}
-            }
-        }
-    }
-    Some(text.len())
+/// What Nexus says for an answer with nothing to say aloud, in `place`.
+pub fn done(place: &str) -> String {
+    format!("Done. The details are in the {place}.")
 }
 
 #[cfg(test)]

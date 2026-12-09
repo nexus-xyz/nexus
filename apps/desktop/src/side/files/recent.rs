@@ -16,12 +16,20 @@ pub(super) fn reopened(recent: &mut Vec<String>, path: &str) {
     recent.retain(|kept| kept != path);
 }
 
-/// The picker's rows with nothing typed: the recently closed files first, then the rest of `ranked` without them.
-/// `recent` holds only files still in the folder.
-pub(crate) fn recent_first(recent: &[String], ranked: Vec<String>) -> Vec<String> {
+/// The picker's rows with nothing typed ("Go to file, recent first"): the recently closed files, then the changed ones
+/// that are not among them, then the rest of `ranked`, each file once. `recent` and `changed` hold only files still in
+/// the folder. Also answers how many changed rows show.
+pub(crate) fn recent_then_changed(recent: &[String], changed: &[String], ranked: Vec<String>) -> (Vec<String>, usize) {
     let mut rows = recent.to_vec();
-    rows.extend(ranked.into_iter().filter(|path| !recent.contains(path)));
-    rows
+    let before = rows.len();
+    rows.extend(changed.iter().filter(|path| !recent.contains(path)).cloned());
+    let changed_rows = rows.len() - before;
+    rows.extend(
+        ranked
+            .into_iter()
+            .filter(|path| !recent.contains(path) && !changed.contains(path)),
+    );
+    (rows, changed_rows)
 }
 
 #[cfg(test)]
@@ -59,9 +67,18 @@ mod tests {
     fn the_picker_lists_recently_closed_files_first_without_repeating_them() {
         let ranked = vec!["a.rs".to_string(), "b.rs".to_string(), "c.rs".to_string()];
         assert_eq!(
-            recent_first(&["c.rs".into(), "a.rs".into()], ranked.clone()),
-            ["c.rs", "a.rs", "b.rs"]
+            recent_then_changed(&["c.rs".into(), "a.rs".into()], &[], ranked.clone()),
+            (vec!["c.rs".to_string(), "a.rs".into(), "b.rs".into()], 0)
         );
-        assert_eq!(recent_first(&[], ranked.clone()), ranked);
+        assert_eq!(recent_then_changed(&[], &[], ranked.clone()), (ranked, 0));
+    }
+
+    /// ⌘P lists Recent, then Changed, then the rest, each file once.
+    #[test]
+    fn the_picker_lists_changed_files_after_recent_ones() {
+        let ranked: Vec<String> = ["a.rs", "b.rs", "c.rs", "d.rs"].map(String::from).to_vec();
+        let (rows, changed) = recent_then_changed(&["c.rs".into()], &["d.rs".into(), "c.rs".into()], ranked);
+        assert_eq!(rows, ["c.rs", "d.rs", "a.rs", "b.rs"]);
+        assert_eq!(changed, 1, "a recent file is not repeated under Changed");
     }
 }

@@ -10,6 +10,9 @@
 //! - "Take over" and "Stop" start a new control epoch: the action in progress loses its result.
 //! - No agent types a password, card number or ID: `browser_type` on such a field is refused, and the tab goes to the
 //!   person to fill it themselves (`hand_over`).
+//! - Every purchase asks: `browser_click` on a control that completes one (Buy, Pay, Place order, or a submit on a
+//!   checkout page) waits for the person's Approve in a prompt that shows the price and the merchant. It never offers
+//!   "always". An approved purchase's confirmation page leaves a receipt in the session's log (`purchase`, `checkout`).
 //! - The actions run on the page through its DevTools Protocol: the page script's read, click, type and console
 //!   (`nexus_browser::PAGE_SCRIPT`), and `Page.captureScreenshot`. No debugging port is open to the computer.
 
@@ -23,7 +26,10 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_browser::access;
+mod checkout;
 pub(crate) mod hand_over;
+pub(crate) mod purchase;
+pub(crate) use checkout::PurchaseAsk;
 mod permissions;
 pub(crate) use permissions::{Owner as PermissionOwner, Requests};
 pub(crate) type Guard = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -495,6 +501,12 @@ async fn act(
     if action == "type" {
         refuse_secret(this, cx, &tab, &args, valid).await?;
     }
+    // A click that completes a purchase waits for the person's answer first (`checkout`).
+    let approved = if action == "click" {
+        checkout::ask(this, cx, &tab, &args, valid).await?
+    } else {
+        None
+    };
     let epoch = this
         .update(cx, |browser, cx| {
             if !valid() {
@@ -531,6 +543,9 @@ async fn act(
             TOOK_OVER
         }
         .into());
+    }
+    if let (Ok(_), Some((found, before))) = (&result, approved) {
+        checkout::watch(this, cx, &tab, found, before);
     }
     // Every successful call is activity that Follow agent shows. Only an action that drives the page makes its tab the
     // agent's: a read, a console read or a screenshot leaves the agent's tab as it was.

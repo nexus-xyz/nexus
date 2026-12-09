@@ -180,12 +180,18 @@ impl AgentRow {
                 .unwrap_or(now_ms)
                 .saturating_sub(self.started_at)
         });
-        let secs = (ms / 1000).max(0);
-        Some(match secs {
-            0..60 => format!("{secs}s"),
-            60..3600 => format!("{}m", secs / 60),
-            _ => format!("{}h {}m", secs / 3600, secs / 60 % 60),
-        })
+        Some(span_label(ms))
+    }
+}
+
+/// A run's length as a row's time column says it: "42s", "3m" or "1h 5m". The sub-agent rows and the subsession
+/// cards (`workspace/subsession_card.rs`) read it.
+pub fn span_label(ms: i64) -> String {
+    let secs = (ms / 1000).max(0);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h {}m", secs / 3600, secs / 60 % 60),
     }
 }
 

@@ -74,7 +74,7 @@ pub fn serve() -> Option<i32> {
             api_key,
             headers,
             client: Some(format!("desktop-mcp/{version}")),
-            user_agent: Some(crate::gateway::user_agent()),
+            user_agent: Some(super::gateway_identity::user_agent()),
             ..nexus_client::ClientOptions::new(&url)
         })
     };

@@ -114,6 +114,7 @@ fn turn() -> Block {
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     }
 }

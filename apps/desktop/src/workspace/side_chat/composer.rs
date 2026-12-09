@@ -3,6 +3,7 @@
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
+use crate::workspace::model_menu::harness_mark;
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
@@ -267,19 +268,28 @@ impl SideChat {
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let values = self.picker_values();
         let selected = values.model.as_deref();
+        let agent = self.summary.agent;
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
-                menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
+                code_dock::menu_row_with_mark(
+                    "side-model-default",
+                    "Default".into(),
+                    None,
+                    selected.is_none(),
+                    Some(harness_mark(agent)),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
-                menu_row(
+                code_dock::menu_row_with_mark(
                     SharedString::from(format!("side-model-{id}")),
                     model.name.clone().into(),
                     None,
                     selected == Some(id.as_str()),
+                    Some(harness_mark(agent)),
                     p,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))

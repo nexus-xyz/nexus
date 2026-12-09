@@ -1199,6 +1199,18 @@ impl WebView {
         .detach();
     }
 
+    /// Show the picture kept for `key` while the page opens, without keeping this page's picture there: another
+    /// version of the same page, so a new version takes the old one's place instead of a blank. The same time limit
+    /// as [`WebView::keep_snapshot`]'s applies.
+    pub fn show_snapshot_of(&mut self, key: &str) {
+        if !matches!(self.engine, Some(Engine::Cef(_))) || self.placeholder.is_some() {
+            return;
+        }
+        if let Some(image) = snapshot::load(&snapshot::file_for(key)) {
+            self.placeholder = Some((image, Instant::now()));
+        }
+    }
+
     /// Draw nothing of the page until its own document drew and loaded: no white engine background, no blank startup
     /// document, no half-drawn page. The view is see-through meanwhile, so its owner's loading state shows under it,
     /// and only the page's last picture ([`WebView::keep_snapshot`]) or a problem note draws. [`WebEvent::Shown`]

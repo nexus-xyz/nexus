@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
@@ -31,7 +31,7 @@ const MAX_WIDTH: f32 = 1080.;
 const SIDE: f32 = 48.;
 
 #[path = "library_actions.rs"]
-mod actions;
+pub(super) mod actions;
 
 #[path = "library_gallery.rs"]
 mod gallery;
@@ -68,8 +68,14 @@ pub(super) struct LibraryState {
     pub origins: HashMap<String, Place>,
     /// The scopes (`Scope::artifact_key`) whose This session the person cleared: their Artifacts tab shows everything.
     pub session_cleared: HashSet<String>,
+    /// The type chip picked under This session, by scope (`Scope::artifact_key`): another session starts on All.
+    pub type_chips: HashMap<String, artifact_list::TypeChip>,
     /// The Artifacts tab asked for the lists; the answer clears it, so lists cleared later are read again.
     pub asked: bool,
+    /// The search field over the lists.
+    pub search: Entity<InputState>,
+    /// The library row being opened, until its page or text arrives.
+    pub opening: Option<String>,
 }
 
 /// A Library row read in the main view.
@@ -80,8 +86,10 @@ pub(super) struct Reader {
 }
 
 impl LibraryState {
-    pub fn new() -> LibraryState {
+    pub fn new(search: Entity<InputState>) -> LibraryState {
         LibraryState {
+            search,
+            opening: None,
             tab: Tab::All,
             kind: Kind::All,
             layout: Layout::load(),
@@ -98,6 +106,7 @@ impl LibraryState {
             last_read: None,
             origins: HashMap::new(),
             session_cleared: HashSet::new(),
+            type_chips: HashMap::new(),
             asked: false,
         }
     }
@@ -112,7 +121,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.set_view(View::Library, cx);
-        self.open_chat.set_title("Artifacts".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Artifacts".into()));
         // Artifacts opens ready to search.
         self.focus_page(window, cx);
         // The person came to open an artifact. Prepare while they pick one, under a short intent lease.
@@ -140,18 +149,36 @@ impl Workspace {
 
     /// Whether the Artifacts tab's Library page shows only the session's artifacts: in a session that made any, until
     /// the person clears it there.
-    pub(super) fn session_filter_on(&self) -> bool {
-        self.side.lists_artifacts() && !self.library.session_cleared.contains(&self.artifact_scope_key())
+    pub(super) fn session_filter_on(&self, cx: &App) -> bool {
+        self.side.lists_artifacts() && !self.library.session_cleared.contains(&self.artifact_scope_key(cx))
     }
 
     /// This session on, or cleared with its ×, for the session on show.
     pub(super) fn set_session_filter(&mut self, on: bool, cx: &mut Context<Self>) {
-        let scope = self.artifact_scope_key();
+        let scope = self.artifact_scope_key(cx);
         if on {
             self.library.session_cleared.remove(&scope);
         } else {
             self.library.session_cleared.insert(scope);
         }
+        self.library.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// The type chip in force under This session for the session on show: All unless it made both types.
+    pub(super) fn type_chip(&self, cx: &App) -> artifact_list::TypeChip {
+        let picked = self
+            .library
+            .type_chips
+            .get(&self.artifact_scope_key(cx))
+            .copied()
+            .unwrap_or_default();
+        picked.in_force(self.side.made())
+    }
+
+    /// Pick a type chip for the session on show.
+    pub(super) fn set_type_chip(&mut self, chip: artifact_list::TypeChip, cx: &mut Context<Self>) {
+        self.library.type_chips.insert(self.artifact_scope_key(cx), chip);
         self.library.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -196,7 +223,7 @@ impl Workspace {
             // The engine starts while Gateway answers with the page's address.
             crate::web::warm();
             // The person opened it: a design starts in full view.
-            self.page_opening_auto = false;
+            self.page_open.auto = false;
         }
         match &row.open {
             Open::SharedPage(id) => {
@@ -218,7 +245,7 @@ impl Workspace {
             }
         }
         self.library.note = None;
-        self.library_opening = (!matches!(row.open, Open::Browser(_))).then(|| row.key.clone());
+        self.library.opening = (!matches!(row.open, Open::Browser(_))).then(|| row.key.clone());
         cx.notify();
     }
 
@@ -240,7 +267,7 @@ impl Workspace {
         }
         self.keep_shown_page(cx);
         self.page = None;
-        self.library_opening = None;
+        self.library.opening = None;
         self.focus_page(window, cx);
         cx.notify();
     }
@@ -409,7 +436,7 @@ impl Workspace {
         } else {
             0
         };
-        let session = workbench && self.session_filter_on();
+        let session = workbench && self.session_filter_on(cx);
         // The page's toolbar for its width: one row when everything fits, else stacked, the tabs on a row of their own.
         let shape = if workbench {
             PageToolbar::Stacked
@@ -418,6 +445,7 @@ impl Workspace {
         };
         let short = shape == PageToolbar::StackedShort;
         let made = self.side.made();
+        let chip = self.type_chip(cx);
         let lists = match &state.lists {
             Some(Ok(lists)) => Some(lists),
             _ => None,
@@ -430,7 +458,7 @@ impl Workspace {
             .children(Tab::ALL.map(|each| {
                 // Under This session, each tab counts the session's lines on it.
                 let count = match lists {
-                    _ if session => artifact_list::session_count(lists, made, each, state.kind),
+                    _ if session => artifact_list::session_count(lists, made, each, state.kind, chip),
                     Some(lists) => lists.count(each, state.kind),
                     None => String::new(),
                 };
@@ -486,14 +514,14 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(13.))
-                    .child(Input::new(&self.library_search).appearance(false)),
+                    .child(Input::new(&self.library.search).appearance(false)),
             );
         // The column inside its side padding, which the gallery's cards share.
         let content = page_content(width);
         let cards = !workbench && state.layout == Layout::Gallery;
         let now = library::chrono_lite::now();
         let body: AnyElement = if session {
-            let lines = artifact_list::session_lines(lists, made, tab, state.kind, &state.query);
+            let lines = artifact_list::session_lines(lists, made, tab, state.kind, chip, &state.query);
             if lines.is_empty() && !state.query.trim().is_empty() {
                 message(
                     &format!("Nothing matches “{}”", state.query.trim()),
@@ -616,7 +644,8 @@ impl Workspace {
         };
         let toolbar = if workbench {
             // Two rows in the Workbench: the search and the kind, then the tabs across the same width. This session is
-            // a line under them, so no chip and × crowd the kind.
+            // a line under them, so no chip and × crowd the kind. A session that made pages and media gets type chips on
+            // a row of their own under that line, for the same reason.
             v_flex()
                 .gap(px(8.))
                 .mb(px(12.))
@@ -624,6 +653,9 @@ impl Workspace {
                 .child(tabs.w_full())
                 .when(self.side.lists_artifacts(), |bar| {
                     bar.child(self.session_line(session, palette, cx))
+                })
+                .when(session && artifact_list::chips_shown(made), |bar| {
+                    bar.child(self.type_chips(chip, palette, cx))
                 })
         } else if shape == PageToolbar::OneRow {
             // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
@@ -720,7 +752,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let opening = self.library_opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
+        let opening = self.library.opening.as_deref() == Some(row.key.as_str()) || self.library_last_read(row);
         let open = row.clone();
         let context_row = row.clone();
         let workspace = cx.entity().downgrade();
@@ -903,6 +935,24 @@ impl Workspace {
             )
             .into_any_element()
     }
+
+    /// This session's type chips: All, Pages, Media, with the side pane's chip (`side::chip`).
+    fn type_chips(&self, picked: artifact_list::TypeChip, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .debug_selector(|| "library-type-chips".into())
+            .gap(px(4.))
+            .children(artifact_list::TypeChip::ALL.map(|each| {
+                crate::side::chip(
+                    SharedString::from(format!("library-type-{}", each.label())),
+                    each.label(),
+                    each == picked,
+                    palette,
+                )
+                .debug_selector(move || format!("library-type-{}", each.label()))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_type_chip(each, cx)))
+            }))
+            .into_any_element()
+    }
 }
 
 impl Workspace {
@@ -1076,7 +1126,7 @@ fn kind_menu_label(kind: Kind) -> &'static str {
 }
 
 /// A kind's icon, as Nexus UI's `ROW_ICON`; All is the grid of every kind.
-fn kind_glyph(kind: Kind) -> Lucide {
+pub(super) fn kind_glyph(kind: Kind) -> Lucide {
     match kind {
         Kind::All => Lucide::LayoutGrid,
         Kind::Chat => Lucide::MessageSquare,

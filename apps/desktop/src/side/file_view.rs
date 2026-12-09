@@ -33,7 +33,8 @@ mod editor;
 mod format;
 mod git;
 mod language;
-use editor::{Draft, LocalDocument};
+mod merge;
+use editor::{Draft, LocalDocument, Resolve};
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 actions!(file_view, [SaveFile, FormatDocument]);
@@ -1095,6 +1096,21 @@ fn unsupported(remote: bool, previews: bool) -> String {
     )
 }
 
+/// What a binary (a format with no preview) shows: one line, its name and size. `previews` off: the machine's Nexus is
+/// older than image and PDF previews, and the line says so.
+fn binary_line(preview: &Preview, previews: bool) -> String {
+    format!(
+        "{} · {}{}",
+        file_name(&preview.path),
+        file_size(preview.size),
+        if previews {
+            ""
+        } else {
+            " · Update Nexus on this machine for image and PDF previews"
+        }
+    )
+}
+
 /// `width` × `height` fitted to `room` across, never larger than it is (`max-width: 100%` in `outputs.css`).
 fn fit(width: u32, height: u32, room: f32) -> (f32, f32) {
     let (width, height) = (width as f32, height as f32);
@@ -1550,6 +1566,12 @@ impl Render for FileView {
             State::Video(clip) => return column.child(self.video_view(clip, palette, cx)).into_any_element(),
         };
         let (preview, body) = preview;
+        // A binary is one line, its name and size: no meta above it.
+        if preview.status == Status::Unsupported {
+            return column
+                .child(message(binary_line(preview, self.previews), palette))
+                .into_any_element();
+        }
         if !saveable {
             column = column.child(faint(meta(preview, remote)));
         }
@@ -1562,12 +1584,38 @@ impl Render for FileView {
             column = column.child(faint(notice.into()));
         }
         if let Some(notice) = local.and_then(LocalDocument::disk_notice) {
+            let held = local.is_some_and(LocalDocument::holds_change);
             column = column.child(faint(notice.into())).child(
                 h_flex()
                     .flex_none()
                     .px(px(INSET - 4.))
                     .pb(px(6.))
                     .gap(px(4.))
+                    // The overlap prompt: the person's text is never overwritten without one of these.
+                    .when(held, |actions| {
+                        actions
+                            .child(
+                                link_button("file-keep-yours", "Keep yours", false, palette)
+                                    .debug_selector(|| "file-keep-yours".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.resolve_held(Resolve::KeepYours, window, cx)
+                                    })),
+                            )
+                            .child(
+                                link_button("file-take-theirs", "Take the agent's", false, palette)
+                                    .debug_selector(|| "file-take-theirs".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.resolve_held(Resolve::TakeTheirs, window, cx)
+                                    })),
+                            )
+                            .child(
+                                link_button("file-keep-both", "Keep both", false, palette)
+                                    .debug_selector(|| "file-keep-both".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.resolve_held(Resolve::KeepBoth, window, cx)
+                                    })),
+                            )
+                    })
                     .child(
                         link_button("file-check-disk", "Check disk", false, palette)
                             .debug_selector(|| "file-check-disk".into())
@@ -1592,7 +1640,7 @@ impl Render for FileView {
             Status::TooLarge => return column.child(message(too_large(remote), palette)).into_any_element(),
             Status::Unsupported => {
                 return column
-                    .child(message(unsupported(remote, self.previews), palette))
+                    .child(message(binary_line(preview, self.previews), palette))
                     .into_any_element();
             }
             Status::Ready => {}
@@ -1859,6 +1907,26 @@ mod tests {
             offset: None,
         };
         assert_eq!(meta(&preview, true), "/p/a.md\nRemote machine · Outside project · 2 KB");
+    }
+
+    /// "binary" is one of the editor's states: a binary shows as one line, its name and size.
+    #[test]
+    fn a_binary_is_one_line_with_its_name_and_size() {
+        let preview = Preview {
+            path: "/p/assets/blob.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size: 2048,
+            outside_project: false,
+            text: None,
+            data: None,
+            truncated: false,
+            status: Status::Unsupported,
+            offset: None,
+        };
+        let line = binary_line(&preview, true);
+        assert_eq!(line, "blob.bin · 2 KB");
+        assert!(!line.contains('\n'));
+        assert!(!binary_line(&preview, false).contains('\n'));
     }
 
     #[test]

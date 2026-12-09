@@ -139,6 +139,7 @@ impl CloudEnv for TestEnv {
                 token: "secret".into(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
@@ -1218,4 +1219,31 @@ fn a_start_with_no_project_has_no_repository() {
     assert_eq!(with.repo_url(), None);
     with.repo = "  ".into();
     assert_eq!(with.repo_url(), None);
+}
+
+/// A project's machine clones several repositories: the line says how many, each folder at its base, then git's stage.
+/// One repository (or an older host that sends no list) keeps git's stage alone.
+#[test]
+fn the_cloning_line_names_each_repository_at_its_base() {
+    let repo = |folder: &str, branch: Option<&str>| SetupRepo {
+        folder: folder.into(),
+        branch: branch.map(String::from),
+    };
+    assert_eq!(cloning_line("Receiving objects".into(), &[]), "Receiving objects");
+    assert_eq!(
+        cloning_line("Receiving objects".into(), &[repo("web", Some("main"))]),
+        "Receiving objects"
+    );
+    assert_eq!(
+        cloning_line(
+            "Cloning acme/api".into(),
+            &[repo("web", None), repo("acme-api", Some("develop"))]
+        ),
+        "Cloning 2 repositories: web (default branch), acme-api (develop) · Cloning acme/api"
+    );
+    let older: SetupView = serde_json::from_value(serde_json::json!({
+        "state": "cloning", "repo": "acme/web", "stage": "x", "percent": null, "project": null, "reason": null
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(older.repos.is_empty());
 }

@@ -177,6 +177,11 @@ impl SideChat {
             // What answered an earlier version shown read-only dims, unless it is a message that dims itself.
             let dim = version.dim && !matches!(self.blocks[ix].inner(), Block::User { rewound: true, .. });
             let place = place.clone();
+            // A voice call's end-of-call card, as the session's transcript draws it (`voice.rs`).
+            if let Block::Voice(summary) = &self.blocks[ix] {
+                let card = crate::voice::summary_card(ix, summary, p, window, cx);
+                return row.when(dim, |row| row.opacity(0.5)).child(card).into_any_element();
+            }
             // While a message is edited, the rows Send would replace dim under the editor's line.
             let replaced = self.history.edited_row.is_some_and(|edited| ix > edited);
             return row
@@ -424,6 +429,7 @@ impl SideChat {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 ..
             } => self.history_turn(
                 ix,
@@ -433,6 +439,7 @@ impl SideChat {
                 *cost_usd,
                 *tokens,
                 model.as_deref(),
+                agent.unwrap_or(self.summary.agent),
                 p,
                 cx,
             ),
@@ -753,7 +760,7 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// A turn's end, as the session's: the maker's mark and how it ended, then Copy on hover.
+    /// A turn's end, as the session's: the agent's mark and how it ended, then Copy on hover.
     #[allow(clippy::too_many_arguments)]
     fn history_turn(
         &self,
@@ -764,6 +771,7 @@ impl SideChat {
         cost_usd: Option<f64>,
         tokens: u64,
         model: Option<&str>,
+        agent: nexus_workbench::event::SessionAgent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -810,6 +818,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
+                Some(agent),
                 status == TurnStatus::Error,
                 frame,
                 p,
