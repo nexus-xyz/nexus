@@ -45,6 +45,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   A title renamed in place (a session's or chat's row, a session's top bar title, the open chat's title) is one
   `RenameForm` (`workspace/rename_form.rs`). It owns its field and sends `RenameEvent` (submit, cancel).
   `Workspace.rename` holds the one open `RenameSlot`: what it renames, the form and the subscription.
+  The chat list is its own entity (`ChatList`, `workspace/chat_sessions.rs`, field `chat_sessions`). Read it with
+  `chat_sessions.state(cx)`, or `rows(cx)` for rows a draw holds while it changes other state. Change it with
+  `chat_sessions.edit(cx, ..)`, which sends `ChatSessionsEvent::Changed`.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
