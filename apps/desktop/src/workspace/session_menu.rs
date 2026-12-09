@@ -585,6 +585,7 @@ impl Workspace {
                 if !sb.open_aside.remove(&group) {
                     sb.open_aside.insert(group);
                 }
+                sb.save_folds();
                 let open = sb.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
                 sb.aside_fold_motion

@@ -63,6 +63,7 @@ impl Sidebar {
         if folded {
             self.section_show_all.remove(id);
         }
+        self.save_folds();
         let open = !folded;
         self.section_fold_motion
             .entry(id.to_string())
@@ -389,7 +390,9 @@ impl Workspace {
             sidebar.section_fold_motion.remove(id);
             sidebar.section_show_all.remove(id);
             sidebar.section_hover_motion.remove(id);
-            sidebar.folded_sections.remove(id)
+            let folded = sidebar.folded_sections.remove(id);
+            sidebar.save_folds();
+            folded
         });
         let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
         Some(self.show_notice(
@@ -412,6 +415,7 @@ impl Workspace {
             let id = removed.section.id.clone();
             self.sidebar.edit(cx, move |sidebar, cx| {
                 sidebar.folded_sections.insert(id);
+                sidebar.save_folds();
                 cx.notify();
             });
         }
@@ -667,6 +671,7 @@ impl Workspace {
             show_more_link(format!("section-show-more-{id}"), palette)
                 .on_click(sb.on(move |sb, _, _, cx| {
                     sb.section_show_all.insert(id.clone());
+                    sb.save_folds();
                     cx.notify();
                 }))
                 .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
