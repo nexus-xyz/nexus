@@ -360,11 +360,10 @@ fn section(provider: &Provider, models: &[&CatalogModel], palette: Palette) -> D
                             .flex_1()
                             .min_w(px(0.))
                             .gap(px(8.))
-                            .child(maker_mark(
-                                &provider_model_maker(&model.id, Some(&model.maker)),
-                                14.,
-                                palette,
-                            ))
+                            .when_some(
+                                provider_model_maker(Some(&model.id), Some(&model.maker)),
+                                |row, maker| row.child(maker_mark(&maker, 14., palette)),
+                            )
                             .child(
                                 v_flex()
                                     .min_w(px(0.))

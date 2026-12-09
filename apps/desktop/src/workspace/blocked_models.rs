@@ -43,8 +43,8 @@ pub(super) fn render_blocked_models(
         .into_iter()
         .map(|model| {
             let maker = harness.map_or_else(
-                || provider_model_maker(&model.id, Some(&model.maker)),
-                |agent| agent_maker(agent).into(),
+                || provider_model_maker(Some(&model.id), Some(&model.maker)),
+                |agent| Some(agent_maker(agent).into()),
             );
             let lock = org_lock(Item::Model, &model.id, &model.name, org);
             v_flex()
@@ -58,7 +58,9 @@ pub(super) fn render_blocked_models(
                     h_flex()
                         .gap(px(8.))
                         .text_color(palette.muted)
-                        .child(div().flex_none().opacity(0.6).child(maker_mark(&maker, 13., palette)))
+                        .when_some(maker, |row, maker| {
+                            row.child(div().opacity(0.6).child(maker_mark(&maker, 13., palette)))
+                        })
                         .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
                 )
                 .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))

@@ -3310,6 +3310,11 @@ impl Workspace {
                 .filter(|ix| *ix < PINNED_MAX)
                 .map(|ix| (ix + 1).to_string());
             let pick_row = row.clone();
+            let maker = super::model_menu::model_row_maker(
+                (!gateway_chat).then_some(row.agent),
+                row.model.as_deref(),
+                &self.models,
+            );
             list = list.child(
                 h_flex()
                     .id(("launch-row", ix))
@@ -3328,15 +3333,7 @@ impl Workspace {
                         }
                     }))
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(
-                        &super::model_menu::model_row_maker(
-                            (!gateway_chat).then_some(row.agent),
-                            row.model.as_deref(),
-                            &self.models,
-                        ),
-                        13.,
-                        palette,
-                    ))
+                    .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
                     .child(
                         div()
                             .flex_1()

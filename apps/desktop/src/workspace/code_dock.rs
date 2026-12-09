@@ -1677,7 +1677,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            super::new_code::agent_maker(session.agent),
+                            Some(super::new_code::agent_maker(session.agent)),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2684,8 +2684,13 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
 }
 
 /// The model in a session's toolbar, with its mark and name.
-pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
-    let mark = super::model_menu::maker_mark(maker, 14., palette);
+pub(super) fn chip(
+    id: &'static str,
+    maker: Option<&str>,
+    label: SharedString,
+    open: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -2693,7 +2698,9 @@ pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: boo
         .h(px(26.))
         .px(px(3.))
         .gap(px(5.))
-        .child(div().flex_none().child(mark))
+        .when_some(maker, |chip, maker| {
+            chip.child(super::model_menu::maker_mark(maker, 14., palette))
+        })
         .rounded(px(6.))
         .text_size(px(13.))
         .text_color(palette.foreground)

@@ -97,10 +97,12 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let maker = self.model.as_ref().map_or_else(String::new, |choice| {
-            model_row_maker(None, Some(&choice.id), std::slice::from_ref(choice))
-        });
-        let chip = super::code_dock::chip("chat-model-chip", &maker, label, open, palette)
+        let choice = self.model.as_ref();
+        let maker = super::model_menu::provider_model_maker(
+            choice.map(|choice| choice.id.as_str()),
+            choice.map(|choice| choice.maker.as_str()),
+        );
+        let chip = super::code_dock::chip("chat-model-chip", maker.as_deref(), label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -144,7 +146,7 @@ impl Workspace {
             "Maker",
             choice.map_or_else(
                 || "Nexus picks per message".into(),
-                |choice| maker_name(if maker.is_empty() { &choice.maker } else { &maker }),
+                |choice| maker_name(maker.as_deref().unwrap_or(&choice.maker)),
             ),
         ));
         if let Some(price) = choice.and_then(|choice| choice.output_usd) {
@@ -167,17 +169,19 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(30.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .bg(palette.raised)
-                            .child(maker_mark(&maker, 16., palette)),
-                    )
+                    .when_some(maker, |head, maker| {
+                        head.child(
+                            div()
+                                .flex_none()
+                                .size(px(30.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.))
+                                .bg(palette.raised)
+                                .child(maker_mark(&maker, 16., palette)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

@@ -894,7 +894,11 @@ impl Workspace {
                                                             Some(model),
                                                             &self.models,
                                                         );
-                                                        meta.child(super::model_menu::maker_mark(&maker, 12., palette))
+                                                        meta.when_some(maker, |meta, maker| {
+                                                            meta.child(super::model_menu::maker_mark(
+                                                                &maker, 12., palette,
+                                                            ))
+                                                        })
                                                     })
                                                     .child(div().min_w(px(0.)).truncate().child(line))
                                                     .when_some(time, |meta, time| {

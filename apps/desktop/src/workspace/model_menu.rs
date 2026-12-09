@@ -151,24 +151,27 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
 }
 
 /// The mark for a model slot. A harness supplies its own mark for every model.
-pub(super) fn model_row_maker(harness: Option<SessionAgent>, model: Option<&str>, catalog: &[ModelChoice]) -> String {
+pub(super) fn model_row_maker(
+    harness: Option<SessionAgent>,
+    model: Option<&str>,
+    catalog: &[ModelChoice],
+) -> Option<String> {
     if let Some(agent) = harness {
-        return agent_maker(agent).into();
+        return Some(agent_maker(agent).into());
     }
-    let Some(model) = model.filter(|id| !matches!(*id, AUTO | super::code_picker::AUTO)) else {
-        return String::new();
-    };
-    let maker = catalog
-        .iter()
-        .find(|choice| choice.id == model)
-        .map(|choice| choice.maker.as_str());
-    provider_model_maker(model, maker)
+    let choice = model.and_then(|id| catalog.iter().find(|choice| choice.id == id));
+    provider_model_maker(model, choice.map(|choice| choice.maker.as_str()))
 }
 
-/// A raw provider model's mark. An empty key draws the neutral mark.
-pub(super) fn provider_model_maker(model: &str, catalog_maker: Option<&str>) -> String {
+/// The mark for a raw provider model, or None when its maker is unknown.
+pub(super) fn provider_model_maker(model: Option<&str>, catalog_maker: Option<&str>) -> Option<String> {
     use crate::assets::has_mark;
 
+    let model = match model {
+        None | Some(AUTO | super::code_picker::AUTO) => return Some("nexus".into()),
+        Some(model) => model,
+    };
+    let catalog_maker = catalog_maker.filter(|maker| !maker.trim().is_empty());
     catalog_maker
         .filter(|maker| has_mark(maker))
         .or_else(|| maker_of(model))
@@ -180,7 +183,7 @@ pub(super) fn provider_model_maker(model: &str, catalog_maker: Option<&str>) -> 
             let maker = maker.to_ascii_lowercase();
             has_mark(&maker).then_some(maker)
         })
-        .unwrap_or_default()
+        .or_else(|| catalog_maker.map(str::to_owned))
 }
 
 /// Which maker's mark a model ID carries.
@@ -234,16 +237,13 @@ pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement
             .text_size(px((size * 0.64).round()))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.muted)
-            .child(
-                maker_name(maker)
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string(),
-            )
+            .child(maker_initial(maker))
             .into_any_element(),
     }
+}
+
+fn maker_initial(maker: &str) -> String {
+    maker_name(maker).chars().take(1).flat_map(char::to_uppercase).collect()
 }
 
 #[cfg(test)]
@@ -272,7 +272,11 @@ mod tests {
             #[cfg(feature = "grok")]
             (SessionAgent::Grok, Some("grok-4"), "grok"),
         ] {
-            assert_eq!(model_row_maker(Some(agent), model, &[]), maker, "{agent:?} {model:?}");
+            assert_eq!(
+                model_row_maker(Some(agent), model, &[]).as_deref(),
+                Some(maker),
+                "{agent:?} {model:?}"
+            );
             assert!(crate::assets::has_mark(maker));
         }
     }
@@ -293,12 +297,15 @@ mod tests {
             ("xai/grok-4", "xai"),
         ] {
             let actual = model_row_maker(None, Some(model), &[]);
-            assert_eq!(actual, maker, "{model}");
-            assert!(crate::assets::has_mark(&actual));
+            assert_eq!(actual.as_deref(), Some(maker), "{model}");
+            assert!(crate::assets::has_mark(maker));
         }
-        for model in [None, Some("auto"), Some("nexus/auto"), Some("mystery")] {
-            assert_eq!(model_row_maker(None, model, &[]), "");
+        for model in [None, Some("auto"), Some("nexus/auto")] {
+            assert_eq!(model_row_maker(None, model, &[]).as_deref(), Some("nexus"));
         }
+        assert_eq!(model_row_maker(None, Some("mystery"), &[]), None);
+        let unknown = provider_model_maker(Some("mystery"), Some("example-ai")).unwrap();
+        assert_eq!(super::maker_initial(&unknown), "E");
     }
 
     #[test]
@@ -313,13 +320,16 @@ mod tests {
             output_usd: None,
         };
         let model = Some("deepseek/glm-5.3");
-        assert_eq!(model_row_maker(None, model, std::slice::from_ref(&choice)), "zai");
         assert_eq!(
-            model_row_maker(Some(SessionAgent::Opencode), model, std::slice::from_ref(&choice)),
-            "opencode"
+            model_row_maker(None, model, std::slice::from_ref(&choice)).as_deref(),
+            Some("zai")
+        );
+        assert_eq!(
+            model_row_maker(Some(SessionAgent::Opencode), model, std::slice::from_ref(&choice)).as_deref(),
+            Some("opencode")
         );
         choice.maker = "example-ai".into();
-        assert_eq!(model_row_maker(None, model, &[choice]), "deepseek");
+        assert_eq!(model_row_maker(None, model, &[choice]).as_deref(), Some("deepseek"));
     }
 
     #[test]
@@ -331,7 +341,10 @@ mod tests {
             "status": "supported"
         }))
         .unwrap();
-        assert_eq!(provider_model_maker(&row.id, Some(&row.maker)), "xai");
+        assert_eq!(
+            provider_model_maker(Some(&row.id), Some(&row.maker)).as_deref(),
+            Some("xai")
+        );
     }
 
     #[test]

@@ -189,7 +189,7 @@ impl SideChat {
                     .child(
                         code_dock::chip(
                             "side-model",
-                            crate::workspace::new_code::agent_maker(self.summary.agent),
+                            Some(crate::workspace::new_code::agent_maker(self.summary.agent)),
                             model,
                             open == Some(Section::Model),
                             p,
