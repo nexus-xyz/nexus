@@ -499,8 +499,16 @@ impl SideChat {
         }
     }
 
-    /// Keep the Markdown parser and measured blocks while a partial answer grows.
+    /// Keep the Markdown parser and measured blocks while a partial answer grows. A spoken turn hears it as it grows.
     fn set_stream(&mut self, text: Option<String>, cx: &mut Context<Self>) -> bool {
+        let changed = self.take_stream(text, cx);
+        if changed {
+            self.follow_voice(cx);
+        }
+        changed
+    }
+
+    fn take_stream(&mut self, text: Option<String>, cx: &mut Context<Self>) -> bool {
         match (text, &mut self.streamed) {
             (Some(text), Some((old, view))) if *old != text => {
                 view.update(cx, |state, cx| state.set_text(&text, cx));

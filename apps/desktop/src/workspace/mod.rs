@@ -1868,6 +1868,8 @@ impl Workspace {
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
             Event::Delta { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.measure_delta(turn);
+                // A spoken turn hears the answer as it streams (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
                 // Follow the answer only while the reader is at the bottom; scrolling up to read stays put.
                 let follow = transcript::near_bottom(&self.scroll);
                 if follow {
