@@ -309,8 +309,6 @@ pub(super) enum Target {
     SettingOnWeb(String),
     /// Hand the typed text off to the Assistant, which sends it to Nexus.
     HandOff(String),
-    /// Start an errand with the typed text: Errands opens with its New errand box (A23·e).
-    NewErrand(String),
     /// One of the Assistant's own views, from an "Nexus › …" settings row (A24·e).
     AssistantView(crate::pages::PageId),
     /// A row that only informs (the shortcuts sheet).
@@ -1012,8 +1010,7 @@ impl Workspace {
             Target::SettingField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
             Target::SettingOnWeb(path) => self.open_in_browser(&path, cx),
             Target::HandOff(text) => self.hand_off(text, window, cx),
-            Target::NewErrand(text) => self.new_errand(text, window, cx),
-            Target::AssistantView(id) => self.open_assistant(id, None, window, cx),
+            Target::AssistantView(id) => self.open_assistant(id, window, cx),
             Target::Entry(entry) => match entry.go {
                 Go::NewChat => self.start_new_session(window, cx),
                 Go::ToggleSidebar => self.toggle_sidebar(cx),
@@ -1083,7 +1080,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "ToggleSidebar" => Some("Toggle sidebar"),
         "OpenAssistant" => Some("Open Nexus"),
         "AskAboutNexus" => Some("Ask about Nexus"),
-        "NewErrand" => Some("New errand"),
+        "NewConversation" => Some("New conversation with Nexus"),
         "FindChat" => Some("Search"),
         "FindInChat" => Some("Find in the session"),
         "StashPrompt" => Some("Stash the draft (empty message box: bring a stashed one back)"),
@@ -1231,7 +1228,6 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
 }
 
 /// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Nexus › Approvals").
-/// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
         "Approvals",
@@ -1257,16 +1253,6 @@ const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
         "Discover",
         "assistant nexus suggestions ideas things to try skills",
         PageId::AgentDiscover,
-    ),
-    (
-        "Errands",
-        "assistant nexus errands tasks needs you running done",
-        PageId::AgentErrands,
-    ),
-    (
-        "Projects",
-        "assistant nexus projects errands filed group",
-        PageId::AgentErrands,
     ),
 ];
 
