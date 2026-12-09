@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub fn generate(manifest: &Path) {
-    let path = manifest.join("../../crates/nexus-client/contract/openapi.json");
+fn generate(manifest: &Path) {
+    let path = manifest.join("../nexus-client/contract/openapi.json");
     println!("cargo::rerun-if-changed={}", path.display());
     let input = std::fs::read_to_string(path).expect("read the Gateway contract");
     let contract: Value = serde_json::from_str(&input).expect("parse the Gateway contract");
@@ -49,4 +49,9 @@ pub fn generate(manifest: &Path) {
     );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out.join("cloud_start_refusals.rs"), source).expect("write the generated refusal enum");
+}
+
+fn main() {
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    generate(&manifest);
 }

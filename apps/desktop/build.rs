@@ -18,12 +18,7 @@
 // `factory_version`: the git short sha every Nexus binary carries. It brings `Path` and `PathBuf`.
 include!("../../build/version.rs");
 
-#[path = "build/cloud_start_refusals.rs"]
-mod cloud_start_refusals;
-
 fn main() {
-    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    cloud_start_refusals::generate(&manifest);
     host_version();
     held_assets();
     println!("cargo::rerun-if-env-changed=CEF_PATH");

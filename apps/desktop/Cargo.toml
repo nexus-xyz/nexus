@@ -150,9 +150,6 @@ auto-launch = "=0.6.0"
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
 
-[build-dependencies]
-serde_json = "=1.0.157"
-
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.

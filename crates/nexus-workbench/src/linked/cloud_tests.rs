@@ -382,26 +382,18 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
     let refused = sessions
         .start(CloudStart {
             idempotency_key: "full".into(),
-            ..start.clone()
+            ..start
         })
         .await
         .expect_err("refused");
     assert_eq!(refused.status, 409);
     assert_eq!(refused.code.as_deref(), Some("depth_limit"));
-    assert_eq!(refusal_error(refused).gateway_code.as_deref(), Some("depth_limit"));
-    let refused = sessions
-        .with_start_refusal_words(|status, code| {
-            assert_eq!((status, code), (409, Some("depth_limit")));
-            "Continue the work in the parent session."
-        })
-        .start(CloudStart {
-            idempotency_key: "full".into(),
-            ..start
-        })
-        .await
-        .expect_err("refused");
-    assert_eq!(refused.code.as_deref(), Some("depth_limit"));
-    assert_eq!(refused.message, "Continue the work in the parent session.");
+    let error = refusal_error(refused);
+    assert_eq!(error.gateway_code.as_deref(), Some("depth_limit"));
+    assert_eq!(
+        error.message,
+        "This session can't nest another subsession. Continue here or ask the parent."
+    );
     server.abort();
 }
 

@@ -78,7 +78,7 @@ impl Unavailable {
             }
             Error::Api { status: 403, .. } => Some(Unavailable::NotAllowed),
             Error::Api { status: 503, .. } => Some(Unavailable::Degraded),
-            Error::Unauthorized(_) => Some(Unavailable::SignedOut),
+            Error::Unauthorized(_) | Error::Api { status: 401, .. } => Some(Unavailable::SignedOut),
             _ => None,
         }
     }
@@ -209,7 +209,7 @@ pub fn error(error: ClientError) -> Error {
 /// A start preserves the code even when other cloud operations use a specialized error.
 pub(super) fn start_error(error: ClientError) -> Error {
     match error {
-        ClientError::Core(core) if core.code.is_some() => Error::Api {
+        ClientError::Core(core) => Error::Api {
             status: core.status,
             code: core.code.unwrap_or_default(),
             message: core.message,
@@ -471,6 +471,19 @@ mod tests {
             let refused = start_error(core(status, code));
             assert_eq!(refused.code(), Some(code));
         }
+        assert_eq!(
+            Unavailable::of(&start_error(core(401, "client_revoked"))),
+            Some(Unavailable::SignedOut)
+        );
+        assert!(!start_error(core(409, "snapshot_data_expired")).heals());
+        let missing = start_error(ClientError::from(CoreError {
+            status: 404,
+            message: "Not found".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }));
+        assert!(matches!(missing, Error::Api { status: 404, code, .. } if code.is_empty()));
     }
 
     #[test]

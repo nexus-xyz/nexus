@@ -21,6 +21,7 @@ use crate::{Workbench, now_ms, title_of};
 pub mod history;
 mod ops;
 pub mod placement;
+pub mod words;
 
 pub use placement::{Location, Placement};
 
@@ -118,36 +119,25 @@ pub trait CloudSessions: Send + Sync + 'static {
 /// [`CloudSessions`] over Gateway's HTTP client.
 pub struct GatewaySessions {
     client: nexus_client::Client,
-    start_refusal_words: Option<fn(u16, Option<&str>) -> &'static str>,
 }
 
 impl GatewaySessions {
     pub fn new(client: nexus_client::Client) -> GatewaySessions {
-        GatewaySessions {
-            client,
-            start_refusal_words: None,
-        }
-    }
-
-    /// Use the host's words for start refusals. Keep the code for callers of the session tools.
-    pub fn with_start_refusal_words(mut self, words: fn(u16, Option<&str>) -> &'static str) -> Self {
-        self.start_refusal_words = Some(words);
-        self
+        GatewaySessions { client }
     }
 }
 
 impl CloudSessions for GatewaySessions {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
-        let words = self.start_refusal_words;
         Box::pin(async move {
             let body = serde_json::to_value(&start).unwrap_or(Value::Null);
             sessions::start(&client, body, &start.idempotency_key, &[])
                 .await
                 .map_err(|error| {
                     let mut refusal = CloudRefusal::from(error);
-                    if let Some(words) = words.filter(|_| refusal.status != 0) {
-                        refusal.message = words(refusal.status, refusal.code.as_deref()).into();
+                    if refusal.status != 0 {
+                        refusal.message = words::start_refusal(refusal.status, refusal.code.as_deref()).into();
                     }
                     refusal
                 })
