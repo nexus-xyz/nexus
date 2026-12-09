@@ -142,6 +142,12 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Any overflow clip (`overflow_hidden`, `overflow_y_scroll`) also cuts a child's shadow at the clip's edge, which
   draws a hard square around the child. A soft shadow reaches about 3 × blur past the box, plus its offset. Keep
   clipped and scrolling boxes away from a shadowed child, or make them scroll only when they must.
+- Every surface follows the Transparency setting (Opaque, Frost, Glass). On Frost and Glass, `palette.raised`,
+  `palette.background` and a raw color are see-through, and nothing blurs under them. A box over text with one of
+  these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
+  `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
+  scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
 
 ## Check your work
 
