@@ -189,6 +189,8 @@ fn main() {
     measure::start();
     // Log lines on stderr at `NEXUS_LOG`'s level (`services/logging.rs`), in every process this binary runs.
     logging::install();
+    // The interface keeps its choices (zoom, theme, language, ...) in this app's settings files (`ui/saved.rs`).
+    services::ui_saved::install();
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
     // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.

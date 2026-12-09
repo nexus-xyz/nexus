@@ -120,6 +120,8 @@ pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>)
 #[cfg(test)]
 impl IsolatedAppSettings {
     pub(crate) fn new() -> Self {
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
+        crate::services::ui_saved::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));
