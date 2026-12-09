@@ -68,6 +68,8 @@ pub(super) struct LibraryState {
     pub origins: HashMap<String, Place>,
     /// The scopes (`Scope::artifact_key`) whose This session the person cleared: their Artifacts tab shows everything.
     pub session_cleared: HashSet<String>,
+    /// The type chip picked under This session, by scope (`Scope::artifact_key`): another session starts on All.
+    pub type_chips: HashMap<String, artifact_list::TypeChip>,
     /// The Artifacts tab asked for the lists; the answer clears it, so lists cleared later are read again.
     pub asked: bool,
 }
@@ -98,6 +100,7 @@ impl LibraryState {
             last_read: None,
             origins: HashMap::new(),
             session_cleared: HashSet::new(),
+            type_chips: HashMap::new(),
             asked: false,
         }
     }
@@ -152,6 +155,24 @@ impl Workspace {
         } else {
             self.library.session_cleared.insert(scope);
         }
+        self.library.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// The type chip in force under This session for the session on show: All unless it made both types.
+    pub(super) fn type_chip(&self) -> artifact_list::TypeChip {
+        let picked = self
+            .library
+            .type_chips
+            .get(&self.artifact_scope_key())
+            .copied()
+            .unwrap_or_default();
+        picked.in_force(self.side.made())
+    }
+
+    /// Pick a type chip for the session on show.
+    pub(super) fn set_type_chip(&mut self, chip: artifact_list::TypeChip, cx: &mut Context<Self>) {
+        self.library.type_chips.insert(self.artifact_scope_key(), chip);
         self.library.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -418,6 +439,7 @@ impl Workspace {
         };
         let short = shape == PageToolbar::StackedShort;
         let made = self.side.made();
+        let chip = self.type_chip();
         let lists = match &state.lists {
             Some(Ok(lists)) => Some(lists),
             _ => None,
@@ -430,7 +452,7 @@ impl Workspace {
             .children(Tab::ALL.map(|each| {
                 // Under This session, each tab counts the session's lines on it.
                 let count = match lists {
-                    _ if session => artifact_list::session_count(lists, made, each, state.kind),
+                    _ if session => artifact_list::session_count(lists, made, each, state.kind, chip),
                     Some(lists) => lists.count(each, state.kind),
                     None => String::new(),
                 };
@@ -493,7 +515,7 @@ impl Workspace {
         let cards = !workbench && state.layout == Layout::Gallery;
         let now = library::chrono_lite::now();
         let body: AnyElement = if session {
-            let lines = artifact_list::session_lines(lists, made, tab, state.kind, &state.query);
+            let lines = artifact_list::session_lines(lists, made, tab, state.kind, chip, &state.query);
             if lines.is_empty() && !state.query.trim().is_empty() {
                 message(
                     &format!("Nothing matches “{}”", state.query.trim()),
@@ -616,7 +638,8 @@ impl Workspace {
         };
         let toolbar = if workbench {
             // Two rows in the Workbench: the search and the kind, then the tabs across the same width. This session is
-            // a line under them, so no chip and × crowd the kind.
+            // a line under them, so no chip and × crowd the kind. A session that made pages and media gets type chips on
+            // a row of their own under that line, for the same reason.
             v_flex()
                 .gap(px(8.))
                 .mb(px(12.))
@@ -624,6 +647,9 @@ impl Workspace {
                 .child(tabs.w_full())
                 .when(self.side.lists_artifacts(), |bar| {
                     bar.child(self.session_line(session, palette, cx))
+                })
+                .when(session && artifact_list::chips_shown(made), |bar| {
+                    bar.child(self.type_chips(chip, palette, cx))
                 })
         } else if shape == PageToolbar::OneRow {
             // The search and the switch end the toolbar's one row; the search gives up width before anything wraps.
@@ -901,6 +927,24 @@ impl Workspace {
                     .child(action)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_session_filter(!on, cx))),
             )
+            .into_any_element()
+    }
+
+    /// This session's type chips: All, Pages, Media, with the side pane's chip (`side::chip`).
+    fn type_chips(&self, picked: artifact_list::TypeChip, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .debug_selector(|| "library-type-chips".into())
+            .gap(px(4.))
+            .children(artifact_list::TypeChip::ALL.map(|each| {
+                crate::side::chip(
+                    SharedString::from(format!("library-type-{}", each.label())),
+                    each.label(),
+                    each == picked,
+                    palette,
+                )
+                .debug_selector(move || format!("library-type-{}", each.label()))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_type_chip(each, cx)))
+            }))
             .into_any_element()
     }
 }
