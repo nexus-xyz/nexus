@@ -6,14 +6,37 @@ use crate::Result;
 
 // The host keeps an exclusive flock for its lifetime. The PID file remains after it exits.
 pub(super) const SCRIPT: &str = r#"
+cloud_lock_state() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -s -n -E 42 "$1" true >/dev/null 2>&1
+    state="$?"
+    case "$state" in 0|42) return "$state" ;; esac
+  fi
+  python3 -c '
+import fcntl, sys
+with open(sys.argv[1], "rb") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(42)
+' "$1" >/dev/null 2>&1
+}
+claim_cloud_lock() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9
+  else
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' >/dev/null 2>&1
+  fi
+}
 cloud_host_identity() {
   lock="$root/run/host.lock"
   if [ ! -e "$lock" ]; then echo stopped; return; fi
-  flock -s -n -E 42 "$lock" true >/dev/null 2>&1
+  cloud_lock_state "$lock"
   case "$?" in 0) echo stopped; return ;; 42) ;; *) echo unknown; return ;; esac
   pid="$(cat "$lock" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) echo unknown; return ;; esac
-  inode="$(stat -Lc '%d:%i' "/proc/$pid/exe" 2>/dev/null)" || { echo unknown; return; }
+  inode="$(ls -diL "/proc/$pid/exe" 2>/dev/null | awk '{print $1}')"
+  [ -n "$inode" ] || { echo unknown; return; }
   echo "$pid:$inode"
 }
 check_cloud_host() {
@@ -24,7 +47,7 @@ check_cloud_host() {
 }
 claim_cloud_change() {
   [ -n "$1" ] || return 0
-  if ! mkdir -p "$root/run" || ! { exec 9>"$root/run/ssh-install.lock"; } || ! flock -n 9; then
+  if ! mkdir -p "$root/run" || ! { exec 9>"$root/run/ssh-install.lock"; } || ! claim_cloud_lock; then
     echo "error=Another SSH operation is preparing the Nexus host. Reconnect to try again."
     exit 0
   fi
@@ -38,19 +61,20 @@ echo "identity=$identity"
 case "$identity" in stopped|unknown) exit 0 ;; esac
 proc="/proc/${identity%%:*}/exe"
 exe="$(readlink "$proc" 2>/dev/null)"
+physical_root="$(cd -P "$root" && pwd -P)"
 version=""
 case "$exe" in */nexus-host|*/"nexus-host (deleted)") version="$("$proc" version 2>/dev/null)" ;; esac
 check_cloud_host "$identity"
 case "$version" in "nexus-host "*) echo "binary=${version#nexus-host }" ;; esac
 case "$exe" in
-  "$root"/*/nexus-host)
-    dir="${exe#"$root"/}"
+  "$physical_root"/*/nexus-host)
+    dir="${exe#"$physical_root"/}"
     dir="${dir%/nexus-host}"
     case "$dir" in ''|.|..|*/*) ;; *) echo "dir=$dir" ;; esac
     ;;
 esac
 echo "os=$(uname -s)"
-echo "arch=$(uname -m)"
+echo "arch=$(host_arch)"
 echo "installed=yes"
 echo "started=already"
 echo "kept=yes"

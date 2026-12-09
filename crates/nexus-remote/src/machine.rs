@@ -305,6 +305,17 @@ enum Failure {
     Stopped(String),
 }
 
+/// A newer protocol requires a newer Desktop when the connection keeps the running host.
+fn hello_failure(error: HelloError, keeps_host: bool) -> Failure {
+    match error {
+        HelloError::Protocol { host, .. } if keeps_host && host.protocol > PROTOCOL => {
+            Failure::Stopped("The Nexus host is still running. Update Desktop to connect to it.".into())
+        }
+        HelloError::Protocol { error, host } => Failure::NeedsUpdate { host, error },
+        HelloError::Failed(error) => Failure::Other(error),
+    }
+}
+
 struct Session {
     connection: Arc<Connection>,
     pushed: mpsc::UnboundedReceiver<Pushed>,
@@ -588,13 +599,7 @@ impl Inner {
         let (connection, host, pushed) = match client::open(opened.stream, &opened.token, opened.sign_in.as_ref()).await
         {
             Ok(open) => open,
-            Err(HelloError::Protocol { host, .. }) if opened.version.is_none() && host.protocol > PROTOCOL => {
-                return Err(Failure::Stopped(
-                    "The Nexus host is still running. Update Desktop to connect to it.".into(),
-                ));
-            }
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => return Err(hello_failure(error, opened.version.is_none())),
         };
         let mut update = None;
         if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
@@ -633,8 +638,7 @@ impl Inner {
     async fn connect_socket(&self, opened: SocketOpened) -> std::result::Result<Session, Failure> {
         let (connection, host, pushed) = match client::open_socket(opened.socket, &opened.token, None, true).await {
             Ok(open) => open,
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => return Err(hello_failure(error, true)),
         };
         for (call, args) in opened.setup {
             if let Err(error) = connection.call(&call, args).await {
@@ -839,6 +843,32 @@ mod tests {
             event: "wb:event".into(),
             payload: json!({ "threadId": thread, "seq": seq }),
         }
+    }
+
+    #[test]
+    fn a_kept_host_on_a_newer_protocol_tells_the_user_to_update_desktop() {
+        let incompatible = |protocol| HelloError::Protocol {
+            error: "incompatible protocol".into(),
+            host: Box::new(HostInfo {
+                version: "2.0.0".into(),
+                protocol,
+                machine: "cloud".into(),
+                org: None,
+                features: Vec::new(),
+            }),
+        };
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), true),
+            Failure::Stopped(message) if message.contains("Update Desktop")
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), false),
+            Failure::NeedsUpdate { .. }
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL - 1), true),
+            Failure::NeedsUpdate { .. }
+        ));
     }
 
     #[tokio::test]

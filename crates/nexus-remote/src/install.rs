@@ -237,6 +237,11 @@ pub struct Ready {
 pub(crate) const COMMON: &str = r#"set -u
 root="${NEXUS_HOST_DIR:-$HOME/.nexus/host}"
 umask 077
+host_arch() {
+  arch="$(uname -m)"
+  case "$arch" in x86_64|amd64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; esac
+  echo "$arch"
+}
 running() { "$1" status --json 2>/dev/null | grep -q '"running":true'; }
 listening() { [ -S "$root/run/host.sock" ] || [ -f "$root/run/host.port" ]; }
 # Whether the `status --json` on standard input says a host runs and answered. `status` says `"running":true` once
@@ -332,8 +337,7 @@ start() {
 const ENSURE: &str = r#"
 check_cloud_host "${9:-}"
 dir="$2"
-os="$(uname -s)"; arch="$(uname -m)"
-case "$arch" in x86_64|amd64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; esac
+os="$(uname -s)"; arch="$(host_arch)"
 echo "os=$os"; echo "arch=$arch"
 present() {
   pid="$(cat "$root/run/host.lock" 2>/dev/null)"
