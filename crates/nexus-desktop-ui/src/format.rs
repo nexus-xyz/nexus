@@ -12,7 +12,7 @@ use std::time::Duration;
 pub fn thousands(digits: &str) -> String {
     let mut out = String::new();
     for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix) % 3 == 0 {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -165,7 +165,7 @@ pub fn usd_flat(value: f64) -> String {
 pub fn usd_per_million(price: Option<f64>) -> String {
     match price {
         None => "–".into(),
-        Some(price) if price == 0. => "$0".into(),
+        Some(0.) => "$0".into(),
         Some(price) if price >= 10. || price.fract() == 0. => format!("${price:.0}"),
         Some(price) if price >= 1. => format!("${price:.2}")
             .trim_end_matches('0')

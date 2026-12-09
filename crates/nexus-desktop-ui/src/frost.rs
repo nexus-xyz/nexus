@@ -625,10 +625,13 @@ pub fn art_ground(palette: &Palette) -> [u8; 4] {
     [byte(rgba.r), byte(rgba.g), byte(rgba.b), alpha]
 }
 
+/// Paints the wash's fill, given the paint (`ground`).
+pub type Wash = fn(&mut Window, &dyn Fn(&mut Window));
+
 /// The window's ground: the stand-in wallpaper in preview, the wash, and the faint ring at the edge. Put it first in
 /// the window's root, and the pane's veil (`pane_ground`) over it. `wash` paints the wash's fill, given the paint: the
 /// workspace leaves out a strip that paints its own ground (`workspace/foot_fade.rs`).
-pub fn ground(look: Look, wash: fn(&mut Window, &dyn Fn(&mut Window))) -> impl IntoElement {
+pub fn ground(look: Look, wash: Wash) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
