@@ -373,6 +373,12 @@ pub trait Host: Send + Sync + 'static {
     fn opencode_allow_mcp_reads(&self) -> bool {
         false
     }
+    /// Whether the host receives changes to the OpenCode read-only MCP setting.
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        true
+    }
+    /// Records the workbench's tool credential for hosts that redact session output.
+    fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
     fn emit(&self, emit: Emit);
 }
 
@@ -5559,11 +5565,12 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
-            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
             let app_tools = launch.session_mcp.app_servers.session_tools;
-            live.state().opencode_mcp_reads =
-                (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()).then_some(allow_reads);
-            if !allow_reads
+            let reads_setting = (self.inner.host.opencode_mcp_reads_configurable()
+                && (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()))
+            .then(|| self.inner.host.opencode_allow_mcp_reads());
+            live.state().opencode_mcp_reads = reads_setting;
+            if reads_setting == Some(false)
                 && app_tools.is_some_and(|tools| tools.report)
                 && !record.summary.permission_mode.allows_unasked()
             {
@@ -5576,7 +5583,7 @@ impl Workbench {
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                allow_reads,
+                reads_setting.unwrap_or(false),
             );
             // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
             let dir = self
