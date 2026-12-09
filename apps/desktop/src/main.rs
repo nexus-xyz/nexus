@@ -59,7 +59,7 @@ mod services;
 mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, internal_access, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
 #[allow(unused_imports)]
 pub(crate) use models::{project_create, project_import, project_store, projects_mode};
 #[cfg(test)]

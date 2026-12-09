@@ -2096,7 +2096,7 @@ impl Workspace {
         let (_, url) = crate::desktop_settings::update(|settings| {
             crate::desktop_settings::switch_gateway(settings, &from, signed_in, url)
         })?;
-        // A Gateway picked at sign-in on an internal build is read first at launch (`sign_in.rs`): keep it in step.
+        // A Gateway picked at sign-in on a development build is read first at launch (`sign_in.rs`): keep it in step.
         if crate::paths::app_gateway_url().is_some() {
             crate::paths::save_app_gateway_url(&url);
         }
@@ -2149,7 +2149,6 @@ impl Workspace {
 
     fn clear_account_services(&self) {
         gateway_access::AccountGateway::clear_workspace_services();
-        self.machine_source.set_account_client(None);
         if self.byo_entry() {
             self.machine_source.sync(&Default::default());
         }
