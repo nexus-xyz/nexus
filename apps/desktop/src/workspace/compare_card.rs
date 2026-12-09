@@ -43,7 +43,7 @@ fn own_subsessions<'a>(workspace: &'a Workspace, parent: &str) -> Vec<&'a Thread
         .projects
         .iter()
         .flat_map(|project| &project.sessions)
-        .chain(&workspace.archived_code)
+        .chain(&workspace.code_list.archived)
         .filter_map(|session| session.linked.as_deref())
         .filter(|session| session.parent_thread_id.as_deref() == Some(parent))
         .collect()
