@@ -84,9 +84,6 @@ pub(crate) const MODES: [(PermissionMode, &str, &str); 5] = [
 
 /// A mode's label and hint for permissions UI that still uses the pre-canon copy (side chat, legacy panels).
 pub(crate) fn permission_copy(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
-    if agent == SessionAgent::Cursor && matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Plan) {
-        return mode_words(agent, mode);
-    }
     agent
         .permission_settings()
         .map(|settings| (settings, "The agent decides when to ask"))
@@ -110,7 +107,7 @@ pub(crate) fn unavailable_mode_hint(agent: SessionAgent, mode: PermissionMode) -
 }
 
 /// A mode's name and what it does, in the agent's own words where the design gives them
-/// (Codex's and Cursor's), else Claude's (`MODES`).
+/// (Codex's), else Claude's (`MODES`).
 pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static str, &'static str) {
     agent
         .permission_settings()
@@ -127,8 +124,6 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
                 "Full access",
                 "Any file on this computer and the internet, without asking.",
             ),
-            (SessionAgent::Cursor, PermissionMode::AcceptEdits) => ("Agent", "Makes the change directly."),
-            (SessionAgent::Cursor, PermissionMode::Plan) => ("Plan", "Writes a plan you review before any code."),
             _ => MODES
                 .iter()
                 .find(|(each, ..)| *each == mode)
@@ -197,6 +192,8 @@ pub(super) struct Dock {
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (`Workspace::on_code_events`).
     pub(super) acting: HashSet<i64>,
+    /// Nexus commands typed during the turn, in order: they run when it ends (`slash.rs`).
+    pub(super) commands: Vec<super::slash::QueuedCommand>,
     /// The options picked, by question.
     picked: HashMap<String, Vec<String>>,
     /// The questions answered (also) with your own words.
@@ -282,6 +279,7 @@ impl Dock {
             edit,
             editing: None,
             acting: HashSet::new(),
+            commands: Vec::new(),
             picked: HashMap::new(),
             custom: HashMap::new(),
             draft_for: None,
@@ -733,6 +731,25 @@ fn session_model_label(catalog: &[nexus_workbench::agent_models::Model], id: &st
 }
 
 impl Workspace {
+    /// The dock's request may have changed: a new question's fields are cleared and a card takes the keys, after this
+    /// update. The transcript landing, a request answered or opened, a question's step, the runner arriving and a
+    /// secret request opening or closing call it.
+    pub(super) fn dock_request_changed(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let settled = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.prepare_question_fields(window, cx);
+                    this.focus_approval(window, cx);
+                })
+            });
+            if let Err(error) = settled.and_then(|settled| settled) {
+                eprintln!("nexus-desktop-gpui: dock focus: {error}");
+            }
+        });
+    }
+
     /// Clear before unmasking a reused field, so a previous private answer never flashes in another question.
     pub(super) fn prepare_question_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, request, tool, input)) = self.pending_request() else {
@@ -953,6 +970,7 @@ impl Workspace {
         };
         dock.step = to.min(count);
         dock.refocus = true;
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -1166,7 +1184,8 @@ impl Workspace {
                 })
             });
             let org = self.session_pick_org(cx);
-            let pick = self.code_form.start_session_pick(agent, pair, mode);
+            // The mode is this session's alone: only a model pick carries over to New session.
+            let pick = self.code_form.start_session_pick(agent, pair);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
                 let answer = answer.await.unwrap_or_else(|_| {
@@ -1432,9 +1451,25 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        if sent.is_empty() && queued.is_empty() {
+        if sent.is_empty() && queued.is_empty() && view.dock.commands.is_empty() {
             return None;
         }
+        // Nexus commands typed during the turn: they run when it ends, after the messages above. Only X applies.
+        let command_rows = view.dock.commands.iter().map(|command| {
+            let id = command.id;
+            on_queue_row(("queued-command", id), &command.line(), None, palette)
+                .child(
+                    icon_button(("queued-command-take-back", id), Lucide::X, palette)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tr("Take back")).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.take_back_command(id, cx);
+                            this.focus_composer(window, cx);
+                        })),
+                )
+                .into_any_element()
+        });
         let agent: SharedString = self
             .code_session()
             .map(|session| nexus_workbench::driver::label(session.agent).into())
@@ -1582,7 +1617,8 @@ impl Workspace {
                         .max_h(px(168.))
                         .overflow_y_scroll()
                         .children(sent_rows)
-                        .children(queued_rows),
+                        .children(queued_rows)
+                        .children(command_rows),
                 )
                 .into_any_element(),
         )
@@ -3082,6 +3118,10 @@ mod menu_box_scroll {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_dock_focus_tests.rs"]
+mod focus_tests;
 
 /// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
 /// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current

@@ -27,7 +27,7 @@ fn inline(nodes: &[Node]) -> String {
 }
 
 /// A sentence ends with its mark: one is added when it has none.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() || text.ends_with(['.', '!', '?', ':', ';', '…']) {
         text.to_string()
@@ -37,28 +37,29 @@ fn sentence(text: &str) -> String {
 }
 
 /// A list item's sentences: its paragraphs, then its own list.
-fn list(items: &[Node]) -> Vec<String> {
+fn list(items: &[Node], place: &str) -> Vec<String> {
     items
         .iter()
         .filter_map(|item| match item {
-            Node::ListItem(item) => Some(blocks(&item.children)),
+            Node::ListItem(item) => Some(blocks(&item.children, place)),
             _ => None,
         })
         .flatten()
         .collect()
 }
 
-fn blocks(nodes: &[Node]) -> Vec<String> {
+/// `place`: where the answer shows, which the voice names for what it does not read out ("thread", "session").
+fn blocks(nodes: &[Node], place: &str) -> Vec<String> {
     nodes
         .iter()
         .flat_map(|node| match node {
             Node::Paragraph(block) => vec![sentence(&inline(&block.children))],
             Node::Heading(block) => vec![sentence(&inline(&block.children))],
-            Node::Blockquote(block) => blocks(&block.children),
-            Node::List(block) => list(&block.children),
-            Node::Code(_) => vec!["The code is in the thread.".into()],
-            Node::Math(_) => vec!["The formula is in the thread.".into()],
-            Node::Table(_) => vec!["The table is in the thread.".into()],
+            Node::Blockquote(block) => blocks(&block.children, place),
+            Node::List(block) => list(&block.children, place),
+            Node::Code(_) => vec![format!("The code is in the {place}.")],
+            Node::Math(_) => vec![format!("The formula is in the {place}.")],
+            Node::Table(_) => vec![format!("The table is in the {place}.")],
             _ => Vec::new(),
         })
         .filter(|part| !part.is_empty())
@@ -68,6 +69,11 @@ fn blocks(nodes: &[Node]) -> Vec<String> {
 /// An answer's Markdown as words to say: prose and list items as sentences, a link by its label. Code, maths and tables
 /// are not read out; the voice says where they are instead.
 pub fn spoken_text(source: &str) -> String {
+    spoken_text_in(source, "thread")
+}
+
+/// [`spoken_text`], naming `place` as where the code, maths and tables are.
+pub fn spoken_text_in(source: &str, place: &str) -> String {
     let options = markdown::ParseOptions {
         constructs: markdown::Constructs {
             math_flow: true,
@@ -77,7 +83,7 @@ pub fn spoken_text(source: &str) -> String {
         ..markdown::ParseOptions::gfm()
     };
     match markdown::to_mdast(source, &options) {
-        Ok(Node::Root(root)) => blocks(&root.children).join(" "),
+        Ok(Node::Root(root)) => blocks(&root.children, place).join(" "),
         // Plain Markdown never fails to parse; if it does, the words as written.
         _ => source.trim().to_string(),
     }
@@ -137,6 +143,30 @@ pub fn is_echo(heard: &str, saying: &str) -> bool {
     ours as f32 / said.len() as f32 >= 0.6
 }
 
+/// Whether words heard just after Nexus stopped speaking repeat what it said: the microphone heard the end of the
+/// answer from the speakers. Stricter than [`is_echo`], since the person may answer at once: the words must come in the
+/// answer's order (half their neighbouring pairs are pairs of the answer), and a single word must be in it. A long
+/// answer shares many single words with a new question; it rarely shares their order.
+pub fn repeats(heard: &str, said: &str) -> bool {
+    let heard = tokens(heard);
+    let said = tokens(said);
+    match heard.as_slice() {
+        [] => false,
+        [word] => said.contains(word),
+        _ => {
+            let pairs: std::collections::HashSet<(&str, &str)> = said
+                .windows(2)
+                .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+                .collect();
+            let ours = heard
+                .windows(2)
+                .filter(|pair| pairs.contains(&(pair[0].as_str(), pair[1].as_str())))
+                .count();
+            ours as f32 / (heard.len() - 1) as f32 >= 0.5
+        }
+    }
+}
+
 /// The end-of-call card: how long, what Nexus did, and the transcript.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceSummary {
@@ -153,6 +183,57 @@ pub struct VoiceSummary {
     pub started_at: i64,
 }
 
+/// A Code session keeps the card in its log as a typed event (`wb_voice_call`), and draws it again from there.
+impl From<VoiceSummary> for nexus_workbench::event::VoiceCall {
+    fn from(summary: VoiceSummary) -> Self {
+        use nexus_workbench::event::{VoiceLine, VoiceSide};
+        nexus_workbench::event::VoiceCall {
+            started_at: summary.started_at,
+            length: summary.length,
+            line: summary.line,
+            acted: summary.acted,
+            done: summary.done,
+            turns: summary
+                .turns
+                .into_iter()
+                .map(|turn| VoiceLine {
+                    who: match turn.who {
+                        Who::You => VoiceSide::You,
+                        Who::Nexus => VoiceSide::Nexus,
+                    },
+                    text: turn.text,
+                    at: turn.at,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<nexus_workbench::event::VoiceCall> for VoiceSummary {
+    fn from(call: nexus_workbench::event::VoiceCall) -> Self {
+        use nexus_workbench::event::VoiceSide;
+        VoiceSummary {
+            length: call.length,
+            done: call.done,
+            acted: call.acted,
+            line: call.line,
+            turns: call
+                .turns
+                .into_iter()
+                .map(|line| VoiceTurn {
+                    who: match line.who {
+                        VoiceSide::You => Who::You,
+                        VoiceSide::Nexus => Who::Nexus,
+                    },
+                    text: line.text,
+                    at: line.at,
+                })
+                .collect(),
+            started_at: call.started_at,
+        }
+    }
+}
+
 /// How long a call took, as the card says it.
 pub fn call_length(ms: i64) -> String {
     let seconds = ((ms as f64) / 1000.).round().max(0.) as i64;
@@ -163,7 +244,7 @@ pub fn call_length(ms: i64) -> String {
     }
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(super) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() > max {
         let head: String = text.chars().take(max - 1).collect();
         format!("{}…", head.trim_end())
@@ -298,6 +379,23 @@ mod tests {
             "The Uber is about sixty four dollars"
         ));
         assert!(!is_echo("no make it Friday", "The Uber is about sixty four dollars"));
+    }
+
+    #[test]
+    fn the_tail_of_an_answer_repeats_it_and_a_new_question_does_not() {
+        let said =
+            "Perelman proved it in 2003. He used Richard Hamilton's Ricci flow, and turned down the Fields Medal.";
+        assert!(repeats(
+            "2003. He used Richard Hamilton's Ricci flow, and the Fields Medal.",
+            said
+        ));
+        // A misheard word or two still reads as the answer.
+        assert!(repeats("he used richard hamilton's richie flow", said));
+        assert!(repeats("Medal.", said));
+        assert!(!repeats("Who is Perelman?", said));
+        assert!(!repeats("What about dimension four?", said));
+        assert!(!repeats("Yes.", said));
+        assert!(!repeats("", said));
     }
 
     fn turn(who: Who, text: &str) -> VoiceTurn {

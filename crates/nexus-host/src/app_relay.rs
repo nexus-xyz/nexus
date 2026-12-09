@@ -282,6 +282,7 @@ impl Drop for AppRelay {
 /// it, and the servers from the app's Settings, as the app last handed them ([`AppTools::set_servers`]).
 pub struct AppTools {
     local_memory: bool,
+    redaction_dir: Option<PathBuf>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
@@ -306,6 +307,7 @@ impl AppTools {
     pub(crate) fn with_relay(program: PathBuf, relay: Option<Arc<AppRelay>>) -> AppTools {
         AppTools {
             local_memory: false,
+            redaction_dir: None,
             program,
             relay,
             servers: Mutex::default(),
@@ -314,6 +316,11 @@ impl AppTools {
 
     pub(crate) fn with_local_memory(mut self, local_memory: bool) -> Self {
         self.local_memory = local_memory;
+        self
+    }
+
+    pub(crate) fn with_redaction_dir(mut self, redaction_dir: Option<PathBuf>) -> Self {
+        self.redaction_dir = redaction_dir;
         self
     }
 
@@ -375,6 +382,9 @@ impl AppTools {
         let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
         let mut app_servers = mcp_servers::AppServers::default();
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
+            if let Some(directory) = &self.redaction_dir {
+                crate::mcp::with_redaction(&mut server, &mut own, directory);
+            }
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
             if mcp_servers::launcher_strips_fence(agent) {

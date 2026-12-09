@@ -102,6 +102,19 @@ fn pane(
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,
 ) {
+    open(cx, false)
+}
+
+/// [`pane`], for the Assistant or, with `session`, for a Code session.
+fn open(
+    cx: &mut TestAppContext,
+    session: bool,
+) -> (
+    Entity<VoicePane>,
+    Fake,
+    Rc<RefCell<Vec<VoiceEvent>>>,
+    &mut VisualTestContext,
+) {
     let fake = Fake::default();
     let (senses, speaker) = (fake.clone(), fake.clone());
     cx.update(|cx| {
@@ -111,8 +124,10 @@ fn pane(
             gpui_kit::WindowAppearance::Dark,
         )));
     });
-    let (pane, cx) =
-        cx.add_window_view(move |window, cx| VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx));
+    let (pane, cx) = cx.add_window_view(move |window, cx| match session {
+        true => VoicePane::for_session(Rc::new(senses), Box::new(speaker), window, cx),
+        false => VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx),
+    });
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|_, cx| {
@@ -194,6 +209,39 @@ fn a_spoken_turn_is_asked_in_the_conversation_said_and_captioned_both_sides(cx: 
     cx.run_until_parked();
     let body = fake.0.borrow().asks[1].0.clone();
     assert!(body.contains("\"conversation\":\"c-1\""), "{body}");
+}
+
+#[gpui_kit::test]
+fn a_code_sessions_turn_is_relayed_not_asked_and_its_answer_said(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = open(cx, true);
+    fake.hear(Heard::Turn("Run the tests.".into()));
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Thinking);
+    assert!(
+        fake.0.borrow().asks.is_empty(),
+        "a session's turn never goes to the agent API"
+    );
+    let relayed = events.borrow().iter().find_map(|event| match event {
+        VoiceEvent::Relay { turn, words } => Some((*turn, words.clone())),
+        _ => None,
+    });
+    let (turn, words) = relayed.expect("the turn goes to the session");
+    assert_eq!(words, "Run the tests.");
+    pane.update(cx, |pane, cx| {
+        pane.answered(
+            turn,
+            crate::voice::call::VoiceReply::Said {
+                say: "All tests pass.".into(),
+                needs_you: false,
+                messages: Vec::new(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Speaking);
+    assert_eq!(fake.0.borrow().said, ["All tests pass."]);
+    assert!(shows("voice-caption-you", cx) && shows("voice-caption-nexus", cx));
 }
 
 #[gpui_kit::test]
@@ -290,3 +338,58 @@ fn mute_closes_the_ears_and_says_so(cx: &mut TestAppContext) {
 }
 
 use super::super::call::YIELD_MS;
+
+/// About 250 words, as the explanation that broke the pane.
+fn long_answer() -> String {
+    let sentence = "Perelman proved the Poincaré conjecture with Richard Hamilton's Ricci flow, cutting the \
+        manifold where the flow would pinch, and he turned down both the Fields Medal and the Millennium Prize. ";
+    let mut text = sentence.repeat(8);
+    text.push_str("The last words are these.");
+    text
+}
+
+#[gpui_kit::test]
+fn a_long_answer_in_a_short_pane_keeps_its_newest_lines_between_the_mark_and_the_foot(cx: &mut TestAppContext) {
+    let (pane, fake, _, cx) = pane(cx);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(560.)));
+    let question = "Can you explain to me, slowly and with all the history you know, how the Poincaré conjecture \
+        was finally proved, who proved it, what tools they used, and why it took a whole century to get there?";
+    fake.hear(Heard::Turn(question.into()));
+    cx.run_until_parked();
+    let messages = serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]);
+    fake.answer(messages);
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Speaking);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"))
+    };
+    let head = bounds("voice-head", cx);
+    let mark = bounds("voice-mark", cx);
+    let word = bounds("voice-word", cx);
+    let captions = bounds("voice-captions", cx);
+    let you = bounds("voice-caption-you", cx);
+    let room = bounds("voice-caption-said-room", cx);
+    let said = bounds("voice-caption-said", cx);
+    let foot = bounds("voice-mute", cx);
+    assert!(mark.top() >= head.bottom(), "the mark stays under the header");
+    assert!(
+        word.top() >= mark.bottom() - gpui_kit::px(1.),
+        "the word stays under the mark"
+    );
+    assert!(
+        captions.top() >= word.bottom(),
+        "the captions stay under the mark's word"
+    );
+    assert!(captions.bottom() <= foot.top(), "the captions stay above the foot");
+    assert!(you.top() >= captions.top() && room.bottom() <= captions.bottom());
+    // The person's line is two lines at most, under its label.
+    assert!(you.size.height <= gpui_kit::px(18. + 2. * 19.6 + 1.), "{you:?}");
+    // Nexus's caption shows the part said now: its last line sits at the bottom of the room, the older ones are cut.
+    assert!(room.size.height <= gpui_kit::px(6. * 23. + 1.), "{room:?}");
+    assert!(
+        (said.bottom() - room.bottom()).abs() < gpui_kit::px(1.),
+        "{said:?} in {room:?}"
+    );
+    assert!(said.top() < room.top(), "the start of a long answer is clipped");
+}

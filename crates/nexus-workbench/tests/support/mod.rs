@@ -124,11 +124,6 @@ impl Host for TestHost {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => (
-                env!("CARGO_BIN_EXE_fake-agy"),
-                [("FAKE_CURSOR_DIR".to_string(), memory)],
-            ),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
         };
@@ -377,6 +372,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 

@@ -128,7 +128,8 @@ pub fn payer_label(view: Option<&Value>) -> String {
         return format!("your {} plan", text(view, "plan").unwrap_or("own"));
     }
     let provider = text(view, "provider");
-    let provider = provider.and_then(provider_label).or(provider).unwrap_or("the provider");
+    // A route that names no provider (OpenCode's: its model picks one) takes any of the organization's own keys.
+    let provider = provider.and_then(provider_label).or(provider).unwrap_or("own provider");
     match text(view, "access") {
         Some("byok") => format!("your organization's {provider} key (BYOK)"),
         Some("nexus") => "Nexus credit".into(),
@@ -448,6 +449,11 @@ mod tests {
         assert_eq!(payer_label(Some(&view(json!("nexus"), true))), "Nexus credit");
         assert_eq!(payer_label(Some(&view(Value::Null, false))), "no Anthropic key yet");
         assert_eq!(payer_label(None), "unknown");
+        let any_key = json!({ "route": "gateway", "access": "byok", "available": true });
+        assert_eq!(
+            payer_label(Some(&any_key)),
+            "your organization's own provider key (BYOK)"
+        );
     }
 
     #[test]

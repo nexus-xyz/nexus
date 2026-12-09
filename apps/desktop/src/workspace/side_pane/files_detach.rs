@@ -171,13 +171,13 @@ impl Workspace {
             return false;
         }
         self.browser_matches_key(key, cx)
-            || self.browser_return.as_ref().is_some_and(|ticket| ticket.key == *key)
-            || self.files_return.as_ref().is_some_and(|ticket| {
+            || self.returns.browser.as_ref().is_some_and(|ticket| ticket.key == *key)
+            || self.returns.files.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
             })
-            || self.commands_return.as_ref().is_some_and(|ticket| {
+            || self.returns.commands.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
@@ -192,13 +192,13 @@ impl Workspace {
             return false;
         }
         self.files_matches_key(key, cx)
-            || self.files_return.as_ref().is_some_and(|ticket| ticket.key == *key)
-            || self.browser_return.as_ref().is_some_and(|ticket| {
+            || self.returns.files.as_ref().is_some_and(|ticket| ticket.key == *key)
+            || self.returns.browser.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
             })
-            || self.commands_return.as_ref().is_some_and(|ticket| {
+            || self.returns.commands.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity
                     && ticket.key.source == key.source
                     && ticket.key.session == key.session
@@ -446,7 +446,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        let view = super::super::View::Code(super::super::code_view::CodeView::new(session.into(), window, cx));
+        self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Files;
         self.side.open = true;

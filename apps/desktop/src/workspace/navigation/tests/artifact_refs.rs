@@ -61,10 +61,10 @@ fn a_page_referenced_in_a_sent_message_opens_in_the_workbench_on_click(cx: &mut 
     );
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(
-            workspace.page_opening,
+            workspace.page_open.block,
             Some(("pag_Fixture0Page".to_string(), 1)),
             "the Workbench's Artifacts tab waits for that version"
         );
-        assert!(!workspace.page_opening_auto, "the person opened it, so it shows");
+        assert!(!workspace.page_open.auto, "the person opened it, so it shows");
     });
 }

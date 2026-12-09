@@ -133,7 +133,7 @@ impl Workspace {
         }
         // The find bar takes the same corner (`find_bar.rs`): a chat's find, or a Code session's (`code_find.rs`).
         let finding = self.find.open || matches!(&self.view, View::Code(view) if view.find.open);
-        if !matches!(self.side_scope(), Scope::Session(_) | Scope::Chat(_)) || finding {
+        if !matches!(self.side_scope(cx), Scope::Session(_) | Scope::Chat(_)) || finding {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);
@@ -210,7 +210,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let slug = entry.slug();
         let label = self.entry_label(entry);
-        let refusal = self.entry_refusal(entry);
+        let refusal = self.entry_refusal(entry, cx);
         let dot = matches!(entry, Entry::Tab(Tab::Tool(tool)) if self.side_tab_dot(tool, cx));
         let agents = entry == Entry::Tab(Tab::Tool(Tool::Agents));
         // The side chat's state (`side_chat_status.rs`): its mark takes the unread dot's place.

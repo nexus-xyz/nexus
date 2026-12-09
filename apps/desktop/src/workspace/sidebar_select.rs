@@ -308,10 +308,9 @@ impl Workspace {
         let empty = self.projects.iter().find(|project| project.empty_workspace);
         if self.filtering(sb) {
             // A search draws the same repository groups, and folds nothing.
-            let kept = self.filter_kept(sb);
-            let mut listed = kept.projects;
+            let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = empty {
-                listed.push((empty, kept.loose));
+                listed.push((empty, loose));
             }
             return drawn_order(&self.groups.groups, listed, &HashSet::new(), &HashSet::new());
         }
@@ -398,6 +397,13 @@ impl Workspace {
         let ids = self.picked_ids(self.sidebar.state(cx));
         self.clear_picked(cx);
         self.archive_sessions(ids, window, cx);
+    }
+
+    /// Settle the picked sessions as a row's menu does (`archive.rs`): their rows leave for "Settled".
+    fn bulk_settle(&mut self, cx: &mut Context<Self>) {
+        let ids = self.picked_ids(self.sidebar.state(cx));
+        self.clear_picked(cx);
+        self.settle_sessions(ids, cx);
     }
 
     /// Change the picked sessions through the runner a row's menu uses; read-only while the Nexus app holds them.
@@ -769,7 +775,7 @@ impl Workspace {
                             button("bulk-settle", Lucide::CircleCheck, tr("Settle"), false).when(active, |button| {
                                 button.on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.bulk_update(|args| args.settled = Some(true), cx);
+                                    this.bulk_settle(cx);
                                 }))
                             }),
                         )

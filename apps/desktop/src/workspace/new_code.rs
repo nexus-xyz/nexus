@@ -103,6 +103,104 @@ fn listed_pick_in(catalog: &[nexus_workbench::agent_models::Model], model: Optio
     (!hidden).then(|| id.to_string())
 }
 
+/// The model panel's list as it draws: its rows, the items that carry them, and what a row's name and check read.
+pub(super) struct LaunchList {
+    panel: super::code_picker::Panel<SessionAgent>,
+    items: super::code_picker::PanelList,
+    /// The group each row lists under: the last group above it, or a pinned row's own agent.
+    sources: Vec<super::code_picker::Source>,
+    missing: Vec<super::missing_agents::MissingRow>,
+    missing_view: super::missing_agents::MissingView,
+    blocked: Vec<crate::model::ModelChoice>,
+    /// The organization the blocked models' locks name.
+    org: String,
+    names: RowNames,
+    /// Each row agent's model as `listed_pick_in` gives it: the open session's, or the new session's.
+    picked: HashMap<SessionAgent, Option<String>>,
+    session: Option<(SessionAgent, Option<String>)>,
+    searching: bool,
+    plain: bool,
+}
+
+impl LaunchList {
+    /// How many items the list draws.
+    pub(super) fn items_len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The item that shows the row at `cursor`, for the list to scroll to.
+    pub(super) fn item_of_cursor(&self, cursor: usize) -> Option<usize> {
+        self.items.item_of_cursor(cursor)
+    }
+}
+
+/// The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
+fn digit_badge(digit: &str, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(palette.hover)
+        .text_size(px(11.))
+        .text_color(palette.muted)
+        .child(digit.to_string())
+}
+
+/// The group the row at `ix` lists under: the last group that starts at or before it. A pinned row lists under its
+/// agent's own source.
+fn source_at<A>(panel: &super::code_picker::Panel<A>, ix: usize) -> Option<super::code_picker::Source> {
+    if ix < panel.starred {
+        return None;
+    }
+    panel
+        .groups
+        .iter()
+        .take_while(|(_, at)| *at <= ix)
+        .last()
+        .map(|(source, _)| *source)
+}
+
+/// The names a list of rows shows, read once: an agent's Default row label and its models' names by id.
+#[derive(Default)]
+struct RowNames {
+    defaults: HashMap<SessionAgent, String>,
+    models: HashMap<SessionAgent, HashMap<String, String>>,
+}
+
+impl RowNames {
+    /// The names of the rows of `catalogs` (`agent`, its models).
+    fn read(catalogs: &[(SessionAgent, Vec<nexus_workbench::agent_models::Model>)], chat_picker: bool) -> Self {
+        let mut names = RowNames::default();
+        for (agent, catalog) in catalogs {
+            let default = if chat_picker && *agent == SessionAgent::Nexus {
+                "Auto".to_string()
+            } else {
+                super::code_picker::default_label(crate::code::default_model_name(catalog).as_deref())
+            };
+            let mut models: HashMap<String, String> = catalog
+                .iter()
+                .map(|model| (model.id.clone(), model.name.clone()))
+                .collect();
+            models.insert(super::code_picker::AUTO.to_string(), "Auto".to_string());
+            names.defaults.insert(*agent, default);
+            names.models.insert(*agent, models);
+        }
+        names
+    }
+
+    /// A row's name. `None` for a model its catalog no longer lists: the row shows its id then.
+    fn name(&self, row: &LaunchRow) -> Option<&str> {
+        match &row.model {
+            None => self.defaults.get(&row.agent).map(String::as_str),
+            Some(id) => self
+                .models
+                .get(&row.agent)
+                .and_then(|models| models.get(id))
+                .map(String::as_str),
+        }
+    }
+}
+
 /// The form's choices.
 pub(super) struct CodeForm {
     /// The project's id; `None` picks the first one when the form opens.
@@ -154,7 +252,6 @@ pub(super) struct CodeForm {
     pick_revisions: PickRevisions,
     /// Draft values that would overwrite a pick accepted while the form was open.
     preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
-    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
 }
@@ -162,13 +259,13 @@ pub(super) struct CodeForm {
 #[derive(Default)]
 struct PickRevisions {
     models: HashMap<SessionAgent, u64>,
-    modes: HashMap<Option<SessionAgent>, u64>,
 }
 
+/// An open session's model pick, which New session remembers. Its permission mode is not here: a mode change applies
+/// to that session alone, and the default for new sessions is New session's own pick.
 pub(super) struct SessionPick {
     agent: SessionAgent,
     model: Option<VersionedPick<ModelPair>>,
-    mode: Option<VersionedPick<PermissionMode>>,
 }
 
 type ModelPair = (Option<String>, Option<Effort>);
@@ -229,7 +326,6 @@ impl Default for CodeForm {
             remembered: Value::Null,
             pick_revisions: PickRevisions::default(),
             preserved_model_pick: None,
-            preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
         }
     }
@@ -375,7 +471,6 @@ impl CodeForm {
         self.org = Some(org.to_string());
         self.remembered = remembered;
         self.preserved_model_pick = None;
-        self.preserved_mode_pick = None;
         self.apply_defaults(ProjectDefaults::default());
         self.auto_any = self.remembered["autoAny"] == true;
         if self.auto_any {
@@ -542,11 +637,8 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
-            self.preserved_mode_pick = None;
-            if self.defaults.mode != Some(self.mode) {
-                self.store_mode(self.agent, self.mode);
-            }
+        if self.defaults.mode != Some(self.mode) {
+            self.store_mode(self.agent, self.mode);
         }
         let defaults = &self.defaults;
         // A saved provider's agent is scoped to this form, even after a project change.
@@ -587,9 +679,6 @@ impl CodeForm {
 
     /// An explicit permission pick also counts when it matches the project's default.
     pub(super) fn remember_mode(&mut self) {
-        self.pick_revisions
-            .modes
-            .insert(mode_preference_agent(self.agent), next_pick_revision());
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -618,54 +707,27 @@ impl CodeForm {
         self.remembered["models"][agent.as_str()] = json!({ "model": model, "effort": effort.map(Effort::as_str) });
     }
 
-    /// Save only the open session's explicit picks. Its other settings are not new-session defaults.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) {
-        if let Some((model, effort)) = &pair
-            && agent == self.agent
-        {
-            self.model = model.clone();
-            self.effort = *effort;
+    /// Save only the open session's explicit model pick. Its other settings, its permission mode among them, are not
+    /// new-session defaults.
+    pub(super) fn remember_session_pick(&mut self, agent: SessionAgent, pair: ModelPair) {
+        if agent == self.agent {
+            (self.model, self.effort) = pair.clone();
         }
-        if let Some(mode) = mode
-            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
-        {
-            self.mode = mode_for_agent(self.agent, Some(mode));
-        }
-        self.store_session_pick(agent, pair, mode);
+        self.store_session_pick(agent, pair);
     }
 
-    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
-        if let Some((model, effort)) = pair {
-            self.remember_pair(agent, model, effort);
-        }
-        if let Some(mode) = mode {
-            self.store_mode(agent, mode);
-        }
+    fn store_session_pick(&mut self, agent: SessionAgent, (model, effort): ModelPair) {
+        self.remember_pair(agent, model, effort);
         self.save_picks();
     }
 
-    pub(super) fn start_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<ModelPair>,
-        mode: Option<PermissionMode>,
-    ) -> SessionPick {
+    pub(super) fn start_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>) -> SessionPick {
         let model = pair.map(|pair| {
             let revision = next_pick_revision();
             self.pick_revisions.models.insert(agent, revision);
             VersionedPick { revision, value: pair }
         });
-        let mode = mode.map(|mode| {
-            let revision = next_pick_revision();
-            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
-            VersionedPick { revision, value: mode }
-        });
-        SessionPick { agent, model, mode }
+        SessionPick { agent, model }
     }
 
     fn save_picks(&self) {
@@ -869,39 +931,32 @@ impl Workspace {
             .or_else(|| crate::desktop_settings::load().org)
     }
 
-    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
+    /// Keep an open session's model pick in this organization's defaults, even when New session has not opened yet.
     pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
-        let SessionPick { agent, model, mode } = pick;
-        let group = mode_preference_agent(agent);
+        let SessionPick { agent, model } = pick;
         let revisions = &self.code_form.pick_revisions;
-        let pair = model
+        let Some(pair) = model
             .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        let mode = mode
-            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
-            .map(|pick| pick.value);
-        if pair.is_none() && mode.is_none() {
+            .map(|pick| pick.value)
+        else {
             return;
-        }
+        };
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
                 let form = &mut self.code_form;
                 if form.org.as_deref() == Some(org.as_str()) {
-                    if pair.is_some() && form.agent == agent {
+                    if form.agent == agent {
                         form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
                     }
-                    if mode.is_some() && group == mode_preference_agent(form.agent) {
-                        form.preserved_mode_pick = Some((group, form.mode));
-                    }
-                    form.store_session_pick(agent, pair, mode);
+                    form.store_session_pick(agent, pair);
                 } else {
                     let mut defaults = CodeForm::default();
                     defaults.restore(&org);
-                    defaults.remember_session_pick(agent, pair, mode);
+                    defaults.remember_session_pick(agent, pair);
                 }
             } else {
                 self.code_form.restore(&org);
-                self.code_form.remember_session_pick(agent, pair, mode);
+                self.code_form.remember_session_pick(agent, pair);
             }
         }
     }
@@ -918,7 +973,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_overview_loaded;
+        self.new_session_unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         self.open_new_code(window, cx);
         self.code_form.plain = self.new_session_plain(cx);
@@ -955,9 +1010,10 @@ impl Workspace {
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
-    /// later click show the same row. Only while nothing was typed, attached or opened there yet.
-    pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_overview_loaded {
+    /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
+    /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
+        if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
         self.new_session_unsettled = false;
@@ -1005,7 +1061,8 @@ impl Workspace {
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
         self.load_diff_comments(cx);
-        self.open_chat.set_title(SharedString::default());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(SharedString::default()));
         let org = self
             .org_scope
             .account(cx)
@@ -1154,6 +1211,14 @@ impl Workspace {
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// `probe_plans` on a Code session or the New session form, the views whose composer shows the plans. Not
+    /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
+    pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.probe_plans(cx);
+        }
     }
 
     /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
@@ -2941,6 +3006,90 @@ impl Workspace {
         self.launch_panel(cx).rows
     }
 
+    /// The model panel's list as it draws: its rows, the items that carry them, and what each row's name and check
+    /// read. Read once for a frame, so a catalog of hundreds of models costs what the screen shows.
+    pub(super) fn launch_list(&self, cx: &App) -> LaunchList {
+        use super::code_picker::{PanelExtras, Source};
+        let panel = self.launch_panel(cx);
+        let session = self.session_pick();
+        let plain = self.chat_picker();
+        let picker = &self.composer.state(cx).picker;
+        let query = picker.query.as_str();
+        let searching = !query.trim().is_empty();
+        // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
+        let missing = self.missing_panel_rows(cx);
+        // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
+        let lists_gateway = plain
+            || self
+                .launch_picker_catalog()
+                .iter()
+                .any(|catalog| self.opencode_on_gateway(catalog.agent));
+        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && lists_gateway {
+            super::blocked_models::blocked_models(&self.models, query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A search that finds only agents that can't run here, or only blocked models, lists them with no "No model
+        // matches." over them.
+        let extras = PanelExtras {
+            empty: panel.rows.is_empty() && !(searching && !(missing.is_empty() && blocked.is_empty())),
+            auto_any: session.is_none() && !searching && self.offers_auto_any(),
+            pinned_note: !panel.rows.is_empty() && session.is_none() && !searching && panel.starred == 0,
+            missing: missing.len(),
+            missing_settings: query.trim().is_empty(),
+            blocked: blocked.len(),
+        };
+        let items = super::code_picker::panel_list(&panel, extras);
+        // Each row agent's catalog, read once for the whole list.
+        let mut catalogs: Vec<(SessionAgent, Vec<nexus_workbench::agent_models::Model>)> = Vec::new();
+        for row in &panel.rows {
+            if !catalogs.iter().any(|(agent, _)| *agent == row.agent) {
+                catalogs.push((row.agent, self.agent_catalog(row.agent)));
+            }
+        }
+        let launch_model = self.form_launch_model();
+        let picked = catalogs
+            .iter()
+            .map(|(agent, catalog)| {
+                let model = match session.as_ref() {
+                    Some((current, model)) if current == agent => model.as_deref(),
+                    Some(_) => None,
+                    None => launch_model.as_deref(),
+                };
+                (*agent, listed_pick_in(catalog, model))
+            })
+            .collect();
+        let sources = panel
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| source_at(&panel, ix).unwrap_or_else(|| Source::of(row.agent)))
+            .collect();
+        let org = self
+            .org_scope
+            .account(cx)
+            .map(|account| account.org_name.clone())
+            .filter(|org| !org.is_empty())
+            .unwrap_or_else(|| "our organization".into());
+        LaunchList {
+            names: RowNames::read(&catalogs, plain),
+            panel,
+            items,
+            sources,
+            missing_view: self.missing_view(cx),
+            missing,
+            blocked,
+            org,
+            picked,
+            session,
+            searching,
+            plain,
+        }
+    }
+
     /// The calm panel's "More models" row, after the pinned models: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
         let panel = self.launch_panel(cx);
@@ -2956,20 +3105,10 @@ impl Workspace {
 
     /// A row's name: the model's, or for the agent's own default the model it runs ("Opus 5.5 · Default").
     fn row_name(&self, row: &LaunchRow) -> String {
-        self.row_name_in(row, &self.agent_catalog(row.agent))
-    }
-
-    /// [`Workspace::row_name`] with the row agent's catalog already read, so a list reads each catalog once.
-    fn row_name_in(&self, row: &LaunchRow, catalog: &[nexus_workbench::agent_models::Model]) -> String {
-        match &row.model {
-            None if self.chat_picker() && row.agent == SessionAgent::Nexus => "Auto".into(),
-            None => super::code_picker::default_label(crate::code::default_model_name(catalog).as_deref()),
-            Some(id) if id == super::code_picker::AUTO => "Auto".into(),
-            Some(id) => catalog
-                .iter()
-                .find(|model| &model.id == id)
-                .map_or_else(|| id.clone(), |model| model.name.clone()),
-        }
+        let names = RowNames::read(&[(row.agent, self.agent_catalog(row.agent))], self.chat_picker());
+        names
+            .name(row)
+            .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned)
     }
 
     /// Pick a row: its agent (with what was last picked for it), then its model, and close the menu.
@@ -2978,6 +3117,8 @@ impl Workspace {
             return;
         }
         self.refresh_auto_route(cx);
+        // Another agent may read its plan on demand (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
         self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();
@@ -3178,6 +3319,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
+        // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
+        self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
             return v_flex()
                 .id("launch-model-status")
@@ -3198,207 +3342,30 @@ impl Workspace {
         }
         let session = self.session_pick();
         let plain = self.chat_picker();
-        let panel = self.launch_panel(cx);
-        let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let mut groups = panel.groups.into_iter().peekable();
-        let searching = !self.composer.state(cx).picker.query.trim().is_empty();
-        let heading = |text: SharedString| {
-            div()
-                .flex_none()
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .text_size(px(11.5))
-                .text_color(palette.faint)
-                .child(text)
+        let launch = std::rc::Rc::new(self.launch_list(cx));
+        let rows = launch.panel.rows.len();
+        let missing = launch.missing.clone();
+        // The list lays out and builds only the items near the screen. It counts the items just built, so a search
+        // narrows it without building the rows off screen.
+        let picker = &self.composer.state(cx).picker;
+        picker.sync(launch.items.len());
+        let list = {
+            let launch = launch.clone();
+            gpui_kit::list(
+                picker.list.clone(),
+                cx.processor(move |this, ix: usize, _, cx| {
+                    let item = launch.items.item(ix);
+                    // Every item carries the 1px the list's rows are apart.
+                    div()
+                        .w_full()
+                        .pb(px(1.))
+                        .children(item.map(|item| this.render_launch_item(item, &launch, palette, cx)))
+                        .into_any_element()
+                }),
+            )
+            .size_full()
         };
-        let note = |text: &'static str| {
-            div()
-                .px(px(8.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(text)
-        };
-        // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
-        let missing = self.missing_panel_rows(cx);
-        let mut list = v_flex().p(px(6.)).gap(px(1.));
-        // A search that finds only agents that can't run here lists them with no "No model matches." over them.
-        if rows.is_empty() && !(searching && !missing.is_empty()) {
-            list = list.child(
-                div()
-                    .py(px(28.))
-                    .px(px(12.))
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .child(if searching {
-                        "No model matches."
-                    } else if plain {
-                        "Loading models…"
-                    } else {
-                        "No agent is installed here."
-                    }),
-            );
-        }
-        // The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
-        let digit_badge = |digit: String| {
-            div()
-                .flex_none()
-                .px(px(5.))
-                .rounded(px(4.))
-                .bg(palette.hover)
-                .text_size(px(11.))
-                .text_color(palette.muted)
-                .child(digit)
-        };
-        // Auto picks the agent too: one row above the agents, for a new session with two or more agents Auto routes.
-        if session.is_none() && !searching && self.offers_auto_any() {
-            let picked = self.code_form.auto_any;
-            list = list.child(heading("Auto".into())).child(
-                h_flex()
-                    .id("launch-auto-any")
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .hover(|style| super::code_dock::menu_item_hover(style, palette))
-                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
-                    .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
-                    .child(digit_badge("0".into()))
-                    .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                        slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-                    })),
-            );
-        }
-        // Pinned follows Auto, as when it holds models. Empty, it says how to fill it.
-        if !rows.is_empty() && session.is_none() && !searching && starred == 0 {
-            list = list
-                .child(heading("Pinned".into()))
-                .child(note("Pin a model to keep it here, with a digit to pick it."));
-        }
-        // Browsing lists by source (P32): Your plans, then Gateway, each group of an agent's rows under its heading. A
-        // row ends with the agent that runs it: a plan's rows, and Gateway's rows of a coding agent (OpenCode's).
-        let mut source = None;
-        // Each agent's catalog and the new session's launch model, read once for the whole list: a row's name and its
-        // check read them.
-        let launch_model = self.form_launch_model();
-        let mut catalogs: Vec<(SessionAgent, Vec<nexus_workbench::agent_models::Model>)> = Vec::new();
-        for row in &rows {
-            if !catalogs.iter().any(|(agent, _)| *agent == row.agent) {
-                catalogs.push((row.agent, self.agent_catalog(row.agent)));
-            }
-        }
-        let catalog_of = |agent: SessionAgent| {
-            catalogs
-                .iter()
-                .find(|(listed, _)| *listed == agent)
-                .map_or(&[][..], |(_, catalog)| catalog.as_slice())
-        };
-        for (ix, row) in rows.iter().enumerate() {
-            let favorite = ix < starred;
-            if favorite && ix == 0 {
-                list = list.child(heading("Pinned".into()));
-            } else if !favorite
-                && groups.peek().is_some_and(|(_, at)| *at == ix)
-                && let Some((group, _)) = groups.next()
-            {
-                list = list.child(heading(group.heading().into()));
-                source = Some(group);
-            }
-            let source = source.unwrap_or_else(|| super::code_picker::Source::of(row.agent));
-            let runs_by =
-                (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
-            let cursor = ix == self.composer.state(cx).picker.cursor;
-            let picked =
-                self.launch_row_picked_in(row, session.as_ref(), catalog_of(row.agent), launch_model.as_deref());
-            // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
-            let shortcut = favorite
-                .then_some(ix)
-                .filter(|ix| *ix < PINNED_MAX)
-                .map(|ix| (ix + 1).to_string());
-            let pick_row = row.clone();
-            list = list.child(
-                h_flex()
-                    .id(("launch-row", ix))
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .when(cursor, |item| item.bg(palette.menu_hover))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.composer.state(cx).picker.cursor != ix {
-                            this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-                    .child(maker_mark(agent_maker(row.agent), 13., palette))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(self.row_name_in(row, catalog_of(row.agent))),
-                    )
-                    .when_some(runs_by, |item, agent| {
-                        item.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .text_color(palette.faint)
-                                .child(agent),
-                        )
-                    })
-                    .when_some(shortcut, |item, shortcut| item.child(digit_badge(shortcut)))
-                    .child(div().w(px(14.)).flex_none().when(picked, |slot| {
-                        slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
-                    })),
-            );
-        }
-        // Calm: "More models" opens the browse groups.
-        if calm {
-            let cursor = self.composer.state(cx).picker.cursor == rows.len();
-            list = list.child(
-                h_flex()
-                    .id("launch-all-models")
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .when(cursor, |item| item.bg(palette.menu_hover))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if !this.cursor_on_all_models(cx) {
-                            let all_models = this.launch_rows(cx).len();
-                            this.composer
-                                .edit(cx, |composer, _| composer.picker.cursor = all_models);
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, _, cx| this.browse_all_models(cx)))
-                    .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
-                    .child(div().flex_1().child("More models"))
-                    .child(Icon::new(Lucide::ChevronRight).size(px(13.)).text_color(palette.faint)),
-            );
-        }
-        // Agents that can't run here follow the models as quiet rows (`missing_agents.rs`).
-        if !missing.is_empty() {
-            list = list
-                .child(div().h(px(6.)).flex_none())
-                .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
-        }
-        let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
+        let at_missing = self.missing_at_cursor(rows, &missing, cx);
         let enter = match at_missing {
             Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
             Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
@@ -3424,7 +3391,7 @@ impl Workspace {
                 })
             })
             .child("esc close");
-        let detail = match rows.get(self.composer.state(cx).picker.cursor) {
+        let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
                 Some(self.render_gateway_detail(row.clone(), palette, cx))
             }
@@ -3486,12 +3453,9 @@ impl Workspace {
                                     .relative()
                                     .flex_1()
                                     .min_h(px(0.))
-                                    .child(
-                                        list.id("launch-model-list")
-                                            .size_full()
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.composer.state(cx).picker.scroll),
-                                    )
+                                    .p(px(6.))
+                                    .debug_selector(|| "launch-model-list".into())
+                                    .child(list)
                                     .child(bottom_fade(palette.menu)),
                             )
                             .child(keys),
@@ -3510,30 +3474,222 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// One item of the model panel's list. The list builds only the items near the screen, so this runs for what a
+    /// person can see.
+    fn render_launch_item(
+        &self,
+        item: super::code_picker::PanelItem,
+        launch: &LaunchList,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use super::code_picker::{Heading, PanelItem};
+        let heading = |text: SharedString| {
+            div()
+                .flex_none()
+                .w_full()
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(4.))
+                .text_size(px(11.5))
+                .text_color(palette.faint)
+                .child(text)
+                .into_any_element()
+        };
+        match item {
+            PanelItem::Empty => div()
+                .w_full()
+                .px(px(12.))
+                .py(px(28.))
+                .text_center()
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .child(if launch.searching {
+                    "No model matches."
+                } else if launch.plain {
+                    "Loading models…"
+                } else {
+                    "No agent is installed here."
+                })
+                .into_any_element(),
+            PanelItem::Heading(Heading::Auto) => heading("Auto".into()),
+            PanelItem::Heading(Heading::Pinned) => heading("Pinned".into()),
+            PanelItem::Heading(Heading::Source(source)) => heading(source.heading().into()),
+            PanelItem::PinnedNote => div()
+                .w_full()
+                .px(px(8.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .child("Pin a model to keep it here, with a digit to pick it.")
+                .into_any_element(),
+            PanelItem::AutoAgent => self.render_auto_any_row(palette),
+            PanelItem::Model(ix) => self.render_model_row(ix, launch, palette, cx),
+            PanelItem::MoreModels => self.render_more_models_row(launch.panel.rows.len(), palette, cx),
+            PanelItem::Gap => div().flex_none().h(px(6.)).into_any_element(),
+            PanelItem::Missing(ix) => match launch.missing.get(ix).copied() {
+                Some(row) => {
+                    let first = launch.panel.rows.len();
+                    self.render_missing_row(&launch.missing_view, row, first + ix, palette, cx)
+                }
+                None => div().into_any_element(),
+            },
+            PanelItem::MissingSettings => self.render_missing_settings(palette, cx),
+            PanelItem::Blocked(ix) => match launch.blocked.get(ix) {
+                Some(model) => {
+                    let fixer = self.fixer(cx);
+                    super::blocked_models::render_blocked_model(model, &launch.org, &fixer, palette, cx)
+                }
+                None => div().into_any_element(),
+            },
+        }
+    }
+
+    /// "Auto · any agent": one row above the agents, for a new session with two or more agents Auto routes.
+    fn render_auto_any_row(&self, palette: Palette) -> AnyElement {
+        let picked = self.code_form.auto_any;
+        h_flex()
+            .id("launch-auto-any")
+            .flex_none()
+            .w_full()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .hover(|style| super::code_dock::menu_item_hover(style, palette))
+            .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
+            .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
+            .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
+            .child(digit_badge("0", palette))
+            .child(div().w(px(14.)).flex_none().when(picked, |slot| {
+                slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
+            }))
+            .into_any_element()
+    }
+
+    /// "More models", the calm panel's foot, after its `rows`: the cursor is on it and a click browses every model.
+    fn render_more_models_row(&self, rows: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let cursor = self.composer.state(cx).picker.cursor == rows;
+        h_flex()
+            .id("launch-all-models")
+            .flex_none()
+            .w_full()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(palette.muted)
+            .when(cursor, |item| item.bg(palette.menu_hover))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.composer.state(cx).picker.cursor != rows {
+                    this.composer.edit(cx, |composer, _| composer.picker.cursor = rows);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.browse_all_models(cx)))
+            .child(Icon::new(Lucide::LayoutGrid).size(px(13.)).text_color(palette.icon))
+            .child(div().flex_1().child("More models"))
+            .child(Icon::new(Lucide::ChevronRight).size(px(13.)).text_color(palette.faint))
+            .into_any_element()
+    }
+
+    /// One of the panel's model rows, at its place in the rows.
+    fn render_model_row(&self, ix: usize, launch: &LaunchList, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = launch.panel.rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let favorite = ix < launch.panel.starred;
+        let source = launch
+            .sources
+            .get(ix)
+            .copied()
+            .unwrap_or_else(|| super::code_picker::Source::of(row.agent));
+        let runs_by =
+            (source == super::code_picker::Source::Plans || row.agent.coding().is_some()).then(|| label(row.agent));
+        let cursor = ix == self.composer.state(cx).picker.cursor;
+        let picked = launch.picked.get(&row.agent).and_then(|model| model.as_deref());
+        let picked = self.launch_row_picked_in(row, launch.session.as_ref(), picked);
+        // Pinned rows list only with an empty search, where the bare digit picks (Mod+digit does too).
+        let shortcut = favorite
+            .then_some(ix)
+            .filter(|ix| *ix < PINNED_MAX)
+            .map(|ix| (ix + 1).to_string());
+        let pick_row = row.clone();
+        let name = launch
+            .names
+            .name(row)
+            .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
+        h_flex()
+            .id(("launch-row", ix))
+            .debug_selector(move || format!("launch-row-{ix}"))
+            .flex_none()
+            .w_full()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .when(cursor, |item| item.bg(palette.menu_hover))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.composer.state(cx).picker.cursor != ix {
+                    this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
+                    cx.notify();
+                }
+            }))
+            .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
+            .child(maker_mark(agent_maker(row.agent), 13., palette))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+            .when_some(runs_by, |item, agent| {
+                item.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(palette.faint)
+                        .child(agent),
+                )
+            })
+            .when_some(shortcut, |item, shortcut| item.child(digit_badge(&shortcut, palette)))
+            .child(div().w(px(14.)).flex_none().when(picked, |slot| {
+                slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
+            }))
+            .into_any_element()
+    }
+
     /// Whether a row is the model the session runs, or the one the new session will.
     fn launch_row_picked(&self, row: &LaunchRow, session: Option<&(SessionAgent, Option<String>)>) -> bool {
         let launch_model = self.form_launch_model();
-        self.launch_row_picked_in(row, session, &self.agent_catalog(row.agent), launch_model.as_deref())
+        let model = match session {
+            Some((agent, model)) if *agent == row.agent => model.as_deref(),
+            Some(_) => None,
+            None => launch_model.as_deref(),
+        };
+        let picked = listed_pick_in(&self.agent_catalog(row.agent), model);
+        self.launch_row_picked_in(row, session, picked.as_deref())
     }
 
-    /// [`Workspace::launch_row_picked`] with the row agent's catalog and the new session's launch model
-    /// ([`Workspace::form_launch_model`]) already read, so a list reads them once.
+    /// [`Workspace::launch_row_picked`] with the agent's model as `listed_pick_in` gives it already read, so a list
+    /// reads each catalog once.
     fn launch_row_picked_in(
         &self,
         row: &LaunchRow,
         session: Option<&(SessionAgent, Option<String>)>,
-        catalog: &[nexus_workbench::agent_models::Model],
-        launch_model: Option<&str>,
+        picked: Option<&str>,
     ) -> bool {
+        /// "anthropic/claude-opus-5-5" and "claude-opus-5-5" are the same model.
+        fn raw(id: &str) -> &str {
+            id.rsplit('/').next().unwrap_or(id)
+        }
         match session {
             Some((agent, _)) if *agent != row.agent => false,
-            Some((_, model)) => {
-                let raw = |id: &str| id.rsplit('/').next().unwrap_or(id).to_string();
-                listed_pick_in(catalog, model.as_deref()).as_deref().map(raw) == row.model.as_deref().map(raw)
-            }
+            Some(_) => picked.map(raw) == row.model.as_deref().map(raw),
             None => {
                 let form = &self.code_form;
-                !form.auto_any && form.agent == row.agent && listed_pick_in(catalog, launch_model) == row.model
+                !form.auto_any && form.agent == row.agent && picked.map(raw) == row.model.as_deref().map(raw)
             }
         }
     }
@@ -4678,30 +4834,6 @@ mod tests {
     }
 
     #[test]
-    fn cursor_starts_in_accept_edits_and_keeps_an_explicit_plan_pick() {
-        use super::*;
-        let mut form = CodeForm::default();
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        assert_eq!(form.mode, PermissionMode::AcceptEdits);
-        assert_eq!(form.effective_via(), Via::Subscription);
-        form.mode = PermissionMode::Plan;
-        form.remember_mode();
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Auto);
-        form.take_agent(SessionAgent::Cursor);
-        form.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
-        assert_eq!(form.mode, PermissionMode::Plan);
-        form.take_agent(SessionAgent::Claude);
-        assert_eq!(form.mode, PermissionMode::Default);
-        assert_eq!(form.remembered["mode"], PermissionMode::Default.as_str());
-        assert_eq!(
-            form.remembered["agentModes"][SessionAgent::Cursor.as_str()],
-            PermissionMode::Plan.as_str()
-        );
-    }
-
-    #[test]
     fn auto_row_says_checking_until_access_loads() {
         use super::{Payer, SessionAgent, auto_row_hint};
         assert_eq!(
@@ -4814,18 +4946,12 @@ mod tests {
     }
 
     #[test]
-    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
-        use nexus_workbench::allowance::{self, Source};
+    fn nexus_and_plans_with_readers_do_not_use_the_unreported_plan_state() {
+        use nexus_workbench::allowance::Source;
         assert!(PlanRead::not_reported(Source::Nexus).is_none());
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
-        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-        assert_eq!(
-            usage_hint(source, read, 0),
-            "Nexus can't read Cursor's plan usage. Check it in Cursor."
-        );
     }
 
     #[cfg(feature = "grok")]
@@ -5199,11 +5325,7 @@ mod tests {
         let mut choices = form(saved.clone());
         choices.apply_defaults(ProjectDefaults::default());
         choices.project = Some("saved-project".into());
-        choices.remember_session_pick(
-            SessionAgent::Codex,
-            Some((Some("gpt-6.1".into()), Some(Effort::Ultra))),
-            Some(PermissionMode::BypassPermissions),
-        );
+        choices.remember_session_pick(SessionAgent::Codex, (Some("gpt-6.1".into()), Some(Effort::Ultra)));
         // A later favorite or payer change must not overwrite the saved pair with stale form values.
         choices.remember();
         let mut reopened = form(choices.remembered);
@@ -5211,7 +5333,7 @@ mod tests {
         assert_eq!(reopened.agent, SessionAgent::Codex);
         assert_eq!(reopened.model.as_deref(), Some("gpt-6.1"));
         assert_eq!(reopened.effort, Some(Effort::Ultra));
-        assert_eq!(reopened.mode, PermissionMode::BypassPermissions);
+        assert_eq!(reopened.mode, PermissionMode::Plan);
         for field in ["workspace", "project", "favorites", "via"] {
             assert_eq!(reopened.remembered[field], saved[field]);
         }
@@ -5221,19 +5343,29 @@ mod tests {
     }
 
     #[test]
-    fn permission_only_picks_preserve_models_and_explicit_defaults_clear_the_pair() {
+    fn an_open_sessions_default_model_pick_clears_the_pair_and_keeps_the_mode() {
         let saved = json!({
             "agent": "codex", "mode": "plan",
             "models": { "codex": { "model": "gpt-5", "effort": "ultra" } }
         });
         let mut choices = form(saved.clone());
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::BypassPermissions));
-        assert_eq!(choices.remembered["models"], saved["models"]);
+        choices.remember_session_pick(SessionAgent::Codex, (None, None));
         assert_eq!(choices.remembered["agent"], saved["agent"]);
-        choices.remember_session_pick(SessionAgent::Codex, Some((None, None)), None);
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!((choices.model, choices.effort), (None, None));
-        assert_eq!(choices.mode, PermissionMode::BypassPermissions);
+        assert_eq!(choices.mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn an_open_sessions_mode_change_is_not_a_new_session_default() {
+        let mut form = CodeForm::default();
+        form.remembered = json!({ "agent": "claude", "mode": "plan" });
+        form.apply_defaults(ProjectDefaults::default());
+        // The open session's update carries a mode and no model: nothing reaches New session's choices.
+        let pick = form.start_session_pick(SessionAgent::Claude, None);
+        assert!(pick.model.is_none());
+        assert_eq!(form.remembered["mode"], "plan");
+        assert_eq!(form.mode, PermissionMode::Plan);
     }
 
     #[test]
@@ -5267,17 +5399,17 @@ mod tests {
         choices.remember_mode();
         choices.apply_defaults(ProjectDefaults::default());
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.remember_session_pick(SessionAgent::Codex, None, Some(PermissionMode::Default));
         choices.apply_defaults(defaults);
         assert_eq!(choices.mode, PermissionMode::BypassPermissions);
-        choices.apply_defaults(ProjectDefaults::default());
-        assert_eq!(choices.mode, PermissionMode::Default);
     }
 }
 
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
 mod model_picker_tests;
+#[cfg(test)]
+#[path = "new_session_settle_tests.rs"]
+mod new_session_settle_tests;
 
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]

@@ -342,7 +342,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
-            SidebarEvent::PreloadChat(id) => self.preload_chat(id),
+            SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
@@ -502,8 +502,8 @@ impl Workspace {
         if let View::Settings(section) = &self.view {
             return self.render_settings_nav(*section, palette, window, cx);
         }
-        let chat_selected =
-            (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
+        let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
+            || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);
@@ -820,12 +820,11 @@ impl Workspace {
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
             // A search finds snoozed and settled sessions in place, and folds nothing. The sessions with no folder it
             // found go to the default section with the empty workspace's.
-            let kept = self.filter_kept(sb);
-            let mut listed = kept.projects;
+            let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = self.projects.iter().find(|project| project.empty_workspace)
-                && !kept.loose.is_empty()
+                && !loose.is_empty()
             {
-                listed.push((empty, kept.loose));
+                listed.push((empty, loose));
             }
             listed
         } else {
@@ -861,15 +860,15 @@ impl Workspace {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
         // The chats in no project are in the default section too, where Recents listed them.
+        let chat_rows = self.chat_sessions.rows(cx);
         let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
             Vec::new()
         } else if filtering && !self.project_filter_open(sb) {
-            self.filter_kept(sb).chats
+            self.filter_kept(sb, &chat_rows).chats
         } else if filtering {
             Vec::new()
         } else {
-            self.chat_sessions
-                .list()
+            chat_rows
                 .iter()
                 .filter(|session| self.chat_project(&session.id).is_none())
                 .collect()
@@ -901,7 +900,7 @@ impl Workspace {
     /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
     /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
     pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
-        (self.code_scope.is_some() && !self.code_overview_loaded) || self.org_scope.projects_mode.read(cx).loading()
+        (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
@@ -917,6 +916,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let chat_rows = self.chat_sessions.rows(cx);
         let group = v_flex().child(
             h_flex()
                 .group("projects-head")
@@ -940,7 +940,7 @@ impl Workspace {
         if self.sidebar_loading(cx) && !self.filtering(sb) {
             return group.child(super::gateway_rows::loading(palette));
         }
-        if let Some(error) = self.code_error.clone() {
+        if let Some(error) = self.code_list.error.clone() {
             return group.child(note(error, palette.faint)).child(
                 Button::new("sidebar-code-retry")
                     .ghost()
@@ -1104,7 +1104,7 @@ impl Workspace {
                 Vec::new()
             } else {
                 ids.iter()
-                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone())))
+                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
             // Cloud sessions on this repository whose machine was not read yet: their rows file here too.
@@ -1361,7 +1361,6 @@ impl Workspace {
             let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
                     .iter()
                     .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -1373,12 +1372,10 @@ impl Workspace {
                     .collect();
                 let rows: Vec<(AnyElement, usize)> = tree
                     .iter()
-                    .zip(crews)
                     .zip(&families)
                     .filter(|_| expansion.visible())
-                    .map(|(((session, depth), crew), (top, last))| {
-                        let row =
-                            self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                    .map(|((session, depth), (top, last))| {
+                        let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
                         let open = super::sidebar_filter::Open::Code(session.id.clone());
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {

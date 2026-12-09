@@ -544,6 +544,14 @@ impl SidePane {
         }
     }
 
+    /// The files the open-files limit closed in the folder on screen, newest first: the file picker offers them.
+    pub(super) fn recently_closed_files(&self, cx: &App) -> Vec<String> {
+        self.files
+            .as_ref()
+            .map(|files| files.read(cx).recently_closed().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The tab on screen, or last on screen while the pane hides.
     /// The terminals of the folder on screen.
     fn terminal(&self) -> Option<&Entity<TerminalSet>> {
@@ -607,6 +615,12 @@ impl SidePane {
     /// Whether the terminal tool is the Commands tab, now or as a draft's.
     fn shows_commands(&self) -> bool {
         self.has_commands() || self.draft_commands()
+    }
+
+    /// Whether this folder's own shells reached the terminal limit, so New terminal is disabled. A session's shared
+    /// Commands have no such set.
+    fn terminal_full(&self, cx: &App) -> bool {
+        !self.has_commands() && self.terminal().is_some_and(|set| !set.read(cx).can_add())
     }
 
     /// Whether the terminal tool shows: a folder's shells here, or a server's note.
@@ -837,8 +851,9 @@ impl Workspace {
             .map(|scope| {
                 (
                     scope,
-                    self.history
-                        .get(self.history_at)
+                    self.journal
+                        .places
+                        .get(self.journal.at)
                         .cloned()
                         .unwrap_or(super::Place::Chat(None)),
                 )
@@ -935,11 +950,11 @@ impl Workspace {
     }
 
     /// The scope on show, by its Artifacts tab's name (`Scope::artifact_key`).
-    pub(super) fn artifact_scope_key(&self) -> String {
-        self.side_scope().artifact_key()
+    pub(super) fn artifact_scope_key(&self, cx: &App) -> String {
+        self.side_scope(cx).artifact_key()
     }
 
-    fn side_scope(&self) -> Scope {
+    fn side_scope(&self, cx: &App) -> Scope {
         match &self.view {
             // A pending view has no stored session yet. Its tools can only read the chosen project.
             View::Code(view) if view.is_draft() => view
@@ -961,8 +976,8 @@ impl Workspace {
                     None => Scope::Home,
                 }
             }
-            View::Chat if self.open_chat.id().is_some() => {
-                Scope::Chat(self.open_chat.id().map(String::from).unwrap_or_default())
+            View::Chat if self.open_chat.head(cx).id().is_some() => {
+                Scope::Chat(self.open_chat.head(cx).id().map(String::from).unwrap_or_default())
             }
             _ => Scope::Home,
         }
@@ -1024,7 +1039,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view = View::Code(super::code_view::CodeView::new(session.into(), window, cx));
+        let view = View::Code(super::code_view::CodeView::new(session.into(), window, cx));
+        self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Browser;
         self.side.open = true;
@@ -1380,7 +1396,7 @@ impl Workspace {
     }
 
     /// Loading a restored route must not resolve its temporary missing metadata as Home.
-    fn waiting_for_restored_scope(&mut self) -> bool {
+    fn waiting_for_restored_scope(&mut self, cx: &App) -> bool {
         let Some((scope, route)) = self.side.restoring_scope.clone() else {
             return false;
         };
@@ -1388,13 +1404,13 @@ impl Workspace {
             (Scope::Project(id), View::NewCode) => self.code_form.project.as_ref() == Some(id) && !self.cloud_ui.on,
             _ => true,
         };
-        let same_route = self.history.get(self.history_at) == Some(&route) && same_target;
+        let same_route = self.journal.current() == Some(&route) && same_target;
         if !same_route {
             self.side.restoring_scope = None;
             return false;
         }
-        let resolved = self.code_overview_loaded
-            && self.side_scope() == scope
+        let resolved = self.code_list.loaded
+            && self.side_scope(cx) == scope
             && self
                 .scope_folder(&scope)
                 .is_ok_and(|folder| folder.path == self.side.dir);
@@ -1419,7 +1435,7 @@ impl Workspace {
         // of them skips one that is no longer current, so a frame here has nothing to retire.
         self.restore_parked_browsers(window, cx);
         self.sync_returned_browser(window, cx);
-        if self.waiting_for_restored_scope() {
+        if self.waiting_for_restored_scope(cx) {
             return;
         }
         let mut screen = screen;
@@ -1428,7 +1444,7 @@ impl Workspace {
             screen = true;
         }
         self.side.resize_focus.get_or_insert_with(|| cx.focus_handle());
-        let scope = self.side_scope();
+        let scope = self.side_scope(cx);
         let home = matches!(self.view, View::NewCode);
         if screen {
             self.follow_side_screen(&scope, home, window, cx);
@@ -1486,7 +1502,7 @@ impl Workspace {
         self.read_pull(cx);
         // The Library's reader shows the page in the main view: the Workbench leaves it alone.
         let has_page = self.page.is_some() && !self.library_reading();
-        let auto_held = self.page_opening_auto
+        let auto_held = self.page_open.auto
             && (!self.side.open
                 || match &self.view {
                     View::Code(view) => self.side.navigation.get(&view.id).is_some_and(|state| state.manual),
@@ -1540,7 +1556,7 @@ impl Workspace {
                         .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
-            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_artifacts_page(),
+            Tool::Artifacts => !has_page && !self.side.lists_artifacts() && !self.shows_artifacts_page(cx),
             Tool::Agents => !matches!(self.view, View::Code(_)),
         };
         if missing {
@@ -1654,6 +1670,7 @@ impl Workspace {
             self.side.side_chat_visible = false;
             self.side.side_chat_error = None;
             self.side.agents = None;
+            self.agent_focus_changed(cx);
             self.side.changes = None;
             self.side.read_blocks = None;
             self.side.clear_files(true, cx);
@@ -1827,8 +1844,9 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                // The Workbench's navigation follows the list (`navigation.rs`): it reads it again.
                 SharedTerminalsEvent::Registry => {
+                    this.sync_workbench_navigation(window, cx);
                     cx.notify();
                     return;
                 }
@@ -2059,7 +2077,7 @@ impl Workspace {
             return;
         }
         if tool == Tool::Artifacts {
-            self.mark_artifacts_page();
+            self.mark_artifacts_page(cx);
         }
         self.show_tool(tool, true, window, cx);
     }
@@ -2669,7 +2687,7 @@ impl Workspace {
                     (self.account_gateway().is_some()
                         && (self.page.is_some() || self.side.lists_artifacts())
                         && !self.library_reading())
-                        || (self.side.tool == Tool::Artifacts && self.shows_artifacts_page())
+                        || (self.side.tool == Tool::Artifacts && self.shows_artifacts_page(cx))
                 }
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
@@ -2862,7 +2880,7 @@ impl Workspace {
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
                 Tool::Artifacts => self.render_page(palette, 44., pane_width, cx).or_else(|| {
-                    (self.side.lists_artifacts() || self.shows_artifacts_page())
+                    (self.side.lists_artifacts() || self.shows_artifacts_page(cx))
                         .then(|| self.render_library(pane_width, palette, true, cx).into_any_element())
                 }),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
@@ -2875,7 +2893,7 @@ impl Workspace {
         let connection_body = self.render_connection_body(palette, cx);
 
         let elsewhere =
-            matches!(self.side_scope(), Scope::Home) && (self.cloud_ui.on || self.code_form.project.is_some());
+            matches!(self.side_scope(cx), Scope::Home) && (self.cloud_ui.on || self.code_form.project.is_some());
         let body = if self.side.home.home && self.side.tool == Tool::Terminal && elsewhere && !empty {
             v_flex()
                 .size_full()
@@ -3358,7 +3376,7 @@ impl Workspace {
                 );
             }
             let slug = entry.slug();
-            let refusal = self.entry_refusal(entry);
+            let refusal = self.entry_refusal(entry, cx);
             let side_state = (entry == entries::Entry::Tab(Tab::SideChat))
                 .then(|| self.side_chat_state(cx))
                 .flatten();
@@ -3393,6 +3411,9 @@ impl Workspace {
                     .when_some(Self::entry_keys(entry), |row, keys| row.child(key_hint(&keys, palette)))
                     .into_any_element(),
             );
+            if entry == entries::Entry::NewTerminal && refusal.is_some() {
+                rows.push(self.render_terminal_offer(palette, cx));
+            }
         }
         let menu = menu.children(rows);
         div()
@@ -3489,12 +3510,12 @@ mod pending_tests {
                 } else {
                     View::Code(CodeView::new("delayed-thread".into(), window, cx))
                 };
-                workspace.history = vec![if project {
+                workspace.journal.places = vec![if project {
                     super::super::Place::NewCode
                 } else {
                     super::super::Place::Code("delayed-thread".into())
                 }];
-                workspace.history_at = 0;
+                workspace.journal.at = 0;
                 workspace.code_form.project = Some("delayed-project".into());
                 workspace.cloud_ui.on = false;
                 workspace.side = SidePane::new();
@@ -3509,9 +3530,9 @@ mod pending_tests {
                 let saved = workspace.retain_private_terminals(cx);
                 workspace.side = SidePane::new();
                 workspace.restore_private_terminals(saved, window, cx);
-                workspace.code_overview_loaded = false;
+                workspace.code_list.loaded = false;
                 for loaded in [false, false, true] {
-                    workspace.code_overview_loaded = loaded;
+                    workspace.code_list.loaded = loaded;
                     workspace.repick_project_after_overview();
                     workspace.sync_side(window, cx);
                     assert_eq!(workspace.side.terminals.len(), 1);
@@ -3525,7 +3546,7 @@ mod pending_tests {
                     workspace.view = View::Library;
                     workspace.visit(super::super::Place::Library, cx);
                 }
-                assert!(!workspace.waiting_for_restored_scope());
+                assert!(!workspace.waiting_for_restored_scope(cx));
                 assert!(workspace.side.restoring_scope.is_none());
                 workspace.side.clear_private_terminals();
             }
@@ -3585,11 +3606,11 @@ mod pending_tests {
                 }
                 workspace.sync_agents_tool(cx);
                 assert!(workspace.side.agents.is_none(), "a draft has no agent tree to poll");
-                assert!(matches!(workspace.side_scope(), Scope::Project(id) if id == "project"));
+                assert!(matches!(workspace.side_scope(cx), Scope::Project(id) if id == "project"));
                 assert!(workspace.ensure_shared_terminal(window, cx).is_none());
             }
             assert!(workspace.pending_created(&draft, "thread", cx));
-            assert!(matches!(workspace.side_scope(), Scope::Session(id) if id == "thread"));
+            assert!(matches!(workspace.side_scope(cx), Scope::Session(id) if id == "thread"));
         });
     }
 
@@ -3973,8 +3994,8 @@ mod page_tests {
 }
 
 impl Workspace {
-    pub(super) fn agents_folder_label(&self) -> String {
-        match self.scope_folder(&self.side_scope()) {
+    pub(super) fn agents_folder_label(&self, cx: &App) -> String {
+        match self.scope_folder(&self.side_scope(cx)) {
             Ok(folder) => folder.path.display().to_string(),
             Err(_) => self
                 .side

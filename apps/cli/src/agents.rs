@@ -26,12 +26,13 @@ use crate::antigravity_usage;
 use crate::cli::{cli_client, cli_client_with_timeout};
 use crate::client::enc;
 use crate::config::{Config, create_private_dir, ui_url, write_private};
-use crate::error::{CliError, Error, Result};
+use crate::error::{CliError, Error, Result, Transport};
 use crate::json::{js_string, n, obj, pretty, s, t};
 use crate::session_log;
 use crate::skills_delivery;
 use crate::style::{Style, js_number, pad_end, quote, to_fixed};
 use crate::usage_signals;
+use nexus_workbench::driver::MEDIA_GUIDANCE;
 use nexus_workbench::event::{TurnStatus, Via};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -101,7 +102,7 @@ fn session_instructions(marks_commits: bool) -> String {
          Attaching Nexus MCP to the client is an optional setup improvement, not a prerequisite for this CLI fallback.",
         nexus_client::mcp::CONNECTOR_INSTRUCTIONS
     );
-    let mut text = format!("{connectors}\n\n{PAGE_INSTRUCTIONS}");
+    let mut text = format!("{connectors}\n\n{MEDIA_GUIDANCE}\n\n{PAGE_INSTRUCTIONS}");
     if marks_commits {
         text.push_str(&format!("\n\n{}", commit_trailer::INSTRUCTIONS));
     }
@@ -959,22 +960,51 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             ("plan", plan.map(|p| json!(p))),
         ]),
     )?;
-    if matches!(agent, Agent::Cursor | Agent::Grok) && session["id"].as_str().is_none_or(str::is_empty) {
+    if agent == Agent::Grok && session["id"].as_str().is_none_or(str::is_empty) {
         return Err(CliError::usage("Nexus Gateway did not return a session ID.", None).into());
     }
     let session_id = js_string(session.get("id"));
-    // The agent's own key for this session, so it never holds the sign-in's. An older Gateway mints none: the agent
-    // then runs on the sign-in's key, as before.
-    // Only Claude Code and Codex: they call only the routes the key reaches, their provider's API and the usage report.
-    let agent_key = (matches!(agent, Agent::Claude | Agent::Codex) && !session_id.is_empty())
-        .then(|| {
-            core.post(&agent_routes::agent_session_token(&session_id), json!({}))
-                .ok()
-        })
-        .flatten();
-    let agent_key = agent_routes::agent_session_key(agent_key.as_ref());
+    // A launch that stops once the session exists closes it, as an agent that could not start does.
+    let close_session = || {
+        let closed = core.post(
+            &format!("/v1/agents/sessions/{}/end", enc(&session_id)),
+            obj(vec![("exitCode", Some(json!(1))), ("durationMs", Some(json!(0)))]),
+        );
+        if let Err(closing) = closed {
+            ctx.io.err(&format!(
+                "{} Could not close session {session_id} in Nexus Gateway: {}",
+                style.warn,
+                describe(&closing)
+            ));
+        }
+    };
+    // The agent's own key for this session, so it never holds the sign-in's in place of its own. A Gateway that does
+    // not offer the route, or refuses this key (a 4xx), mints none: the agent then runs on the sign-in's key, as
+    // before. A 5xx, a transport failure or a malformed answer stops the launch ([`agent_routes::mint_result`]).
+    let agent_key = match agent_routes::key_without_session(agent, route) {
+        Some(key) => key,
+        None if session_id.is_empty() => agent_routes::AgentKey::SignIn,
+        None => {
+            let answer = core
+                .post(&agent_routes::agent_session_token(&session_id), json!({}))
+                .map_err(|error| match error {
+                    Error::Core(error) => nexus_client::Error::Core(error),
+                    Error::Transport(error) => nexus_client::Error::Transport(error),
+                    Error::Cli(error) => nexus_client::Error::Transport(Transport::Other(error.message)),
+                });
+            let (mint, key) = agent_routes::mint_result(answer);
+            if let Some(warning) = mint.warning() {
+                ctx.io.err(&format!("{} {warning}", style.warn));
+            }
+            if let agent_routes::Mint::Failed(message) = mint {
+                close_session();
+                return Err(CliError::hint(message, "Try again in a moment.").into());
+            }
+            key
+        }
+    };
     // The person's skills: written once the session exists (their records name it) and before the agent starts. A failure
-    // stops the launch and closes the session, as an agent that could not start does; `--no-skills` starts without them.
+    // stops the launch and closes the session; `--no-skills` starts without them.
     let skills = if args.no_skills {
         None
     } else {
@@ -987,17 +1017,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         match delivered {
             Ok(delivery) => delivery,
             Err(error) => {
-                let closed = core.post(
-                    &format!("/v1/agents/sessions/{}/end", enc(&session_id)),
-                    obj(vec![("exitCode", Some(json!(1))), ("durationMs", Some(json!(0)))]),
-                );
-                if let Err(closing) = closed {
-                    ctx.io.err(&format!(
-                        "{} Could not close session {session_id} in Nexus Gateway: {}",
-                        style.warn,
-                        describe(&closing)
-                    ));
-                }
+                close_session();
                 return Err(error);
             }
         }
@@ -1007,7 +1027,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => claude_conversation(&forwarded),
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
-        Agent::Cursor => resumed_with(&forwarded, "--resume"),
         Agent::Grok => claude_conversation(&forwarded),
         Agent::Opencode => Conversation::Unknown,
     };
@@ -1041,7 +1060,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         LaunchOptions {
             route,
             core_url: &config.url,
-            api_key: agent_key.as_deref().unwrap_or(api_key),
+            api_key: agent_key.key(api_key),
             session_id: &session_id,
             team: session_team.as_deref(),
             model: if named.is_some() { None } else { model.as_deref() },
@@ -1056,7 +1075,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => {
             launch_env.insert("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into());
         }
-        Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => {}
+        Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => {}
     }
     let codex_batch = agent == Agent::Codex && batch_file(&bin);
     if codex_batch
@@ -1250,7 +1269,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let conversation = match conversation {
         Conversation::New(id) | Conversation::Known(id) => Some(id),
         Conversation::Unknown => match agent {
-            Agent::Claude | Agent::Cursor | Agent::Opencode | Agent::Grok => None,
+            Agent::Claude | Agent::Opencode | Agent::Grok => None,
             Agent::Codex => agent_profile(ctx, agent).and_then(|home| codex_conversation(&home, &cwd, started_at)),
             Agent::Antigravity => agent_profile(ctx, agent)
                 .and_then(|profile| antigravity_conversation(&profile, started_at, continues_latest(&launch_args))),
@@ -1656,7 +1675,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 js_string(plan.get("login")),
                 match agent {
                     Agent::Claude => ", not Console",
-                    Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => "",
+                    Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => "",
                 }
             ),
         )),
@@ -1699,7 +1718,6 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 Agent::Claude => "claude auth status",
                 Agent::Codex => "codex login status",
                 Agent::Antigravity => "agy -p /usage",
-                Agent::Cursor => "cursor-agent status",
                 Agent::Opencode => "opencode auth list",
                 Agent::Grok => agent.entry().sign_in.login_status,
             }
@@ -1734,7 +1752,7 @@ fn launch_line(
         let usage = match agent {
             Agent::Claude | Agent::Codex => format!("{} reports their usage", agent.entry().identity.name),
             Agent::Antigravity => format!("usage reported when {command} exits"),
-            Agent::Cursor | Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
+            Agent::Opencode | Agent::Grok => "usage unavailable".to_string(),
         };
         return format!(
             "{} Nexus Gateway {} session {session_id} {} {command} on your {} subscription{}{from} {} model calls go straight to {} (not metered or checked by Gateway; {usage})",
@@ -2134,7 +2152,7 @@ fn launcher_help(
             ),
             format!("  {core_url}/v1/openai/v1, the Responses API); ~/.codex/config.toml is not changed."),
         ],
-        Agent::Antigravity | Agent::Cursor | Agent::Opencode | Agent::Grok => Vec::new(),
+        Agent::Antigravity | Agent::Opencode | Agent::Grok => Vec::new(),
     };
     let route = match access {
         Some(access) => format!(
@@ -3081,6 +3099,7 @@ mod recording_tests {
         assert!(customer.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
         assert!(customer.contains("nexus connectors --json"));
         assert!(customer.contains(PAGE_INSTRUCTIONS));
+        assert!(customer.contains(MEDIA_GUIDANCE));
         assert!(customer.contains(commit_trailer::INSTRUCTIONS));
         // The trailer turned off: no word of it.
         let off = session_instructions(false);

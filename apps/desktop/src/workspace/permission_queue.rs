@@ -560,6 +560,7 @@ impl Workspace {
         view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
         let pending = view.dock.permissions.current(&view.blocks);
         view.dock.follow(pending, cx);
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -660,6 +661,7 @@ impl Workspace {
                     view.dock.permissions.follow(&view.blocks);
                     let pending = view.dock.permissions.current(&view.blocks);
                     view.dock.follow(pending, cx);
+                    this.dock_request_changed(cx);
                     cx.notify();
                 }
             });
@@ -716,7 +718,7 @@ impl Workspace {
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
                 let cwd = directory(input)
                     .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label());
+                    .unwrap_or_else(|| self.agents_folder_label(cx));
                 let mut row = v_flex().w_full().gap(px(6.)).child(header);
                 let mut remembered = None;
                 if !open {

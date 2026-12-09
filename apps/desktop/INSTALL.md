@@ -8,7 +8,7 @@ Each row says what works today and what is coming.
 
 | System | How | Today |
 | --- | --- | --- |
-| macOS 11 or later, Apple silicon | `.dmg`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. Signed and notarized. |
+| macOS 11 or later, Apple silicon or Intel | `.dmg`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. Signed and notarized. |
 | macOS, with Homebrew | `brew install --cask nexus-xyz/tap/nexus-desktop` | Coming, when the tap is public. |
 | Windows 10 and 11, 64-bit | `.exe` installer, or `irm https://nexus.inc/install.ps1 \| iex` | Works. Not code-signed yet. |
 | Linux x86_64, glibc 2.35 or later | `.tar.xz`, or `curl -fsSL https://nexus.inc/install \| sh` | Works. |
@@ -27,12 +27,12 @@ https://downloads.nexus.inc/desktop/stable/<version>/<file>
 https://downloads.nexus.inc/desktop/stable/latest.json      the newest stable version, with each file's URL and sha256
 ```
 
-There is no Intel Mac build and no Linux arm64 build of the desktop app.
+There is no Linux arm64 build of the desktop app.
 The CLI has builds for macOS (arm64, x86_64), Linux (arm64, x86_64) and Windows (x86_64).
 
 ## macOS
 
-1. Download `nexus-desktop-<version>-macos-arm64.dmg`.
+1. Download `nexus-desktop-<version>-macos-arm64.dmg` for Apple silicon, or `-macos-x86_64.dmg` for an Intel Mac.
 2. Open it and drag Nexus to Applications.
 3. Open Nexus from Applications.
 
@@ -131,7 +131,7 @@ Every file comes with a sha256 sum and a signature.
 ```sh
 curl -fsSLO https://downloads.nexus.inc/desktop/stable/<version>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS                     # Linux
-grep macos-arm64.dmg SHA256SUMS | shasum -a 256 -c          # macOS
+grep macos-arm64.dmg SHA256SUMS | shasum -a 256 -c          # macOS (macos-x86_64.dmg on Intel)
 ```
 
 On Windows, compare `Get-FileHash .\nexus-desktop-<version>-windows-x86_64.exe` with the line in `SHA256SUMS`.
@@ -171,4 +171,4 @@ The bundle identifier is `xyz.nexus.desktop-gpui`.
 - An apt and a dnf repository, so that the system updater finds new versions. Both need a signing key.
 - Code-signed Windows installers, and a winget package after that.
 - A cask in homebrew-cask itself.
-- Intel Mac and Linux arm64 builds of the desktop app.
+- Linux arm64 builds of the desktop app.

@@ -496,6 +496,43 @@ fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_section_menu_makes_a_new_section_named_in_place(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let bugs = workspace.update_in(cx, |workspace, _, cx| {
+        let bugs = workspace.groups.groups.add_section("Bugs", 1);
+        workspace.groups.groups.add_section("Release week", 2);
+        workspace.toggle_section_menu(&bugs, cx);
+        bugs
+    });
+    cx.run_until_parked();
+    click(cx, format!("section-new-section-{bugs}").leak());
+    let names = workspace.read_with(cx, |workspace, _| {
+        workspace
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .filter(|section| section.id != crate::project_groups::DEFAULT_SECTION)
+            .map(|section| section.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        names,
+        ["Bugs", "New section", "Release week"],
+        "the new section goes just under the one whose menu made it"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.overlay.section_menu().is_none()),
+        "the menu closes"
+    );
+    assert!(
+        cx.debug_bounds("section-rename").is_some(),
+        "the name is typed in the new head"
+    );
+}
+
+#[gpui_kit::test]
 fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(
@@ -520,9 +557,9 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
         (bugs, week)
     });
     cx.run_until_parked();
-    // The menu offers Rename, Move up, Move down (off on the last section), and Delete section.
+    // The menu offers New section, Rename, Move up, Move down (off on the last section), and Delete section.
     assert!(cx.debug_bounds(format!("section-more-{week}").leak()).is_some());
-    for item in ["rename", "move-up", "move-down", "delete"] {
+    for item in ["new-section", "rename", "move-up", "move-down", "delete"] {
         let selector = format!("section-{item}-{week}").leak();
         assert!(cx.debug_bounds(selector).is_some(), "{item} is in the menu");
     }

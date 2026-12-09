@@ -20,6 +20,7 @@ mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
+mod blocked_models;
 mod chat_attachments;
 mod chat_choices;
 mod chat_column;
@@ -44,12 +45,15 @@ mod code_dock;
 mod code_find;
 mod code_folds;
 mod code_jump;
+mod code_list;
 mod code_media;
 mod code_nav;
 mod code_pages;
 mod code_recovery;
 mod code_scrollback;
+pub(crate) mod compaction;
 mod controlled_from;
+mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
@@ -91,6 +95,7 @@ mod project_ui;
 mod projects_mode;
 mod rename_form;
 mod render_sync;
+mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
@@ -141,7 +146,8 @@ mod file_open;
 mod file_peek;
 mod file_picker;
 pub(crate) mod find_bar;
-mod find_query;
+pub(crate) mod find_query;
+mod find_reveal;
 mod floating_dock;
 mod folder_motion;
 mod fork_points;
@@ -162,6 +168,7 @@ mod library_view;
 mod limit_line;
 mod link_menu;
 mod logo;
+mod machine_retry;
 mod machine_source;
 mod measure_send;
 mod menu_side;
@@ -213,6 +220,7 @@ mod page_comment_rules;
 mod page_comments;
 mod page_header;
 mod page_loading;
+mod page_opening;
 mod page_panel;
 mod palette_view;
 mod pane;
@@ -283,6 +291,7 @@ mod session_share;
 mod session_snooze_drops;
 mod session_start;
 mod session_tree;
+mod session_voice;
 mod sessions_list;
 mod settings_access;
 mod settings_assistant;
@@ -320,6 +329,7 @@ mod stacked_replies;
 mod start_blockers;
 mod start_hints;
 mod start_readiness;
+mod started_from;
 mod startup;
 mod stash;
 mod team_following;
@@ -344,7 +354,6 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -363,11 +372,13 @@ use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
 use crate::gateway::Event;
-use crate::model::{Message, ModelChoice, SessionSummary};
+use crate::model::{ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
 /// The permission modes with their names, for the schedules form in Settings.
 pub(crate) use code_dock::MODES;
+/// A mode's name as the composer's picker says it, for the transcript's mode marker (`code::mode_marker`).
+pub(crate) use code_dock::mode_words;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
@@ -377,6 +388,8 @@ use transcript::Entry;
 pub(crate) use transcript::prose;
 
 actions!(workspace, [NewChat, ToggleSidebar, FindChat, FindInChat]);
+// The next and the previous match, find reopened with its last query when closed (F3, Shift+F3, Mod+G, Mod+Shift+G).
+actions!(workspace, [FindNext, FindPrevious]);
 // Back and forward in the window's history, as the title bar's arrows (`BACK_HINT`, `FORWARD_HINT`). Over the session
 // browser, the page's history. Named actions, so a changed shortcut can bind them.
 actions!(workspace, [GoBack, GoForward]);
@@ -412,11 +425,6 @@ const BACK_HINT: &str = if cfg!(target_os = "macos") { "⌘[" } else { "Alt ←"
 const FORWARD_HINT: &str = if cfg!(target_os = "macos") { "⌘]" } else { "Alt →" };
 /// How long the copy button shows its check.
 const COPIED_FOR: Duration = Duration::from_millis(1400);
-
-/// Where a step back (`-1`) or forward (`1`) from `at` lands in a history of `len` places: none past either end.
-fn history_step(at: usize, len: usize, step: isize) -> Option<usize> {
-    at.checked_add_signed(step).filter(|at| *at < len)
-}
 
 /// A place in the back and forward history.
 #[derive(Debug, Clone, PartialEq)]
@@ -541,13 +549,8 @@ pub(super) enum Auth {
 }
 
 pub struct Workspace {
-    #[cfg(test)]
-    browser_detach_runs: Option<runs::Runs>,
-    browser_return: Option<browser_detach::Ticket>,
-    #[cfg(test)]
-    files_fixture_runs: Option<runs::Runs>,
-    files_return: Option<files_detach::Ticket>,
-    commands_return: Option<commands_detach::Ticket>,
+    /// The tool windows on their way back here, one ticket per tool (`returns.rs`).
+    returns: returns::Returns,
 
     /// Whether this is the panel's (`panel.rs`): only the chat, under its own head (`panel_view.rs`).
     panel: bool,
@@ -592,17 +595,14 @@ pub struct Workspace {
     chat_skills: chat_skills::SkillsState,
     /// The Nexus app's Code sessions store, for this Gateway and organization; `None` when there is none.
     code: Option<CodeStore>,
-    /// Project metadata reads repository files; never read it on the UI thread.
-    code_refresh: Option<Task<()>>,
-    code_refresh_again: bool,
+    /// The session list as last read: the read in flight, its error, the archived rows (`code_list.rs`).
+    code_list: code_list::CodeList,
     projects: Vec<CodeProject>,
     /// What the window keeps for Code sessions apart from the open one's view: running clocks, shares, forks, diff
     /// comments, the top bar's fit and the Artifacts tab's page (`code_session.rs`).
     code_state: code_session::CodeSessionState,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    code_error: Option<SharedString>,
-    code_overview_loaded: bool,
     /// New session opened before the projects were read: it picks Code or a chat again once they are
     /// (`new_code.rs`, `settle_new_session`).
     new_session_unsettled: bool,
@@ -649,9 +649,6 @@ pub struct Workspace {
     custom_snooze: Option<session_menu::CustomSnooze>,
     /// The open chat's share sheet.
     chat_share: Option<Entity<chat_share::ChatShare>>,
-    archived_code: Vec<crate::code::CodeSession>,
-    /// This computer's archived projects, each with Unarchive in the "Archived" group.
-    archived_projects: Vec<crate::code::ArchivedProject>,
     /// The one title being renamed in place: a session's or chat's row, a session's title or the open chat's
     /// (`rename_form.rs`).
     rename: Option<rename_form::RenameSlot>,
@@ -665,9 +662,9 @@ pub struct Workspace {
     /// The moving background's clock and latest frame (`backdrop.rs`).
     backdrop_motion: backdrop::Motion,
     /// The chat list and the archived chats (`chat_sessions.rs`).
-    chat_sessions: chat_sessions::ChatSessions,
-    /// The open chat's id and the title over the main area, its entries, the next entry's id and whether it is
-    /// archived (`open_chat.rs`).
+    chat_sessions: chat_sessions::ChatList,
+    /// The open chat: which one it is, its title and whether it is archived (its own entity, with a change event),
+    /// and its entries with the next entry's id (`open_chat.rs`).
     open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
@@ -729,29 +726,13 @@ pub struct Workspace {
     /// The open page of `pages/`, as a place or a section of Settings.
     native_page: Option<(crate::pages::PageId, AnyView)>,
     models_page: models_view::ModelsState,
-    library_search: Entity<InputState>,
-    /// The library row being opened, until its page or text arrives.
-    library_opening: Option<String>,
-    /// A chat answer's page (id, version) being opened, until its frame arrives.
-    page_opening: Option<(String, u32)>,
-    /// The newest version seen of each page, for the Artifacts header's version stepper (`artifact_switcher.rs`).
-    page_versions: artifact_switcher::PageVersions,
-    /// Whether that page opens on its own, beside a running chat: it does not start in full view.
-    page_opening_auto: bool,
+    /// The page being opened and the versions seen of each page (`page_opening.rs`).
+    page_open: page_opening::PageOpening,
     inbox_state: inbox_view::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
-    history: Vec<Place>,
-    history_at: usize,
-    navigation_epoch: u64,
-    navigation_retired: bool,
-    navigation_restoring: bool,
-    navigation_explicit: bool,
-    navigation_sources: HashMap<usize, runs::Source>,
-    navigation_scroll: Option<navigation::ScrollRestore>,
-    #[cfg(test)]
-    navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
+    journal: navigation::Journal,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -867,7 +848,7 @@ impl Workspace {
                         composer.picker.cursor = 0;
                         composer.picker.cursor_on_open = false;
                         composer.picker.visible_rows.clear();
-                        composer.picker.scroll.set_offset(point(px(0.), px(0.)));
+                        composer.picker.to_top();
                     }
                     changed
                 });
@@ -897,6 +878,8 @@ impl Workspace {
                 if !window.is_window_active() {
                     this.dismiss_cite(cx);
                 }
+                // What the person looks at, so its session is not notified (`seen.rs`).
+                this.tell_viewing(window, cx);
                 crate::motion::caret_follows_focus(window, cx);
                 crate::web::app_focused(window.is_window_active() || cx.active_window().is_some());
                 cx.notify()
@@ -905,6 +888,8 @@ impl Workspace {
                 this.sync_team_presence(window, cx);
                 cx.notify();
             }),
+            // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
+            cx.observe_window_bounds(window, |this, window, cx| this.cite_window_changed(window, cx)),
             // The system went light or dark: the kit follows the choice, which may be System (`apply_kit_theme`).
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::appearance::seen(window.appearance());
@@ -932,8 +917,18 @@ impl Workspace {
         // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
-        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
-        let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
+        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
+        // composer's draft and placeholder follow the view, the open chat, the turn state and the drafts store (whose
+        // changes notify the Workspace, above): they follow them here, after the change, whether or not the window draws.
+        // Typing keeps the draft as it types (`ComposerEvent::Edited`).
+        let workspace = cx.entity();
+        let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.render_sync.changed();
+            if !this.panel {
+                this.sync_draft(window, cx);
+                this.sync_placeholder(window, cx);
+            }
+        });
         let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
@@ -1017,9 +1012,16 @@ impl Workspace {
                     if matches!(this.view, View::Code(_) | View::NewCode | View::Chat) {
                         this.probe_readiness(cx);
                     }
-                    if matches!(&this.view, View::Code(view) if view.working_since.is_some())
-                        || (matches!(&this.view, View::Code(_) | View::NewCode)
-                            && this.plan_probe.stale(crate::plan_book::changes()))
+                    let machine_waits =
+                        matches!(this.view, View::Code(_) | View::NewCode) && this.retry_waiting_machine();
+                    // The plans on screen went stale or the plan book learned something: read again, and redraw. The
+                    // probe also meets any other change of what it reads that no event called it for.
+                    let plans_stale = matches!(&this.view, View::Code(_) | View::NewCode)
+                        && this.plan_probe.stale(crate::plan_book::changes());
+                    this.probe_plans_in_view(cx);
+                    if machine_waits
+                        || matches!(&this.view, View::Code(view) if view.working_since.is_some())
+                        || plans_stale
                         || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
@@ -1135,13 +1137,7 @@ impl Workspace {
             }),
         );
         let mut workspace = Workspace {
-            #[cfg(test)]
-            browser_detach_runs: None,
-            browser_return: None,
-            #[cfg(test)]
-            files_fixture_runs: None,
-            files_return: None,
-            commands_return: None,
+            returns: Default::default(),
 
             panel,
             gateway: gateway_access::GatewayAccess::new(gateway),
@@ -1174,13 +1170,10 @@ impl Workspace {
             choices: Default::default(),
             chat_skills: Default::default(),
             code: None,
-            code_refresh: None,
-            code_refresh_again: false,
+            code_list: Default::default(),
             projects: Vec::new(),
             code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
-            code_error: None,
-            code_overview_loaded: false,
             new_session_unsettled: false,
             runner: None,
             machine_source: machines.clone(),
@@ -1215,16 +1208,14 @@ impl Workspace {
             session_anchor: None,
             custom_snooze: None,
             chat_share: None,
-            archived_code: Vec::new(),
-            archived_projects: Vec::new(),
             rename: None,
             project_dialog: None,
             artifact_picker: None,
             menu_side: Default::default(),
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
-            chat_sessions: chat_sessions::ChatSessions::default(),
-            open_chat: open_chat::OpenChat::new("New chat".into()),
+            chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
+            open_chat: open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify()),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1260,31 +1251,18 @@ impl Workspace {
             pull_card: pull_card::PullCard::new(cx),
             panes: Some(center_pane),
             transcripts,
-            library: library_view::LibraryState::new(),
+            library: library_view::LibraryState::new(library_search),
             settings: settings_view::SettingsState::new(window, cx),
             setup: Default::default(),
             native_page: None,
             assistant: Default::default(),
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
-            library_search,
-            library_opening: None,
-            page_opening: None,
-            page_versions: Default::default(),
-            page_opening_auto: false,
+            page_open: Default::default(),
             inbox_state: inbox_view::InboxState::new(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
-            history: vec![Place::Chat(None)],
-            history_at: 0,
-            navigation_epoch: 0,
-            navigation_retired: false,
-            navigation_restoring: false,
-            navigation_explicit: false,
-            navigation_sources: HashMap::new(),
-            navigation_scroll: None,
-            #[cfg(test)]
-            navigation_place_sink: None,
+            journal: navigation::Journal::default(),
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -1419,7 +1397,7 @@ impl Workspace {
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(cx),
                             Event::ChatRead { id, .. }
-                                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() =>
+                                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() =>
                             {
                                 self.read_chat(id)
                             }
@@ -1438,7 +1416,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() {
                     match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
                             self.chat_open.loading = true;
@@ -1580,11 +1558,11 @@ impl Workspace {
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
-                    && self.open_chat.id().is_some()
+                    && self.open_chat.head(cx).id().is_some()
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.id().is_none();
+                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1805,10 +1783,10 @@ impl Workspace {
             }
             Event::Sessions(answer) => {
                 let read = answer.is_ok();
-                self.chat_sessions.load_result(answer);
+                self.chat_sessions.edit(cx, |sessions| sessions.load_result(answer));
                 if read {
                     self.measure_ready(cx);
-                    self.preload_chats();
+                    self.preload_chats(cx);
                 }
             }
             Event::Models(models) => {
@@ -1823,7 +1801,9 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.open_chat.is(&chat.id) && !self.chat_open.loading && !self.open_chat.entries().is_empty() =>
+                if self.open_chat.head(cx).is(&chat.id)
+                    && !self.chat_open.loading
+                    && !self.open_chat.entries().is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
                     && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
@@ -1831,10 +1811,10 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Event::Opened(Ok(chat)) if self.open_chat.is(&chat.id) => {
+            Event::Opened(Ok(chat)) if self.open_chat.head(cx).is(&chat.id) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
-                self.open_chat.set_archived(chat.archived);
+                self.open_chat.edit_head(cx, |head| head.set_archived(chat.archived));
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
                 if !self
                     .chat_open
@@ -1862,15 +1842,18 @@ impl Workspace {
             Event::Created { turn, id, title } if self.chat_turns.asking == Some(turn) => {
                 let draft_owner = self.draft_owner(cx);
                 self.chat_queue_named(&id);
-                self.open_chat.made(id.clone());
+                self.open_chat.edit_head(cx, |head| head.made(id.clone()));
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
-                self.open_chat.set_title(title.clone().into());
-                self.chat_sessions.add_first(SessionSummary {
-                    id,
-                    title,
-                    day: Some(crate::model::today()),
-                    at_ms: Some(crate::code::now_ms()),
+                self.open_chat
+                    .edit_head(cx, |head| head.set_title(title.clone().into()));
+                self.chat_sessions.edit(cx, |sessions| {
+                    sessions.add_first(SessionSummary {
+                        id,
+                        title,
+                        day: Some(crate::model::today()),
+                        at_ms: Some(crate::code::now_ms()),
+                    })
                 });
             }
             Event::Asked { turn, .. } if self.chat_turns.asking == Some(turn) => {
@@ -1892,6 +1875,7 @@ impl Workspace {
             }
             Event::SearchingWeb { turn } if self.chat_turns.asking == Some(turn) => {}
             Event::OrgSettings(settings) => {
+                crate::setup::setting_locks::set(settings.as_ref(), cx);
                 if settings.is_some() {
                     self.choices.org_settings = settings;
                     self.capture_gateway_choices(cx);
@@ -1905,13 +1889,13 @@ impl Workspace {
                 }
                 self.chat_turns.asking = None;
                 // Once, read-only: the stored message has the model, cost and tokens the stream did not carry.
-                if let Some(id) = self.open_chat.id().map(String::from) {
+                if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id);
                 }
                 // Gateway orders the list by activity and may have renamed the session.
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
-                    if let Some(id) = self.open_chat.id().map(String::from) {
+                    if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                         account.suggest(id);
                     }
                     // The answer's spend can bring the free start's end near.
@@ -1934,7 +1918,7 @@ impl Workspace {
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
-                if self.open_chat.is(&session) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&session) && self.chat_turns.asking.is_none() {
                     self.suggestion = Some(suggestion.into());
                 }
             }
@@ -1948,14 +1932,13 @@ impl Workspace {
                 // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
                 // scope the person left meanwhile waits there (`artifact_slots.rs`).
                 self.page_framed(frame, window, cx);
-                self.library_opening = None;
+                self.library.opening = None;
             }
             Event::Framed(Err(error)) => {
                 self.artifact_failed();
-                self.page_opening = None;
-                self.page_opening_auto = false;
+                self.page_open.stop();
                 let note: SharedString = format!("The artifact did not open: {error}").into();
-                if self.library_opening.take().is_some() {
+                if self.library.opening.take().is_some() {
                     if !self.library_open_failed(note.clone()) {
                         self.library.note = Some(note);
                     }
@@ -1970,7 +1953,7 @@ impl Workspace {
             Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.artifact_failed();
-                self.library_opening = None;
+                self.library.opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
                     self.library.note = Some(note);
@@ -2021,7 +2004,11 @@ impl Workspace {
             let mut events = events;
             while let Some(event) = events.next().await {
                 if this
-                    .update_in(cx, |this, window, cx| this.handle(event, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.handle(event, window, cx);
+                        // Signing in or out, or the account arriving, changes the team presence's scope.
+                        this.sync_team_presence(window, cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -2030,68 +2017,12 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn discard_private_terminals(&mut self, cx: &mut Context<Self>) {
-        self.revoke_gateway_chat();
-        self.gateway_account_authority = None;
-        self.pending_account_authority = None;
-        if self.terminal_identity.is_some() {
-            self.clear_navigation();
-        }
-        self.side.clear_files(false, cx);
-        self.side.clear_commands(false, cx);
-        self.side.clear_browsers(cx);
-        self.side.clear_side_chats(cx);
-        self.side.clear_private_terminals();
-        self.terminal_identity = None;
-    }
-
-    /// Called after native closure, while the registry still owns this Workspace.
-    pub(crate) fn retain_primary_terminals(&mut self, cx: &mut Context<Self>) -> Option<RetainedPrimary> {
-        let identity = self.terminal_identity.clone()?;
-        if !matches!(self.auth, Auth::SignedIn)
-            || !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
-        {
-            return None;
-        }
-        let execution = self.retain_gateway_chat(cx);
-        let navigation = self.retain_navigation();
-        Some(RetainedPrimary {
-            identity,
-            execution,
-            navigation,
-            new_code: matches!(self.view, View::NewCode).then(|| RetainedNewCode {
-                project: self.code_form.project.clone(),
-                source: self
-                    .code_form
-                    .project
-                    .as_ref()
-                    .and_then(|id| self.route_source(&Place::Code(id.clone()))),
-                plain: self.code_form.plain,
-                cloud: self.cloud_ui.on,
-            }),
-            terminals: self.retain_private_terminals(cx),
-        })
-    }
-
-    fn restore_primary_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(identity) = self.terminal_identity.as_ref() else {
-            return false;
-        };
-        let Some(saved) = crate::windows::take_primary_terminals(window.window_handle().window_id(), identity, cx)
-        else {
-            return false;
-        };
-        self.apply_primary_retained(saved, window, cx)
-    }
-
     /// Forget what was read from the signed-in Gateway: the account, the chats, the Inbox and the Code sessions shown.
     fn clear_session(&mut self, cx: &mut Context<Self>) {
         browser_detach::identity_changed(None, cx);
         files_detach::identity_changed(None, cx);
         commands_detach::identity_changed(None, cx);
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
+        self.returns.clear();
         self.discard_private_terminals(cx);
         self.clear_navigation();
         self.settings.shell.positions.clear();
@@ -2105,12 +2036,11 @@ impl Workspace {
         // starts from none.
         self.cloud_ui.reset_repos();
         self.overlay.close_person_menu();
-        self.code_refresh = None;
-        self.code_refresh_again = false;
+        self.code_list.cancel();
         self.code_scope = None;
         self.code_state.gateway_tree = Default::default();
-        self.code_overview_loaded = false;
-        self.code_error = None;
+        self.code_list.loaded = false;
+        self.code_list.error = None;
         self.code = None;
         self.set_view(View::Chat, cx);
         self.models.clear();
@@ -2208,6 +2138,9 @@ impl Workspace {
             self.settings.shell.views.clear();
             self.open_settings(section, window, cx);
         }
+        // Another Gateway: the team presence's scope names it, and the chat's skills are its own (`chat_skills.rs`).
+        self.team_presence_changed(cx);
+        self.read_chat_skills(cx);
         cx.notify();
     }
 
@@ -2246,204 +2179,6 @@ impl Workspace {
         }
     }
 
-    /// Open the Code sessions store for this Gateway and `org`, as the Nexus app scopes them (`<gateway>|<org>`).
-    /// This build runs the sessions when the Nexus app does not (`code_run.rs`); else it only reads them.
-    fn open_code_store(&mut self, org: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = format!("{}|{}", self.gateway.url(), org);
-        self.open_code_scope(scope.into(), window, cx);
-    }
-
-    fn open_code_scope(
-        &mut self,
-        scope: nexus_workbench::session_scope::SessionScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.code_scope.as_deref() != Some(scope.as_str()) {
-            self.side.clear_side_chats(cx);
-            // Another scope's lists wait for their first read (`sidebar_loading`); the same scope opened again keeps
-            // its rows on screen while they are read again.
-            self.code_overview_loaded = false;
-        }
-        if let View::Code(view) = &mut self.view {
-            view.reading = None;
-            view.read_again = false;
-        }
-        self.code_refresh = None;
-        self.code_refresh_again = false;
-        self.code_scope = Some(scope.as_str().to_owned());
-        self.code_state.gateway_tree.for_scope(scope.as_str());
-        inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
-        self.load_diff_comments(cx);
-        match &self.runner {
-            Some(runner) => runner.set_scope(scope.as_str()),
-            None => self.try_run_code(window, cx),
-        }
-        if self.runner.is_none()
-            && let Some(data) = crate::paths::data_dir()
-        {
-            cx.background_spawn(async move { crate::local_store::migrate(&data) })
-                .detach();
-        }
-        match CodeStore::open(scope) {
-            Ok(mut store) => {
-                if self.byo_entry()
-                    && matches!(self.auth, Auth::SignedIn)
-                    && let Some(store) = &mut store
-                {
-                    store.include_local();
-                }
-                self.code = store;
-                self.code_error = None;
-            }
-            Err(error) => {
-                self.code = None;
-                self.code_error = Some(format!("Could not read Code sessions: {error}").into());
-            }
-        }
-        self.refresh_code(cx);
-    }
-
-    /// Try the store's lock once, and run the Code sessions here when it is taken.
-    fn try_run_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.code_scope.clone() else {
-            return;
-        };
-        // Isolated view tests supply their snapshots; never run a native file watcher on their scheduler.
-        #[cfg(test)]
-        if self.byo_entry() && self.local_mode.isolated {
-            return;
-        }
-        // The runner another window, or a closed one, holds (`windows.rs`), else the store's lock.
-        let (result, started) =
-            match crate::windows::runner(cx, self.gateway.url(), &scope, self.gateway.runner_sign_in()) {
-                Ok(runner) => (Ok(()), Some(runner)),
-                Err(refused) => (Err(refused), None),
-            };
-        self.owner = self.owner.tried(result, std::time::Instant::now());
-        let Some(runner) = started else {
-            // Read only: the agents' models still come from this computer, so the chips name them.
-            if self.code_agents.is_empty() {
-                let agents = crate::code_run::read_agents();
-                cx.spawn(async move |this, cx| {
-                    if let Ok(agents) = agents.await {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.code_agents.is_empty() {
-                                this.code_agents = agents;
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }
-            return;
-        };
-        self.runner = Some(runner);
-        self._take_over = None;
-        // Cloud machines and organization notifications only run for an account.
-        if let Some(account) = self.account_gateway() {
-            account.update_workspace_services(true);
-        }
-        read_only::took_over(window, cx);
-    }
-
-    /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.
-    pub(crate) fn adopt_runner(&mut self, runner: Rc<CodeRunner>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.runner.is_some() {
-            return;
-        }
-        if let Some(scope) = &self.code_scope {
-            runner.set_scope(scope);
-        }
-        self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
-        self.runner = Some(runner);
-        self._take_over = None;
-        if let Some(account) = self.account_gateway() {
-            account.update_workspace_services(true);
-        }
-        read_only::took_over(window, cx);
-        if let Some(scope) = self.code_scope.clone() {
-            self.open_code_scope(scope.into(), window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Whether this window waits for `event`, a reply to what it asked (`windows::Reach::Waiting`): a session it is
-    /// starting, or a clone it runs.
-    pub(crate) fn waits_for(&self, event: &CodeEvent, cx: &App) -> bool {
-        match event {
-            // The window that started it, by its draft view: not every window that waits on a start.
-            CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
-                self.code_form.starting.as_ref() == Some(draft)
-                    || self.local_mode.starts.contains_key(draft)
-                    || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
-            }
-            CodeEvent::Cloned(_) => self.cloning(cx),
-            _ => false,
-        }
-    }
-
-    /// "Take over": the person quits the Nexus app, and this build tries the lock until it is free or the wait ends.
-    /// The Nexus app is never stopped from here (`owner.rs`).
-    pub(super) fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.owner = self.owner.take_over(std::time::Instant::now());
-        if !self.owner.polling() {
-            return;
-        }
-        self._take_over = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(crate::owner::POLL).await;
-                let polling = this.update_in(cx, |this, window, cx| {
-                    this.try_run_code(window, cx);
-                    if this.runner.is_some()
-                        && let Some(scope) = this.code_scope.clone()
-                    {
-                        // The store may not have existed while the Nexus app never wrote it: open it now.
-                        this.open_code_scope(scope.into(), window, cx);
-                        if let Some(runner) = &this.runner {
-                            runner.load_access();
-                        }
-                    }
-                    cx.notify();
-                    this.owner.polling()
-                });
-                if !matches!(polling, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
-    /// The open session's answer streamed further (`stream.rs`): draw it, keeping the end in view when it was.
-    pub(super) fn sync_stream(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.open_side_chat() {
-            chat.update(cx, |chat, cx| chat.sync_stream(cx));
-        }
-        if self.stream_changed(cx) {
-            self.notify_code_view(cx);
-        }
-    }
-
-    fn stream_changed(&mut self, cx: &mut Context<Self>) -> bool {
-        let View::Code(view) = &mut self.view else {
-            return false;
-        };
-        // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
-        let text = crate::stream::text(&view.id);
-        // What the running sub-agents are still writing, drawn at the end of their open rows.
-        let running: Vec<String> = view
-            .agents
-            .iter()
-            .filter(|(_, at)| at.running)
-            .map(|(call, _)| call.clone())
-            .collect();
-        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
-        let agents = view.stream_agents(drafts);
-        view.stream(text, cx) | agents
-    }
-
     /// The servers changed (`machines.rs`): their status, projects or a followed session's events.
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
@@ -2469,449 +2204,6 @@ impl Workspace {
         }
     }
 
-    /// Read the projects again, this computer's then each server's, and the open Code session when it moved.
-    fn refresh_code(&mut self, cx: &mut Context<Self>) {
-        let _span = crate::watchdog::span("Workspace::refresh_code");
-        self.update_code_blocker();
-        self.refresh_code_overview(cx);
-        self.read_code_transcript(cx);
-        if self.stream_changed(cx) {
-            cx.notify();
-        }
-        self.sync_working();
-    }
-
-    fn repick_project_after_overview(&mut self) {
-        // A failed/partial discovery must not turn the retained project's route into Home.
-        if !self.side.restoring_route() {
-            self.repick_new_code_project();
-        }
-    }
-
-    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
-    /// never lands: its rows belong to another organization.
-    fn gateway_tree_answered(
-        &mut self,
-        scope: &Option<String>,
-        sessions: Option<Vec<nexus_client::sessions::Session>>,
-        cx: &mut Context<Self>,
-    ) {
-        if &self.code_scope != scope {
-            return;
-        }
-        self.code_state.gateway_tree.answered(sessions);
-        let mut projects = std::mem::take(&mut self.projects);
-        self.code_state.gateway_tree.nest(&mut projects);
-        self.projects = projects;
-        cx.notify();
-    }
-
-    /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
-    fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
-        if self.code_refresh.is_some() {
-            self.code_refresh_again = true;
-            return;
-        }
-        let scope = self.code_scope.clone();
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let opening_error = if local.is_none() {
-            self.code_error.as_ref().map(ToString::to_string)
-        } else {
-            None
-        };
-        // A new background service can create its database after the first scope open. Try again when the
-        // service reports a connection or a store change, even when the runner was already available.
-        let pending_reader = if local.is_none() {
-            scope
-                .clone()
-                .zip(self.runner.as_ref().map(|runner| runner.store_source().0))
-        } else {
-            None
-        };
-        let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
-        let machines = self.machine_source.clone();
-        let only_local = self.is_local();
-        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
-        // a signed-out window keeps the window for the read it can make. The list never waits for them.
-        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
-        let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
-            .map(|gateway| {
-                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
-                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
-                async move {
-                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
-                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
-                        _ => None,
-                    }
-                }
-            });
-        let read = cx.background_executor().spawn(async move {
-            let mut opening_error = opening_error;
-            let mut reopened = None;
-            if let Some((scope, data)) = pending_reader {
-                match CodeStore::open_in(&data, scope) {
-                    Ok(Some(mut store)) => {
-                        if include_local {
-                            store.include_local();
-                        }
-                        reopened = Some(store);
-                    }
-                    Ok(None) => {}
-                    Err(error) => opening_error = Some(error),
-                }
-            }
-            let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived, archived_projects, children) = match local {
-                Some(reader) => {
-                    let (projects, archived) = reader.overview();
-                    (projects, archived, reader.archived_projects(), reader.cloud_children())
-                }
-                None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                },
-            };
-            let (mut projects, local_error) =
-                code_recovery::with_remote(projects, if only_local { Vec::new() } else { machines.projects() });
-            // A cloud child sits in its local parent's tree, not in a cloud project of its own.
-            crate::code::cloud_children::adopt(&mut projects, &children, &machines.cloud());
-            // One order for this computer's, the servers' and the cloud's projects; activity never moves one.
-            projects.sort_by(crate::code::project_order);
-            let archived = archived.map(|mut archived| {
-                if !only_local {
-                    archived.extend(machines.archived_sessions());
-                }
-                archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                archived
-            });
-            (projects, archived, archived_projects, local_error, reopened)
-        });
-        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
-        if let Some(tree_read) = tree_read {
-            let scope = scope.clone();
-            cx.spawn(async move |this, cx| {
-                let sessions = tree_read.await;
-                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
-            })
-            .detach();
-        }
-        self.code_refresh = Some(cx.spawn(async move |this, cx| {
-            let (projects, archived, archived_projects, local_error, reopened) = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                this.code_refresh = None;
-                this.code_overview_loaded = true;
-                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
-                let mut projects = projects;
-                this.code_state.gateway_tree.nest(&mut projects);
-                this.projects = projects;
-                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
-                this.claim_section_starts();
-                // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
-                // the import offer looks again at what could join.
-                this.link_project_folders(cx);
-                this.read_linked_for_offer(cx);
-                this.code_error = local_error.map(Into::into);
-                // A project can be selected after this read started. Let the queued read validate that selection.
-                if !this.code_refresh_again {
-                    this.repick_project_after_overview();
-                }
-                if let Some(store) = reopened {
-                    this.code = Some(store);
-                    this.read_code_transcript(cx);
-                }
-                if let Ok(archived) = archived {
-                    this.archived_code = archived;
-                }
-                if let Ok(archived_projects) = archived_projects {
-                    this.archived_projects = archived_projects;
-                }
-                // A deleted row's slot goes once the lists no longer have its session: it has folded already.
-                let listed: HashSet<String> = this
-                    .projects
-                    .iter()
-                    .flat_map(|project| &project.sessions)
-                    .chain(&this.archived_code)
-                    .map(|session| session.id.clone())
-                    .collect();
-                let reduced = cx.reduce_motion();
-                this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar
-                        .row_exits
-                        .forget(|id| listed.contains(id), std::time::Instant::now(), reduced);
-                    cx.notify();
-                });
-                this.note_seen(cx);
-                this.note_inbox_completion_seen(cx);
-                if let View::Code(view) = &this.view
-                    && !view.is_draft()
-                    && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
-                {
-                    this.open_chat.set_title(title.into());
-                }
-                this.sync_working();
-                if std::mem::take(&mut this.code_refresh_again) {
-                    this.refresh_code_overview(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
-    fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
-        let View::Code(view) = &mut self.view else { return };
-        if view.is_draft() {
-            return;
-        }
-        if view.reading.is_some() {
-            view.read_again = true;
-            return;
-        }
-        let id = view.id.clone();
-        let scope = self.code_scope.clone();
-        let machines = self.machine_source.clone();
-        let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let last_seq = view.last_seq;
-        let loaded = view.loaded;
-        let start = view.start;
-        let older = std::mem::take(&mut view.older);
-        let read = cx.background_executor().spawn(async move {
-            match machine {
-                Some(machine) => machines
-                    .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
-                None => local.map(|reader| {
-                    if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
-                        Ok((None, None))
-                    } else {
-                        reader
-                            .transcript(&id, start, older)
-                            .map(|read| (Some(read), reader.commands(&id)))
-                    }
-                }),
-            }
-        });
-        view.reading = Some(cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                this.land_code_transcript(result, local_preview, cx);
-                // The working line's clock, as the read left the session (`code_view.rs`).
-                this.sync_working();
-            });
-        }));
-    }
-
-    /// The open session's transcript read landed. What it changes shows in the Code view: it draws again, and not
-    /// the views that observe the Workspace. A page or a preview it opens is the Workspace's.
-    pub(super) fn land_code_transcript(
-        &mut self,
-        result: Option<Result<(Option<crate::code::Transcript>, Option<Vec<String>>), String>>,
-        local_preview: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let View::Code(view) = &mut self.view else { return };
-        // The task belongs to this view. Replacing the view drops it and cancels this callback.
-        view.reading = None;
-        let again = std::mem::take(&mut view.read_again);
-        let cloud_session = self
-            .cloud_machines
-            .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
-        let mut preview = None;
-        match result {
-            Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
-            {
-                if local_preview {
-                    preview = view
-                        .auto_browser
-                        .observe(&read.signals, read.last)
-                        .map(|offer| (view.id.clone(), offer));
-                }
-                view.commands = commands;
-                view.set(read, cx);
-                self.note_inbox_completion_seen(cx);
-            }
-            Some(Err(_)) if view.pending.is_some() || cloud_session => {}
-            Some(Err(error)) => view.error = Some(error.into()),
-            _ => {}
-        }
-        let offered = self.auto_open_code_page(cx);
-        self.load_answer_files(cx);
-        let previewed = preview.is_some();
-        if let Some((thread, offer)) = preview {
-            self.check_preview(thread, offer, cx);
-        }
-        self.stream_changed(cx);
-        if again {
-            self.read_code_transcript(cx);
-        }
-        // A session key that waited on an older page finishes its move (`code_nav.rs`).
-        self.move_code(code_view::CodeView::nav_landed, cx);
-        if offered || previewed {
-            cx.notify();
-        } else {
-            self.notify_code_view(cx);
-            // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
-            self.notify_title(cx);
-        }
-    }
-
-    /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
-    pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        let _span = crate::watchdog::span("Workspace::on_code_events");
-        // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
-        if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
-            self.sync_stream(cx);
-            return;
-        }
-        for event in events {
-            match event {
-                CodeEvent::Changed | CodeEvent::Streamed => {}
-                CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
-                // The draft view takes the session's id in place; with it closed, the session only joins the list.
-                CodeEvent::Created { draft, id } => {
-                    if self.local_mode.starts.remove(&draft).is_some() {
-                        self.record_first_local_turn();
-                    }
-                    self.release_pending_first_provider(&draft, cx);
-                    if self.code_form.starting.as_ref() == Some(&draft) {
-                        self.code_form.starting = None;
-                        if let Some(start) = self.cloud_ui.starting.take() {
-                            self.place_project_start(&start);
-                        }
-                        self.clear_first_provider(cx);
-                        // Started from a sidebar project with no repository: the session is filed there.
-                        self.file_new_chat(&id);
-                    }
-                    // Started from a section's "+": it goes in that section, even with New session opened again since.
-                    self.file_section_start(&draft, &id);
-                    if self.pending_created(&draft, &id, cx) {
-                        self.rename_draft(&draft, &id, cx);
-                    }
-                    self.refresh_code(cx);
-                }
-                // A project added from the sidebar or the project menu opens a new session in it.
-                CodeEvent::ProjectAdded {
-                    id, scope, generation, ..
-                } => {
-                    if self.project_scope_ready(cx)
-                        && self.code_scope.as_deref() == Some(scope.as_str())
-                        && self
-                            .runner
-                            .as_ref()
-                            .is_some_and(|runner| runner.owns_project_result(&scope, generation))
-                    {
-                        // Its head joins the list wherever its order puts it: the list scrolls to it.
-                        self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
-                        self.open_new_code_in(id, window, cx);
-                    } else {
-                        self.project_add_refused("The project was added, but the active workspace changed.", cx);
-                    }
-                }
-                CodeEvent::ProjectAddFailed { error, .. } => self.show_project_add_failure(&error, cx),
-                CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
-                CodeEvent::Agents(agents) => {
-                    self.code_agents = agents;
-                    self.refresh_auto_route(cx);
-                }
-                // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
-                CodeEvent::Access { credential, access } => {
-                    if credential.is_some() && credential == self.gateway.marker() {
-                        self.code_form.access = Some(access);
-                        self.refresh_auto_route(cx);
-                        self.plans_access_read(window, cx);
-                        // A key that landed sends the message held for it.
-                        self.key_check(window, cx);
-                    }
-                }
-                CodeEvent::Unsent {
-                    thread_id,
-                    text,
-                    attachments,
-                    error,
-                } => self.unsent(&thread_id, text, attachments, error, window, cx),
-                CodeEvent::StartFailed { draft, error } => {
-                    // Another window's start, or one already answered, is not this one's.
-                    let ours = self.code_form.starting.as_ref() == Some(&draft);
-                    if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
-                        self.fail_start_upload(window, cx);
-                    }
-                    let start = if ours {
-                        self.code_form.starting = None;
-                        self.cloud_ui.starting.take()
-                    } else {
-                        None
-                    };
-                    let provider_start = self.local_mode.starts.remove(&draft).flatten();
-                    self.release_pending_first_provider(&draft, cx);
-                    if ours
-                        && self.is_local()
-                        && matches!(&self.view, View::Code(view) if view.id == draft
-                            && view.pending.as_ref().is_some_and(|pending| pending.new.provider.is_some()))
-                    {
-                        self.edit_pending(window, cx);
-                        self.code_form.require_provider_reselection(error);
-                        self.load_local_provider_choices(cx);
-                        continue;
-                    }
-                    if let Some(start) = provider_start {
-                        self.sync_draft(window, cx);
-                        self.restore_submitted_draft(start.submission, None, window, cx);
-                        self.local_mode.failed_provider_drafts.insert(start.project, error);
-                        continue;
-                    }
-                    // Gateway refused a project start: back to this computer, message kept (`cloud_default.rs`).
-                    let refused = start
-                        .as_ref()
-                        .and_then(|start| start.project.as_ref())
-                        .and_then(crate::cloud::project_start::ProjectRun::take_refused);
-                    if ours && let Some(line) = refused {
-                        self.project_start_refused(&draft, start, line, window, cx);
-                        continue;
-                    }
-                    if self.pending_failed(&draft, &error) {
-                        self.start_waits_for_sign_in(&draft, &error, cx);
-                    } else {
-                        // Its view is closed (another session is open): its messages are not lost with it.
-                        match start {
-                            Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
-                                self.composer.set_note(
-                                    Some(format!("{error} Your messages are kept in New session.").into()),
-                                    cx,
-                                );
-                            }
-                            None => self.composer.set_note(Some(error.into()), cx),
-                        }
-                    }
-                }
-                // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
-                CodeEvent::Failed(error) => {
-                    // A queued chip's Send now or take back that failed can be pressed again.
-                    if let View::Code(view) = &mut self.view {
-                        view.dock.acting.clear();
-                    }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
-                }
-            }
-        }
-        self.refresh_code(cx);
-        // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
-        self.follow_secret_request(window, cx);
-        cx.notify();
-    }
-
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
     /// pull request change.
     pub fn open_notified(&mut self, thread_id: &str, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2933,10 +2225,8 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        if !self.navigation_restoring {
-            self.browser_return = None;
-            self.files_return = None;
-            self.commands_return = None;
+        if !self.journal.restoring {
+            self.returns.clear();
             self.reopen_commands(id, cx);
         }
         let _span = crate::watchdog::span("Workspace::open_code");
@@ -2956,7 +2246,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.open_chat.set_title(title);
+        self.open_chat.edit_head(cx, |head| head.set_title(title));
         let view = View::Code(CodeView::new(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
@@ -2965,135 +2255,6 @@ impl Workspace {
         self.focus_composer(window, cx);
         self.refresh_code(cx);
         cx.notify();
-    }
-
-    /// Open a page of Nexus UI for this organization in the browser (`<ui>/app/<org>/<path>`): the places this build
-    /// does not draw yet.
-    /// Account pages can only be constructed for the signed-in organization.
-    pub(super) fn page_ctx(&self, cx: &mut Context<Self>) -> Option<crate::pages::Ctx> {
-        let gateway = self.account_gateway()?;
-        let account = self.org_scope.account(cx)?.clone();
-        let this = cx.entity().downgrade();
-        Some(crate::pages::Ctx {
-            device: self.device_page_ctx(cx),
-            gateway,
-            org: account.org.clone(),
-            org_name: account.org_name.clone(),
-            email: account.email.clone(),
-            fixer: self.fixer(cx),
-            new_cloud_session: std::rc::Rc::new({
-                let this = this.clone();
-                move |window, cx| {
-                    this.update(cx, |workspace, cx| {
-                        workspace.open_new_code(window, cx);
-                        workspace.pick_cloud(window, cx);
-                    })
-                    .ok();
-                }
-            }),
-            team: std::rc::Rc::new({
-                let this = this.clone();
-                move |cx| {
-                    this.upgrade()
-                        .map(|workspace| workspace.read(cx).team_live(cx))
-                        .unwrap_or_default()
-                }
-            }),
-            watch: std::rc::Rc::new({
-                let this = this.clone();
-                move |person, window, cx| {
-                    this.update(cx, |workspace, cx| {
-                        workspace.open_team_sessions(Some(person), window, cx)
-                    })
-                    .ok();
-                }
-            }),
-        })
-    }
-
-    pub(super) fn device_page_ctx(&self, cx: &mut Context<Self>) -> crate::pages::DeviceCtx {
-        let this = cx.entity().downgrade();
-        crate::pages::DeviceCtx {
-            local_workspace: self.is_local(),
-            settings_fields: self.settings.shell.fields.clone(),
-            gateway_url: self.gateway.url().into(),
-            navigate: std::rc::Rc::new({
-                let this = this.clone();
-                move |id, window, cx| {
-                    this.update(cx, |workspace, cx| workspace.open_native(id, window, cx))
-                        .ok();
-                }
-            }),
-            navigate_settings: std::rc::Rc::new({
-                let this = this.clone();
-                move |path, window, cx| {
-                    this.update(cx, |workspace, cx| {
-                        if let Some((section, anchor)) = settings_registry::resolve_field(&path) {
-                            workspace.open_settings_field(section, anchor, window, cx);
-                        } else if let Some(section) = workspace.resolve_settings_section(&path) {
-                            workspace.open_settings(section, window, cx);
-                        } else {
-                            workspace.open_in_browser(path.trim_start_matches('/'), cx);
-                        }
-                    })
-                    .ok();
-                }
-            }),
-            switch_gateway: std::rc::Rc::new({
-                let this = this.clone();
-                move |url, window, cx| {
-                    this.update(cx, |workspace, cx| workspace.switch_gateway(&url, window, cx))
-                        .unwrap_or_else(|_| Err("The window closed.".into()))
-                }
-            }),
-            settings_saved: std::rc::Rc::new({
-                let this = this.clone();
-                move |settings, cx| {
-                    this.update(cx, |workspace, _| workspace.settings_saved(settings)).ok();
-                }
-            }),
-            restart_for_update: std::rc::Rc::new({
-                let this = this.clone();
-                move |cx| {
-                    this.update(cx, |workspace, cx| workspace.restart_for_update(cx))
-                        .unwrap_or_else(|_| Err("The window closed.".into()))
-                }
-            }),
-            restart_for_service: std::rc::Rc::new({
-                let this = this.clone();
-                move |cx| {
-                    this.update(cx, |workspace, cx| workspace.restart_for_service(cx))
-                        .unwrap_or_else(|_| Err("The window closed.".into()))
-                }
-            }),
-            new_code_session: std::rc::Rc::new({
-                let this = this.clone();
-                move |window, cx| {
-                    this.update(cx, |workspace, cx| workspace.open_new_code(window, cx))
-                        .ok();
-                }
-            }),
-            code: std::rc::Rc::new(move |cx| {
-                let Some(workspace) = this.upgrade() else {
-                    return crate::pages::CodeAccess::default();
-                };
-                let workspace = workspace.read(cx);
-                crate::pages::CodeAccess {
-                    scope: workspace.code_scope.clone(),
-                    schedules: workspace.runner.as_ref().map(|runner| runner.schedules()),
-                    projects: workspace.runner.as_ref().map(|runner| runner.projects()),
-                    note: workspace.owner.note(),
-                    plans: workspace
-                        .code_form
-                        .access
-                        .as_ref()
-                        .is_some_and(|access| access.subscriptions),
-                    outside: workspace.runner.as_ref().map(|runner| runner.outside()),
-                    service: workspace.runner.as_ref().and_then(|runner| runner.service_status()),
-                    device_key_changed: workspace.runner.as_ref().map(|runner| runner.device_key_changed()),
-                }
-            }),
-        }
     }
 
     /// Settings › App's Restart to update: the app's (`windows::restart_for_update`), which the tray's row runs too.
@@ -3121,118 +2282,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Open a page of `pages/`: a place, or a section of Settings. A page not drawn here opens in the browser.
-    pub(super) fn open_native(&mut self, id: crate::pages::PageId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        if !id.is_place() || (self.is_local() && id == crate::pages::PageId::Usage) {
-            self.open_settings(SettingsSection::Page(id), window, cx);
-            return;
-        }
-        if id == crate::pages::PageId::Agent {
-            self.open_agent(None, window, cx);
-            return;
-        }
-        if id.is_assistant_view() {
-            self.open_assistant_view(id, None, window, cx);
-            return;
-        }
-        let built = match self.page_ctx(cx) {
-            Some(ctx) if id.is_native() => crate::pages::build(id, ctx, window, cx),
-            _ => None,
-        };
-        let Some(view) = built else {
-            self.open_in_browser(id.web_path(), cx);
-            return;
-        };
-        self.show_page(id, view, cx);
-    }
-
-    /// The Assistant's pane, on `conversation` when a notification's click names one. Without an agent API it is not
-    /// there: the app goes to New session, as the Nexus app's `AgentGate` goes home. The page is kept while the
-    /// account lasts (`assistant.rs`), so coming back shows the same thread.
-    pub fn open_agent(&mut self, conversation: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = crate::pages::PageId::Agent;
-        let page = if self.agent {
-            self.assistant_page(conversation, window, cx)
-        } else {
-            None
-        };
-        match page {
-            Some(page) => {
-                // Back after an hour, today's brief is read again.
-                page.update(cx, |page, cx| {
-                    page.brief_on_return(window, cx);
-                    page.focus_composer(window, cx);
-                });
-                self.show_page(id, page.into(), cx);
-            }
-            None => self.start_new_session(window, cx),
-        }
-    }
-
-    /// Show a place of `pages/` in the main area.
-    fn show_page(&mut self, id: crate::pages::PageId, view: AnyView, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::Page(open) if open == id) {
-            self.visit(Place::Page(id), cx);
-        }
-        self.reset_chat(cx);
-        self.native_page = Some((id, view));
-        self.set_view(View::Page(id), cx);
-        self.open_chat.set_title(id.label().into());
-        cx.notify();
-    }
-
-    /// A clicked notification of the organization (`path_notices.rs`): its page, here when this build draws it, else
-    /// Nexus UI's at `path` (`/app?next=…`, `/app/<org>/…`) in the browser.
-    pub(crate) fn open_nexus_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        if let Some(target) = crate::path_notices::skills_target(path) {
-            self.open_skills_target(target, window, cx);
-            return;
-        }
-        let local_path = if self.is_local() {
-            crate::path_notices::page_of(path).map(|page| {
-                let anchor = path.split_once('#').map_or("", |(_, anchor)| anchor);
-                format!("/{page}#{anchor}")
-            })
-        } else {
-            None
-        };
-        let settings_path = local_path.as_deref().unwrap_or(path);
-        if let Some((section, anchor)) = settings_registry::resolve_field(settings_path) {
-            self.open_settings_field(section, anchor, window, cx);
-            return;
-        }
-        if let Some(section) = self.resolve_settings_section(settings_path) {
-            self.open_settings(section, window, cx);
-            return;
-        }
-        match crate::path_notices::native_page(path) {
-            Some(id) => self.open_native(id, window, cx),
-            None => crate::external_link::open(&format!("{}{path}", self.gateway.site_url()), cx),
-        }
-    }
-
-    fn open_in_browser(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(gateway) = self.account_gateway() else { return };
-        self.overlay.close_person_menu();
-        let org = self
-            .org_scope
-            .account(cx)
-            .map(|account| account.org.clone())
-            .or_else(|| crate::desktop_settings::load().org);
-        let url = match org {
-            Some(org) => crate::pages::org_url(&gateway.site_url(), &org, path),
-            None => format!("{}/app", gateway.site_url()),
-        };
-        crate::external_link::open(&url, cx);
-        cx.notify();
-    }
-
     /// The sign-in methods on Nexus UI's account page, in the browser. This app signs in through the web's device
     /// approval, so the web page connects and removes Google, Apple and the email code.
     fn open_sign_in_methods(&mut self, cx: &mut Context<Self>) {
@@ -3242,388 +2291,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reset_chat(&mut self, cx: &mut Context<Self>) {
-        self.clear_chat(cx);
-        self.set_view(View::Chat, cx);
-    }
-
-    /// What `reset_chat` leaves behind, without choosing the next view.
-    fn clear_chat(&mut self, cx: &mut App) {
-        // The composer passes to another conversation: its rows start at rest there.
-        self.composer
-            .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
-        let mut leaving = self.open_chat.take_entries();
-        self.chat_open.kept.leave(self.open_chat.id(), &mut leaving);
-        self.open_chat.set_entries(leaving);
-        self.chat_open.read.clear();
-        self.launch_motion = Default::default();
-        self.cancel_dictation();
-        self.composer.edit(cx, |composer, _| composer.note = None);
-        if !self.detach_live_chat(cx) {
-            self.chat_queue_leave();
-        }
-        self.open_chat.leave();
-        self.chat_share = None;
-        // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
-        self.chat_list.minimap = Default::default();
-        self.open_chat.clear_entries();
-        self.chat_edits.rewind = None;
-        self.chat_edits.rewind_edit = Default::default();
-        self.chat_edits.edit_sent = None;
-        self.chat_open.loading = false;
-        self.notice = None;
-        self.suggestion = None;
-        self.copied = None;
-        self.overlay.close_person_menu();
-        self.overlay.close_project_menu();
-        self.overlay.close_session_menu();
-        self.overlay.close_chat_menu();
-        if self.rename.as_ref().is_some_and(|open| open.chat_title().is_some()) {
-            self.rename = None;
-        }
-        self.open_chat.set_archived(false);
-        self.overlay.close_launch_menu();
-        self.reset_chat_choices();
-    }
-
-    /// Send what is in the composer.
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit_now(false, window, cx);
-    }
-
-    /// Send what is in the composer. While a chat answers it queues (`chat_queue.rs`); `now` (Ctrl+Enter, Cmd+Enter)
-    /// sends it next at once, stopping the answer. In a running Code session, Enter queues the message for after the
-    /// turn, where it can still be taken back, and `now` (Cmd+Enter) sends it into the turn: the agent reads it at its
-    /// next step. Ctrl+Enter there does too ([`Workspace::submit_forced`]).
-    fn submit_now(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        self.sync_gateway_chat(window, cx);
-        self.sync_draft(window, cx);
-        if matches!(self.view, View::Code(_) | View::NewCode) {
-            self.submit_code_as(!now, window, cx);
-            return;
-        }
-        let prompt = self.composer.text.read(cx).value().trim().to_string();
-        let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
-        let chat = matches!(self.view, View::Chat);
-        if (prompt.is_empty() && self.draft.is_empty())
-            || self.composer.state(cx).attaching > 0
-            || !chat
-            || !matches!(self.auth, Auth::SignedIn)
-        {
-            return;
-        }
-        if let Some(problem) = crate::attachments::chat_problem(&self.draft) {
-            self.composer
-                .edit(cx, |composer, _| composer.note = Some(problem.into()));
-            cx.notify();
-            return;
-        }
-        // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
-        if self.hold_for_limit(cx) {
-            cx.notify();
-            return;
-        }
-        if !self.ensure_gateway_execution(cx) {
-            self.composer.edit(cx, |composer, _| {
-                composer.note = Some("Wait for the current account to finish loading before sending.".into())
-            });
-            cx.notify();
-            return;
-        }
-        let submitted = self.gateway_draft_submission(cx);
-        let refused = submitted.clone();
-        self.cancel_dictation();
-        self.composer.edit(cx, |composer, _| composer.note = None);
-        self.composer
-            .text
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer.edit(cx, |composer, _| composer.empty = true);
-        let attachments = std::mem::take(&mut self.draft);
-        self.draft_submitted(submitted, window, cx);
-        let accepted = if self.chat_busy() {
-            self.try_enqueue_chat(prompt, attachments, now, window, cx)
-        } else {
-            self.try_ask(prompt, attachments, cx)
-        };
-        if accepted {
-            self.replace_diff_comments(Vec::new(), cx);
-        } else {
-            self.draft_refused(refused, window, cx);
-        }
-    }
-
-    fn ask(&mut self, prompt: String, attachments: crate::attachments::Draft, cx: &mut Context<Self>) {
-        let _ = self.try_ask(prompt, attachments, cx);
-    }
-    fn try_ask(&mut self, prompt: String, attachments: crate::attachments::Draft, cx: &mut Context<Self>) -> bool {
-        let Some(turn) = self.next_gateway_turn(cx) else {
-            return false;
-        };
-        self.chat_open.read.mutated(self.open_chat.id());
-        self.chat_open.kept.mutated();
-        self.begin_launch_motion(cx);
-        self.chat_turns.turn = turn;
-        self.chat_turns.asking = Some(turn);
-        self.notice = None;
-        self.suggestion = None;
-        self.open_chat.push_new(|id| {
-            Entry::user(id, prompt.clone())
-                .with_attachments(attachments.clone())
-                .arriving()
-        });
-        self.open_chat.push_new(|id| Entry::answer(id, "", true, cx).arriving());
-        let accepted = self.launch_gateway_chat(prompt, attachments, cx);
-        if !accepted {
-            self.mark_gateway_revoked(cx);
-        }
-        // A question sent is always followed, wherever the reader was.
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-        accepted
-    }
-
-    /// Stop the answer where it is. What streamed stays, marked as stopped.
-    fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() || (self.chat_run.binding.is_some() && !self.chat_binding_current(cx)) {
-            return;
-        }
-        // In a sub-agent's view, Stop is that agent's.
-        if self.stop_focused_agent(cx) {
-            return;
-        }
-        if let View::Code(view) = &self.view
-            && self.code_running()
-            && let Some(runs) = self.runs(&view.id)
-        {
-            runs.interrupt(view.id.clone());
-            return;
-        }
-        if self.stop_gateway_chat(window, cx) {
-            return;
-        }
-        let Some(turn) = self.chat_turns.asking.take() else {
-            return;
-        };
-        if let Some(account) = self.account_gateway() {
-            account.stop(turn);
-            // Gateway made the session, and maybe stored part of the answer.
-            account.list_sessions();
-        }
-        if let Some(entry) = self.open_chat.entries_mut().last_mut() {
-            entry.streaming = false;
-            entry.stopped = true;
-        }
-        // An edit stopped before Gateway stored it goes back to the composer, as the Nexus app's.
-        self.edit_not_sent(turn, window, cx);
-        // The queue holds, or sends the message asked for with Send now.
-        self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Stopped, cx);
-        cx.notify();
-    }
-
-    /// Entries for a chat's stored messages, each with a new id.
-    fn entries_from(&mut self, messages: Vec<Message>, cx: &mut Context<Self>) -> Vec<Entry> {
-        messages
-            .into_iter()
-            .map(|message| {
-                let mut entry = Entry::from_message(self.open_chat.next_id(), message, cx);
-                self.restore_chat_attachments(&mut entry, cx);
-                entry
-            })
-            .collect()
-    }
-
-    /// Ask the question of a failed answer again, in place of both.
-    fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.chat_turns.asking.is_some() || self.open_chat.entries().len() < 2 {
-            return;
-        }
-        if !self.ensure_gateway_execution(cx) {
-            return;
-        }
-        let asked = &self.open_chat.entries()[self.open_chat.entries().len() - 2];
-        if !asked.attachment_load.ready() {
-            self.notice = Some(
-                "Wait for this message's attachments to load, or use Retry attachments before asking again.".into(),
-            );
-            cx.notify();
-            return;
-        }
-        let (question, attachments) = (asked.text.to_string(), asked.attachments.clone());
-        self.open_chat.truncate(self.open_chat.entries().len() - 2);
-        self.ask(question, attachments, cx);
-    }
-
-    fn copy(&mut self, entry_id: usize, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(entry_id);
-        self._copied_reset = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.copied == Some(entry_id) {
-                    this.copied = None;
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
-        self.navigation_explicit = true;
-        self.cancel_navigation_restore();
-        // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
-        self.groups.pending = None;
-        if !matches!(self.view, View::Chat) || self.open_chat.id().is_some() {
-            self.visit(Place::Chat(None), cx);
-        }
-        self.reset_chat(cx);
-        self.focus_composer(window, cx);
-        cx.notify();
-    }
-
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_open() {
             window.focus(&self.focus, cx);
         } else {
             self.composer.text.update(cx, |state, cx| state.focus(window, cx));
-        }
-    }
-
-    /// Register the dispatch before the UI can consume any queued reply.
-    fn read_chat(&mut self, id: String) {
-        let Some(account_gateway) = self.account_gateway() else {
-            return;
-        };
-        let replace = self.chat_open.loading || self.chat_open.read.replacing(&id);
-        let Some(read) = account_gateway.open_session(id.clone()) else {
-            return;
-        };
-        self.chat_open.read.dispatched(id, read, replace);
-    }
-
-    fn open(&mut self, session: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        if matches!(self.view, View::Chat) && self.open_chat.is(&session.id) {
-            return;
-        }
-        self.visit(Place::Chat(Some(session.clone())), cx);
-        self.reset_chat(cx);
-        self.moving = None;
-        self.open_chat
-            .show(Some(session.id.clone()), session.title.clone().into());
-        self.chat_open.loading = true;
-        if self.resume_live_chat(Some(&session.id), window, cx) {
-            return;
-        }
-        self.read_chat(session.id.clone());
-        self.focus_composer(window, cx);
-        cx.notify();
-    }
-
-    /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
-    fn visit(&mut self, place: Place, cx: &App) {
-        if self.navigation_restoring || !self.navigation_allowed() {
-            return;
-        }
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
-        self.navigation_explicit = true;
-        self.cancel_navigation_restore();
-
-        self.session_anchor = None;
-        if self.history.get(self.history_at) == Some(&place) {
-            if let Some(source) = self.route_source(&place) {
-                self.navigation_sources.insert(self.history_at, source);
-            }
-            return;
-        }
-        // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
-        if !self.settings.shell.restoring {
-            self.remember_settings_position();
-        }
-        let at = self.history_at;
-        self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
-        self.history.truncate(self.history_at + 1);
-        self.navigation_sources.retain(|at, _| *at <= self.history_at);
-        // The next launch opens here (`last_place.rs`).
-        self.remember_place(&place, cx);
-        let source = self.route_source(&place);
-        self.history.push(place);
-        if let Some(source) = source {
-            self.navigation_sources.insert(self.history.len() - 1, source);
-        }
-        self.history_at = self.history.len() - 1;
-    }
-
-    /// Go back (`-1`) or forward (`1`) in the history.
-    fn go(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        // A row read from the Library is a step inside it: back is the list as it was.
-        if step < 0 && self.library_reading() {
-            self.library_back(window, cx);
-            return;
-        }
-        let Some(at) = history_step(self.history_at, self.history.len(), step) else {
-            return;
-        };
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
-        self.navigation_explicit = true;
-        self.remember_settings_position();
-        self.cancel_navigation_restore();
-        self.history_at = at;
-        self.navigation_restoring = true;
-        self.settings.shell.restoring = true;
-        self.open_navigation_place(window, cx);
-        self.settings.shell.restoring = false;
-        self.navigation_restoring = false;
-        if let Some(place) = self.history.get(at) {
-            self.remember_place(place, cx);
-        }
-        self.restore_settings_position(at, window, cx);
-        cx.notify();
-    }
-
-    /// Open `place` as a visit would: back and forward, and the launch's last place.
-    fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
-            return;
-        }
-        match place {
-            Place::Chat(None) => {
-                self.reset_chat(cx);
-                if self.resume_live_chat(None, window, cx) {
-                    return;
-                }
-                self.focus_composer(window, cx);
-            }
-            Place::Chat(Some(session)) => self.open(&session, window, cx),
-            Place::Code(id) => self.open_code(&id, window, cx),
-            Place::NewCode => self.open_new_code(window, cx),
-            Place::Library => self.open_library(window, cx),
-            Place::Inbox => self.open_inbox(window, cx),
-            Place::Docs(path) => self.open_docs(path, cx),
-            Place::Issues => self.open_issues(cx),
-            Place::Settings(section) => self.open_settings(section, window, cx),
-            Place::SettingsField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
-            Place::Models => self.open_models(window, cx),
-            Place::Page(id) => self.open_native(id, window, cx),
-            Place::Pull(id) => self.open_pull(&id, window, cx),
         }
     }
 
@@ -3760,7 +2432,9 @@ impl Workspace {
             return;
         }
         if self.chat_share.as_ref().is_some_and(|sheet| {
-            !sheet.read(cx).closed && matches!(self.view, View::Chat) && self.open_chat.is(&sheet.read(cx).session)
+            !sheet.read(cx).closed
+                && matches!(self.view, View::Chat)
+                && self.open_chat.head(cx).is(&sheet.read(cx).session)
         }) {
             return;
         }
@@ -3800,8 +2474,9 @@ impl Workspace {
         let key = keystroke.key.as_str();
         self.note_composer_key(window, cx);
         self.prepare_slash_key(window, cx);
-        // Esc in a Code session's find field closes find, not the agent's turn (`code_find.rs`).
-        if plain && self.code_find_key(key, window, cx) {
+        // Esc in a Code session's find field closes find, not the agent's turn; Alt+C, W and R flip its toggles
+        // (`code_find.rs`).
+        if self.code_find_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -4254,19 +2929,14 @@ impl Workspace {
                     })
                     .when(open, |head| head.child(div().flex_1()))
                     .child(
-                        nav_button("back", Lucide::ArrowLeft, self.history_at > 0, palette)
+                        nav_button("back", Lucide::ArrowLeft, self.journal.can_go_back(), palette)
                             .tooltip(|window, cx| Tooltip::new(format!("Back  {BACK_HINT}")).build(window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.go(-1, window, cx))),
                     )
                     .child(
-                        nav_button(
-                            "forward",
-                            Lucide::ArrowRight,
-                            self.history_at + 1 < self.history.len(),
-                            palette,
-                        )
-                        .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
+                        nav_button("forward", Lucide::ArrowRight, self.journal.can_go_forward(), palette)
+                            .tooltip(|window, cx| Tooltip::new(format!("Forward  {FORWARD_HINT}")).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                     )
             });
         // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across
@@ -4349,29 +3019,8 @@ impl Render for Workspace {
         let due = self.render_sync.due(window.is_refreshing());
         if due {
             crate::measure::renders::workspace_synced();
-            self.sync_model_rows(cx);
-            // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
-            if self.sync_agent_focus() {
-                cx.notify();
-            }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        if due {
-            self.sync_team_presence(window, cx);
-        }
-        if due {
-            self.read_chat_skills(cx);
-            self.cite_window_changed(window);
-            self.prepare_question_fields(window, cx);
-            self.focus_approval(window, cx);
-            self.settle_last_place(window, cx);
-        }
-        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, and
-        // `controlled_from` wakes it when its next ask is due, so both read only on a frame that may have changed.
-        if due && matches!(self.view, View::Code(_) | View::NewCode) {
-            self.probe_plans(cx);
-            self.probe_controlled_from(cx);
-        }
         if self.panel {
             if due {
                 self.sync_chat_column(window, cx);
@@ -4379,7 +3028,7 @@ impl Render for Workspace {
             return div()
                 .id("panel-text-menu")
                 .size_full()
-                .child(self.usage_listener(window))
+                .child(usage::listener(self.panel, &self.view, window))
                 .child(crate::selection::release_ends_selection())
                 .child(self.render_panel(window, cx))
                 .context_menu(message_text::selection_menu)
@@ -4390,42 +3039,21 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
-            // machine too, as a server's notifications name it.
-            let on_screen = match &self.view {
-                View::Code(view) => Some(view.id.as_str()),
-                View::Pull(page) => Some(page.read(cx).thread_id()),
-                _ => None,
-            };
-            let on_screen = on_screen.map(|id| {
-                let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
-                crate::notify::screen_key(machine, id)
-            });
-            crate::notify::viewing(
-                window.window_handle().window_id().as_u64(),
-                window.is_window_active(),
-                on_screen.as_deref(),
-            );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         }
-        // A pending return waits on its source window and store, which change without notifying this one. Each is a
-        // no-op without a pending return, and notifies when it lands.
-        self.sync_browser_return(window, cx);
-        self.sync_files_return(window, cx);
-        self.sync_commands_return(window, cx);
-        if due {
-            // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
-            self.sync_draft(window, cx);
-            self.sync_placeholder(window, cx);
+        // A pending return waits on its source window and store, which change without notifying this one. Each
+        // notifies when it lands.
+        if self.returns.pending() {
+            self.sync_browser_return(window, cx);
+            self.sync_files_return(window, cx);
+            self.sync_commands_return(window, cx);
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
         self.follow_side(due, window, cx);
         if due {
-            // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
-            self.sync_workbench_navigation(window, cx);
             self.sync_chat_column(window, cx);
-            self.sync_title_fit(window);
+            self.sync_title_fit(window, cx);
         }
         // The Workbench opening, closing or giving back the room changes the transcript's width, and so its height: one
         // read to its end stays at its end.
@@ -4443,7 +3071,6 @@ impl Render for Workspace {
         let focused = self.composer.text.focus_handle(cx).is_focused(window);
         self.composer.edit(cx, |composer, _| composer.focused = focused);
         if due {
-            self.settle_new_session(window, cx);
             self.sync_backdrop_motion(palette, window, cx);
         }
         // The motion runs on a screen without a Workbench too, so a pane closed there has settled when the person
@@ -4522,6 +3149,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_find_chat))
             .on_action(cx.listener(Self::on_find_in_chat))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
@@ -4587,7 +3216,7 @@ impl Render for Workspace {
                     .child(self.render_backdrop_layer(palette, cx))
                     .when(!ide, |root| root.children(self.render_sidebar_card(look)))
             })
-            .child(self.usage_listener(window))
+            .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))
@@ -4684,7 +3313,11 @@ impl Workspace {
         match &self.view {
             View::Chat => self.render_chat(palette, cx).into_any_element(),
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
-            View::Code(view) => self.render_code(view, palette, cx).into_any_element(),
+            View::Code(view) => {
+                let session = self.render_code(view, palette, cx);
+                // A voice call's pane beside the session (`session_voice.rs`).
+                session_voice::beside(self, session, window, palette, cx)
+            }
             View::NewCode => self.render_new_code(palette, cx).into_any_element(),
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
@@ -4900,7 +3533,8 @@ fn initials(name: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::{FONT, Theme, ThemeMode, history_step, initials, kit_theme_is};
+    use super::navigation::history_step;
+    use super::{FONT, Theme, ThemeMode, initials, kit_theme_is};
 
     /// A title bar (a button, then plain space that moves the window) over a line of conversation text, laid out at
     /// known places.

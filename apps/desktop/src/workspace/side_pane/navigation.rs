@@ -55,17 +55,39 @@ impl Workspace {
         } else {
             self.navigation(&id).offer_filtered(target, ready, revision, false);
         }
-        // Replace the previous timer: the last update in a burst gets its full quiet interval.
+        // Replace the previous timer: the last update in a burst gets its full quiet interval. When it ends, the
+        // offer has waited its quiet interval (`Navigation::take`) and the Workbench may open it.
         {
+            let window = self.window_handle;
             self.side.navigation_wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(125)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.side.navigation_wake = None;
-                    cx.notify();
+                let woke = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.side.navigation_wake = None;
+                        this.sync_workbench_navigation(window, cx);
+                        cx.notify();
+                    })
                 });
+                if let Err(error) = woke.and_then(|woke| woke) {
+                    eprintln!("nexus-desktop-gpui: workbench navigation: {error}");
+                }
             }));
         }
         cx.notify();
+    }
+    /// What the Workbench follows changed: the open session's blocks landed, the shared terminals' registry moved, or a
+    /// browser tab was active. Its navigation reads them again after this update, with the window.
+    pub(in crate::workspace) fn workbench_navigation_changed(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let synced = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.sync_workbench_navigation(window, cx))
+            });
+            if let Err(error) = synced.and_then(|synced| synced) {
+                eprintln!("nexus-desktop-gpui: workbench navigation: {error}");
+            }
+        });
     }
     fn follow_workbench(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.navigation_id() else { return };
@@ -82,6 +104,7 @@ impl Workspace {
             let state = self.navigation(session);
             state.native.insert(tab.into(), state.revision);
             state.scanned = None;
+            self.workbench_navigation_changed(cx);
             cx.notify();
         }
     }
@@ -182,7 +205,13 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
-    fn show_workbench_target(&mut self, target: Target, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn show_workbench_target(
+        &mut self,
+        target: Target,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if automatic && !self.side.open {
             return;
         }
