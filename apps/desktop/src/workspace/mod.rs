@@ -2620,6 +2620,8 @@ impl Workspace {
                     this.open_chat.set_title(title.into());
                 }
                 this.sync_working();
+                // A New session opened before this first read picks its row now that the projects are in.
+                this.settle_new_session(cx);
                 if again {
                     this.refresh_code_overview(cx);
                 }
@@ -4399,7 +4401,6 @@ impl Render for Workspace {
         let focused = self.composer.text.focus_handle(cx).is_focused(window);
         self.composer.edit(cx, |composer, _| composer.focused = focused);
         if due {
-            self.settle_new_session(window, cx);
             self.sync_backdrop_motion(palette, window, cx);
         }
         // The motion runs on a screen without a Workbench too, so a pane closed there has settled when the person
