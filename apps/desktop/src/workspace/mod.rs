@@ -1351,7 +1351,9 @@ impl Workspace {
         if self.handle_detached_chat(&event, cx) {
             return;
         }
-        if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
+        // The entries tell the transcript themselves, which draws it again (`transcript/view.rs`).
+        let entries_told = live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some();
+        if entries_told {
             self.open_chat
                 .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
@@ -1994,7 +1996,10 @@ impl Workspace {
             | Event::AnswerFailed { .. } => {}
         }
         if streamed {
-            self.notify_main(cx);
+            // A token the entries took draws the transcript already. Only one they did not take draws the main area.
+            if !entries_told {
+                self.notify_main(cx);
+            }
             return;
         }
         self.update_code_blocker();
