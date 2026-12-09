@@ -5,7 +5,7 @@
 //!
 //! GPUI draws again every view on the path from a changed view up to the window, so the composer's caret blink
 //! (its text box is a view) draws the main area again. And a cached view that draws again draws every cached view
-//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are panes
+//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are views
 //! of their own inside it, beside the composer rather than around it: a blink keeps the transcript's layout and paint,
 //! and draws again only the composer and the thin column around it.
 
@@ -150,8 +150,8 @@ impl Render for Pane {
                         .child(workspace.render_center(palette, window, cx))
                         .into_any_element()
                 }
-                // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`).
-                Region::ChatTranscript | Region::CodeTranscript => div().into_any_element(),
+                // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
+                Region::ChatTranscript | Region::CodeTranscript => unreachable!("a transcript is not a pane"),
             }
         })
     }

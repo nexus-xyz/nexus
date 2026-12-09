@@ -905,7 +905,7 @@ fn closed(cx: &mut App, id: WindowId) {
         let chat = panel.workspace.read(cx).panel_chat(cx);
         panel
             .workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         panel
             .workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
@@ -940,7 +940,7 @@ fn closed(cx: &mut App, id: WindowId) {
         };
         cx.global_mut::<Shell>().primary.closed(id, keep, saved);
         open.workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         open.workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
         open.workspace

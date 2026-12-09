@@ -3170,7 +3170,7 @@ impl Workspace {
         if self.side.showing(Tool::Artifacts) && self.page.is_none() {
             self.read_library_once(cx);
         }
-        let key = super::artifact_list::read_key(scope.artifact_key(), &self.view, self.open_chat.entries().len());
+        let key = super::artifact_list::read_key(scope.artifact_key(), &self.view, self.open_chat.entries(cx).len());
         if !self
             .side
             .artifact_list
@@ -3180,7 +3180,7 @@ impl Workspace {
             return;
         }
         let rows = if key.is_some() {
-            self.session_artifacts()
+            self.session_artifacts(cx)
         } else {
             Vec::new()
         };
