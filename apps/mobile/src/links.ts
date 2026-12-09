@@ -48,3 +48,6 @@ export const SITE_PAGES = {
   privacyPolicy: "https://nexus.inc/legal/privacy",
   terms: "https://nexus.inc/legal/customer-terms",
 } as const;
+
+/** Nexus support's public address: the maintainer address the release packages name. */
+export const SUPPORT_EMAIL = "support@nexus.inc";
