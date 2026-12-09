@@ -19,7 +19,6 @@ mod code_media;
 mod code_run;
 mod command_tray;
 mod editor_choice;
-mod file_icons;
 mod frost;
 mod gateway;
 mod inbox;
@@ -71,7 +70,7 @@ pub(crate) use services::stdio;
 pub(crate) use services::touch_id;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
