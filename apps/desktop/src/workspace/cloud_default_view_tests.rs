@@ -10,8 +10,8 @@ mod test_backend;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use super::Workspace;
 use super::cloud_default::{InProject, RunDefault, Why};
+use super::{View, Workspace};
 use crate::cloud::CloudRepo;
 use crate::code::CodeProject;
 use crate::projects_mode::Mode;
@@ -188,6 +188,40 @@ fn the_default_flips_when_the_setup_is_checked(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(chip(&workspace, cx).as_deref(), Some("Web App's default"));
+}
+
+/// The draft follows the view when the Workspace changes, with no frame and no call to `sync_draft`: a session
+/// opened from New session shows its own (empty) draft, and New session's comes back with it.
+#[gpui_kit::test]
+fn the_draft_follows_the_view_without_a_frame(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "unknown", cx);
+    open_in(&workspace, "f-web", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .composer
+            .text
+            .update(cx, |state, cx| state.set_value("Fix the login".to_string(), window, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let text = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::Code(crate::workspace::code_view::CodeView::new("s-draft".into(), window, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&workspace, cx), "", "the session shows its own draft");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.view = View::NewCode;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&workspace, cx), "Fix the login", "New session's draft comes back");
 }
 
 #[gpui_kit::test]

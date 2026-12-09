@@ -100,8 +100,9 @@ Each step ships on its own. The app builds and passes tests after every step.
 
 ## What render still does
 
-This list closes the render part of the plan.
-It names the work `Workspace::render` keeps, and the work that must still move out.
+This list closes the render part of the plan, and that part is done.
+It names the work `Workspace::render` keeps, and where each sync that left it runs now.
+No state sync is left in render: what stays reads the frame, the window, or state that cannot notify it.
 
 These stay in render, because each reads this frame or follows something that cannot notify the window:
 
@@ -126,17 +127,10 @@ These moved out, and say where they run now:
 
 - `sync_workbench_navigation` runs when the open session's blocks land, when the shared terminals' list changes,
   and when an offer's quiet interval ends (its wake timer).
-- `sync_placeholder` runs when the Workspace is notified, in its observation of itself (`render_sync.rs`).
-  Its inputs (the view, the open chat, the turn, a suggestion, the session running) are the Workspace's own,
-  and about 20 places write them. Each already notifies, so one observer follows them all, with or without a frame.
-
-These still run in render on a due frame, and must move to the events that change their inputs:
-
-- `sync_draft`: the view, the open chat and the drafts store changing.
-  The draft owner key needs a call in about seven places.
-
-Move one per PR, with a test whose Workspace never draws.
-Each move takes a `self.sync_*` call out of render, so the `sync_calls` count goes down.
+- `sync_draft` and `sync_placeholder` run when the Workspace is notified, in its observation of itself
+  (`render_sync.rs`). Their inputs (the view, the open chat, the turn, a suggestion, the session running) are the
+  Workspace's own, and about 20 places write them. Each already notifies, and so does the drafts store, so one
+  observer follows them all, with or without a frame. Typing keeps the draft as it types.
 
 ## Guardrail
 
