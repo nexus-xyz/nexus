@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use nexus_cloud::Error;
 use nexus_cloud::desktop::sessions::{CloudSession, State};
-use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::event::{Effort, SessionAgent, Via};
 
 use super::*;
 use crate::cloud::waiting::Waiting;
@@ -62,6 +62,20 @@ fn the_start_names_the_project_and_the_payer_follows_the_model_chip() {
     assert_eq!(asked.payer, "plan");
     assert!(asked.body().get("repo").is_none(), "never a repository with a project");
     assert_eq!(ask(&start(Via::Nexus), &run).payer, "nexus");
+}
+
+#[test]
+fn the_project_start_sends_the_composer_mode_and_effort() {
+    let mut start = start(Via::Nexus);
+    start.new.permission_mode = "plan".into();
+    start.new.effort = Some(Effort::High);
+    let run = start.project.clone().unwrap_or_default();
+    let body = ask(&start, &run).body();
+    assert_eq!(body["permissionMode"], "plan");
+    assert_eq!(body["effort"], "high");
+
+    start.new.effort = None;
+    assert!(ask(&start, &run).body()["effort"].is_null());
 }
 
 #[test]
