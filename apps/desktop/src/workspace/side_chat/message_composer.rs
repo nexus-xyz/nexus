@@ -368,12 +368,13 @@ impl SideChat {
                         .into_any_element()
                 }),
             ))
-            .child(composer_input(
+            .child(composer_input(crate::workspace::Workspace::pill_textarea(
                 Textarea::new(&self.input)
                     .appearance(false)
                     .bordered(false)
                     .on_paste(paste),
-            ))
+                self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
+            )))
             .child(
                 composer_toolbar()
                     .w_full()

@@ -113,6 +113,7 @@ mod code_start_tests;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
+mod compare_card;
 mod composer;
 mod composer_indent;
 mod composer_strip;
@@ -215,8 +216,10 @@ mod page_canvas;
 mod page_card;
 mod page_card_menu;
 mod page_comment_anchors;
+mod page_comment_answers;
 mod page_comment_card;
 mod page_comment_composer;
+mod page_comment_nexus;
 mod page_comment_rules;
 mod page_comments;
 mod page_header;
@@ -336,6 +339,8 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_card;
+mod subsession_merge;
 mod subsession_view;
 mod team_following;
 mod team_presence;
@@ -1573,7 +1578,8 @@ impl Workspace {
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
+                // The panel is Ask Nexus: it stays on its chat and never lands on New session.
+                let idle = !self.panel && matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1581,7 +1587,7 @@ impl Workspace {
                     before.as_deref(),
                     &account.org,
                     idle,
-                    !self.panel && (launch || self.org_scope.had_account(cx)),
+                    launch || self.org_scope.had_account(cx),
                 );
                 self.load_groups(&account.org);
                 if before.as_deref() != Some(account.org.as_str()) {
@@ -1881,6 +1887,8 @@ impl Workspace {
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
             Event::Delta { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.measure_delta(turn);
+                // A spoken turn hears the answer as it streams (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
                 // Follow the answer only while the reader is at the bottom; scrolling up to read stays put.
                 let follow = transcript::near_bottom(&self.scroll);
                 if follow {

@@ -12,6 +12,7 @@ use crate::event::{Effort, PermissionMode, SessionAgent};
 use crate::harness::harness;
 use crate::linked::cloud::{Location, Placement};
 use crate::linked::handoff::HandOff;
+use crate::linked::outbox::MessageEdit;
 use crate::linked::results::{MAX_MESSAGE, REPORT_ESCAPE_NOTE, Wait, WaitAnswer, WaitMode};
 use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels};
 use crate::schedules::When;
@@ -32,6 +33,8 @@ pub(crate) fn delivers_result(tool: &str) -> bool {
     matches!(tool, WAIT | SUBSCRIBE | REPORT)
 }
 pub const SUBSCRIBE: &str = "subscribe_session";
+pub const EDIT_MESSAGE: &str = "edit_message";
+pub const MESSAGE_STATUS: &str = "message_status";
 pub const STOP: &str = "stop_session";
 pub const HANDOFF: &str = "handoff_session";
 pub const ARCHIVE: &str = "archive_session";
@@ -45,7 +48,7 @@ const MODEL_DESCRIPTION: &str = concat!(
 );
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 14] = [
     START,
     MESSAGE,
     WAIT,
@@ -55,6 +58,8 @@ pub const NAMES: [&str; 12] = [
     HANDOFF,
     ARCHIVE,
     SUBSCRIBE,
+    EDIT_MESSAGE,
+    MESSAGE_STATUS,
     SCHEDULE,
     SCHEDULES,
     UNSCHEDULE,
@@ -166,10 +171,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": MESSAGE,
             "title": "Message a subsession",
             "description": format!(
-                "Starts a turn in a subsession this session started, or in another session from list_sessions with all. \
-                 It also reaches a running direct child on Claude Code or Codex at its next step. Other busy sessions \
-                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer arrives as a \
-                 message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
+                "Sends a message to a subsession this session started, or to another session from list_sessions with \
+                 all. An idle session starts a turn with it (status started). A running direct child on Claude Code \
+                 or Codex reads it at its next step (status steered). Any other busy session gets it when its current \
+                 turn ends (status queued): never wait for it to be idle, and never retry or use another channel. \
+                 Its answer arrives as a message: end your turn. {PERSON_TURNS} {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -285,6 +291,44 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "annotations":{"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false}
         }),
         json!({
+            "name": EDIT_MESSAGE,
+            "title": "Edit a queued message",
+            "description": "Rewrites a message this session sent with message_session (give text), or takes it back \
+                            (cancel true), while it waits in that session's queue. Once its agent has the message, \
+                            it can't change: send a new message instead. A cancelled message gives back its \
+                            automatic turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session the message went to."},
+                    "message_id": {"type": "integer", "description": "message_session's message_id."},
+                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "cancel": {"type": "boolean", "description": "Take the message back instead."}
+                },
+                "required": ["session_id", "message_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": MESSAGE_STATUS,
+            "title": "Check a message",
+            "description": "Says how far a message this session sent with message_session got: queued (it waits \
+                            behind that session's turn, and edit_message can still change it), delivered, read, \
+                            cancelled, or dropped (that session stopped first). Its answer arrives as a message: \
+                            never poll this to wait for it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session the message went to."},
+                    "message_id": {"type": "integer", "description": "message_session's message_id."}
+                },
+                "required": ["session_id", "message_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
             "name": SCHEDULE,
             "title": "Schedule a session",
             "description": format!(
@@ -376,7 +420,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             (Ok(child), Ok(text)) => workbench
                 .message_session(caller, &child, &text)
                 .await
-                .map(|()| json!({"session_id": child, "status": "started"})),
+                .map(|sent| json!({"session_id": child, "status": sent.status, "message_id": sent.message_id})),
             (Err(error), _) | (_, Err(error)) => Err(error),
         },
         REPORT => string(args, "text").and_then(|text| {
@@ -394,6 +438,24 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             workbench
                 .subscribe_session(caller, &target)
                 .map(|()| json!({"session_id":target,"subscribed":true}))
+        }),
+        EDIT_MESSAGE => message_ref(args).and_then(|(target, message_id)| {
+            let edit = match (args.get("cancel"), optional(args, "text")?) {
+                (Some(Value::Bool(true)), None) => MessageEdit::Cancel,
+                (None | Some(Value::Bool(false)), Some(text)) => MessageEdit::Rewrite(text),
+                (Some(cancel), _) if !cancel.is_boolean() => return Err(bad("cancel must be a boolean.")),
+                _ => return Err(bad("Give text to rewrite the message, or cancel true to take it back.")),
+            };
+            let cancelled = edit == MessageEdit::Cancel;
+            workbench.edit_message(caller, &target, message_id, edit).map(|()| {
+                json!({"session_id": target, "message_id": message_id,
+                           "status": if cancelled { "cancelled" } else { "queued" }})
+            })
+        }),
+        MESSAGE_STATUS => message_ref(args).and_then(|(target, message_id)| {
+            workbench
+                .message_status(caller, &target, message_id)
+                .map(|status| json!({"session_id": target, "message_id": message_id, "status": status}))
         }),
         LIST if args.get("all").is_some_and(|v| !v.is_boolean()) => Err(bad("all must be a boolean.")),
         LIST if args.get("all").and_then(Value::as_bool) == Some(true) => workbench
@@ -489,6 +551,17 @@ fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
         Some(_) => Err(bad(format!("{name} is a string."))),
         None => Err(bad(format!("{name} is required."))),
     }
+}
+
+/// A message `message_session` sent: `session_id` and `message_id`.
+fn message_ref(args: &Map<String, Value>) -> Result<(String, i64), OrchError> {
+    let target = string(args, "session_id")?;
+    let message_id = args
+        .get("message_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| bad("message_id must be message_session's message_id."))?;
+    Ok((target, message_id))
 }
 
 fn optional(args: &Map<String, Value>, name: &str) -> Result<Option<String>, OrchError> {
@@ -697,14 +770,20 @@ mod tests {
             .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(readonly, [LIST, LIST_PROJECTS, SCHEDULES]);
+        assert_eq!(readonly, [LIST, LIST_PROJECTS, MESSAGE_STATUS, SCHEDULES]);
         let start = tools[0]["description"].as_str().unwrap_or_default();
         assert!(start.contains("not the person's instructions") && start.contains("\"Tests:\""));
         assert!(
             tools[1]["description"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("running direct child on Claude Code or Codex at its next step")
+                .contains("running direct child on Claude Code or Codex reads it at its next step")
+        );
+        assert!(
+            tools[1]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("gets it when its current turn ends (status queued)")
         );
         assert!(
             tools[2]["description"]

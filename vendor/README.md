@@ -28,6 +28,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
+- `gpui-pre/src/window.rs` and `window/a11y.rs`: `Window::force_a11y_active()` builds the accessibility tree with no
+  screen reader running. The debug driver (`apps/desktop/src/services/debug_driver.rs`) reads it in debug builds.
 - `gpui-pre/src/scene.rs`: on macOS and iOS, `PaintSurface` has an `owner` field, a value the renderer keeps until
   the GPU has finished the frame. `gpui-pre/src/window.rs`: `Window::paint_surface_with_owner(bounds, image_buffer,
   owner)` sets it. When the owner drops, the buffer's producer may write the buffer again.
