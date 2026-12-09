@@ -8,13 +8,15 @@ import { connectorLabel } from "@/activity";
 import { pastedFile } from "@/composer-text";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
+import { artifactKeys, withoutHidden } from "@/hidden-authors";
 import { Icon } from "@/icon";
 import { readProjectReference } from "@/project-reference";
 import { font, text, useTheme } from "@/theme";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 
 export type ContextFile = { name: string; data: string; bytes: number; mediaType: ChatAttachmentRef["mediaType"] };
 type LoadReference = () => Promise<ContextFile | undefined>;
-type Reference = { id: string; title: string; detail?: string } & ({ read: LoadReference } | { project: AgentProject });
+type Reference = { id: string; title: string; detail?: string; keys?: string[] } & ({ read: LoadReference } | { project: AgentProject });
 type Scope = "artifacts" | "sessions" | "projects" | "people" | "connectors" | "repositories";
 const SCOPES: { id: Scope; label: string }[] = [
   { id: "artifacts", label: "Artifacts" },
@@ -70,7 +72,10 @@ export function ComposerReferences({ query, pending, onPick, onClose }: {
   const [held, setHeld] = useState<{ owner: object; results: Results }>();
   const [selected, setSelected] = useState<{ owner: object; project: AgentProject }>();
   const [retry, setRetry] = useState(0);
-  const results: Results = held?.owner === owner ? held.results : { kind: "loading" };
+  const { hidden } = useHiddenAuthors();
+  const heldResults: Results = held?.owner === owner ? held.results : { kind: "loading" };
+  // Shares from people the person hid are not offered as context, as they are not listed anywhere else.
+  const results: Results = heldResults.kind === "ready" ? { kind: "ready", rows: withoutHidden(heldResults.rows, hidden) } : heldResults;
   useEffect(() => {
     setHeld({ owner, results: { kind: "loading" } });
     const controller = new AbortController();
@@ -81,9 +86,11 @@ export function ComposerReferences({ query, pending, onPick, onClose }: {
       switch (scope) {
         case "artifacts": {
           const response = await artifacts.artifacts({ status: "active", limit: 8, ...(q ? { q } : {}) });
-          return response.artifacts.map(({ id, title }) => ({
-            id, title, detail: "Attach as context",
-            read: async () => markdown(title, await artifacts.exportArtifact(id)),
+          return response.artifacts.map((artifact) => ({
+            id: artifact.id, title: artifact.title, detail: "Attach as context",
+            // Someone else's share matches the hidden list by these keys (`hidden-authors.ts`).
+            keys: artifact.mine ? undefined : artifactKeys(artifact),
+            read: async () => markdown(artifact.title, await artifacts.exportArtifact(artifact.id)),
           }));
         }
         case "sessions": {
