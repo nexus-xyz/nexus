@@ -5,6 +5,9 @@
 //!
 //! Voice never approves anything here either. A tool approval or a question the agent asks stays a card in the
 //! session; the call only says that it waits there.
+//!
+//! The panel's chat relays the same way (`workspace/chat_voice.rs`): each spoken turn is a message in the chat, and
+//! when its answer ends Nexus says the start of it ([`chat_reply`]).
 
 use crate::code::Block;
 use nexus_workbench::event::TurnStatus;
@@ -14,13 +17,14 @@ use super::spoken::{clip, sentence, spoken_text_in};
 
 /// Where the voice says the rest of an answer is, in a Code session.
 pub const SESSION: &str = "session";
-/// Where the voice says the rest of an answer is, in the main chat.
+/// Where the voice says the rest of an answer is, in a chat (the main chat, the panel's chat).
 pub const CHAT: &str = "chat";
 /// A spoken answer stops after the sentence that passes this many characters.
 const BRIEF_CHARS: usize = 280;
 const STOPPED: &str = "The agent stopped before it finished.";
 /// What Nexus says for a chat answer stopped before it finished.
 pub const CHAT_STOPPED: &str = "The answer stopped before it finished.";
+const CHAT_EMPTY: &str = "Nexus had nothing to say to that.";
 
 /// What a spoken turn sends to the session: the words as the person said them, as if typed in the composer.
 pub fn session_message(words: &str) -> String {
@@ -134,6 +138,29 @@ fn waiting(summary: &str, place: &str) -> String {
         return format!("The agent needs you in the {place}.");
     }
     format!("The agent needs you in the {place}: {}", sentence(&clip(summary, 120)))
+}
+
+/// What Nexus says when a chat answer ends: the start of it, or how it ended. A stopped answer says so even when part
+/// of it streamed; a failed one says its first line.
+pub fn chat_reply(answer: &str, error: Option<&str>, stopped: bool) -> VoiceReply {
+    if let Some(line) = error.and_then(|error| error.lines().find(|line| !line.trim().is_empty())) {
+        return VoiceReply::Problem {
+            text: format!("The answer failed: {}", sentence(&clip(line.trim(), 120))),
+            offline: false,
+        };
+    }
+    let say = if stopped {
+        CHAT_STOPPED.into()
+    } else {
+        Some(brief_in(answer, CHAT))
+            .filter(|say| !say.is_empty())
+            .unwrap_or(CHAT_EMPTY.into())
+    };
+    VoiceReply::Said {
+        say,
+        needs_you: false,
+        messages: Vec::new(),
+    }
 }
 
 /// What Nexus says for an answer with nothing to say aloud, in `place`.
