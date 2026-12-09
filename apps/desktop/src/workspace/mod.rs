@@ -95,6 +95,7 @@ mod project_ui;
 mod projects_mode;
 mod rename_form;
 mod render_sync;
+mod returns;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
@@ -553,13 +554,8 @@ pub(super) enum Auth {
 }
 
 pub struct Workspace {
-    #[cfg(test)]
-    browser_detach_runs: Option<runs::Runs>,
-    browser_return: Option<browser_detach::Ticket>,
-    #[cfg(test)]
-    files_fixture_runs: Option<runs::Runs>,
-    files_return: Option<files_detach::Ticket>,
-    commands_return: Option<commands_detach::Ticket>,
+    /// The tool windows on their way back here, one ticket per tool (`returns.rs`).
+    returns: returns::Returns,
 
     /// Whether this is the panel's (`panel.rs`): only the chat, under its own head (`panel_view.rs`).
     panel: bool,
@@ -1128,13 +1124,7 @@ impl Workspace {
             }),
         );
         let mut workspace = Workspace {
-            #[cfg(test)]
-            browser_detach_runs: None,
-            browser_return: None,
-            #[cfg(test)]
-            files_fixture_runs: None,
-            files_return: None,
-            commands_return: None,
+            returns: Default::default(),
 
             panel,
             gateway: gateway_access::GatewayAccess::new(gateway),
@@ -2064,9 +2054,7 @@ impl Workspace {
         browser_detach::identity_changed(None, cx);
         files_detach::identity_changed(None, cx);
         commands_detach::identity_changed(None, cx);
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
+        self.returns.clear();
         self.discard_private_terminals(cx);
         self.clear_navigation();
         self.settings.shell.positions.clear();
@@ -2916,9 +2904,7 @@ impl Workspace {
             return;
         }
         if !self.journal.restoring {
-            self.browser_return = None;
-            self.files_return = None;
-            self.commands_return = None;
+            self.returns.clear();
             self.reopen_commands(id, cx);
         }
         let _span = crate::watchdog::span("Workspace::open_code");
@@ -3457,9 +3443,7 @@ impl Workspace {
         if !self.navigation_allowed() {
             return;
         }
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
+        self.returns.clear();
         self.journal.explicit = true;
         self.cancel_navigation_restore();
         // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
@@ -3518,9 +3502,7 @@ impl Workspace {
         if self.journal.restoring || !self.navigation_allowed() {
             return;
         }
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
+        self.returns.clear();
         self.journal.explicit = true;
         self.cancel_navigation_restore();
 
@@ -3554,9 +3536,7 @@ impl Workspace {
         let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
             return;
         };
-        self.browser_return = None;
-        self.files_return = None;
-        self.commands_return = None;
+        self.returns.clear();
         self.journal.explicit = true;
         self.remember_settings_position();
         self.cancel_navigation_restore();
@@ -4382,11 +4362,13 @@ impl Render for Workspace {
             );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         }
-        // A pending return waits on its source window and store, which change without notifying this one. Each is a
-        // no-op without a pending return, and notifies when it lands.
-        self.sync_browser_return(window, cx);
-        self.sync_files_return(window, cx);
-        self.sync_commands_return(window, cx);
+        // A pending return waits on its source window and store, which change without notifying this one. Each
+        // notifies when it lands.
+        if self.returns.pending() {
+            self.sync_browser_return(window, cx);
+            self.sync_files_return(window, cx);
+            self.sync_commands_return(window, cx);
+        }
         if due {
             // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
             self.sync_draft(window, cx);

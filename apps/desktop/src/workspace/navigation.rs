@@ -74,13 +74,13 @@ impl Workspace {
         let selected = self.adopt_gateway_chat(saved.execution, window, cx);
         // Account readiness adopts a parked journal internally. Its explicit visit must not cancel
         // a Return queued before the first Account; a later real user visit still clears that ticket.
-        let browser_return = self.browser_return.take();
-        let files_return = self.files_return.take();
-        let commands_return = self.commands_return.take();
+        let browser_return = self.returns.browser.take();
+        let files_return = self.returns.files.take();
+        let commands_return = self.returns.commands.take();
         self.restore_navigation(saved.navigation, saved.new_code, window, cx);
-        self.browser_return = browser_return;
-        self.files_return = files_return;
-        self.commands_return = commands_return;
+        self.returns.browser = browser_return;
+        self.returns.files = files_return;
+        self.returns.commands = commands_return;
         if !explicit {
             self.restore_gateway_selection(selected, window, cx);
         }
