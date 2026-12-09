@@ -3,12 +3,12 @@
 //! relayed through `machine_call`. What a server's command reports comes back to the window as the runner's events do, so a new
 //! session opens and a failure shows the same way.
 
-use gpui_kit::{App, AppContext as _, Context, Window};
 use std::{path::PathBuf, rc::Rc};
 
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, FutureExt};
+use gpui_kit::{App, AppContext as _, Context, Window};
 use nexus_workbench::api::{CreateArgs, UpdateArgs, WorktreeArgs};
 use nexus_workbench::event::{Decision, Effort, PermissionMode, ThreadSummary};
 use nexus_workbench::{GitState, draft};
