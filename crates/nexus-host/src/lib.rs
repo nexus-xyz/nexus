@@ -32,6 +32,7 @@ pub mod local;
 pub mod local_sync;
 pub mod mcp;
 pub mod outputs;
+pub mod project_secrets;
 pub mod provision;
 pub mod relay;
 mod secrets;

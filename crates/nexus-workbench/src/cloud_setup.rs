@@ -21,8 +21,10 @@
 //! ([`LeftOut`]), and the rest go on. The primary is the project, the agent's working folder, and `.agents/setup` runs
 //! from it once, with the others already there.
 //!
-//! A setup check's machine may be given the project's own setup script, saved in Nexus ([`Setup::set_script`]). It
-//! replaces the primary's `.agents/setup` for that run: it is written there after the clone and runs the same way.
+//! A setup check's or a project session's machine may be given the project's own setup script, saved in Nexus
+//! ([`Setup::set_script`]). It replaces the primary's `.agents/setup` for that run: it is written into the clone's git
+//! folder ([`clone::SAVED_SETUP`]), never its working tree, and runs the same way, from the primary's folder. So
+//! `git status` stays clean, the agent cannot commit it, and the repository's own `.agents/setup` is left as it is.
 //!
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
@@ -36,6 +38,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::clone::Checkout;
 use crate::clone::{self, GithubAuth, Progress};
 use crate::event::Project;
+use crate::project_env::{self, Secrets};
 
 /// Where the repository goes on the machine: the home folder, as the apps' cloud clone (`CLONE_PARENT`).
 pub const PARENT: &str = "~";
@@ -215,6 +218,8 @@ struct Inner {
     left_out: Vec<LeftOut>,
     /// The project's saved setup script, run instead of the primary's own `.agents/setup`.
     script: Option<String>,
+    /// Where the project's secrets come from, set by the host on a cloud machine.
+    project_env: Option<Arc<dyn project_env::Source>>,
     failure_report: Option<FailureReport>,
 }
 
@@ -386,8 +391,23 @@ impl Setup {
         self.inner().resume_env = Some(env);
     }
 
+    /// Sets where the project's secrets come from: `.agents/setup` and `.agents/resume` ask it each time they run.
+    pub fn set_project_env(&self, source: Arc<dyn project_env::Source>) {
+        self.inner().project_env = Some(source);
+    }
+
+    /// The project's secrets for `phase`: none when no source was set (no cloud machine, an older host). An error is
+    /// why Nexus could not give them.
+    pub async fn project_secrets(&self, phase: project_env::Phase) -> Result<Secrets, String> {
+        let source = self.inner().project_env.clone();
+        match source {
+            Some(source) => source.env(phase).await,
+            None => Ok(Secrets::default()),
+        }
+    }
+
     /// Takes the hook folder and environment when setup is ready, the host supplies an environment, and no hook runs.
-    fn take_resume(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
+    pub(crate) fn take_resume(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
         let mut inner = self.inner();
         if inner.resuming || !matches!(inner.phase, Some(Phase::Ready { .. })) {
             return None;
@@ -399,7 +419,7 @@ impl Setup {
         Some((path, env))
     }
 
-    fn resumed(&self, outcome: Result<(), String>) {
+    pub(crate) fn resumed(&self, outcome: Result<(), String>) {
         let mut inner = self.inner();
         inner.resuming = false;
         inner.resume = outcome.err();
@@ -660,8 +680,21 @@ pub fn resume(setup: &Setup, home: &Path, limit: std::time::Duration) -> bool {
     let Some((path, env)) = setup.take_resume() else {
         return false;
     };
-    setup.resumed(clone::run_agents_resume(&path, home, &env, limit));
+    resume_at(setup, &path, home, &env, &Secrets::default(), limit);
     true
+}
+
+/// Runs `.agents/resume` at `path`, taken with [`Setup::take_resume`], with `env` and the project's `secrets` whose
+/// names `env` lacks, and records how it went. Run this off the async threads.
+pub(crate) fn resume_at(
+    setup: &Setup,
+    path: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    secrets: &Secrets,
+    limit: std::time::Duration,
+) {
+    setup.resumed(clone::run_agents_resume(path, home, env, secrets, limit));
 }
 
 /// Whether `path`, read from the saved state on disk, is a folder strictly inside `home` that a recursive delete may
@@ -734,6 +767,8 @@ pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<SiblingAuth> {
 /// and needs no `auth`. When the clone step fails because an app's own clone took the folder (`known` says it is a
 /// project), that clone is the repository's, and nothing more runs. Answers the repository's folder, or why it failed:
 /// a failed `.agents/setup` fails the run, whatever `known` says, and its clone stays.
+/// `secrets` gives the project's for its setup ([`project_env::Phase::Setup`]), asked only when an `.agents/setup` is
+/// there to run: only it gets them. When they cannot be had, the setup fails with why, and Try again asks again.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     setup: &Setup,
@@ -744,14 +779,16 @@ pub fn run(
     path: &str,
     auth: Option<&GithubAuth>,
     known: &dyn Fn(&Path) -> bool,
+    secrets: &dyn Fn() -> Result<Secrets, String>,
 ) -> Result<PathBuf, String> {
     let checkout = setup.checkout();
     let warm = |source: &clone::Source, chosen: &dyn Fn(&Path), progress: &dyn Fn(Progress)| {
         clone::warm(source, &checkout, PARENT, home, path, auth, chosen, progress)
     };
     let agents = |dest: &Path, others: &[PathBuf]| {
+        let secrets = setup_secrets(dest, secrets)?;
         let mut output = None;
-        let result = clone::agents_setup(dest, others, home, path, &mut output);
+        let result = clone::agents_setup(dest, others, home, path, &secrets, &|_| {}, &mut output);
         setup.inner().failure_report = output;
         result
     };
@@ -761,6 +798,15 @@ pub fn run(
         agents: &agents,
     };
     run_with(setup, repo, siblings, start, home, path, auth, known, &steps)
+}
+
+/// The project's secrets for the `.agents/setup` at `dest`: asked of `secrets` only when there is one to run, so a
+/// repository with none never needs them.
+fn setup_secrets(dest: &Path, secrets: &dyn Fn() -> Result<Secrets, String>) -> Result<Secrets, String> {
+    if !clone::has_agents_setup(dest) {
+        return Ok(Secrets::default());
+    }
+    secrets().map_err(|why| format!("Could not get the project's secrets for its setup: {why}"))
 }
 
 /// Takes the saved copy of a source, when there is one, telling its folder before it moves there.
@@ -833,24 +879,31 @@ fn run_with(
         }
     };
     setup.setting_up(&dest);
-    if let Some(script) = setup.script() {
-        install_script(&dest, &script)?;
+    match setup.script() {
+        Some(script) => install_script(&dest, &script)?,
+        // No saved script for this run: one an earlier run left must not run in place of `.agents/setup`.
+        None => remove_script(&dest)?,
     }
     agents(&dest, &setup.sibling_folders())?;
     Ok(dest)
 }
 
-/// Writes the project's saved setup script as the primary's `.agents/setup`, executable. A script with no `#!` line
-/// runs with `sh`. Written from another process, so no file handle of this one is open when it runs.
+/// Writes the project's saved setup script into the primary's git folder ([`clone::SAVED_SETUP`]), executable, where
+/// it runs in place of `.agents/setup` and git never sees it. A script with no `#!` line runs with `sh`. Written from
+/// another process, so no file handle of this one is open when it runs.
 fn install_script(dest: &Path, script: &str) -> Result<(), String> {
     let body = if script.starts_with("#!") {
         script.to_string()
     } else {
         format!("#!/bin/sh\n{script}")
     };
-    let folder = dest.join(".agents");
-    std::fs::create_dir_all(&folder).map_err(|error| format!("Could not write the project's setup script: {error}"))?;
-    let file = dest.join(clone::AGENTS_SETUP);
+    // A linked `.git` (a worktree's file, or one a setup swapped) is not written through.
+    let git_dir = dest.join(".git");
+    if !std::fs::symlink_metadata(&git_dir).is_ok_and(|meta| meta.is_dir()) {
+        return Err("Could not write the project's setup script: the clone has no git folder.".into());
+    }
+    remove_script(dest)?;
+    let file = dest.join(clone::SAVED_SETUP);
     let written = crate::process::command("sh")
         .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body])
         .arg(&file)
@@ -860,6 +913,16 @@ fn install_script(dest: &Path, script: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("Could not write the project's setup script.".into())
+    }
+}
+
+/// Removes a saved setup script from the primary's git folder, the file or link itself (never what a link points
+/// at). None there is fine.
+fn remove_script(dest: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dest.join(clone::SAVED_SETUP)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not clear an earlier project setup script: {error}")),
     }
 }
 
@@ -959,16 +1022,210 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         script(&repo, "#!/bin/sh\necho theirs\n");
         install_script(&repo, "echo ours > ran").unwrap_or_else(|e| panic!("{e}"));
-        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(written, "#!/bin/sh\necho ours > ran");
         install_script(&repo, "#!/usr/bin/env bash\ntrue").unwrap_or_else(|e| panic!("{e}"));
-        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(written, "#!/usr/bin/env bash\ntrue");
+        // The repository's own setup is left as it is.
+        let theirs = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(theirs, "#!/bin/sh\necho theirs\n");
         let setup = Setup::default();
         setup.set_script(Some("  ".into()));
         assert_eq!(setup.script(), None);
         setup.set_script(Some("make".into()));
         assert_eq!(setup.script().as_deref(), Some("make"));
+    }
+
+    fn project_secrets() -> Secrets {
+        Secrets::new([
+            ("NPM_TOKEN".to_string(), "npm-secret-value".to_string()),
+            ("PATH".to_string(), "/evil".to_string()),
+        ])
+    }
+
+    /// The project's secrets reach `.agents/setup`'s environment, its reserved names do not, and none of its log, its
+    /// failure (which Nexus shows the project) or the failure report's output (which Gateway gets) holds a value it
+    /// printed.
+    #[cfg(unix)]
+    #[test]
+    fn the_projects_secrets_reach_the_setup_and_never_its_log() {
+        let home = dir("setup-secrets");
+        let repo = home.join("web");
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        script(
+            &repo,
+            "#!/bin/sh\nprintf '%s' \"$NPM_TOKEN\" > seen\necho \"token is $NPM_TOKEN\"\nexit 1\n",
+        );
+        let path = std::env::var("PATH").unwrap_or_default();
+        let (result, report) = clone::run_agents_setup_with(
+            &repo,
+            &home,
+            &path,
+            std::time::Duration::from_secs(30),
+            &project_secrets(),
+        );
+        let why = result.err().unwrap_or_default();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("seen")).unwrap_or_default(),
+            "npm-secret-value"
+        );
+        assert!(
+            why.contains("token is [secret]") && !why.contains("npm-secret-value"),
+            "{why}"
+        );
+        let log = std::fs::read_to_string(home.join(clone::AGENTS_SETUP_LOG)).unwrap_or_default();
+        assert!(
+            log.contains("token is [secret]") && !log.contains("npm-secret-value"),
+            "{log}"
+        );
+        // The failure report Gateway gets, with the script's output, holds no value either.
+        let output = report
+            .and_then(|report| report.output)
+            .unwrap_or_else(|| panic!("no report output"));
+        assert_eq!(output.stdout, "token is [secret]\n");
+        assert!(!output.stderr.contains("npm-secret-value"), "{}", output.stderr);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The secrets are asked for only when there is an `.agents/setup` to run; when Nexus cannot give them, the setup
+    /// fails with why.
+    #[cfg(unix)]
+    #[test]
+    fn the_secrets_are_asked_only_for_a_setup_to_run() {
+        let home = dir("setup-secrets-asked");
+        let repo = home.join("web");
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let refused = || -> Result<Secrets, String> {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("Nexus is unavailable".into())
+        };
+        assert_eq!(setup_secrets(&repo, &refused), Ok(Secrets::default()));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The project's saved script is a setup to run, with no `.agents/setup` of the repository's own.
+        install_script(&repo, "true").unwrap_or_else(|e| panic!("{e}"));
+        let why = setup_secrets(&repo, &refused).err().unwrap_or_default();
+        assert!(why.contains("Nexus is unavailable"), "{why}");
+        remove_script(&repo).unwrap_or_else(|e| panic!("{e}"));
+        script(&repo, "#!/bin/sh\ntrue\n");
+        let why = setup_secrets(&repo, &refused).err().unwrap_or_default();
+        assert!(why.contains("Nexus is unavailable"), "{why}");
+        let given = || Ok(project_secrets());
+        assert_eq!(setup_secrets(&repo, &given).map(|s| s.len()), Ok(1));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `.agents/resume` gets the run's secrets whose names its environment lacks, and its log never holds one.
+    #[cfg(unix)]
+    #[test]
+    fn resume_takes_the_secrets_its_environment_lacks() {
+        let home = dir("resume-secrets");
+        let env = vec![
+            ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
+            ("GH_TOKEN".to_string(), "from-agent-env".to_string()),
+        ];
+        let (setup, repo) = ready_with(&home, Some(env));
+        resume_script(
+            &repo,
+            "#!/bin/sh\nprintf '%s %s' \"$NPM_TOKEN\" \"$GH_TOKEN\" > seen\necho \"$NPM_TOKEN\"\n",
+        );
+        let secrets = Secrets::new([
+            ("NPM_TOKEN".to_string(), "npm-secret-value".to_string()),
+            ("GH_TOKEN".to_string(), "project-gh".to_string()),
+        ]);
+        let (path, env) = setup.take_resume().unwrap_or_else(|| panic!("not ready"));
+        resume_at(&setup, &path, &home, &env, &secrets, std::time::Duration::from_secs(10));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("seen")).unwrap_or_default(),
+            "npm-secret-value from-agent-env"
+        );
+        let log = std::fs::read_to_string(home.join(clone::AGENTS_RESUME_LOG)).unwrap_or_default();
+        assert!(!log.contains("npm-secret-value"), "{log}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Runs `git args` in `repo`, and answers what it printed.
+    #[cfg(unix)]
+    fn git_in(repo: &Path, args: &[&str]) -> String {
+        let out = crate::process::command("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The saved script runs in place of a tracked `.agents/setup`, from the primary's folder, and git sees no change
+    /// afterwards: nothing for an agent to commit. A later run with no saved script runs the repository's own again.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_leaves_the_working_tree_clean() {
+        let home = dir("saved-script-clean");
+        let repo = home.join("web");
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&repo, &["init", "--quiet"]);
+        script(&repo, "#!/bin/sh\necho theirs >> ../ran\n");
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "setup"]);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let run = || {
+            clone::run_agents_setup(&repo, &home, &path, std::time::Duration::from_secs(30), &|_| {})
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+
+        install_script(&repo, "test -f .agents/setup && echo ours >> ../ran").unwrap_or_else(|e| panic!("{e}"));
+        run();
+        let ran = std::fs::read_to_string(home.join("ran")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            ran, "ours\n",
+            "the saved script ran from the primary's folder, not theirs"
+        );
+        assert_eq!(git_in(&repo, &["status", "--porcelain", "--ignored"]), "");
+        git_in(&repo, &["add", "-A"]);
+        assert_eq!(
+            git_in(&repo, &["diff", "--cached", "--name-only"]),
+            "",
+            "nothing to commit"
+        );
+
+        remove_script(&repo).unwrap_or_else(|e| panic!("{e}"));
+        run();
+        let ran = std::fs::read_to_string(home.join("ran")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ran, "ours\ntheirs\n");
+    }
+
+    /// A link an earlier run left where the saved script goes is replaced, never written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_is_not_written_through_a_link() {
+        let home = dir("saved-script-link");
+        let repo = home.join("web");
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let target = home.join("host-file");
+        std::fs::write(&target, "kept").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&target, repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        install_script(&repo, "true").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap_or_else(|e| panic!("{e}")),
+            "kept"
+        );
+        let meta = std::fs::symlink_metadata(repo.join(clone::SAVED_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(meta.is_file());
     }
 
     #[cfg(unix)]

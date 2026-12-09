@@ -1,6 +1,6 @@
 //! Memory ("What Nexus knows" before), as Nexus UI's `agent-memory.tsx`: the notes as Markdown files by kind (people,
-//! preferences, places, routines, notes) and one per errand, with their fact counts; the open file's lines numbered in
-//! the code theme, each with where it came from; Show where, with Open the errand when an errand taught it; Edit and
+//! preferences, places, routines, notes), with their fact counts; the open file's lines numbered in
+//! the code theme, each with where it came from; Show where; Edit and
 //! Delete on a line; Forget all; and with the memory controls on, the learning switch, Add a note and Export, a ZIP of
 //! the files and `memory.json`. The side says whose memory it is: Personal, or "Kept by <Org>'s Assistant".
 //!
@@ -15,7 +15,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::{Ctx, PageId, palette, ui};
+use super::super::{Ctx, palette, ui};
 use super::{Moves, Reply, call, day, pill, primary_pill, problem, quiet, quiet_pill};
 use crate::agent::Call;
 use crate::palette::Palette;
@@ -481,13 +481,13 @@ fn code_ground(palette: Palette) -> Hsla {
     }
 }
 
-/// A file in the side list: its name and its fact count, indented under `errands/`.
+/// A file in the side list: its name and its fact count.
 fn file_row(id: usize, file: &MemoryFile, open: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(("memory-file", id))
         .h(px(30.))
         .gap(px(8.))
-        .pl(px(if file.errand.is_some() { 26. } else { 10. }))
+        .pl(px(10.))
         .pr(px(8.))
         .rounded(px(7.))
         .text_size(px(13.))
@@ -543,7 +543,7 @@ impl Render for MemoryPage {
         let scope = words::memory_scope(self.moves.personal, &self.ctx.org_name);
         let open_path = self.file().map(|file| file.path.clone());
 
-        // The side: whose memory, the files, and the errands' folder.
+        // The side: whose memory and the files.
         let mut side = v_flex()
             .id("memory-files")
             .w(px(230.))
@@ -587,19 +587,7 @@ impl Render for MemoryPage {
                     )),
             );
         }
-        let mut folder = false;
         for (at, file) in self.files.iter().enumerate() {
-            if file.errand.is_some() && !folder {
-                folder = true;
-                side = side.child(
-                    h_flex()
-                        .h(px(30.))
-                        .pl(px(10.))
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .child("errands/"),
-                );
-            }
             let path = file.path.clone();
             side = side.child(
                 file_row(at, file, Some(&file.path) == open_path.as_ref(), palette)
@@ -1011,7 +999,7 @@ impl MemoryPage {
             )
     }
 
-    /// Learned from ("Show where"): the source and its dates, where Nexus uses it, and the errand that taught it.
+    /// Learned from ("Show where"): the source and its dates, and where Nexus uses it.
     fn learned_from(&self, note: &Note, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let audience = words::audience(note);
         let mut when = format!(
@@ -1027,7 +1015,6 @@ impl MemoryPage {
         if let Some(edited) = &note.edited_at {
             when.push_str(&format!(" · edited {}", day(edited)));
         }
-        let errand = note.source.as_ref().and_then(|source| source.errand.clone());
         v_flex()
             .absolute()
             .right(px(24.))
@@ -1055,19 +1042,6 @@ impl MemoryPage {
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .when_some(errand, |actions, (id, _)| {
-                        actions.child(
-                            pill("memory-open-errand", "Open the errand", palette).on_click(cx.listener(
-                                move |page, _, window, cx| {
-                                    let (moves, ctx, id) = (page.moves.clone(), page.ctx.clone(), id.clone());
-                                    // After this view's update: opening Errands replaces it.
-                                    window.defer(cx, move |window, cx| {
-                                        moves.open(&ctx, PageId::AgentErrands, Some(id), window, cx)
-                                    });
-                                },
-                            )),
-                        )
-                    })
                     .child(
                         pill("memory-where-close", "Close", palette).on_click(cx.listener(|page, _, _, cx| {
                             page.picked = None;

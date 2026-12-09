@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::project_env::Secrets;
 use crate::{git, process};
 
 /// What a core that clones (`wb_project_clone`) says in its features.
@@ -47,6 +48,14 @@ pub const WARM_MARKER: &str = ".nexus/warm/repo.json";
 /// A repository's own setup, run once after its clone on a cloud machine when it is executable.
 pub const AGENTS_SETUP: &str = ".agents/setup";
 
+/// A project's saved setup script, written for a run in place of [`AGENTS_SETUP`]. It is inside the clone's git
+/// folder, not its working tree: git never lists it as a change, so no commit can take it, and the repository's own
+/// `.agents/setup` stays as it is. When it is an executable file, it runs instead of `.agents/setup`.
+pub const SAVED_SETUP: &str = ".git/nexus-setup";
+
+/// What a run names its script by: the project's saved script, or the repository's own `.agents/setup`.
+const SAVED_SETUP_NAME: &str = "The project's setup script";
+
 /// How long `.agents/setup` may run: the cap on a run on the machine.
 const AGENTS_SETUP_LIMIT: Duration = Duration::from_secs(540);
 
@@ -59,10 +68,10 @@ pub const AGENTS_RESUME: &str = ".agents/resume";
 pub const AGENTS_RESUME_LIMIT: Duration = Duration::from_secs(10);
 
 /// Under the home folder: what the last `.agents/resume` printed.
-const AGENTS_RESUME_LOG: &str = ".nexus/agents-resume.log";
+pub(crate) const AGENTS_RESUME_LOG: &str = ".nexus/agents-resume.log";
 
 /// Under the home folder: what the last `.agents/setup` printed.
-const AGENTS_SETUP_LOG: &str = ".nexus/agents-setup.log";
+pub(crate) const AGENTS_SETUP_LOG: &str = ".nexus/agents-setup.log";
 
 /// The file whose presence makes clones shallow and blobless: a cloud machine's `cloud.json`. Read at each clone,
 /// because Gateway may write it after the host started. None: whole clones.
@@ -787,12 +796,16 @@ fn refresh(
 /// executable file, from `dest`, for at most [`AGENTS_SETUP_LIMIT`], with what it printed in [`AGENTS_SETUP_LOG`].
 /// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
 /// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
-/// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike.
-pub(crate) fn agents_setup(
+/// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike. `secrets`
+/// are the project's ([`crate::project_env`]): only the script's environment gets them, and its log and failure never
+/// show one.
+pub fn agents_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
+    secrets: &Secrets,
+    progress: &dyn Fn(Progress),
     failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     if !blobless() {
@@ -805,7 +818,8 @@ pub(crate) fn agents_setup(
         path,
         AGENTS_SETUP_LIMIT,
         true,
-        &|_| {},
+        secrets,
+        progress,
         failure_report,
     )
 }
@@ -819,7 +833,31 @@ pub(crate) fn run_agents_setup(
     limit: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(dest, &[], home, path, limit, false, progress, &mut None)
+    run_setup(
+        dest,
+        &[],
+        home,
+        path,
+        limit,
+        false,
+        &Secrets::default(),
+        progress,
+        &mut None,
+    )
+}
+
+/// [`run_agents_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
+#[cfg(test)]
+pub(crate) fn run_agents_setup_with(
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    limit: Duration,
+    secrets: &Secrets,
+) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
+    let mut report = None;
+    let result = run_setup(dest, &[], home, path, limit, false, secrets, &|_| {}, &mut report);
+    (result, report)
 }
 
 /// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
@@ -830,8 +868,9 @@ pub(crate) fn run_agents_setup_as_user(
     home: &Path,
     path: &str,
     limit: Duration,
+    secrets: &Secrets,
 ) -> Result<(), String> {
-    run_setup(dest, others, home, path, limit, true, &|_| {}, &mut None)
+    run_setup(dest, others, home, path, limit, true, secrets, &|_| {}, &mut None)
 }
 
 /// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
@@ -845,10 +884,16 @@ fn run_setup(
     path: &str,
     limit: Duration,
     separate: bool,
+    secrets: &Secrets,
     progress: &dyn Fn(Progress),
     failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
-    let script = dest.join(AGENTS_SETUP);
+    let saved = dest.join(SAVED_SETUP);
+    let (script, name) = if executable(&saved) {
+        (saved, SAVED_SETUP_NAME)
+    } else {
+        (dest.join(AGENTS_SETUP), AGENTS_SETUP)
+    };
     if !executable(&script) {
         return Ok(());
     }
@@ -872,7 +917,7 @@ fn run_setup(
         #[cfg(not(target_os = "linux"))]
         let handed: Result<(), String> = Err("a separate setup user needs Linux".into());
         if let Err(why) = handed {
-            let why = format!("{AGENTS_SETUP} could not run as its own user: {why}");
+            let why = format!("{name} could not run as its own user: {why}");
             eprintln!("nexus-workbench: {why} in {}", dest.display());
             if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n")) {
                 eprintln!("nexus-workbench: could not write the setup log: {error}");
@@ -889,23 +934,25 @@ fn run_setup(
     );
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, dest, path, SETUP_RUN_VAR, &run_id, limit);
+        let ran = crate::setup_user::run(&script, dest, path, SETUP_RUN_VAR, &run_id, limit, secrets);
         #[cfg(not(target_os = "linux"))]
         let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
         ran
     } else {
         let mut command = process::command(&script);
-        // Repository code gets a short list of variables: nothing of the host's environment (its tokens, its grant).
+        // Repository code gets a short list of variables: nothing of the host's environment (its tokens, its grant),
+        // and the project's secrets, whose names are never these ([`crate::project_env::reserved`]).
         command
             .current_dir(dest)
             .env_clear()
+            .envs(secrets.pairs().iter().cloned())
             .env("PATH", path)
             .env("HOME", home)
             .env("LANG", "C.UTF-8")
             .env(SETUP_RUN_VAR, &run_id);
         git::output_ending_all(command, limit)
     };
-    let (said, mut why) = match ran {
+    let (said, why) = match ran {
         Ok(Some(out)) => {
             let why = (!out.success).then(|| {
                 let last = format!("{}\n{}", out.stdout, out.stderr)
@@ -914,7 +961,7 @@ fn run_setup(
                     .rfind(|line| !line.is_empty())
                     .map(|line| format!(": {}", line.chars().take(200).collect::<String>()))
                     .unwrap_or_default();
-                format!("{AGENTS_SETUP} failed{last}")
+                format!("{name} failed{last}")
             });
             let said = format!(
                 "{}\n{}{}",
@@ -924,8 +971,8 @@ fn run_setup(
             );
             if !out.success {
                 *failure_report = Some(crate::cloud_setup::FailureReport {
-                    reason: format!("{AGENTS_SETUP} failed"),
-                    output: setup_report_output(out).map(std::sync::Arc::new),
+                    reason: format!("{name} failed"),
+                    output: setup_report_output(out, secrets).map(std::sync::Arc::new),
                 });
             }
             (said, why)
@@ -933,15 +980,18 @@ fn run_setup(
         Ok(None) => (
             format!("stopped after {}", git::seconds(limit)),
             Some(format!(
-                "{AGENTS_SETUP} did not finish within {} and was stopped",
+                "{name} did not finish within {} and was stopped",
                 git::seconds(limit)
             )),
         ),
         Err(error) => (
             format!("could not run it: {error}"),
-            Some(format!("{AGENTS_SETUP} could not run: {error}")),
+            Some(format!("{name} could not run: {error}")),
         ),
     };
+    // The log and the reason (which Nexus shows the project) never hold a secret the script printed.
+    let said = secrets.redact(&said);
+    let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
     // The clone goes back to the host's user before git reads its config as that user. Until it does, the setup has
@@ -954,7 +1004,7 @@ fn run_setup(
             .next()
     {
         *failure_report = None;
-        let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
+        let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
             eprintln!("nexus-workbench: could not write the setup log: {error}");
@@ -982,7 +1032,7 @@ fn run_setup(
     } else {
         *failure_report = None;
         why = Some(format!(
-            "{AGENTS_SETUP} changed the repository's git config or hooks ({}); those entries were removed",
+            "{name} changed the repository's git config or hooks ({}); those entries were removed",
             planted.join(", ")
         ));
         format!(
@@ -997,17 +1047,18 @@ fn run_setup(
     match why {
         None => Ok(()),
         Some(why) => {
-            eprintln!("nexus-workbench: {} in {}: {why}", AGENTS_SETUP, dest.display());
+            eprintln!("nexus-workbench: {} in {}: {why}", name, dest.display());
             Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
         }
     }
 }
 
-/// Keep both complete streams up to the capture limit enforced by the command runner.
-fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOutput> {
-    output.complete.then_some(crate::cloud_setup::ReportOutput {
-        stdout: output.stdout,
-        stderr: output.stderr,
+/// Keep both complete streams up to the capture limit enforced by the command runner. The report goes to Gateway,
+/// where the project sees it, so neither stream holds a secret the script printed.
+fn setup_report_output(output: git::Ran, secrets: &Secrets) -> Option<crate::cloud_setup::ReportOutput> {
+    output.complete.then(|| crate::cloud_setup::ReportOutput {
+        stdout: secrets.redact(&output.stdout),
+        stderr: secrets.redact(&output.stderr),
     })
 }
 
@@ -1016,35 +1067,68 @@ fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOut
 fn setup_report_keeps_complete_output_and_omits_partial_capture() {
     let stdout = "x".repeat(git::OUTPUT_CAP);
     let stderr = "fake-setup-token\nnext line".to_string();
-    let reported = setup_report_output(git::Ran {
-        success: false,
-        stdout: stdout.clone(),
-        stderr: stderr.clone(),
-        complete: true,
-    })
+    let none = Secrets::default();
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+            complete: true,
+        },
+        &none,
+    )
     .expect("complete capture");
     assert_eq!(reported.stdout, stdout);
     assert_eq!(reported.stderr, stderr);
     assert!(
-        setup_report_output(git::Ran {
-            success: false,
-            stdout,
-            stderr,
-            complete: false,
-        })
+        setup_report_output(
+            git::Ran {
+                success: false,
+                stdout,
+                stderr,
+                complete: false,
+            },
+            &none,
+        )
         .is_none()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_never_holds_a_secret_the_script_printed() {
+    let secrets = Secrets::new([("NPM_TOKEN".to_string(), "npm-secret-value".to_string())]);
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: "token is npm-secret-value\n".into(),
+            stderr: "auth npm-secret-value failed\n".into(),
+            complete: true,
+        },
+        &secrets,
+    )
+    .expect("complete capture");
+    assert_eq!(reported.stdout, "token is [secret]\n");
+    assert_eq!(reported.stderr, "auth [secret] failed\n");
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
 /// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
 /// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
 /// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
-pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], limit: Duration) -> Result<(), String> {
+/// The project's `secrets` whose names `env` lacks are added; its log and failure never show one.
+pub fn run_agents_resume(
+    dest: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    secrets: &Secrets,
+    limit: Duration,
+) -> Result<(), String> {
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {
         return Ok(());
     }
+    let added = secrets.absent_from(|name| env.iter().any(|(have, _)| have == name));
     let run_id = format!(
         "resume-{}-{}",
         std::process::id(),
@@ -1057,6 +1141,7 @@ pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], lim
         .current_dir(dest)
         .env_clear()
         .envs(env.iter().cloned())
+        .envs(added)
         .env(SETUP_RUN_VAR, &run_id);
     let (said, why) = match git::output_ending_all(command, limit) {
         Ok(Some(out)) if out.success => (format!("done\n{}{}", out.stdout, out.stderr), None),
@@ -1085,6 +1170,7 @@ pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], lim
         ),
     };
     end_marked(&run_id);
+    let (said, why) = (secrets.redact(&said), why.map(|why| secrets.redact(&why)));
     let log = home.join(AGENTS_RESUME_LOG);
     if let Err(error) = write_log(&log, &said) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
@@ -1391,6 +1477,16 @@ fn take_out_planted_config(dest: &Path, path: &str) -> Vec<String> {
     planted.sort();
     planted.dedup();
     planted
+}
+
+/// Whether `dest` has an `.agents/resume` to run.
+pub(crate) fn has_agents_resume(dest: &Path) -> bool {
+    executable(&dest.join(AGENTS_RESUME))
+}
+
+/// Whether `dest` has a setup to run: the project's saved script ([`SAVED_SETUP`]) or its own `.agents/setup`.
+pub(crate) fn has_agents_setup(dest: &Path) -> bool {
+    executable(&dest.join(SAVED_SETUP)) || executable(&dest.join(AGENTS_SETUP))
 }
 
 /// Whether `file` is a file someone may run.

@@ -1367,6 +1367,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_send_back", json!({ "threadId": t })),
         ("wb_side_chat", json!({ "threadId": t })),
         ("wb_side_chat_close", json!({ "threadId": t })),
+        (
+            "wb_subsession_start",
+            json!({ "threadId": t, "text": "Check the build" }),
+        ),
         ("wb_thread_events", json!({ "threadId": t, "afterSeq": 0 })),
         ("wb_thread_stream", json!({ "threadId": t, "afterSeq": 0 })),
         (

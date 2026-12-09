@@ -66,6 +66,21 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
+/// names it has already win. When Nexus cannot give them, the agent does not start, and the reason holds no value.
+/// Elsewhere (no `cloud.json` in `dir`), nothing is asked.
+async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String, String>) -> Result<(), String> {
+    let secrets = crate::project_secrets::FromNexus::in_dir(dir)
+        .fetch(nexus_workbench::project_env::Phase::Run)
+        .await
+        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))?;
+    let added = crate::project_secrets::add_to(env, &secrets);
+    if added > 0 {
+        eprintln!("nexus-host: {agent} starts with {added} of the project's secrets");
+    }
+    Ok(())
+}
+
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder), and the session's GitHub token for `gh` when the host holds one. The login
 /// shell's `PATH` is asked once; a plain `shell` (tests) asks no shell.
@@ -190,7 +205,7 @@ pub struct HeadlessHost {
     /// The desktop app's service only: the built-in Nexus server its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server ([`crate::cloud_tools`]).
-    cloud_tools: OnceLock<PathBuf>,
+    cloud_tools: OnceLock<crate::cloud_tools::Source>,
     /// The shell the agents' `PATH` is asked of: the login shell, or `/bin/sh` in tests ([`Shell`]).
     shell: Shell,
     /// A server only: the native sessions it runs, and its hold on each ([`crate::session_runner`]).
@@ -348,8 +363,19 @@ impl HeadlessHost {
     }
 
     /// Gives the agents started from now on the built-in Nexus server, served by `program`. A cloud machine only.
-    pub fn set_cloud_tools(&self, program: PathBuf) {
-        let _ = self.cloud_tools.set(program);
+    pub fn set_cloud_tools(self: &Arc<Self>, program: PathBuf) {
+        let host = Arc::downgrade(self);
+        let current: crate::app_relay::Current =
+            Arc::new(move || host.upgrade().map(|host| host.signed_in()).unwrap_or_default());
+        // This socket only issues launch settings. It has no app clients or tool grants.
+        let launcher = match crate::app_relay::AppRelay::bind(Hub::new(), current) {
+            Ok(launcher) => Some(launcher),
+            Err(error) => {
+                eprintln!("nexus-host: the cloud MCP launcher: {error}");
+                None
+            }
+        };
+        let _ = self.cloud_tools.set(crate::cloud_tools::Source { program, launcher });
     }
 
     pub fn app_tools(&self) -> Option<Arc<crate::app_relay::AppTools>> {
@@ -550,6 +576,20 @@ impl Host for HeadlessHost {
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
     }
+
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        self.cloud_tools.get().is_none()
+    }
+
+    fn remember_app_tool_credential(&self, agent: SessionAgent, credential: &str) {
+        if agent == SessionAgent::Opencode
+            && self.cloud_tools.get().is_some()
+            && let Some(secrets) = self.history_secrets()
+        {
+            secrets.remember([credential]);
+        }
+    }
+
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
@@ -707,6 +747,8 @@ impl Host for HeadlessHost {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
+                // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
+                project_secrets_into(&data, agent, &mut env).await?;
                 // The `nexus` its own shell commands run, signed in as the agent is.
                 files.nexus_cli(&gateway, &token, &mut env);
                 if let Some(secrets) = &history_secrets {
@@ -827,6 +869,8 @@ impl Host for HeadlessHost {
                 &mut args,
                 &mut env,
             );
+            // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
+            project_secrets_into(&data, agent, &mut env).await?;
             files.nexus_cli(&gateway, &token, &mut env);
             // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
             let mut app_names = Vec::new();
@@ -850,12 +894,27 @@ impl Host for HeadlessHost {
                 // A cloud machine: the Gateway tools alone, with no app socket, so they work from any device.
                 let launched = crate::cloud_tools::launch(
                     request.agent,
-                    host,
+                    &host.program,
                     &data,
                     &gateway,
                     &token,
                     &files.mcp_names(),
                     &fence_env,
+                    |servers| {
+                        let launcher = host.launcher.as_ref()?;
+                        let identity = nexus_workbench::session_choice::sign_in_identity(&token);
+                        let credential = launcher.grant_launch(
+                            &request.thread_id,
+                            request.scope.as_str(),
+                            &session_id,
+                            &identity,
+                            servers,
+                        );
+                        if let Some(secrets) = &history_secrets {
+                            secrets.remember([credential.as_str()]);
+                        }
+                        Some((launcher.address().to_string(), credential))
+                    },
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -951,6 +1010,9 @@ impl Host for HeadlessHost {
     fn ended(&self, nexus_session: String, end: ProcessEnd) -> BoxFuture<'static, bool> {
         if let Some(relay) = self.app_tools.get().and_then(|tools| tools.relay.as_ref()) {
             relay.end_run(&nexus_session);
+        }
+        if let Some(launcher) = self.cloud_tools.get().and_then(|source| source.launcher.as_ref()) {
+            launcher.end_run(&nexus_session);
         }
         let client = self.client();
         Box::pin(async move {
@@ -1085,8 +1147,14 @@ mod tests {
             &hooks.join("resume"),
             "#!/bin/sh\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\" && : > ran\n",
         );
-        nexus_workbench::clone::run_agents_resume(dir.path(), dir.path(), &env, Duration::from_secs(10))
-            .expect("run resume without the plan key");
+        nexus_workbench::clone::run_agents_resume(
+            dir.path(),
+            dir.path(),
+            &env,
+            &nexus_workbench::project_env::Secrets::default(),
+            Duration::from_secs(10),
+        )
+        .expect("run resume without the plan key");
         assert!(dir.path().join("ran").exists());
     }
 

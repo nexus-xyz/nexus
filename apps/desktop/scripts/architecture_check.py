@@ -172,6 +172,74 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     return items, layer_violations(src, files)
 
 
+# The folders the crate split moves first, bottom up (ARCHITECTURE.md, "Plan for step 4").
+SPLIT_FOLDERS = ["ui", "services", "models"]
+
+
+def same_layer_names(main_rs: list[str]) -> dict[str, str]:
+    """Top-level names main.rs re-exports from a folder (`pub(crate) use ui::{palette, ...}`): name -> folder."""
+    text = "\n".join(main_rs)
+    names: dict[str, str] = {}
+    for folder, body in re.findall(r"\buse\s+([a-z_]+)::\{([^}]*)\}", text):
+        for name in re.findall(r"\b([a-z_]\w*)\b", body):
+            names[name] = folder
+    for folder, name in re.findall(r"\bpub\(crate\)\s+use\s+([a-z_]+)::([a-z_]\w*)\s*;", text):
+        names[name] = folder
+    return names
+
+
+def split_readiness(desktop: Path) -> dict[str, dict]:
+    """Per folder of SPLIT_FOLDERS that exists: what blocks it from leaving for its own crate.
+
+    `imports`: `crate::<name>` paths to the app's top-level modules (name -> uses). It leaves out the folder itself and the
+    folders below it in SPLIT_FOLDERS, the names main.rs re-exports from those, and `crate::workspace` (counted on its
+    own). `impl_workspace`: files with an
+    `impl Workspace`. `workspace_uses`: lines with a `crate::workspace` path. A folder at zero on all three can move.
+    """
+    src = desktop / "src"
+    main_rs = code_lines(src / "main.rs") if (src / "main.rs").exists() else []
+    own = same_layer_names(main_rs)
+    # Only the app's own modules: a glob import in main.rs (`use gpui_kit::*`) also makes `crate::gpui` resolve.
+    top = set(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_]\w*)\s*;", "\n".join(main_rs), re.M)) | set(own)
+    report: dict[str, dict] = {}
+    for layer, folder in enumerate(SPLIT_FOLDERS):
+        allowed = set(SPLIT_FOLDERS[: layer + 1])
+        root = src / folder
+        if not root.is_dir():
+            continue
+        imports: dict[str, int] = {}
+        impl_files: list[str] = []
+        workspace_uses = 0
+        for path in rust_files(root):
+            lines = code_lines(path)
+            if any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines):
+                impl_files.append("apps/desktop/src/" + path.relative_to(src).as_posix())
+            for line in lines:
+                for name in re.findall(r"\bcrate::([a-z_]\w*)", line):
+                    if name == "workspace":
+                        workspace_uses += 1
+                    elif name in top and name not in allowed and own.get(name) not in allowed:
+                        imports[name] = imports.get(name, 0) + 1
+        report[folder] = {
+            "imports": dict(sorted(imports.items())),
+            "impl_workspace": impl_files,
+            "workspace_uses": workspace_uses,
+        }
+    return report
+
+
+def print_split(report: dict[str, dict]) -> None:
+    for folder, found in report.items():
+        ready = not found["imports"] and not found["impl_workspace"] and not found["workspace_uses"]
+        print(f"\nsrc/{folder}: {'ready to move' if ready else 'not ready'}")
+        imports = ", ".join(f"{name} ({n})" for name, n in found["imports"].items()) or "none"
+        print(f"  imports from the app: {imports}")
+        print(f"  impl Workspace files: {len(found['impl_workspace'])}")
+        for path in found["impl_workspace"][:20]:
+            print(f"    {path}")
+        print(f"  crate::workspace uses: {found['workspace_uses']}")
+
+
 def count(desktop: Path) -> tuple[dict[str, int], list[str]]:
     items, violations = find_items(desktop)
     return {k: len(v) for k, v in items.items()}, violations
@@ -231,7 +299,13 @@ def new_items(name: str, now: list[Item], before: dict[str, list[Item]] | None) 
 def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE) -> int:
     parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop.")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with today's counts")
+    parser.add_argument(
+        "--split", action="store_true", help="print what keeps each folder from its own crate, and check nothing"
+    )
     args = parser.parse_args(argv)
+    if args.split:
+        print_split(split_readiness(desktop))
+        return 0
     items, violations = find_items(desktop)
     counts = {k: len(v) for k, v in items.items()}
 
