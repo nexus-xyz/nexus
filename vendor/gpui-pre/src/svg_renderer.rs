@@ -109,6 +109,7 @@ pub enum SvgSize {
     Size(Size<DevicePixels>),
     /// An exact width and height in device pixels.
     ExactSize(Size<DevicePixels>),
+    // Nexus: ParsedSvg keeps the artwork size private. Fit marks inside the renderer.
     /// A device-pixel box that centers the SVG and preserves its aspect ratio.
     Contain(Size<DevicePixels>),
     /// A logical scaling factor to apply to the size provided by the SVG.
@@ -200,6 +201,7 @@ impl SvgRenderer {
         size: impl Into<SvgSize>,
     ) -> Result<Arc<RenderImage>, usvg::Error> {
         let size = size.into();
+        // Nexus: Contain already specifies device pixels. Use them directly for small marks.
         let (size, image_scale_factor) = match size {
             SvgSize::Size(_) | SvgSize::ExactSize(_) | SvgSize::Contain(_) => (size, 1.0),
             SvgSize::ScaleFactor(scale_factor) => (
@@ -275,6 +277,7 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     const MAX_SIZE: f32 = 8192.0;
 
     let svg_size = tree.size();
+    // Nexus: Contain uses the requested canvas and centers the artwork with a uniform scale.
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {
             let scale = i32::from(size.width) as f32 / svg_size.width();
