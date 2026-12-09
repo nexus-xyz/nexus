@@ -7,6 +7,7 @@ use crate::provider::{
     Provider,
 };
 use crate::session_scope::SessionScope;
+use nexus_client::agent_routes::{self, AgentKey};
 use nexus_client::{Client, agents, auto_route};
 use nexus_providers::{CatalogModelId, ModelOffer, Room};
 use serde_json::{Value, json};
@@ -669,9 +670,8 @@ pub struct OpenedSession {
     pub team: Option<String>,
     pub access: Option<String>,
     pub args: Vec<String>,
-    /// The agent's own key for this session, from Gateway. `None` from an older Gateway: the agent then runs on the
-    /// sign-in's key, as before.
-    pub agent_token: Option<String>,
+    /// The key the agent runs on ([`AgentKey::key`]): its own for this session, unless this Gateway mints none.
+    pub agent_token: AgentKey,
 }
 
 /// Checks the payer and model, then opens the one Gateway session for this launch.
@@ -709,11 +709,14 @@ pub async fn open_session(
         .as_str()
         .filter(|access| ["byok", "nexus", "subscription"].contains(access))
         .map(String::from);
-    // Claude Code and Codex call only the routes the key reaches: their provider's API and the usage report.
-    let agent_token = if matches!(request.agent, SessionAgent::Claude | SessionAgent::Codex) {
-        agent_session_key(client, &session_id).await
-    } else {
-        None
+    let agent_token = match agent_session_key(client, request, &session_id).await {
+        Ok(key) => key,
+        Err(error) => {
+            // The agent never starts: the session closes, as one that could not start does.
+            let end = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&session_id));
+            let _ = client.post(&end, json!({ "exitCode": 1, "durationMs": 0 })).await;
+            return Err(error);
+        }
     };
     Ok(OpenedSession {
         session_id,
@@ -725,17 +728,43 @@ pub async fn open_session(
     })
 }
 
-/// The agent's own key for `session_id`, so it never holds the sign-in's. `None` when Gateway mints none (an older
-/// Gateway, or no session).
-pub async fn agent_session_key(client: &Client, session_id: &str) -> Option<String> {
+/// The key the agent runs on for `session_id`, so it never holds the sign-in's in place of its own: every agent that
+/// takes a key Gateway's session key reaches asks for one. A Gateway that does not offer the route, refuses this key
+/// (a 4xx, such as a cloud machine's 403), or opened no session leaves the launch's own key. A 5xx, a transport
+/// failure or a malformed answer stops the launch ([`agent_routes::mint_result`]).
+pub async fn agent_session_key(
+    client: &Client,
+    request: &crate::LaunchRequest,
+    session_id: &str,
+) -> Result<AgentKey, String> {
+    let route = if request.via == Via::Subscription {
+        agents::Route::Subscription
+    } else {
+        agents::Route::Gateway
+    };
+    let fixed = match request.agent.coding() {
+        Some(agent) => agent_routes::key_without_session(agent, route),
+        None => Some(AgentKey::SignIn),
+    };
+    if let Some(key) = fixed {
+        return Ok(key);
+    }
     if session_id.is_empty() {
-        return None;
+        return Ok(AgentKey::SignIn);
     }
     let answer = client
-        .post(&nexus_client::agent_routes::agent_session_token(session_id), json!({}))
-        .await
-        .ok();
-    nexus_client::agent_routes::agent_session_key(answer.as_ref())
+        .post(&agent_routes::agent_session_token(session_id), json!({}))
+        .await;
+    let (mint, key) = agent_routes::mint_result(answer);
+    let agent = label(request.agent);
+    if let Some(warning) = mint.warning() {
+        eprintln!("nexus-workbench: warning: {agent}: {warning}");
+    }
+    if let agent_routes::Mint::Failed(message) = mint {
+        eprintln!("nexus-workbench: error: {agent} does not start: {message}");
+        return Err(message);
+    }
+    Ok(key)
 }
 
 /// The extra plan account a launch starts on: its folder's name, the id `accounts::add` gave it. None: the agent's own

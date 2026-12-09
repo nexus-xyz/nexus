@@ -170,19 +170,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(sb, session, 0, false, aside, now, palette, window, cx)
+        self.render_session_row_at(sb, session, 0, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
-    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). A row in a crew (`session_tree::in_crew`)
-    /// or handed off to names its agent; a handed-off one says under its title which agent it came from.
+    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
-        crew: bool,
         aside: Option<Aside>,
         now: i64,
         palette: Palette,
@@ -333,7 +332,7 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crew || session.handoff_from.is_some();
+        let agent_name = crate::paths::agent_logos();
         let pull = pull_icon_of(&session.id, palette);
         let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
@@ -916,10 +915,14 @@ impl Workspace {
                     })
                     // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
                     .when(!session.archived && !session.settled, |body| {
-                        body.child(item("settle", None, "Settle".into()).on_click(update(UpdateArgs {
-                            settled: Some(true),
-                            ..thread(&id)
-                        })))
+                        body.child(item("settle", None, "Settle".into()).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_session_menu();
+                                this.settle_sessions(vec![id.clone()], cx);
+                            })
+                        }))
                     })
                     .when(session.settled, |body| {
                         body.child(item("keep", None, "Keep in list".into()).on_click(update(UpdateArgs {
@@ -1463,7 +1466,9 @@ impl Workspace {
             .map(|session| session.title.clone())
             .unwrap_or_default();
         self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar.row_exits.start(&id, std::time::Instant::now());
+            sidebar
+                .row_exits
+                .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
         let answer = runs.call(

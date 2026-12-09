@@ -11,7 +11,7 @@ pub struct CoreError {
     pub message: String,
     pub code: Option<String>,
     /// `slow_down` from `POST /v1/auth/token`: the interval to poll at from now on, in seconds. A refused download's,
-    /// or a 503 `cutover_paused`'s, `Retry-After`, in seconds.
+    /// a 503 `cutover_paused`'s, or a chat send's busy model's (429, 529), `Retry-After`, in seconds.
     pub interval: Option<f64>,
     /// Gateway's `error.nexus` (a refused model's rule, a chat refusal's session and stored message).
     pub details: Option<Value>,

@@ -228,6 +228,8 @@ import type {
   Session,
   SessionHistoryAdvanced,
   SessionList,
+  SessionListQuery,
+  SessionPage,
   CloudSessionFileLink,
   CloudSessionFiles,
   SessionMessage,
@@ -842,8 +844,14 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ThreadAnswerRatings>("GET", `/v1/threads/${encodeURIComponent(threadId)}/org-answer-ratings${search({ before })}`, undefined, undefined, signal),
     setThreadAnswerRating: (threadId: string, answerSeq: number, body: SetThreadAnswerRating, signal?: AbortSignal) =>
       call<ThreadAnswerRating>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings/${encodeURIComponent(answerSeq)}`, body, undefined, signal),
-    /** Your cloud agent sessions, newest first. Answers 404 when `NEXUS_SESSIONS_API` is off. */
-    cloudSessions: (signal?: AbortSignal) => call<SessionList>("GET", "/v1/sessions", undefined, undefined, signal),
+    /**
+     * One page of your cloud agent sessions, newest first. Pass a page's `nextCursor` as `cursor` for the next one.
+     * `nextCursor` is null on the last page and from an older Gateway. Answers 404 when `NEXUS_SESSIONS_API` is off.
+     */
+    cloudSessions: async (query: SessionListQuery = {}, signal?: AbortSignal): Promise<SessionPage> => {
+      const page = await call<SessionList>("GET", `/v1/sessions${search({ ...query })}`, undefined, undefined, signal);
+      return { sessions: page.sessions, nextCursor: page.nextCursor ?? null };
+    },
     /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
       call<Session>(

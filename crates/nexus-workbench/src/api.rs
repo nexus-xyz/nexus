@@ -282,6 +282,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_settle_merged",
     "wb_check_failed",
     "wb_link_pull_request",
+    "wb_voice_call",
 ];
 
 /// The remote protocol's number (a private plan doc, sections 1 and 2): a client and a host with different
@@ -575,6 +576,9 @@ struct PullRequestArgs {
     thread_id: String,
     title: String,
     body: String,
+    /// The Nexus footer, when the person turned it on; absent from an older app.
+    #[serde(default)]
+    footer: Option<crate::attribution::PrFooter>,
 }
 
 #[derive(Deserialize)]
@@ -1072,7 +1076,10 @@ impl Api {
             }
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
-                json(self.pull_request(&a.thread_id, &a.title, &a.body).await)
+                json(
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                        .await,
+                )
             }
             "wb_git_state" => {
                 let a: RepoArgs = args_of(name, args)?;
@@ -1403,6 +1410,17 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.link_pull_request(&a.thread_id, &a.url))
             }
+            // A voice call in the session ended: its card goes in the session's log (`voice_call.rs`).
+            "wb_voice_call" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    call: crate::event::VoiceCall,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.voice_call(a.thread_id, a.call).await.map(drop))
+            }
             "wb_worktree_cleanup" => {
                 #[derive(Deserialize)]
                 struct CleanupArgs {
@@ -1599,6 +1617,11 @@ impl Api {
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
     pub fn cloud_setup(&self) -> cloud_setup::View {
         self.setup.view(|id| self.wb.project(id).ok())
+    }
+
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
     }
 
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
@@ -1972,6 +1995,7 @@ impl Api {
                 base: w.base,
                 review,
                 branch_prefix: w.branch_prefix,
+                repo: None,
             }),
             parent: None,
             orchestration,
@@ -2110,9 +2134,15 @@ impl Api {
     }
 
     /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&crate::attribution::PrFooter>,
+    ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path).await
+        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
     /// The session's folder as git sees it (its git panel).
@@ -2412,6 +2442,12 @@ impl Api {
         self.wb
             .answer(&thread_id, &request_id, decision, message, suggestion, answers)
             .await
+    }
+
+    /// Records the end-of-call card of a voice call held in the session ([`Workbench::record_voice_call`]).
+    pub async fn voice_call(&self, thread_id: String, call: crate::event::VoiceCall) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_voice_call(&thread_id, call)).await
     }
 
     /// Takes back a message queued behind the running turn (`seq`: its event's number) before the agent reads it.

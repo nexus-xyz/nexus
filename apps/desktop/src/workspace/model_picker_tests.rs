@@ -1156,3 +1156,83 @@ fn an_open_gateway_chat_lists_gateway_models_under_the_nexus_agent(cx: &mut Test
         assert_eq!(workspace.overlay.launch_menu(), None);
     });
 }
+
+/// A new session with OpenCode on Gateway's catalog browsed: more rows than the panel can show at once.
+fn big_panel(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
+    let (_send, events) = futures::channel::mpsc::unbounded();
+    let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = gpui_kit::Task::ready(());
+        workspace
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form = CodeForm::default();
+        workspace.code_form.org = None;
+        workspace.auth = Auth::SignedIn;
+        workspace.view = View::NewCode;
+        workspace.models = (0..300)
+            .map(|ix| chat_model(&format!("maker{}/model-{ix}", ix % 12), "openai", true, false))
+            .collect();
+        workspace.code_agents = vec![
+            agent(SessionAgent::Claude, &["sonnet", "opus"]),
+            agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
+            agent(SessionAgent::Opencode, &["own-1", "own-2"]),
+        ];
+        workspace.code_form.access = Some(crate::code_run::AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({ "agents": [] })),
+        });
+        workspace.code_form.agent = SessionAgent::Opencode;
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.browse_all_models(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn a_long_model_list_builds_only_the_rows_on_screen_and_the_cursor_reveals_the_last(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = big_panel(cx);
+    let rows = workspace.update(cx, |workspace, cx| workspace.launch_rows(cx).len());
+    assert!(rows > 300, "the fixture lists more rows than the panel shows: {rows}");
+    let last = rows - 1;
+    // The row ids a person can see, as the frame lays them out.
+    let last_id: &'static str = Box::leak(format!("launch-row-{last}").into_boxed_str());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-row-0").is_some(), "the first row is on screen");
+    assert!(
+        cx.debug_bounds(last_id).is_none(),
+        "the last row is not built before the list scrolls"
+    );
+
+    // ↑ from the first row wraps to the last, and the list brings it into view.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.composer.edit(cx, |composer, _| composer.picker.cursor = 0);
+        workspace.on_keystroke(&Keystroke::parse("up").unwrap(), window, cx);
+        assert_eq!(workspace.composer.state(cx).picker.cursor, last);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let list = cx.debug_bounds("launch-model-list").expect("the panel's list draws");
+    let row = cx
+        .debug_bounds(last_id)
+        .expect("the last row is built once the cursor reaches it");
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "the cursor's row is inside the list: {row:?} in {list:?}"
+    );
+}

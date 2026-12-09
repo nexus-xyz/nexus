@@ -1,15 +1,15 @@
 //! The Code session list as the window last read it: the read in flight, whether another one is owed, the error the
 //! store gave, whether the first read landed, and the archived sessions and projects. `Workspace` holds one in
-//! `code_list` and starts and ends a read through these methods (`refresh_code_overview` in `mod.rs`).
+//! `code_list` and starts and ends a read only through these methods (`refresh_code_overview` in `mod.rs`).
 use crate::code::{ArchivedProject, CodeSession};
 use gpui_kit::{SharedString, Task};
 
 #[derive(Default)]
 pub(in crate::workspace) struct CodeList {
     /// The running read. Project metadata reads repository files, so it never runs on the UI thread.
-    pub(in crate::workspace) refresh: Option<Task<()>>,
+    refresh: Option<Task<()>>,
     /// Something changed while a read ran: read once more when it lands.
-    pub(in crate::workspace) refresh_again: bool,
+    refresh_again: bool,
     /// What the store said when it could not be opened or read.
     pub(in crate::workspace) error: Option<SharedString>,
     /// The first read for this scope landed.
@@ -28,6 +28,11 @@ impl CodeList {
             return false;
         }
         true
+    }
+
+    /// Holds the read that `begin` allowed, until it lands or is cancelled.
+    pub(in crate::workspace) fn started(&mut self, read: Task<()>) {
+        self.refresh = Some(read);
     }
 
     /// Drops the running read and any read owed after it.
@@ -52,7 +57,7 @@ mod tests {
     fn a_read_asked_while_one_runs_follows_it_once(cx: &mut gpui_kit::TestAppContext) {
         let mut list = CodeList::default();
         assert!(list.begin());
-        list.refresh = Some(cx.background_executor.spawn(async {}));
+        list.started(cx.background_executor.spawn(async {}));
         assert!(!list.begin());
         assert!(!list.begin());
         assert!(list.landed());
@@ -64,7 +69,7 @@ mod tests {
     #[gpui_kit::test]
     fn cancel_drops_the_read_and_the_one_owed(cx: &mut gpui_kit::TestAppContext) {
         let mut list = CodeList::default();
-        list.refresh = Some(cx.background_executor.spawn(async {}));
+        list.started(cx.background_executor.spawn(async {}));
         assert!(!list.begin());
         list.cancel();
         assert!(list.refresh.is_none());
