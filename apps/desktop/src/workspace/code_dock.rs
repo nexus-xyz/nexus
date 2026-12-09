@@ -1666,12 +1666,6 @@ impl Workspace {
                 .unwrap_or_else(|| nexus_workbench::driver::label(session.agent).to_string())
                 .into(),
         };
-        // The model's maker, else the agent's (Default, or a model id that does not say).
-        let maker = shown
-            .model
-            .as_deref()
-            .and_then(|id| super::answer_footer::maker_of(raw_id(id)))
-            .unwrap_or_else(|| super::new_code::agent_maker(session.agent));
         let efforts = self.session_efforts(session);
         let fast = self.session_has_fast(session);
         let effort_label: SharedString = match shown.effort {
@@ -1703,7 +1697,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            maker,
+                            Some(super::model_menu::harness_mark(session.agent)),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2709,22 +2703,10 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
         .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
 }
 
-/// The model in the composer's toolbar: the `maker`'s mark, then the name as plain text in the bright ink, no chevron,
-/// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
-pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
-    chip_with_mark(
-        id,
-        super::model_menu::maker_mark(maker, 14., palette),
-        label,
-        open,
-        palette,
-    )
-}
-
-/// [`chip`] with any mark before the name (Auto's sparkle).
-pub(super) fn chip_with_mark(
+/// The model in a session's toolbar, with its mark and name.
+pub(super) fn chip(
     id: &'static str,
-    mark: AnyElement,
+    maker: Option<&str>,
     label: SharedString,
     open: bool,
     palette: Palette,
@@ -2736,7 +2718,9 @@ pub(super) fn chip_with_mark(
         .h(px(26.))
         .px(px(3.))
         .gap(px(5.))
-        .child(div().flex_none().child(mark))
+        .when_some(maker, |chip, maker| {
+            chip.child(super::model_menu::maker_mark(maker, 14., palette))
+        })
         .rounded(px(6.))
         .text_size(px(13.))
         .text_color(palette.foreground)
@@ -3017,7 +3001,18 @@ pub(crate) fn menu_row(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    menu_row_still(id, label, hint, picked, palette)
+    menu_row_with_mark(id, label, hint, picked, None, palette)
+}
+
+pub(super) fn menu_row_with_mark(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, maker, palette)
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
 }
@@ -3030,6 +3025,17 @@ pub(crate) fn menu_row_still(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    menu_row_content(id, label, hint, picked, None, palette)
+}
+
+fn menu_row_content(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    maker: Option<&str>,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .w_full()
@@ -3038,6 +3044,13 @@ pub(crate) fn menu_row_still(
         .py(px(6.))
         .gap(px(8.))
         .rounded(px(8.))
+        .when_some(maker, |row, maker| {
+            row.child(
+                div()
+                    .pt(px(2.))
+                    .child(super::model_menu::maker_mark(maker, 13., palette)),
+            )
+        })
         .child(
             v_flex()
                 .flex_1()

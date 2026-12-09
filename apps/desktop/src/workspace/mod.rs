@@ -403,8 +403,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
-    ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
+    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -1127,7 +1127,8 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
@@ -1214,7 +1215,7 @@ impl Workspace {
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
             chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
-            open_chat: open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify()),
+            open_chat,
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1351,7 +1352,8 @@ impl Workspace {
             return;
         }
         if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
-            live_chat::update_entries(self.open_chat.entries_mut(), &event, cx);
+            self.open_chat
+                .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
         let streamed = matches!(event, Event::Delta { .. });
@@ -1423,7 +1425,8 @@ impl Workspace {
                         }
                         warm_chat::Apply::Metadata => {
                             if let Ok(chat) = chat {
-                                transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages);
+                                self.open_chat
+                                    .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages));
                             }
                         }
                         warm_chat::Apply::Ignore => {}
@@ -1802,10 +1805,12 @@ impl Workspace {
             Event::Opened(Ok(chat))
                 if self.open_chat.head(cx).is(&chat.id)
                     && !self.chat_open.loading
-                    && !self.open_chat.entries().is_empty() =>
+                    && !self.open_chat.entries(cx).is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
-                    && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
+                    && self
+                        .open_chat
+                        .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages))
                 {
                     cx.notify();
                 }
@@ -1818,17 +1823,17 @@ impl Workspace {
                 if !self
                     .chat_open
                     .kept
-                    .matches(&chat.id, &chat.messages, self.open_chat.entries())
+                    .matches(&chat.id, &chat.messages, self.open_chat.entries(cx))
                 {
                     let entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
-                    self.open_chat.set_entries(entries);
+                    self.open_chat.set_entries(entries, cx);
                 }
                 self.chat_open
                     .kept
-                    .shown(&chat.id, chat.messages, self.open_chat.entries());
+                    .shown(&chat.id, chat.messages, self.open_chat.entries(cx));
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
@@ -2092,7 +2097,7 @@ impl Workspace {
         let (_, url) = crate::desktop_settings::update(|settings| {
             crate::desktop_settings::switch_gateway(settings, &from, signed_in, url)
         })?;
-        // A Gateway picked at sign-in on an internal build is read first at launch (`sign_in.rs`): keep it in step.
+        // A Gateway picked at sign-in on a development build is read first at launch (`sign_in.rs`): keep it in step.
         if crate::paths::app_gateway_url().is_some() {
             crate::paths::save_app_gateway_url(&url);
         }
@@ -2145,7 +2150,6 @@ impl Workspace {
 
     fn clear_account_services(&self) {
         gateway_access::AccountGateway::clear_workspace_services();
-        self.machine_source.set_account_client(None);
         if self.byo_entry() {
             self.machine_source.sync(&Default::default());
         }
@@ -2978,7 +2982,7 @@ impl Workspace {
                             bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(self.render_ide_toggle(palette, cx))
-                        .children(self.render_ide_terminal_toggle(palette, cx))
+                        .children(self.render_bottom_panel_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
@@ -3088,6 +3092,13 @@ impl Render for Workspace {
         };
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
+        // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
+        let bottom = if ide || onboarding || !show_navigation {
+            None
+        } else {
+            self.render_bottom_panel(palette, window, cx)
+        };
+        let bottom_maximized = self.bottom_maximized();
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3101,7 +3112,12 @@ impl Render for Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_sidebar(cx))
-                .child(under_head(palette).children(side_pane))
+                .child(with_bottom_panel(
+                    palette,
+                    side_pane.into_iter().collect(),
+                    bottom,
+                    bottom_maximized,
+                ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
                 let landing = self.onboarding.landing();
@@ -3133,7 +3149,12 @@ impl Render for Workspace {
                     .relative()
                     .size_full()
                     .child(self.render_sidebar(cx))
-                    .child(under_head(palette).child(main).children(side_pane))
+                    .child(with_bottom_panel(
+                        palette,
+                        std::iter::once(main.into_any_element()).chain(side_pane).collect(),
+                        bottom,
+                        bottom_maximized,
+                    ))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3153,6 +3174,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_maximize_terminal))
+            .on_action(cx.listener(Self::on_reset_layout))
             .on_action(cx.listener(Self::on_toggle_chat_browser))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
@@ -3441,6 +3464,23 @@ pub(super) fn under_head(palette: Palette) -> Div {
         .debug_selector(|| "under-head".into())
         .border_t(px(crate::tokens::HAIRLINE))
         .border_color(palette.border)
+}
+
+/// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
+fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+    let Some(panel) = panel else {
+        return under_head(palette).children(row);
+    };
+    under_head(palette).child(
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .when(!maximized, |column| {
+                column.child(h_flex().relative().flex_1().min_h(px(0.)).w_full().children(row))
+            })
+            .child(panel),
+    )
 }
 
 /// A 28px icon button in the title bar.

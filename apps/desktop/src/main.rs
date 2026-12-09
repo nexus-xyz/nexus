@@ -59,7 +59,7 @@ mod services;
 mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
-pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, internal_access, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
+pub(crate) use services::{app_id, artifact_refs, attachments, canon_keys, canon_preview, catalog, channel, computer_name, connectivity, connector_gap, crash, desktop_settings, dictation, docs, feedback, frame_prefetch, github_cli, http, keychain, launch, layout_dump, library, links, live_fields, local_providers_opt_in, local_store, logging, managed, mcp, microphones, model, outbox, owner, paths, redact, revoked, secret_request, settings, single_instance, sounds, stream, ui_thread, update_recovery, updates, vault_device, wakeups, warm_cache, watchdog};
 #[allow(unused_imports)]
 pub(crate) use models::{project_create, project_import, project_store, projects_mode};
 #[cfg(test)]
@@ -76,8 +76,8 @@ pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i
 use gpui_kit::*;
 
 use crate::workspace::{
-    AskAboutNexus, FindChat, NewErrand, NewTerminal, OpenAssistant, OpenSettings, StashPrompt, SwitchAccount,
-    ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
+    AskAboutNexus, FindChat, MaximizeTerminal, NewErrand, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
+    SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
 use crate::workspace::{GoBack, GoForward, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal};
@@ -132,9 +132,9 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             gpui_kit::component::input::ShowCompletions,
             Some("FileView"),
         ),
-        // Shift+` is ~ on most layouts, and some platforms report the shifted key.
-        KeyBinding::new(shortcut_label::NEW_TERMINAL, NewTerminal, Some("Workspace")),
-        KeyBinding::new("ctrl-~", NewTerminal, Some("Workspace")),
+        // ⇧⌃` maximizes the bottom panel. Shift+` is ~ on most layouts, and some platforms report the shifted key.
+        KeyBinding::new(shortcut_label::MAXIMIZE_TERMINAL, MaximizeTerminal, Some("Workspace")),
+        KeyBinding::new("ctrl-~", MaximizeTerminal, Some("Workspace")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-b"
@@ -312,8 +312,9 @@ fn main() {
         key_bindings::load();
         cx.bind_keys(key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
-        // macOS keeps Check for Updates… in the application menu, New Window in File and Send Feedback… in Help;
-        // Windows and Linux have no app menu, and updates stay in the tray and Settings.
+        // macOS keeps Check for Updates… in the application menu, New Window in File, Reset Layout in View and Send
+        // Feedback… in Help; Windows and Linux have no app menu: updates stay in the tray and Settings, and Reset
+        // Layout in the palette.
         if cfg!(target_os = "macos") {
             cx.set_menus([
                 Menu::new("Nexus").items([
@@ -322,6 +323,7 @@ fn main() {
                     MenuItem::action("Quit Nexus", Quit),
                 ]),
                 Menu::new("File").items([MenuItem::action("New Window", windows::NewWindow)]),
+                Menu::new("View").items([MenuItem::action("Reset Layout", ResetLayout)]),
                 Menu::new("Help").items([MenuItem::action("Send Feedback…", windows::SendFeedback)]),
             ]);
         }
@@ -481,8 +483,8 @@ mod tests {
             assert!(found.partial_eq(expected), "{keys} runs {}", found.name());
         };
         is("ctrl-`", &ToggleTerminal);
-        is(shortcut_label::NEW_TERMINAL, &NewTerminal);
-        is("ctrl-~", &NewTerminal);
+        is(shortcut_label::MAXIMIZE_TERMINAL, &MaximizeTerminal);
+        is("ctrl-~", &MaximizeTerminal);
         is(shortcut_label::MAXIMIZE_WORKBENCH, &ToggleMaximizeWorkbench);
         is(
             if cfg!(target_os = "macos") {

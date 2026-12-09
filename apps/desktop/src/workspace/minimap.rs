@@ -23,6 +23,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::Workspace;
+use super::transcript::Entry;
 use crate::model::Role;
 use crate::palette::Palette;
 
@@ -429,10 +430,13 @@ fn strip_marks(line: &str) -> String {
 
 impl Workspace {
     /// The rail beside the open chat: one row per message.
-    pub(super) fn render_chat_minimap(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
-            .open_chat
-            .entries()
+    pub(super) fn render_chat_minimap(
+        &self,
+        entries: &[Entry],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rows = entries
             .iter()
             .enumerate()
             .map(|(item, entry)| Row {
@@ -444,7 +448,7 @@ impl Workspace {
             id: "chat-minimap",
             list: self.chat_list.list.clone(),
             rows,
-            end: self.open_chat.entries().len(),
+            end: entries.len(),
             column: self.column_width(),
             state: &self.chat_list.minimap,
             slot: chat_minimap,
@@ -452,7 +456,7 @@ impl Workspace {
         self.render_minimap(
             map,
             &|row| {
-                let entry = &self.open_chat.entries()[row];
+                let entry = &entries[row];
                 let text = match entry.role {
                     Role::User => first_line(&entry.text, PREVIEW),
                     Role::Assistant => first_line(&entry.streamed, PREVIEW),

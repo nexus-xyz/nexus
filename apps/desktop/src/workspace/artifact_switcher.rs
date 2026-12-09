@@ -173,7 +173,7 @@ pub(super) fn steps(shown: u32, newest: u32) -> (Option<u32>, Option<u32>) {
 
 impl Workspace {
     /// The open session's artifacts, for the header's switcher. Empty outside a chat or a Code session.
-    pub(super) fn session_artifacts(&self) -> Vec<SessionArtifact> {
+    pub(super) fn session_artifacts(&self, cx: &App) -> Vec<SessionArtifact> {
         match &self.view {
             View::Code(view) => {
                 let mut found = code_artifacts(&view.blocks);
@@ -183,7 +183,12 @@ impl Workspace {
                 }
                 found
             }
-            View::Chat => chat_artifacts(self.open_chat.entries().iter().filter_map(|entry| entry.page.as_ref())),
+            View::Chat => chat_artifacts(
+                self.open_chat
+                    .entries(cx)
+                    .iter()
+                    .filter_map(|entry| entry.page.as_ref()),
+            ),
             _ => Vec::new(),
         }
     }

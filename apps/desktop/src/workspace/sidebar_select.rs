@@ -27,12 +27,36 @@ use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
 
+/// The bar's height, and how far its buttons sit from its edge on every side (the 1px ring included).
+const BAR_HEIGHT: f32 = 40.;
+const BAR_INSET: f32 = 4.;
+/// Where the count starts: the budget card's inset, the card the bar takes the place of.
+const BAR_TEXT_INSET: f32 = 12.;
+
+/// A bar button's corner: the bar's less the inset, so the two curves are concentric (`ui/tokens.rs`).
+fn bar_button_radius() -> f32 {
+    crate::tokens::radius::CARD - BAR_INSET
+}
+
 /// Which of the bar's menus is open: the Snooze presets, More, or More's Delete confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BulkMenu {
     Snooze,
     More,
     Delete,
+}
+
+/// The box of the bar's menu `which`: the row ⋯ menu's box and widths (`session_menu.rs`), so the two match. It lies on
+/// the floating ground: on a see-through window its `menu` fill sits on glass at the Transparency setting's Blur, on
+/// an opaque window the fill is solid (`glass::FloatingGround`).
+pub(super) fn bulk_menu_box(which: BulkMenu, palette: Palette) -> Stateful<Div> {
+    use crate::tokens::menu::{CONFIRM_WIDTH, MIN_WIDTH, SNOOZE_WIDTH};
+    let (id, width) = match which {
+        BulkMenu::Snooze => ("bulk-snooze-menu", SNOOZE_WIDTH),
+        BulkMenu::More => ("bulk-more-menu", MIN_WIDTH),
+        BulkMenu::Delete => ("bulk-delete-menu", CONFIRM_WIDTH),
+    };
+    menu_box(id, width, palette)
 }
 
 /// The picked sessions, where the next Shift-click's range starts, and whether the sidebar is in select mode.
@@ -542,17 +566,18 @@ impl Workspace {
             .iter()
             .filter(|session| self.session_mark(session, cx) == crate::code::Status::Running)
             .count();
-        // Icon buttons with a tooltip: the count keeps the room in a 244px bar.
+        // Icon buttons with a tooltip: the count keeps the room in a 240px bar. Each fills the bar's height less its
+        // inset, so its corner sits concentric in the bar's (`bar_button_radius`).
         let button = |id: &'static str, icon: Lucide, label: SharedString, open: bool| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .size(px(26.))
+                .size(px(BAR_HEIGHT - 2. * BAR_INSET))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(7.))
+                .rounded(px(bar_button_radius()))
                 .when(open, |button| button.bg(palette.selected))
                 .when(count == 0, |button| button.opacity(0.4))
                 .when(count > 0, |button| {
@@ -594,116 +619,114 @@ impl Workspace {
                 .child(div().flex_1().truncate().child(label))
         };
         let local = chrono::Local::now();
-        let body =
-            match menu {
-                Some(BulkMenu::Snooze) => Some(
-                    menu_box("bulk-snooze-menu", 300., palette).children(
-                        snooze::presets(local)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (label, at))| {
-                                h_flex()
-                                    .id(SharedString::from(format!("bulk-snooze-{index}")))
-                                    .h(px(30.))
-                                    .px(px(8.))
-                                    .gap(px(8.))
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .hover(|style| menu_item_hover(style, palette))
-                                    .child(div().flex_1().child(label))
-                                    .child(hint(snooze::wake_text(at, local), palette))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.bulk_update(|args| args.snoozed_until = Some(at), cx);
-                                    }))
-                            }),
-                    ),
-                ),
-                Some(BulkMenu::More) => Some(
-                    menu_box("bulk-more-menu", crate::tokens::menu::MIN_WIDTH, palette)
-                        .child(
-                            item(
-                                "bulk-pin",
-                                Some(Lucide::Pin),
-                                if all_pinned { tr("Unpin") } else { tr("Pin") },
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
+        let body = match menu {
+            Some(BulkMenu::Snooze) => Some(
+                bulk_menu_box(BulkMenu::Snooze, palette).children(snooze::presets(local).into_iter().enumerate().map(
+                    |(index, (label, at))| {
+                        h_flex()
+                            .id(SharedString::from(format!("bulk-snooze-{index}")))
+                            .h(px(30.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|style| menu_item_hover(style, palette))
+                            .child(div().flex_1().child(label))
+                            .child(hint(snooze::wake_text(at, local), palette))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.bulk_pin(cx);
-                            })),
+                                this.bulk_update(|args| args.snoozed_until = Some(at), cx);
+                            }))
+                    },
+                )),
+            ),
+            Some(BulkMenu::More) => Some(
+                bulk_menu_box(BulkMenu::More, palette)
+                    .child(
+                        item(
+                            "bulk-pin",
+                            Some(Lucide::Pin),
+                            if all_pinned { tr("Unpin") } else { tr("Pin") },
+                            false,
                         )
-                        .child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
-                        .child(
-                            item(
-                                "bulk-delete",
-                                Some(Lucide::Trash),
-                                format!("Delete {count}…").into(),
-                                true,
-                            )
-                            .on_click(sb.on(|sb, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                sb.filter.picked.menu = Some(BulkMenu::Delete);
-                                cx.notify();
-                            })),
-                        ),
-                ),
-                Some(BulkMenu::Delete) => {
-                    Some(
-                        menu_box("bulk-delete-menu", 300., palette)
-                            .child(
-                                div()
-                                    .px(px(8.))
-                                    .pt(px(6.))
-                                    .pb(px(2.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.foreground)
-                                    .child(if count == 1 {
-                                        tr("Delete 1 session?")
-                                    } else {
-                                        format!("Delete {count} sessions?").into()
-                                    }),
-                            )
-                            .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
-                                "The sessions and their history go away for everyone. Branches and pull requests \
-                                 stay on GitHub.",
-                            )))
-                            .when(running > 0, |body| {
-                                body.child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(
-                                    if running == 1 {
-                                        tr("1 is running and will be stopped.")
-                                    } else {
-                                        format!("{running} are running and will be stopped.").into()
-                                    },
-                                ))
-                            })
-                            .child(
-                                h_flex()
-                                    .px(px(4.))
-                                    .pb(px(4.))
-                                    .gap(px(6.))
-                                    .justify_end()
-                                    .child(
-                                        item("bulk-archive-instead", None, tr("Archive instead"), false).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.bulk_archive(window, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        item("bulk-delete-it", None, format!("Delete {count}").into(), true).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.bulk_delete(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            ),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bulk_pin(cx);
+                        })),
                     )
-                }
-                None => None,
-            };
+                    .child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
+                    .child(
+                        item(
+                            "bulk-delete",
+                            Some(Lucide::Trash),
+                            format!("Delete {count}…").into(),
+                            true,
+                        )
+                        .on_click(sb.on(|sb, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            sb.filter.picked.menu = Some(BulkMenu::Delete);
+                            cx.notify();
+                        })),
+                    ),
+            ),
+            Some(BulkMenu::Delete) => Some(
+                bulk_menu_box(BulkMenu::Delete, palette)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.foreground)
+                            .child(if count == 1 {
+                                tr("Delete 1 session?")
+                            } else {
+                                format!("Delete {count} sessions?").into()
+                            }),
+                    )
+                    .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
+                        "The sessions and their history go away for everyone. Branches and pull requests \
+                                 stay on GitHub.",
+                    )))
+                    .when(running > 0, |body| {
+                        body.child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(6.))
+                                .text_color(palette.muted)
+                                .child(if running == 1 {
+                                    tr("1 is running and will be stopped.")
+                                } else {
+                                    format!("{running} are running and will be stopped.").into()
+                                }),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .px(px(4.))
+                            .pb(px(4.))
+                            .gap(px(6.))
+                            .justify_end()
+                            .child(
+                                item("bulk-archive-instead", None, tr("Archive instead"), false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.bulk_archive(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                item("bulk-delete-it", None, format!("Delete {count}").into(), true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.bulk_delete(window, cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            ),
+            None => None,
+        };
         let popup = body.map(|body| {
             let body = body
                 .text_size(px(ROW_TEXT))
@@ -728,21 +751,25 @@ impl Workspace {
             tr("Esc to leave")
         };
         let active = count > 0;
+        // The bar is docked: a hairline ends the list over it, so a row the list clips stops on the line, not on the
+        // bar's corners. The bar's 1px ring is drawn inside it, so the padding is the inset less the ring.
         Some(
             v_flex()
-                .px(px(8.))
-                .pb(px(8.))
+                .p(px(8.))
+                .border_t_1()
+                .border_color(palette.border)
                 .child(
                     h_flex()
                         .id("bulk-bar")
                         .debug_selector(|| "bulk-bar".into())
                         .relative()
-                        .h(px(40.))
-                        .pl(px(10.))
-                        .pr(px(4.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
+                        .h(px(BAR_HEIGHT))
+                        .p(px(BAR_INSET - 1.))
+                        .pl(px(BAR_TEXT_INSET - 1.))
+                        .rounded(px(crate::tokens::radius::CARD))
                         .bg(palette.raised)
+                        .border_1()
+                        .border_color(palette.menu_ring())
                         .child(
                             v_flex()
                                 .flex_1()
@@ -750,7 +777,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.foreground)
                                         .child(format!("{count} selected")),
@@ -758,7 +785,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(palette.muted)
                                         .child(note),
                                 ),
@@ -814,7 +841,12 @@ mod ui_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Check, Picked, check_of, drawn_order, hidden};
+    use super::{Check, Picked, bar_button_radius, check_of, drawn_order, hidden};
+
+    #[test]
+    fn a_bar_button_s_corner_is_on_the_radius_scale() {
+        assert_eq!(bar_button_radius(), crate::tokens::radius::CONTROL);
+    }
     use crate::code::{CodeProject, CodeSession};
     use crate::project_groups::Groups;
     use std::collections::HashSet;

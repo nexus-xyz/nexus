@@ -223,6 +223,35 @@ struct SetupView {
     percent: Option<u8>,
     project: Option<Project>,
     reason: Option<String>,
+    /// Every repository the setup checks out, with its folder and base. An older host leaves it out.
+    #[serde(default)]
+    repos: Vec<SetupRepo>,
+}
+
+/// One repository a machine's setup checks out (contract.ts `CloudSetupRepo`).
+#[derive(Debug, Clone, serde::Deserialize)]
+struct SetupRepo {
+    folder: String,
+    branch: Option<String>,
+}
+
+/// The progress line while a machine clones: git's stage for one repository; for several, how many, each folder at its
+/// branch, then the stage ("Cloning 2 repositories: web (main), acme-api (develop) · Receiving objects").
+fn cloning_line(stage: String, repos: &[SetupRepo]) -> String {
+    if repos.len() < 2 {
+        return stage;
+    }
+    let each: Vec<String> = repos
+        .iter()
+        .map(|repo| {
+            format!(
+                "{} ({})",
+                repo.folder,
+                repo.branch.as_deref().unwrap_or("default branch")
+            )
+        })
+        .collect();
+    format!("Cloning {} repositories: {} · {stage}", repos.len(), each.join(", "))
 }
 
 /// Waits for `machine`'s own setup of `start`'s repository (`wb_cloud_setup`), with its progress in
@@ -259,9 +288,10 @@ async fn attach_setup(machines: &Machines, machine: &str, start: &CloudStart) ->
                 break Err(format!("Setting up {} failed: {reason}", view.repo.unwrap_or_default()));
             }
             "setup" => start.cloning.set(Some((words::RUNNING_SETUP.into(), None))),
-            "cloning" => start
-                .cloning
-                .set(Some((view.stage.unwrap_or_else(|| "Starting".into()), view.percent))),
+            "cloning" => start.cloning.set(Some((
+                cloning_line(view.stage.unwrap_or_else(|| "Starting".into()), &view.repos),
+                view.percent,
+            ))),
             _ => break Ok(None),
         }
         tokio::time::sleep(CLONE_POLL).await;
