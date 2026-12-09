@@ -10,6 +10,11 @@
 //! microphone never stays open behind it. When the call ends, its end-of-call card goes in the session's log as a typed
 //! event (`wb_voice_call`), so the transcript draws it at its place and again when the session opens later
 //! (`Block::Voice`).
+//!
+//! The main chat's composer (`View::Chat`) has the same button and pane: each spoken turn goes out through the chat's
+//! send, as typed, and the end of its answer is said (`voice/chat_relay.rs`). The call ends when another chat opens.
+//! A chat has no typed events to keep a card in, so a chat's call leaves none. The side chat runs its own call
+//! (`side_chat/voice.rs`).
 
 use std::rc::Rc;
 
@@ -21,24 +26,27 @@ use super::{View, Workspace};
 use crate::code::Block;
 use crate::palette::Palette;
 use crate::voice::call::VoiceReply;
+use crate::voice::chat_relay::{ChatRelay, Line};
 use crate::voice::relay::{Relay, Relayed, session_message};
 use crate::voice::{VoiceEvent, VoicePane};
 
 /// What the call says when its message did not reach the session.
 const UNSENT: &str = "The message didn't reach the session. Say it again.";
 
-/// Where a call is open: New session, before its session exists, or one session.
+/// Where a call is open: New session, before its session exists, one session, or the main chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     New,
     Session(String),
+    Chat,
 }
 
-/// The place the view shows, if it has a Code composer.
+/// The place the view shows, if it has a composer that takes a call.
 pub(super) fn place_of(view: &View) -> Option<Place> {
     match view {
         View::NewCode => Some(Place::New),
         View::Code(view) => Some(Place::Session(view.id.clone())),
+        View::Chat => Some(Place::Chat),
         _ => None,
     }
 }
@@ -55,6 +63,8 @@ struct SessionCall {
     pane: Entity<VoicePane>,
     /// The spoken turn waiting for the agent's turn to end.
     relay: Option<Relay>,
+    /// In the main chat: the spoken turn waiting for its answer to end.
+    chat: Option<ChatRelay>,
     /// In New session: the spoken turn that starts the session, until the session's view opens.
     launching: Option<u64>,
     _subscription: Subscription,
@@ -95,7 +105,7 @@ pub(super) fn sent(place: &Place, since: i64, moved: bool, left: bool, note: Opt
     }
     match place {
         Place::New => Sent::Starting,
-        Place::Session(_) => Sent::Follow(since),
+        Place::Session(_) | Place::Chat => Sent::Follow(since),
     }
 }
 
@@ -153,8 +163,9 @@ impl SessionVoice {
     /// waited for: its session no longer shows, so its end would never be read here.
     fn settle(&mut self, mut call: SessionCall, cx: &mut App) {
         call.pane.update(cx, |pane, cx| pane.end(cx));
-        if let Some(relay) = call.relay.take() {
-            answer(&call.pane, relay.turn, VoiceReply::unanswered(), cx);
+        let waiting = call.relay.take().map(|relay| relay.turn);
+        if let Some(turn) = waiting.or(call.chat.take().map(|chat| chat.turn)) {
+            answer(&call.pane, turn, VoiceReply::unanswered(), cx);
         }
         self.ending.push(call);
     }
@@ -187,6 +198,27 @@ impl SessionVoice {
         answer(&call.pane, turn, reply, cx);
     }
 
+    /// Another chat opens in the chat view, or the chat closes: a call in the chat ends with it.
+    pub(super) fn end_chat(&mut self, cx: &mut App) {
+        if self.call.as_ref().is_some_and(|call| call.place == Place::Chat)
+            && let Some(call) = self.call.take()
+        {
+            self.settle(call, cx);
+        }
+    }
+
+    /// The open chat's messages moved: a spoken turn whose answer ended hears it.
+    pub(super) fn follow_chat(&mut self, lines: &[Line], cx: &mut App) {
+        let Some(call) = self.call.as_mut().filter(|call| call.place == Place::Chat) else {
+            return;
+        };
+        let Some(reply) = call.chat.as_ref().and_then(|chat| chat.follow(lines)) else {
+            return;
+        };
+        let turn = call.chat.take().map_or(0, |chat| chat.turn);
+        answer(&call.pane, turn, reply, cx);
+    }
+
     /// A message to `session` failed to send, or the session started as it failed to start: a spoken turn waiting on
     /// it hears so, and the person can say it again.
     pub(super) fn unsent(&mut self, session: &str, cx: &mut App) {
@@ -216,14 +248,16 @@ fn answer(pane: &Entity<VoicePane>, turn: u64, reply: VoiceReply, cx: &mut App) 
     pane.update(cx, |pane, cx| pane.answered(turn, reply, cx));
 }
 
-/// The Code composer on screen, as far as voice cares.
+/// The composer on screen, as far as voice cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Composer {
     /// New session's.
     New,
     /// A session's. `starting`: the session is still being made. `runs`: this window has commands for it.
     Session { starting: bool, runs: bool },
-    /// No Code composer.
+    /// The main chat's.
+    Chat,
+    /// No composer that takes a call.
     None,
 }
 
@@ -231,13 +265,14 @@ pub(super) enum Composer {
 /// account's AI usage), with this window running the Code sessions (not read-only while the Nexus app runs them), and
 /// wherever that composer can send: New session, or a session at rest or at work, here or on a server, asleep or not.
 /// A session still being made cannot take a message yet. It needs no agent API: the session's own agent answers.
+/// The main chat's composer sends wherever it shows to someone signed in: its answers come from Gateway.
 pub(super) fn offered(built: bool, signed_in: bool, runner: bool, composer: Composer) -> bool {
     built
         && signed_in
-        && runner
         && match composer {
-            Composer::New => true,
-            Composer::Session { starting, runs } => !starting && runs,
+            Composer::New => runner,
+            Composer::Session { starting, runs } => runner && !starting && runs,
+            Composer::Chat => true,
             Composer::None => false,
         }
 }
@@ -250,6 +285,7 @@ pub(super) fn available(ws: &Workspace) -> bool {
             starting: view.pending.is_some(),
             runs: ws.runs(&view.id).is_some(),
         },
+        View::Chat if matches!(ws.auth, super::Auth::SignedIn) => Composer::Chat,
         _ => Composer::None,
     };
     offered(
@@ -307,6 +343,7 @@ pub(super) fn start_with(
         place,
         pane,
         relay: None,
+        chat: None,
         launching: None,
         _subscription: subscription,
     });
@@ -375,6 +412,8 @@ fn relay(
     }
     let since = match &ws.view {
         View::Code(view) => view.last_seq,
+        // The chat's messages are counted: the spoken one is the first person's message after them.
+        View::Chat => ws.open_chat.entries().len() as i64,
         _ => i64::MIN,
     };
     ws.stash_for_voice(window, cx);
@@ -392,6 +431,7 @@ fn relay(
         return;
     };
     match sent(&place, since, call.place != place, left, note.as_deref()) {
+        Sent::Follow(since) if place == Place::Chat => call.chat = Some(ChatRelay::new(turn, since as usize)),
         Sent::Follow(since) => call.relay = Some(Relay::new(turn, since)),
         Sent::Starting | Sent::Moved => {}
         Sent::Refused(note) => {
@@ -409,7 +449,33 @@ fn relay(
     }
 }
 
-/// The session's view, or New session's, with the call's pane beside it, or over it in a narrow window, as the Assistant places it.
+/// The open chat's messages moved (a delta, the answer's end, a stop): a spoken turn in the chat hears its answer.
+pub(super) fn follow_chat(ws: &mut Workspace, cx: &mut App) {
+    if !ws
+        .code_state
+        .voice
+        .call
+        .as_ref()
+        .is_some_and(|call| call.chat.is_some())
+    {
+        return;
+    }
+    let lines: Vec<Line> = ws
+        .open_chat
+        .entries()
+        .iter()
+        .map(|entry| Line {
+            user: entry.role == crate::model::Role::User,
+            text: &entry.streamed,
+            streaming: entry.streaming,
+            stopped: entry.stopped,
+            error: entry.error.as_deref(),
+        })
+        .collect();
+    ws.code_state.voice.follow_chat(&lines, cx);
+}
+
+/// The session's view, or New session's, or the chat's, with the call's pane beside it, or over it in a narrow window, as the Assistant places it.
 pub(super) fn beside(ws: &Workspace, session: AnyElement, window: &Window, palette: Palette, cx: &App) -> AnyElement {
     let Some(pane) = open_pane(ws, cx) else { return session };
     let wide = f32::from(window.viewport_size().width) >= 900.;

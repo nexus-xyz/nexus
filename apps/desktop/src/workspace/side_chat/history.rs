@@ -177,6 +177,11 @@ impl SideChat {
             // What answered an earlier version shown read-only dims, unless it is a message that dims itself.
             let dim = version.dim && !matches!(self.blocks[ix].inner(), Block::User { rewound: true, .. });
             let place = place.clone();
+            // A voice call's end-of-call card, as the session's transcript draws it (`voice.rs`).
+            if let Block::Voice(summary) = &self.blocks[ix] {
+                let card = crate::voice::summary_card(ix, summary, p, window, cx);
+                return row.when(dim, |row| row.opacity(0.5)).child(card).into_any_element();
+            }
             // While a message is edited, the rows Send would replace dim under the editor's line.
             let replaced = self.history.edited_row.is_some_and(|edited| ix > edited);
             return row

@@ -163,7 +163,16 @@ fn the_voice_button_shows_wherever_the_composer_can_send() {
         assert!(!offered(true, false, true, composer), "signed out");
         assert!(!offered(false, true, true, composer), "a build without voice");
     }
-    assert!(!offered(true, true, true, Composer::None), "no Code composer");
+    assert!(
+        !offered(true, true, true, Composer::None),
+        "no composer that takes a call"
+    );
+    assert!(
+        offered(true, true, false, Composer::Chat),
+        "the main chat needs no Code runner"
+    );
+    assert!(!offered(true, false, true, Composer::Chat), "signed out");
+    assert!(!offered(false, true, true, Composer::Chat), "a build without voice");
 }
 
 #[test]
@@ -195,6 +204,21 @@ fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
     assert_eq!(
         sent(&Place::New, i64::MIN, false, true, Some("Choose a project.")),
         Sent::Refused("Choose a project.".into())
+    );
+    assert_eq!(
+        sent(&Place::Chat, 3, false, false, None),
+        Sent::Follow(3),
+        "the chat counts its messages"
+    );
+    assert_eq!(
+        sent(
+            &Place::Chat,
+            3,
+            false,
+            true,
+            Some("Wait for the current account to finish loading before sending.")
+        ),
+        Sent::Refused("Wait for the current account to finish loading before sending.".into())
     );
 }
 
@@ -441,5 +465,92 @@ fn the_first_spoken_turn_in_new_session_is_the_sessions_first_prompt(cx: &mut Te
         assert_eq!(call.place, Place::Session(view.id.clone()));
         assert_eq!(call.relay, Some(Relay::new(1, i64::MIN)));
         assert!(!pane.read(cx).ended());
+    });
+}
+
+fn chat_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui_kit::VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = Task::ready(());
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        workspace.view = View::Chat;
+        workspace
+    })
+}
+
+/// The main chat: the call is the chat's, its spoken turn hears the answer once it ends, and opening another chat ends
+/// the call. A chat has no typed events, so no card is sent anywhere.
+#[gpui_kit::test]
+fn a_chats_call_says_the_answer_and_ends_with_the_chat(cx: &mut TestAppContext) {
+    let (workspace, cx) = chat_workspace(cx);
+    cx.run_until_parked();
+    let pane = open_call(&workspace, cx);
+    workspace.update(cx, |workspace, cx| {
+        assert_eq!(place_of(&workspace.view), Some(Place::Chat));
+        assert_eq!(workspace.code_state.voice.pane(&Place::Chat, cx), Some(pane.clone()));
+        workspace.code_state.voice.call.as_mut().unwrap().chat = Some(ChatRelay::new(1, 0));
+        let asked = Line {
+            user: true,
+            text: "What is Nexus?",
+            streaming: false,
+            stopped: false,
+            error: None,
+        };
+        let mut answer = Line {
+            user: false,
+            text: "Nexus is",
+            streaming: true,
+            stopped: false,
+            error: None,
+        };
+        workspace
+            .code_state
+            .voice
+            .follow_chat(&[asked.clone(), answer.clone()], cx);
+        assert!(
+            workspace.code_state.voice.call.as_ref().unwrap().chat.is_some(),
+            "it still streams"
+        );
+        answer.streaming = false;
+        answer.text = "Nexus is a workbench for agents.";
+        workspace.code_state.voice.follow_chat(&[asked, answer], cx);
+        assert!(
+            workspace.code_state.voice.call.as_ref().unwrap().chat.is_none(),
+            "answered"
+        );
+        // Another chat opens in the chat view: the call ends with this one.
+        workspace.clear_chat(cx);
+        assert!(workspace.code_state.voice.pane(&Place::Chat, cx).is_none());
+        assert!(pane.read(cx).ended());
+    });
+}
+
+/// The chat's composer shows the button signed in, and the chat's view draws the pane beside it while a call is open.
+#[gpui_kit::test]
+fn the_chat_composer_offers_voice_and_draws_the_pane(cx: &mut TestAppContext) {
+    let (workspace, cx) = chat_workspace(cx);
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            available(workspace),
+            crate::voice::speaker::BUILT && workspace.session_account_gateway().is_some()
+        );
+    });
+    open_call(&workspace, cx);
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(open_pane(workspace, cx).is_some(), "the pane is the chat's");
     });
 }

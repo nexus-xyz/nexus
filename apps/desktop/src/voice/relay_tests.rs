@@ -101,7 +101,10 @@ fn a_long_answer_is_cut_to_its_first_sentences() {
     let long = "First point is short. ".repeat(30);
     let spoken = brief(&long);
     assert!(spoken.ends_with("The rest is in the session."), "{spoken}");
-    assert!(spoken.chars().count() <= BRIEF_CHARS + REST.len() + 1, "{spoken}");
+    assert!(
+        spoken.chars().count() <= BRIEF_CHARS + "The rest is in the session.".len() + 1,
+        "{spoken}"
+    );
     assert_eq!(brief("Done."), "Done.");
     let one = format!("{}.", "word ".repeat(100));
     assert!(brief(&one).ends_with("… The rest is in the session."));
@@ -110,7 +113,7 @@ fn a_long_answer_is_cut_to_its_first_sentences() {
 #[test]
 fn a_turn_without_words_an_interrupted_one_and_a_failed_one_are_said_plainly() {
     let silent = vec![user(11, "go"), turn(12, TurnStatus::Completed)];
-    assert_eq!(said(Relay::new(1, 10).follow(&silent)).0, DONE);
+    assert_eq!(said(Relay::new(1, 10).follow(&silent)).0, done(SESSION));
     let stopped = vec![
         user(11, "go"),
         Block::Text("Half".into()),
@@ -169,4 +172,17 @@ fn a_linked_sessions_message_is_not_the_persons() {
         turn(12, TurnStatus::Completed),
     ];
     assert_eq!(relay.follow(&blocks), None);
+}
+
+#[test]
+fn a_side_chats_turn_names_the_side_chat_as_its_place() {
+    let mut relay = Relay::in_place(1, 10, "side chat");
+    let long = "First point is short. ".repeat(30);
+    let blocks = vec![user(11, "go"), Block::Text(long), turn(12, TurnStatus::Completed)];
+    assert!(said(relay.follow(&blocks)).0.ends_with("The rest is in the side chat."));
+    let silent = vec![user(11, "go"), turn(12, TurnStatus::Completed)];
+    assert_eq!(
+        said(Relay::in_place(1, 10, "side chat").follow(&silent)).0,
+        "Done. The details are in the side chat."
+    );
 }

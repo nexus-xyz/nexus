@@ -479,6 +479,8 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
+        // A spoken turn in the chat hears its answer once it ends (`session_voice.rs`).
+        super::super::session_voice::follow_chat(self, cx);
         if streamed
             && shown_before
                 == (

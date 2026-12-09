@@ -872,8 +872,8 @@ impl Workspace {
                     })
                     .child(self.render_mic(palette, cx))
                     // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever this composer
-                    // can send.
-                    .when(code && !trading && super::session_voice::available(self), |bar| {
+                    // can send: New session, a session, or the main chat.
+                    .when(!trading && super::session_voice::available(self), |bar| {
                         bar.child(super::session_voice::button(self, palette, cx))
                     })
                     .child(toolbar_slot(
