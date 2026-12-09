@@ -186,7 +186,7 @@ impl AgentFiles {
                 let overrides = overrides.into_iter().flat_map(|pair| ["-c".to_string(), pair]);
                 args.splice(at..at, overrides);
             }
-            // OpenCode takes no MCP server from this host; adding one needs the fence too (the module's notes).
+            // OpenCode receives the fenced built-in server through ACP.
             Some(
                 nexus_client::agent_entries::Agent::Antigravity
                 | nexus_client::agent_entries::Agent::Opencode
