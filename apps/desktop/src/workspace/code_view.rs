@@ -1110,10 +1110,14 @@ impl Workspace {
         self.code_form.api_once = false;
         runs.create(view.id.clone(), new);
         let launch_motion = self.launch_motion.clone();
+        // A voice call whose spoken turn starts the session goes on in it (`session_voice.rs`).
+        let voice = self.code_state.voice.set_aside();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
+        let draft = view.id.clone();
         self.set_view(View::Code(view), cx);
+        self.code_state.voice.bring_back(voice, &draft, cx);
         self.scroll.scroll_to_bottom();
     }
 
@@ -1233,6 +1237,8 @@ impl Workspace {
             self.side.prepare_project_ide_handoff(&pending.new.project_id, id);
         }
         view.id = id.to_string();
+        // A voice call in the new session follows its id (`session_voice.rs`).
+        self.code_state.voice.renamed(draft, id);
         // A session started here: its first output counts, as the Nexus app's launched session.
         view.auto_browser = super::auto_preview::AutoBrowser::new(true);
         view.navigation_fresh = true;

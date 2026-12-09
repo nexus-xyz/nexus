@@ -155,7 +155,8 @@ create table if not exists threads (
   handoff_from text,
   handoff_at integer,
   cross_project integer not null default 0,
-  idle_reaped integer not null default 0
+  idle_reaped integer not null default 0,
+  merged_head text
 );
 create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
@@ -801,6 +802,8 @@ impl Store {
             ("threads", "acted_at", "integer"),
             ("threads", "cross_project", "integer not null default 0"),
             ("threads", "idle_reaped", "integer not null default 0"),
+            // merged_head: no merge into its parent archived it.
+            ("threads", "merged_head", "text"),
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
@@ -1243,10 +1246,10 @@ impl Store {
                    archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by,
                    group_id, depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop,
                    snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-                   cross_project)
+                   cross_project, merged_head)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
                    ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41,
-                   ?42, ?43, ?44, ?45, ?46, ?47)",
+                   ?42, ?43, ?44, ?45, ?46, ?47, ?48)",
                 params![
                     s.id,
                     s.project_id,
@@ -1296,6 +1299,7 @@ impl Store {
                     s.provider.as_ref().map(nexus_providers::InstanceId::as_str),
                     handoff_json(s),
                     s.cross_project,
+                    s.aside.merged_head,
                 ],
             )
             .map_err(name_clash)?;
@@ -1393,7 +1397,8 @@ impl Store {
                    listed_at = ?27, pinned = ?28, source_thread_id = ?29, limit_stop = ?30, snoozed_until = ?31,
                    settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
                    pull_requests = ?38, fast = ?39,
-                   acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42
+                   acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42,
+                   merged_head = ?43
                  where id = ?1",
             )
             .map_err(sql)?
@@ -1440,6 +1445,7 @@ impl Store {
                 s.acted_at,
                 s.provider.as_ref().map(nexus_providers::InstanceId::as_str),
                 handoff_json(s),
+                s.aside.merged_head,
             ])
             .map_err(name_clash)?;
         Ok(())
@@ -1481,7 +1487,7 @@ impl Store {
         archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by, group_id,
         depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop, snoozed_until,
         settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-        cross_project";
+        cross_project, merged_head";
 
     fn read_thread(row: &rusqlite::Row) -> rusqlite::Result<ThreadRecord> {
         let sessions: String = row.get(12)?;
@@ -1559,6 +1565,7 @@ impl Store {
                     settled_at: row.get(36)?,
                     settled_by: row.get::<_, Option<i64>>(37)?.map(|number| number as u64),
                     keep_listed: row.get(38)?,
+                    merged_head: row.get(47)?,
                 },
             },
             native_id: row.get(10)?,
@@ -2090,7 +2097,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0,\n  merged_head text\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2110,7 +2117,8 @@ mod tests {
                 && !old_schema.contains("handoff_from")
                 && !old_schema.contains("handoff_at")
                 && !old_schema.contains("cross_project")
-                && !old_schema.contains("idle_reaped"),
+                && !old_schema.contains("idle_reaped")
+                && !old_schema.contains("merged_head"),
             "the test strips the newer columns"
         );
         db.execute_batch(&old_schema).unwrap_or_else(|e| panic!("{e}"));
@@ -2215,6 +2223,7 @@ mod tests {
             settled_at: Some(8_000),
             settled_by: Some(42),
             keep_listed: true,
+            merged_head: None,
         };
         store.save_thread(&old).unwrap_or_else(|e| panic!("{e}"));
         old.delivered_seq = 7;
@@ -2503,6 +2512,7 @@ mod tests {
             settled_at: Some(8_000),
             settled_by: Some(42),
             keep_listed: true,
+            merged_head: Some("a1b2".into()),
         };
         store.insert_thread(&session)?;
         assert_eq!(store.thread("a")?, Some(session.clone()), "insert");
@@ -2515,6 +2525,7 @@ mod tests {
             settled_at: Some(6_000),
             settled_by: Some(43),
             keep_listed: false,
+            merged_head: Some("c3d4".into()),
         };
         store.save_thread(&session)?;
         assert_eq!(store.thread("a")?, Some(session), "save");

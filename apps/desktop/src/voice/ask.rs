@@ -1,11 +1,13 @@
 //! How a voice turn is asked (Nexus UI's `voice/voice-ask.ts`): the same `POST /agent/ask` the typed chat sends
-//! (`crate::agent`), in the same conversation, read to its `done` event. A conversation the ask starts is kept, so the
-//! next turn and the thread continue it.
+//! (`crate::agent`), in the same conversation, marked as spoken. Its text is cut into sentences as it streams, so the
+//! voice starts with the first one; the `done` event's reply is what lands in the thread. A conversation the ask
+//! starts is kept, so the next turn and the thread continue it.
 
 use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 use serde_json::Value;
 
 use super::call::{POOR_CONNECTION, VoiceReply};
+use super::sentences::{Splitter, spoken};
 use super::spoken::spoken_reply;
 use crate::agent::Chunk;
 
@@ -20,6 +22,18 @@ pub struct AskReading {
     reply: Option<Reply>,
     failed: Option<VoiceReply>,
     broken: bool,
+    sentences: Splitter,
+}
+
+/// What one chunk of the answer gave.
+#[derive(Debug, Default, PartialEq)]
+pub struct Read {
+    /// The conversation the ask started, the moment the API names it.
+    pub kept: Option<String>,
+    /// The answer's text came in this chunk.
+    pub text: bool,
+    /// The sentences it completed, as the voice says them.
+    pub sentences: Vec<String>,
 }
 
 fn problem(problem: rules::Problem) -> VoiceReply {
@@ -30,8 +44,8 @@ fn problem(problem: rules::Problem) -> VoiceReply {
 }
 
 impl AskReading {
-    /// The next chunk. Returns the conversation the ask started, the moment the API names it.
-    pub fn chunk(&mut self, chunk: Chunk) -> Option<String> {
+    /// The next chunk.
+    pub fn chunk(&mut self, chunk: Chunk) -> Read {
         let events = match chunk {
             Chunk::Head { status, content_type } => {
                 self.status = Some(status);
@@ -53,23 +67,33 @@ impl AskReading {
             }
             Chunk::End => self.events.as_mut().map(EventReader::finish).unwrap_or_default(),
         };
-        let mut kept = None;
+        let mut read = Read::default();
         for event in events {
             match event {
-                Event::Started { conversation } => kept = Some(conversation),
+                Event::Started { conversation } => read.kept = Some(conversation),
+                Event::Text { delta } => {
+                    read.text = true;
+                    read.sentences.extend(
+                        self.sentences
+                            .push(&delta)
+                            .iter()
+                            .map(|piece| spoken(piece))
+                            .filter(|said| !said.is_empty()),
+                    );
+                }
                 Event::Done { reply } => {
                     if !reply.conversation.is_empty() {
-                        kept = Some(reply.conversation.clone());
+                        read.kept = Some(reply.conversation.clone());
                     }
                     self.reply = Some(reply);
                 }
                 Event::Error { status, error, detail } => {
                     self.failed = Some(problem(rules::problem(status, Some(&error), Some(&detail))))
                 }
-                Event::Model { .. } | Event::Text { .. } | Event::Step { .. } => {}
+                Event::Model { .. } | Event::Step { .. } => {}
             }
         }
-        kept
+        read
     }
 
     /// What the call hears once the answer ended.
@@ -116,9 +140,36 @@ mod tests {
             Chunk::Data(lines.as_bytes().to_vec()),
             Chunk::End,
         ] {
-            kept.extend(reading.chunk(chunk));
+            kept.extend(reading.chunk(chunk).kept);
         }
         (reading, kept)
+    }
+
+    fn text(delta: &str) -> String {
+        format!("event: text\ndata: {}\n\n", serde_json::json!({ "delta": delta }))
+    }
+
+    #[test]
+    fn the_text_is_said_sentence_by_sentence_as_it_streams() {
+        let mut reading = AskReading::default();
+        reading.chunk(Chunk::Head {
+            status: 200,
+            content_type: "text/event-stream".into(),
+        });
+        let mut read = |data: String| reading.chunk(Chunk::Data(data.into_bytes()));
+        let first = read(text("**Booked.** Nopa"));
+        assert!(first.text);
+        assert_eq!(
+            first.sentences,
+            ["Booked."],
+            "the first sentence goes as soon as it is whole"
+        );
+        assert!(read(text(", Friday at 7")).sentences.is_empty());
+        assert_eq!(
+            read(text(":30. See [it](https://x.example).\n")).sentences,
+            ["Nopa, Friday at 7:30.", "See it."]
+        );
+        assert!(!read("event: step\ndata: {\"line\":\"Searching\"}\n\n".into()).text);
     }
 
     #[test]

@@ -700,7 +700,7 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
         .await
         .err()
         .unwrap_or_default();
-    assert!(refused.contains("Stop its crew first"), "{refused}");
+    assert!(refused.contains("Stop them first"), "{refused}");
 
     s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;

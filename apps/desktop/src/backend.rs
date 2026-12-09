@@ -317,9 +317,9 @@ pub trait Backend: Send + Sync {
     fn hear(&self) -> crate::voice::Hearing {
         crate::voice::Hearing::unavailable()
     }
-    /// Voice mode's voice (`voice/gateway_voice.rs`): one piece of an answer as MP3. A backend with no voice refuses
+    /// Voice mode's voice (`voice/gateway_voice.rs`): one sentence of an answer as MP3. A backend with no voice refuses
     /// as a Gateway with no key does, and the system voice speaks.
-    fn say(&self, _text: String) -> crate::voice::gateway_voice::Fetching {
+    fn say(&self, _ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
         crate::voice::gateway_voice::Fetching::refused(crate::voice::gateway_voice::Refusal::NotConfigured)
     }
 
@@ -560,8 +560,8 @@ impl Backend for Gateway {
     fn hear(&self) -> crate::voice::Hearing {
         Gateway::hear(self)
     }
-    fn say(&self, text: String) -> crate::voice::gateway_voice::Fetching {
-        Gateway::say(self, text)
+    fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        Gateway::say(self, ask)
     }
     fn search(&self, seq: u64, query: String) {
         Gateway::search(self, seq, query)
