@@ -366,6 +366,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         CloudTrialBusy => "Every free cloud machine is in use. Try again in a few minutes.",
         CloudTrialLimit => "Your organization runs one cloud machine at a time. Put the other one to sleep.",
         CloudUnavailable => "Cloud machines aren't available on this Nexus yet.",
+        ConcurrencyLimit => "Your organization has too many requests in progress. Wait for one to finish and retry.",
         Conflict => "The session or machine changed during the start. Refresh and try again.",
         ConnectionExpired => "Your GitHub connection expired. Reconnect it in Nexus and try again.",
         ConnectionRequired => {
@@ -386,6 +387,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         DeviceUnavailable => {
             "This computer cannot run a local session for you. Pick another computer or start in the cloud."
         }
+        Draining => "Nexus is restarting. Try the cloud start again in a moment.",
         FanOutLimit => "This session has reached its limit of running subsessions. Wait for one to finish or stop one.",
         Forbidden => "Your role in this organization can't use cloud machines. Ask an admin if you need one.",
         GatewayAccessDenied => {
@@ -456,6 +458,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         }
         OperatorLogUnavailable => "Nexus could not record this operator action. Wait and try again.",
         OperatorScope => "The operator grant does not allow cloud starts. Ask the organization for access.",
+        Overloaded => "Nexus is handling too many requests. Wait a moment and try again.",
         PayerMismatch => {
             "A subsession uses the same payment option as its parent. Choose the parent's option or leave it unset."
         }
@@ -487,6 +490,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         RepoSetupUnavailable => {
             "This project's setup can't run in the cloud yet. Check that you and the Nexus GitHub App can read the repository."
         }
+        RequestBodyBudgetFull => "Nexus is busy receiving requests. Wait a moment and try again.",
         RequestTimeout => "Nexus did not receive the whole request in time. Check your connection and try again.",
         RequestTooLarge => "The start request is too large. Shorten the first message or remove attachments and retry.",
         RoleRequired => "Your role does not allow you to start cloud sessions. Ask an organization admin for access.",
@@ -500,6 +504,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         SandboxStarting => "The cloud provider is starting the machine. Wait a moment and try again.",
         SnapshotDataExpired => "This machine's saved disk is no longer available. Start a new cloud session.",
         SshHostKeyUnavailable => "The cloud machine's secure connection is not ready. Try again in a moment.",
+        Timeout => "Nexus did not finish the cloud start in time. Check your sessions before trying again.",
         TreeSpendCap => {
             "These sessions reached their shared spending limit. Continue in an open session or report back to the parent."
         }
@@ -510,34 +515,6 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         Unprocessable => "Nexus could not use these session settings. Choose the settings again and retry.",
         UnsupportedCloudModel => "No cloud agent runs this model. Pick a different model or start a local session.",
         UpstreamError => "A service Nexus needs did not answer. Try again in a moment.",
-    }
-}
-
-#[cfg(test)]
-mod refusal_tests {
-    use super::*;
-
-    #[test]
-    fn cloud_start_refusals_show_specific_words_and_fall_back_for_new_codes() {
-        let refuse = |code: &str| {
-            refused(&nexus_cloud::Error::Api {
-                status: 409,
-                code: code.into(),
-                message: code.into(),
-            })
-        };
-        assert_eq!(
-            refuse("github_connection_required"),
-            "Connect GitHub in Nexus first, so the cloud can clone the project."
-        );
-        assert_eq!(
-            refuse("tree_spend_cap"),
-            "These sessions reached their shared spending limit. Continue in an open session or report back to the parent."
-        );
-        assert_eq!(
-            refuse("future_refusal"),
-            "The cloud session could not start. Try again or contact Nexus support if it keeps failing."
-        );
     }
 }
 
@@ -647,4 +624,56 @@ pub const PANEL_NO_PORTS: &str = "Nothing listens on a port yet. Ask the agent t
 pub fn shared_line(port: u16, copied: bool) -> String {
     let copied = if copied { "Link copied. " } else { "" };
     format!("{copied}Anyone with the link can open port {port}.")
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn every_contract_cloud_start_refusal_has_its_own_words() {
+        let source = include_str!("../../../../crates/nexus-client/contract/openapi.json");
+        let contract: serde_json::Value = serde_json::from_str(source).expect("Gateway contract");
+        let mut messages = std::collections::BTreeMap::new();
+        for path in ["/v1/sessions", "/v1/cloud/machines"] {
+            let responses = contract["paths"][path]["post"]["responses"].as_object().expect(path);
+            for codes in responses
+                .values()
+                .filter_map(|response| response["x-nexus-refusal-codes"].as_object())
+            {
+                for code in codes.keys() {
+                    let parsed = CloudStartRefusal::from_code(code).unwrap_or_else(|| panic!("missing code {code}"));
+                    let message = refusal_words(parsed);
+                    assert!(!message.is_empty(), "{code}");
+                    if let Some(previous) = messages.insert(message, code) {
+                        assert_eq!(previous, code, "{message}");
+                    }
+                }
+            }
+        }
+        assert!(!messages.is_empty());
+    }
+
+    #[test]
+    fn cloud_start_refusals_show_specific_words_and_fall_back_for_new_codes() {
+        let refuse = |code: &str| {
+            refused(&nexus_cloud::Error::Api {
+                status: 409,
+                code: code.into(),
+                message: code.into(),
+            })
+        };
+        assert_eq!(
+            refuse("github_connection_required"),
+            "Connect GitHub in Nexus first, so the cloud can clone the project."
+        );
+        assert_eq!(
+            refuse("tree_spend_cap"),
+            "These sessions reached their shared spending limit. Continue in an open session or report back to the parent."
+        );
+        assert_eq!(
+            refuse("future_refusal"),
+            "The cloud session could not start. Try again or contact Nexus support if it keeps failing."
+        );
+    }
 }

@@ -4554,6 +4554,7 @@
               "cloud_machine_limit": "The caller reached the live machine limit.",
               "cloud_trial_busy": "The shared trial machine pool is full.",
               "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
+              "concurrency_limit": "The organization reached its limit of in-flight requests.",
               "rate_limited": "The caller or client sent too many requests."
             }
           },
@@ -4596,7 +4597,23 @@
               "cloud_stopped": "New cloud machines are paused.",
               "cloud_unavailable": "Cloud compute is unavailable.",
               "database_busy": "The database is busy.",
-              "operator_log_unavailable": "Gateway could not record this operator's action."
+              "draining": "Gateway is temporarily closing to new work.",
+              "operator_log_unavailable": "Gateway could not record this operator's action.",
+              "overloaded": "Gateway reached its total limit of in-flight requests.",
+              "request_body_budget_full": "Gateway cannot take more request bodies yet."
+            }
+          },
+          "504": {
+            "description": "The request exceeded the Gateway deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-nexus-refusal-codes": {
+              "timeout": "Gateway did not complete the request before its deadline."
             }
           },
           "5XX": {
@@ -6181,6 +6198,7 @@
               "cloud_machine_limit": "The caller reached the live machine limit.",
               "cloud_trial_busy": "The shared trial machine pool is full.",
               "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
+              "concurrency_limit": "The organization reached its limit of in-flight requests.",
               "rate_limited": "The caller or client sent too many requests."
             }
           },
@@ -6223,7 +6241,23 @@
               "cloud_stopped": "New cloud machines are paused.",
               "cloud_unavailable": "Cloud compute is unavailable.",
               "database_busy": "The database is busy.",
-              "operator_log_unavailable": "Gateway could not record this operator's action."
+              "draining": "Gateway is temporarily closing to new work.",
+              "operator_log_unavailable": "Gateway could not record this operator's action.",
+              "overloaded": "Gateway reached its total limit of in-flight requests.",
+              "request_body_budget_full": "Gateway cannot take more request bodies yet."
+            }
+          },
+          "504": {
+            "description": "The request exceeded the Gateway deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-nexus-refusal-codes": {
+              "timeout": "Gateway did not complete the request before its deadline."
             }
           },
           "5XX": {
