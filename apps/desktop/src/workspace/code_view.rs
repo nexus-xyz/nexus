@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 use crate::ui::format;
+use crate::ui::short_links::short_links;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -287,7 +288,7 @@ impl CodeView {
             setup_scrolls: Default::default(),
             queue: Default::default(),
             reads: Default::default(),
-            cite: super::cite_selection::CiteState::new(cx.focus_handle()),
+            cite: super::cite_selection::CiteState::new(cx.focus_handle(), window.viewport_size()),
             context_estimate: Default::default(),
             jump: None,
             last_seq: -1,
@@ -400,14 +401,14 @@ impl CodeView {
             }
             (Some(text), Some((shown, _))) if *shown == text => false,
             (Some(text), Some((_, view))) => {
-                view.update(cx, |state, cx| state.set_text(&text, cx));
+                view.update(cx, |state, cx| state.set_text(&short_links(&text), cx));
                 if let Some((shown, _)) = &mut self.streamed {
                     *shown = text;
                 }
                 true
             }
             (Some(text), None) => {
-                let view = cx.new(|cx| TextViewState::markdown(&text, cx));
+                let view = cx.new(|cx| TextViewState::markdown(&short_links(&text), cx));
                 self.streamed = Some((text, view));
                 true
             }
@@ -742,7 +743,7 @@ fn retain_texts(
             sync::TextMatch::Update(old_ix) => {
                 let view = cached.get_mut(old_ix).and_then(Option::take);
                 if let (Some(view), Block::Text(markdown)) = (&view, blocks[ix].inner()) {
-                    view.update(cx, |state, cx| state.set_text(markdown, cx));
+                    view.update(cx, |state, cx| state.set_text(&short_links(markdown), cx));
                 }
                 view
             }
@@ -1111,7 +1112,7 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(title.into());
+        self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
         self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
     }
@@ -1406,18 +1407,26 @@ impl Workspace {
             .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
-            // Reserve the whole dock below the transcript, including workbench notices. It lies on the fill the
-            // transcript's foot fades into (`transcript::bottom_fade`), across the pane's width.
+            // Reserve the whole dock below the transcript, including workbench notices. It lies on the pane's ground,
+            // as the transcript does, and marks the strip over it that the transcript's foot fades in (`foot_fade.rs`).
             .child(
-                div().flex_shrink_0().w_full().bg(crate::frost::cover(&palette)).child(
-                    div()
-                        .w_full()
-                        .max_w(px(self.composer_width()))
-                        .mx_auto()
-                        .px(px(24.))
-                        .pb(px(28.))
-                        .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
-                ),
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w_full()
+                    .child(super::foot_fade::mark(super::foot_fade::foot(
+                        &crate::frost::Look::now(&palette),
+                        self.ide_active(),
+                    )))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.composer_width()))
+                            .mx_auto()
+                            .px(px(24.))
+                            .pb(px(28.))
+                            .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
+                    ),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1435,11 +1444,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and the jump to the
-    /// latest. Drawn in its own pane (`pane.rs`).
+    /// A session's transcript: its list, the fades under the title and above the dock, the minimap, the find bar and
+    /// the jump to the latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_code_scroll(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use super::foot_fade::{Layer, layer};
         // Scrolled up from the end: the list stopped following it.
         let away = view.loaded && !view.list.is_following_tail();
+        let foot = super::foot_fade::foot(&crate::frost::Look::now(&palette), self.ide_active());
         let unseen = view.scrollback.unseen();
         // The prompt the visible part answers, once it scrolled up out of view (`code_scrollback.rs`).
         let pinned = super::code_scrollback::pinned_prompt(view);
@@ -1449,6 +1460,8 @@ impl Workspace {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
+            // The foot's fade lies under the text and over it (`foot_fade.rs`).
+            .child(layer(foot, Layer::Under))
             .child(
                 list(
                     view.list.clone(),
@@ -1460,7 +1473,7 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
-            .child(transcript::bottom_fade(palette))
+            .child(layer(foot, Layer::Over))
             .when_some(pinned, |area, (ix, line)| {
                 let pin = super::code_scrollback::render_pinned(line, palette)
                     .on_click(cx.listener(move |this, _, _, cx| this.move_code(|view| view.go_prompt(ix), cx)));
@@ -1526,7 +1539,7 @@ impl Workspace {
             && let Some(text) = view.texts.get_mut(ix)
             && text.is_none()
         {
-            let entity = cx.new(|cx| TextViewState::markdown(markdown, cx));
+            let entity = cx.new(|cx| TextViewState::markdown(&short_links(markdown), cx));
             view.cite.observers.insert(
                 entity.entity_id(),
                 cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),
@@ -1735,6 +1748,7 @@ impl Workspace {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 reverted,
             }) => {
                 let turn = TurnFooter {
@@ -1745,6 +1759,7 @@ impl Workspace {
                     cost_usd: *cost_usd,
                     tokens: *tokens,
                     model: model.clone(),
+                    agent: *agent,
                     reverted: *reverted,
                     answer: turn_answer(&view.blocks, ix),
                 };
@@ -1910,6 +1925,25 @@ impl Workspace {
                 button.opacity(0.4)
             }
         });
+        // A proposal (design decision D4): the message's text starts a subsession of this session
+        // (`person_subsession.rs`). It does not wait for the agent; one start at a time.
+        let subsession = self
+            .code_session()
+            .filter(|session| editing.is_none() && super::person_subsession::offered(session, actionable, text))
+            .map(|session| {
+                let button = action(
+                    ("user-subsession", seq as u64),
+                    Lucide::GitBranch,
+                    super::person_subsession::RUN_IN_SUBSESSION,
+                );
+                if self.subsession_starting() {
+                    return button.opacity(0.4);
+                }
+                let (parent, text) = (session.id.clone(), text.to_string());
+                live(button).on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_in_subsession(parent.clone(), text.clone(), window, cx)
+                }))
+            });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
         // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
@@ -1939,8 +1973,13 @@ impl Workspace {
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
-        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
-        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some()) + usize::from(subsession.is_some());
+        let actions = h_flex()
+            .gap(px(2.))
+            .children(rewind)
+            .children(edit)
+            .children(subsession)
+            .child(copy);
         // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
         let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {
             Box::new(cx.listener(move |this, _, _, cx| {
@@ -2766,8 +2805,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). Only the maker's mark shows,
-    /// and "Stopped" or "Failed" when the turn didn't finish: the title bar already shows the session's cost, so the
+    /// A turn's end: the shared answer footer (`answer_footer.rs`, one look with chat). The footer shows the agent's mark
+    /// and the status if the turn did not finish. The title bar already shows the session's cost, so the
     /// model, the cost, how long it worked and its tokens wait in the mark's tooltip. On hover anywhere in
     /// the answer, "Restore to here", Fork (a new session from this turn) and Copy, with Restore's confirmation under it once asked.
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
@@ -2786,6 +2825,7 @@ impl Workspace {
             cost_usd,
             tokens,
             model,
+            agent,
             reverted,
             answer,
         } = turn;
@@ -2889,6 +2929,7 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
+                        agent.or_else(|| self.code_session().map(|session| session.agent)),
                         status == TurnStatus::Error,
                         frame,
                         palette,
@@ -2949,7 +2990,8 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.open_chat.set_title(moved.title.clone().into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(moved.title.clone().into()));
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {
@@ -3490,6 +3532,7 @@ struct TurnFooter {
     cost_usd: Option<f64>,
     tokens: u64,
     model: Option<String>,
+    agent: Option<nexus_workbench::event::SessionAgent>,
     reverted: bool,
     answer: Option<String>,
 }

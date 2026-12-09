@@ -46,7 +46,7 @@ fn queue(owner: u64, window: AnyWindowHandle, workspace: Entity<Workspace>, cx: 
                 return;
             }
             workspace.journal.explicit = true;
-            workspace.browser_return = Some(Ticket { owner, key });
+            workspace.returns.browser = Some(Ticket { owner, key });
             window.activate_window();
             cx.notify();
         });
@@ -175,11 +175,11 @@ pub(crate) fn source_closed(id: WindowId, cx: &mut App) {
 }
 impl Workspace {
     pub(in crate::workspace) fn sync_browser_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ticket) = self.browser_return.clone() else {
+        let Some(ticket) = self.returns.browser.clone() else {
             return;
         };
         if !alive(ticket.owner, cx) {
-            self.browser_return = None;
+            self.returns.browser = None;
             return;
         }
         let Some(key) = self.browser_detach_key(&ticket.key.session, cx) else {
@@ -188,7 +188,7 @@ impl Workspace {
         if key != ticket.key {
             return;
         } // Never resolve the session through a different local store or remote runner.
-        self.browser_return = None;
+        self.returns.browser = None;
         self.journal.restoring = true;
         self.open_code(&ticket.key.session, window, cx);
         self.journal.restoring = false;

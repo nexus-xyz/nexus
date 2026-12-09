@@ -75,6 +75,8 @@ pub mod menu {
     pub const MIN_WIDTH: f32 = 240.;
     /// The Snooze submenu and the Custom time page that replaces it ("Until tomorrow morning" + its wake time).
     pub const SNOOZE_WIDTH: f32 = 304.;
+    /// A menu page that asks or explains in a paragraph: Delete's confirmation, Fork, Keep awake.
+    pub const CONFIRM_WIDTH: f32 = 340.;
     /// The person menu and the Team popover.
     #[allow(dead_code)] // waits for the screen that first uses it (redraw in progress)
     pub const PERSON_WIDTH: f32 = 288.;

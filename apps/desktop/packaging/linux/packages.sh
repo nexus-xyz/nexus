@@ -24,8 +24,8 @@ bin=nexus-desktop-gpui
 name="$(basename "$tarball" .tar.xz)"
 [[ "$name" =~ ^nexus-desktop-(.+)-linux-x86_64$ ]] || { echo "not a Linux release tarball: $tarball" >&2; exit 1; }
 full="${BASH_REMATCH[1]}"
-# An internal build is <ver>-internal.<run>. Packages sort a "~" pre-release before the release, so it becomes
-# 0.11.2~internal.123, and the next stable 0.11.2 upgrades it.
+# A beta is <ver>-beta.<N>. Packages sort a "~" pre-release before the release, so it becomes 0.11.2~beta.3, and the
+# next stable 0.11.2 upgrades it.
 version="${full%%-*}"
 prerelease=""
 [[ "$full" == *-* ]] && prerelease="${full#*-}"

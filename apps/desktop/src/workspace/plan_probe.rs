@@ -173,4 +173,14 @@ impl PlanProbe {
     pub(super) fn clear_waiting(&mut self) {
         self.waiting.clear();
     }
+
+    /// Tests: the execution host the plans are read on.
+    #[cfg(test)]
+    pub(super) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
 }
+
+#[cfg(test)]
+#[path = "plan_probe_trigger_tests.rs"]
+mod trigger_tests;

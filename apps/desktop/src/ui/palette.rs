@@ -85,7 +85,7 @@ pub enum ThemeChoice {
 impl ThemeChoice {
     /// The choice saved on this computer (`theme` in this build's settings file); System when none is.
     pub fn saved() -> ThemeChoice {
-        match crate::paths::app_settings().theme.as_deref() {
+        match super::saved::saved().theme().as_deref() {
             Some("light") => ThemeChoice::Light,
             Some("dark") => ThemeChoice::Dark,
             _ => ThemeChoice::System,
@@ -97,7 +97,7 @@ impl Palette {
     /// The palette the first window will most likely draw with, before it opens: the saved choice, and for System the
     /// appearance the app saw last (`appearance.rs`).
     pub fn expected_at_launch() -> Palette {
-        let appearance = match crate::paths::last_appearance_dark() {
+        let appearance = match super::saved::saved().last_appearance_dark() {
             Some(true) => WindowAppearance::Dark,
             _ => WindowAppearance::Light,
         };

@@ -1691,6 +1691,11 @@ impl CodeRunner {
         self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
     }
 
+    /// Record a purchase's receipt in the session's log (`wb_receipt`).
+    pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
+        self.run(move |api| async move { api.receipt(thread_id, receipt).await.map(|()| None) });
+    }
+
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });

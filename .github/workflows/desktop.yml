@@ -80,7 +80,7 @@ jobs:
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
         run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
-      # The version check of a beta or internal build (packaging/above_stable.py), which release.yml's `plan` job runs.
+      # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
         if: runner.os == 'Linux'
         run: python3 -m unittest apps/desktop/packaging/test_above_stable.py
