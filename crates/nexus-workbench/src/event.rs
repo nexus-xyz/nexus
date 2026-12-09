@@ -493,7 +493,8 @@ pub struct ThreadSummary {
     /// session and never in the sidebar. A session that is not one writes the same bytes as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub side_chat: bool,
-    /// Who started it: `agent` (its parent's agent, `start_session`) or `crew` (a crew the person started).
+    /// Who started it: `agent` (its parent's agent, `start_session`), `person` (the person, under the parent: "Run in
+    /// a subsession", `Workbench::start_person_child`) or `crew` (a crew the person started).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
     /// The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise.

@@ -492,7 +492,9 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
             sidebar.archived_open = true;
             sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         });
-        workspace.chat_sessions.set_archived(Ok(Vec::new()));
+        workspace
+            .chat_sessions
+            .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
     });
     assert!(!drawn(cx, "project-gw:pay"));
     assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
@@ -516,7 +518,9 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 sidebar.archived_open = true;
                 sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             });
-            workspace.chat_sessions.set_archived(Ok(Vec::new()));
+            workspace
+                .chat_sessions
+                .edit(cx, |sessions| sessions.set_archived(Ok(Vec::new())));
             cx.notify();
         });
         for menu in ["gw:web", "l-web"] {

@@ -176,7 +176,7 @@ impl Workspace {
                 if let Some(runner) = &workspace.runner {
                     runner.load_access();
                 }
-                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_key() {
+                if chat && matches!(workspace.view, View::Chat) && workspace.chat_waits_for_key(cx) {
                     workspace.retry(cx);
                 }
             });
@@ -197,9 +197,9 @@ impl Workspace {
     }
 
     /// The last chat answer was refused for a missing key.
-    fn chat_waits_for_key(&self) -> bool {
+    fn chat_waits_for_key(&self, cx: &App) -> bool {
         self.open_chat
-            .entries()
+            .entries(cx)
             .last()
             .and_then(|entry| entry.error.as_ref())
             .is_some_and(|error| crate::pay_notice::missing_key(error).is_some())

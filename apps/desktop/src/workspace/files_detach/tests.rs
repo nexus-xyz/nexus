@@ -137,8 +137,8 @@ fn install_source(workspace: &mut Workspace, source: &Source, rpc: &Rpc) {
         panic!("local fixture source")
     };
     workspace.code = crate::code::CodeStore::open_in(data, scope.clone()).expect("actual qualified reader");
-    workspace.files_fixture_runs = Some(rpc.runs(source.clone()));
-    workspace.browser_detach_runs = Some(rpc.runs(source.clone()));
+    workspace.returns.files_runs = Some(rpc.runs(source.clone()));
+    workspace.returns.browser_runs = Some(rpc.runs(source.clone()));
     workspace
         .journal
         .place_sink

@@ -132,7 +132,7 @@ class FeedTest(unittest.TestCase):
             feed.build(self.folder, VERSION, "stable", BASE, "0123abc", date)
         with self.assertRaisesRegex(feed.FeedError, "is not a channel"):
             feed.build(self.folder, VERSION, "nightly", BASE, "0123abc", date)
-        with self.assertRaisesRegex(feed.FeedError, "is not a internal version"):
+        with self.assertRaisesRegex(feed.FeedError, "is not a channel"):
             feed.build(self.folder, VERSION, "internal", BASE, "0123abc", date)
         stable_base = f"https://downloads.example/desktop/stable/{VERSION}"
         with self.assertRaisesRegex(feed.FeedError, "is not the beta folder"):
@@ -169,35 +169,6 @@ class StableFeedTest(unittest.TestCase):
         )
         self.assertEqual(
             manifest["downloads"]["linux-x86_64-tarball"]["url"], f"{base}/nexus-desktop-{version}-linux-x86_64.tar.xz"
-        )
-
-
-class InternalFeedTest(unittest.TestCase):
-    """Internal writes `desktop/internal/`, the folder a Nexus employee's install reads."""
-
-    def test_an_internal_build(self):
-        version = "1.3.0-internal.57"
-        base = f"https://downloads.nexus.inc/desktop/internal/{version}"
-        date = "2026-01-02T03:04:05Z"
-        with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            files = [feed.package_file(version, suffix) for _, _, suffix in feed.PACKAGES]
-            files += [feed.host_file(version, arch) for arch in feed.HOST_ARCHES]
-            for file in files:
-                (folder / file).write_text(f"stand-in for {file}\n")
-                (folder / f"{file}.sig").write_text(signature(file, version) + "\n")
-            manifest, _ = feed.build(folder, version, "internal", base, "0123abc", date)
-            # An internal version never lands in another channel's folder, nor another channel's version in this one.
-            for channel in ("beta", "stable"):
-                with self.assertRaisesRegex(feed.FeedError, f"is not a {channel} version"):
-                    feed.build(folder, version, channel, base, "0123abc", date)
-            stable_base = f"https://downloads.nexus.inc/desktop/stable/{version}"
-            with self.assertRaisesRegex(feed.FeedError, "is not the internal folder"):
-                feed.build(folder, version, "internal", stable_base, "0123abc", date)
-        self.assertEqual(manifest["channel"], "internal")
-        self.assertEqual(manifest["commit"], "0123abc")
-        self.assertEqual(
-            manifest["platforms"]["darwin-aarch64-dmg"]["url"], f"{base}/nexus-desktop-{version}-macos-arm64.dmg"
         )
 
 

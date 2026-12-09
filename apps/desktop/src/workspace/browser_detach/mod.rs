@@ -57,7 +57,7 @@ impl Workspace {
     pub(super) fn browser_origin(&self, session: &str, window: WindowId, cx: &App) -> Option<Origin> {
         let key = self.browser_detach_key(session, cx)?;
         #[cfg(test)]
-        let runs = self.browser_detach_runs.clone().or_else(|| self.runs(session))?;
+        let runs = self.returns.browser_runs.clone().or_else(|| self.runs(session))?;
         #[cfg(not(test))]
         let runs = self.runs(session)?;
         if runs.source() != key.source {

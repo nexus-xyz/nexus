@@ -8,6 +8,7 @@ pub(crate) mod project_import;
 pub(crate) mod project_part_writes;
 pub(crate) mod project_parts;
 pub(crate) mod project_parts_parse;
+pub(crate) mod project_repo_base;
 pub(crate) mod project_store;
 pub(crate) mod project_writes;
 pub(crate) mod projects_mode;

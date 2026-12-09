@@ -428,7 +428,11 @@ impl Workbench {
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
-        if let Some(server) = inject_tools(spawn, tools, &grant, port) {
+        let server = inject_tools(spawn, tools, &grant, port);
+        self.inner
+            .host
+            .remember_app_tool_credential(summary.agent, &grant.token);
+        if let Some(server) = server {
             mcp.servers.retain(|entry| entry["name"] != SERVER);
             mcp.servers.push(server);
             mcp.app_servers.session_tools = Some(grant.toolsets);
