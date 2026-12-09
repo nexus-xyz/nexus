@@ -891,6 +891,8 @@ impl Workspace {
                 this.sync_team_presence(window, cx);
                 cx.notify();
             }),
+            // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
+            cx.observe_window_bounds(window, |this, window, cx| this.cite_window_changed(window, cx)),
             // The system went light or dark: the kit follows the choice, which may be System (`apply_kit_theme`).
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::appearance::seen(window.appearance());
@@ -4335,7 +4337,6 @@ impl Render for Workspace {
         let _span = crate::watchdog::span("Workspace::render");
         if due {
             self.read_chat_skills(cx);
-            self.cite_window_changed(window);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
         }
