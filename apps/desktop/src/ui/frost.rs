@@ -189,8 +189,9 @@ pub fn chosen() -> Frost {
     if let Some(frost) = Frost::unpack(CHOSEN.load(Ordering::Relaxed)) {
         return frost;
     }
-    let (see_through, blur) = crate::paths::transparency_values();
-    let frost = Frost::from_stored(crate::paths::transparency().as_deref(), see_through, blur);
+    let saved = super::saved::saved();
+    let (see_through, blur) = saved.transparency_values();
+    let frost = Frost::from_stored(saved.transparency().as_deref(), see_through, blur);
     CHOSEN.store(frost.pack(), Ordering::Relaxed);
     frost
 }
@@ -204,7 +205,7 @@ pub fn try_on(frost: Frost) {
 /// (`sync_window`); the caller applies it.
 pub fn choose(frost: Frost) -> Result<(), String> {
     CHOSEN.store(frost.pack(), Ordering::Relaxed);
-    crate::paths::save_transparency(frost.key(), frost.see_through, frost.blur)
+    super::saved::saved().save_transparency(frost.key(), frost.see_through, frost.blur)
 }
 
 /// Whether the desktop blurs what is behind a see-through window. Known once the platform has started.
@@ -307,10 +308,17 @@ fn os_reduces_transparency() -> bool {
     false
 }
 
-/// The sandbox's stand-in for a desktop that blurs (see the module's doc).
+static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Turn the sandbox's stand-in on or off for this launch (`services::config::frost_preview_is_on`). Before the first
+/// window opens; the first call wins.
+pub fn start_preview(on: bool) {
+    PREVIEW.get_or_init(|| on);
+}
+
+/// The sandbox's stand-in for a desktop that blurs (see the module's doc). Off until `start_preview` turns it on.
 pub fn preview() -> bool {
-    static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PREVIEW.get_or_init(|| crate::services::config::frost_preview_is_on())
+    PREVIEW.get().copied().unwrap_or(false)
 }
 
 /// The background a main window asks the platform for: blurred, or clear when the Blur is 0.
@@ -342,13 +350,9 @@ pub fn main_window(mut options: gpui_kit::WindowOptions) -> gpui_kit::WindowOpti
     options
 }
 
-/// Give every main window the chosen level's background now. The panel and the detached windows stay opaque.
-pub fn apply(cx: &mut gpui_kit::App) {
-    let panel = crate::windows::panel(cx).map(|(window, _)| window);
-    for (window, _) in crate::windows::windows(cx) {
-        if Some(window) == panel {
-            continue;
-        }
+/// Give these main windows the chosen level's background now (`windows::apply_frost` names them).
+pub fn apply(windows: impl IntoIterator<Item = gpui_kit::AnyWindowHandle>, cx: &mut gpui_kit::App) {
+    for window in windows {
         if let Err(error) = window.update(cx, |_, window, _| window.set_background_appearance(window_background())) {
             eprintln!("nexus-desktop-gpui: transparency: {error}");
         }

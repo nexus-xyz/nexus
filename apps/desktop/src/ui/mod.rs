@@ -7,6 +7,7 @@ pub(crate) mod crew_route;
 pub(crate) mod external_link;
 pub(crate) mod file_icons;
 pub(crate) mod format;
+pub(crate) mod frost;
 pub(crate) mod i18n;
 pub(crate) mod machine_view;
 pub(crate) mod os_motion;
