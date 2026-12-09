@@ -28,6 +28,10 @@ pub(in crate::workspace) struct ChatTranscript {
     _center_changed: Subscription,
     /// An entry came, went or changed (`OpenChat`'s methods notify the entries).
     _entries_changed: Subscription,
+    /// The streaming answer's text view, which tells this view when a streamed token's text is parsed: the token
+    /// itself does not tell the entries (`Message::only_appends_to`). Its row may be out of view, where its own draw
+    /// would not reach this one, and the list must still measure it again.
+    streaming_answer: Option<(EntityId, Subscription)>,
 }
 
 impl ChatTranscript {
@@ -37,12 +41,45 @@ impl ChatTranscript {
         entries: &Entity<super::super::open_chat::ChatEntries>,
         cx: &mut Context<Self>,
     ) -> ChatTranscript {
-        ChatTranscript {
+        let mut transcript = ChatTranscript {
             workspace: workspace.downgrade(),
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
             _center_changed: cx.observe(center, |_, _, cx| cx.notify()),
-            _entries_changed: cx.observe(entries, |_, _, cx| cx.notify()),
+            _entries_changed: cx.observe(entries, |this, entries, cx| {
+                this.follow_streaming_answer(&entries, cx);
+                cx.notify();
+            }),
+            streaming_answer: None,
+        };
+        transcript.follow_streaming_answer(entries, cx);
+        transcript
+    }
+
+    #[cfg(test)]
+    pub(in crate::workspace) fn follows_answer(&self) -> bool {
+        self.streaming_answer.is_some()
+    }
+
+    /// Observe the last entry's answer while it streams, and nothing once it ends.
+    fn follow_streaming_answer(
+        &mut self,
+        entries: &Entity<super::super::open_chat::ChatEntries>,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = entries
+            .read(cx)
+            .list()
+            .last()
+            .filter(|entry| entry.streaming)
+            .and_then(|entry| entry.answer.clone());
+        let id = answer.as_ref().map(|answer| answer.entity_id());
+        if self.streaming_answer.as_ref().map(|(id, _)| *id) == id {
+            return;
         }
+        self.streaming_answer = answer.map(|answer| {
+            let id = answer.entity_id();
+            (id, cx.observe(&answer, |_, _, cx| cx.notify()))
+        });
     }
 }
 
