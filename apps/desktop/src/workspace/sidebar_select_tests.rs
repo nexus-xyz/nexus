@@ -161,6 +161,56 @@ fn esc_closes_the_bar_s_menu_then_leaves_select_mode(cx: &mut TestAppContext) {
     assert!(picked(cx, &workspace).is_empty());
 }
 
+struct BulkMenuCard {
+    which: super::BulkMenu,
+    palette: crate::palette::Palette,
+}
+
+impl gpui_kit::Render for BulkMenuCard {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use gpui_kit::prelude::*;
+        gpui_kit::div().p(gpui_kit::px(20.)).child(
+            super::bulk_menu_box(self.which, self.palette)
+                .debug_selector(|| "bulk-menu".into())
+                .child(gpui_kit::div().h(gpui_kit::px(30.))),
+        )
+    }
+}
+
+/// The bar's menus follow the Transparency setting as the row ⋯ menu does: glass at its Blur on a see-through window,
+/// in light and dark, a solid fill on an opaque one. Each has the row menu's width for the same page.
+#[gpui_kit::test]
+fn the_bar_s_menus_lie_on_glass_only_on_a_see_through_window(cx: &mut TestAppContext) {
+    use super::BulkMenu;
+    use crate::frost::Transparency;
+    use crate::palette::Palette;
+    use crate::tokens::menu::{CONFIRM_WIDTH, MIN_WIDTH, SNOOZE_WIDTH};
+    cx.update(gpui_kit::init);
+    for (which, width) in [
+        (BulkMenu::Snooze, SNOOZE_WIDTH),
+        (BulkMenu::More, MIN_WIDTH),
+        (BulkMenu::Delete, CONFIRM_WIDTH),
+    ] {
+        for dark in [false, true] {
+            for (palette, glass) in [
+                (Palette::solid_for(dark), false),
+                (Palette::solid_for(dark).frosted(Transparency::Frost), true),
+                (Palette::solid_for(dark).frosted(Transparency::Glass), true),
+            ] {
+                let (_, cx) = cx.add_window_view(|_, _| BulkMenuCard { which, palette });
+                cx.run_until_parked();
+                let menu = cx.debug_bounds("bulk-menu").expect("the menu is drawn");
+                assert_eq!(menu.size.width, gpui_kit::px(width), "{which:?} width");
+                assert_eq!(
+                    cx.debug_bounds("floating-glass").is_some(),
+                    glass,
+                    "{which:?}, dark {dark}, glass {glass}"
+                );
+            }
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn the_more_place_opens_find_a_session(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

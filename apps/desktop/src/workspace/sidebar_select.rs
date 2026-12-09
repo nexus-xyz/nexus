@@ -35,6 +35,19 @@ pub(super) enum BulkMenu {
     Delete,
 }
 
+/// The box of the bar's menu `which`: the row ⋯ menu's box and widths (`session_menu.rs`), so the two match. It lies on
+/// the floating ground: on a see-through window its `menu` fill sits on glass at the Transparency setting's Blur, on
+/// an opaque window the fill is solid (`glass::FloatingGround`).
+pub(super) fn bulk_menu_box(which: BulkMenu, palette: Palette) -> Stateful<Div> {
+    use crate::tokens::menu::{CONFIRM_WIDTH, MIN_WIDTH, SNOOZE_WIDTH};
+    let (id, width) = match which {
+        BulkMenu::Snooze => ("bulk-snooze-menu", SNOOZE_WIDTH),
+        BulkMenu::More => ("bulk-more-menu", MIN_WIDTH),
+        BulkMenu::Delete => ("bulk-delete-menu", CONFIRM_WIDTH),
+    };
+    menu_box(id, width, palette)
+}
+
 /// The picked sessions, where the next Shift-click's range starts, and whether the sidebar is in select mode.
 #[derive(Default)]
 pub(super) struct Picked {
@@ -594,116 +607,114 @@ impl Workspace {
                 .child(div().flex_1().truncate().child(label))
         };
         let local = chrono::Local::now();
-        let body =
-            match menu {
-                Some(BulkMenu::Snooze) => Some(
-                    menu_box("bulk-snooze-menu", 300., palette).children(
-                        snooze::presets(local)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (label, at))| {
-                                h_flex()
-                                    .id(SharedString::from(format!("bulk-snooze-{index}")))
-                                    .h(px(30.))
-                                    .px(px(8.))
-                                    .gap(px(8.))
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .hover(|style| menu_item_hover(style, palette))
-                                    .child(div().flex_1().child(label))
-                                    .child(hint(snooze::wake_text(at, local), palette))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.bulk_update(|args| args.snoozed_until = Some(at), cx);
-                                    }))
-                            }),
-                    ),
-                ),
-                Some(BulkMenu::More) => Some(
-                    menu_box("bulk-more-menu", crate::tokens::menu::MIN_WIDTH, palette)
-                        .child(
-                            item(
-                                "bulk-pin",
-                                Some(Lucide::Pin),
-                                if all_pinned { tr("Unpin") } else { tr("Pin") },
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
+        let body = match menu {
+            Some(BulkMenu::Snooze) => Some(
+                bulk_menu_box(BulkMenu::Snooze, palette).children(snooze::presets(local).into_iter().enumerate().map(
+                    |(index, (label, at))| {
+                        h_flex()
+                            .id(SharedString::from(format!("bulk-snooze-{index}")))
+                            .h(px(30.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|style| menu_item_hover(style, palette))
+                            .child(div().flex_1().child(label))
+                            .child(hint(snooze::wake_text(at, local), palette))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.bulk_pin(cx);
-                            })),
+                                this.bulk_update(|args| args.snoozed_until = Some(at), cx);
+                            }))
+                    },
+                )),
+            ),
+            Some(BulkMenu::More) => Some(
+                bulk_menu_box(BulkMenu::More, palette)
+                    .child(
+                        item(
+                            "bulk-pin",
+                            Some(Lucide::Pin),
+                            if all_pinned { tr("Unpin") } else { tr("Pin") },
+                            false,
                         )
-                        .child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
-                        .child(
-                            item(
-                                "bulk-delete",
-                                Some(Lucide::Trash),
-                                format!("Delete {count}…").into(),
-                                true,
-                            )
-                            .on_click(sb.on(|sb, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                sb.filter.picked.menu = Some(BulkMenu::Delete);
-                                cx.notify();
-                            })),
-                        ),
-                ),
-                Some(BulkMenu::Delete) => {
-                    Some(
-                        menu_box("bulk-delete-menu", 300., palette)
-                            .child(
-                                div()
-                                    .px(px(8.))
-                                    .pt(px(6.))
-                                    .pb(px(2.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.foreground)
-                                    .child(if count == 1 {
-                                        tr("Delete 1 session?")
-                                    } else {
-                                        format!("Delete {count} sessions?").into()
-                                    }),
-                            )
-                            .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
-                                "The sessions and their history go away for everyone. Branches and pull requests \
-                                 stay on GitHub.",
-                            )))
-                            .when(running > 0, |body| {
-                                body.child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(
-                                    if running == 1 {
-                                        tr("1 is running and will be stopped.")
-                                    } else {
-                                        format!("{running} are running and will be stopped.").into()
-                                    },
-                                ))
-                            })
-                            .child(
-                                h_flex()
-                                    .px(px(4.))
-                                    .pb(px(4.))
-                                    .gap(px(6.))
-                                    .justify_end()
-                                    .child(
-                                        item("bulk-archive-instead", None, tr("Archive instead"), false).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.bulk_archive(window, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        item("bulk-delete-it", None, format!("Delete {count}").into(), true).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.bulk_delete(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            ),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bulk_pin(cx);
+                        })),
                     )
-                }
-                None => None,
-            };
+                    .child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
+                    .child(
+                        item(
+                            "bulk-delete",
+                            Some(Lucide::Trash),
+                            format!("Delete {count}…").into(),
+                            true,
+                        )
+                        .on_click(sb.on(|sb, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            sb.filter.picked.menu = Some(BulkMenu::Delete);
+                            cx.notify();
+                        })),
+                    ),
+            ),
+            Some(BulkMenu::Delete) => Some(
+                bulk_menu_box(BulkMenu::Delete, palette)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.foreground)
+                            .child(if count == 1 {
+                                tr("Delete 1 session?")
+                            } else {
+                                format!("Delete {count} sessions?").into()
+                            }),
+                    )
+                    .child(div().px(px(8.)).pb(px(6.)).text_color(palette.muted).child(tr(
+                        "The sessions and their history go away for everyone. Branches and pull requests \
+                                 stay on GitHub.",
+                    )))
+                    .when(running > 0, |body| {
+                        body.child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(6.))
+                                .text_color(palette.muted)
+                                .child(if running == 1 {
+                                    tr("1 is running and will be stopped.")
+                                } else {
+                                    format!("{running} are running and will be stopped.").into()
+                                }),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .px(px(4.))
+                            .pb(px(4.))
+                            .gap(px(6.))
+                            .justify_end()
+                            .child(
+                                item("bulk-archive-instead", None, tr("Archive instead"), false).on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.bulk_archive(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                item("bulk-delete-it", None, format!("Delete {count}").into(), true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.bulk_delete(window, cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            ),
+            None => None,
+        };
         let popup = body.map(|body| {
             let body = body
                 .text_size(px(ROW_TEXT))
