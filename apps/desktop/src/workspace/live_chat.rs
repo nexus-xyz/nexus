@@ -338,14 +338,16 @@ impl Workspace {
         if run.id.is_none() {
             self.chat_queue.queues.rename(&run.queue_key, "");
         }
-        self.open_chat.edit_head(cx, |head| head.show(run.id, run.title));
+        self.open_chat.edit_head(cx, |head| {
+            head.show(run.id, run.title);
+            head.set_archived(run.archived);
+        });
         self.open_chat.set_entries(run.entries);
         self.chat_turns.asking = run.running.then_some(turn);
         self.model = run.model;
         self.choices.team = Some(run.choices.team.unwrap_or_default());
         self.choices.web_search = Some(run.choices.web_search);
         self.choices.session_web_search = Some(run.choices.web_search);
-        self.open_chat.edit_head(cx, |head| head.set_archived(run.archived));
         self.chat_queue.sent = run.sent;
         self.chat_edits.edit_sent = run.edit;
         self.chat_open.loading = false;
@@ -471,7 +473,10 @@ impl Workspace {
         if !self.detach_live_chat(cx) {
             self.chat_queue_leave(cx);
         }
-        self.open_chat.edit_head(cx, |head| head.leave());
+        self.open_chat.edit_head(cx, |head| {
+            head.leave();
+            head.set_archived(false);
+        });
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
@@ -490,7 +495,6 @@ impl Workspace {
         if self.rename.as_ref().is_some_and(|open| open.chat_title().is_some()) {
             self.rename = None;
         }
-        self.open_chat.edit_head(cx, |head| head.set_archived(false));
         self.overlay.close_launch_menu();
         self.reset_chat_choices();
     }

@@ -14,8 +14,9 @@ use super::transcript::Entry;
 /// Which chat is open: its id, the title over the main area, and whether it is archived.
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct ChatHead {
-    /// The open chat's id; `None` is a new chat, made on its first message.
-    id: Option<String>,
+    /// The open chat's id; `None` is a new chat, made on its first message. Shared, so `edit`'s before/after
+    /// compare costs no allocation.
+    id: Option<SharedString>,
     /// The title over the main area: the open chat's, or the name of the session or page shown in its place.
     title: SharedString,
     archived: bool,
@@ -47,13 +48,13 @@ impl ChatHead {
 
     /// Show this chat (`None`: a new one) under this title.
     pub(super) fn show(&mut self, id: Option<String>, title: SharedString) {
-        self.id = id;
+        self.id = id.map(SharedString::from);
         self.title = title;
     }
 
     /// The new chat was made: it has this id now.
     pub(super) fn made(&mut self, id: String) {
-        self.id = Some(id);
+        self.id = Some(id.into());
     }
 
     /// No chat is open: no id and no title.
