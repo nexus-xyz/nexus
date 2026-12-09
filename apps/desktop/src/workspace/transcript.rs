@@ -389,9 +389,9 @@ impl Workspace {
                             .w_full()
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
-                            .child(self.composer.element())
-                            // The where line under the box, as on Code's Home: "No project" and where it runs.
-                            .child(self.render_where_line(true, palette, cx)),
+                            // The composer's strip carries the where line under the box, as on Code's Home: "No
+                            // project" and where it runs (`composer_strip.rs`).
+                            .child(self.composer.element()),
                     )
                     .children(self.render_starters(palette, cx))
                     .when_some(self.notice.clone(), |column, notice| {
