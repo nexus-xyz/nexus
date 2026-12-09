@@ -971,7 +971,7 @@ impl Workspace {
                     && !action.secondary
                     && (this.chat_skill_complete(window, cx)
                         || this.slash_complete_active(true, window, cx)
-                        || this.mention_pick_active(window, cx))
+                        || this.mention_pick_active(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -980,7 +980,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
-                    || this.mention_pick_active(window, cx)
+                    || this.mention_pick_active(true, window, cx)
                     || this.indent_list_item(false, window, cx)
                 {
                     cx.stop_propagation();
