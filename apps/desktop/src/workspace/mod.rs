@@ -272,6 +272,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
 mod section_pick;
@@ -1829,6 +1830,8 @@ impl Workspace {
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                     self.open_chat.set_entries(entries, cx);
+                    // The panel's voice calls in this chat: their cards, which Gateway does not keep.
+                    chat_voice::restore_cards(self, &chat.id, cx);
                 }
                 self.chat_open
                     .kept
@@ -2807,6 +2810,14 @@ impl Workspace {
             // A question's number keys, Enter and arrows, when no text field has the keys (`code_dock.rs`).
             _ if plain && self.question_key(key, window, cx) => {
                 cx.stop_propagation();
+            }
+            // Esc in the panel during a voice call ends the call, never the panel: the next Esc closes it. With the
+            // focus in the pane, the pane's own Esc does it (in its Type box, Esc closes the box) (`chat_voice.rs`).
+            "escape" if self.panel && plain && chat_voice::pane(self, cx).is_some() => {
+                if !chat_voice::pane_focused(self, window, cx) {
+                    chat_voice::end(self, window, cx);
+                    cx.stop_propagation();
+                }
             }
             "escape" if self.esc_stops_turn() => {
                 self.stop(window, cx);

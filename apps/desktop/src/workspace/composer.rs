@@ -875,6 +875,10 @@ impl Workspace {
                     .when(session && !trading && super::session_voice::available(self), |bar| {
                         bar.child(super::session_voice::button(self, palette, cx))
                     })
+                    // The panel's chat has it too (`chat_voice.rs`).
+                    .when(super::chat_voice::available(self), |bar| {
+                        bar.child(super::chat_voice::button(self, palette, cx))
+                    })
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading,
