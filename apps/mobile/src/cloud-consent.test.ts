@@ -40,7 +40,7 @@ describe("cloud-consent", () => {
     expect(cloudProviders(AUTO, MODELS)).toEqual(all);
   });
 
-  it("blocks a cloud send without consent, and keeps nothing", async () => {
+  it("blocks a cloud send when the person declines, and keeps nothing", async () => {
     const { store, answer, asked } = device();
     expect(await cloudSend("deepseek/deepseek-v4.1-flash-1017", store, answer(false))).toEqual([]);
     expect(asked).toEqual([["baseten"]]);
