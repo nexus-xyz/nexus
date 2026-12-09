@@ -979,6 +979,8 @@ impl Workspace {
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
+                    // A spoken first prompt hears that its session did not start (`session_voice.rs`).
+                    self.code_state.voice.unsent(&draft, cx);
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
                     if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
