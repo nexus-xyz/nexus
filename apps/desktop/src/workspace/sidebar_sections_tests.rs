@@ -706,6 +706,52 @@ fn a_session_listed_before_its_start_ends_shows_in_its_section_at_once(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_starting_session_moved_elsewhere_stays_there_once_made(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("desktop", vec![session("three", "desktop")])]);
+    let (week, later) = workspace.update_in(cx, |workspace, window, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        let later = workspace.groups.groups.add_section("Later", 2);
+        workspace.groups.groups.file_in_section("three", Some(&week));
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.hold_section_start("draft-moved", Some("desktop"));
+        (week, later)
+    });
+    // Its start holds it in its section, and the store lists it before the runner says it is made.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let now = crate::code::now_ms();
+        workspace.projects = vec![project(
+            "desktop",
+            vec![made("fresh", "desktop", now, false), session("three", "desktop")],
+        )];
+        workspace.claim_section_starts();
+        assert_eq!(
+            workspace.groups.groups.section_of("fresh").map(|s| s.id.clone()),
+            Some(week.clone())
+        );
+        // The person moves it to another section while it is still starting.
+        workspace.move_to_section("fresh", Some(later.clone()), cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-moved".into(),
+                id: "fresh".into(),
+            }],
+            window,
+            cx,
+        );
+        assert_eq!(
+            workspace.groups.groups.section_of("fresh").map(|s| s.id.clone()),
+            Some(later.clone()),
+            "it stays where the person put it"
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppContext) {
     use crate::code_run::CodeEvent;
     let _agents = crate::code_run::fixture_agents(Vec::new());

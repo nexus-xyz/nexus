@@ -367,6 +367,14 @@ impl Workspace {
         }
     }
 
+    /// The person moved `session` to another list (a drop, or Move to section) before its runner said it was made: the
+    /// start that holds it for a section lets it go, so `file_section_start` does not file it back there.
+    pub(super) fn release_section_start(&mut self, session: &str) {
+        self.groups
+            .section_starts
+            .retain(|draft, start| draft != session && start.claimed.as_deref() != Some(session));
+    }
+
     /// Move up or Move down in a section's menu: one place among the sections.
     pub(super) fn move_section(&mut self, id: &str, up: bool, cx: &mut Context<Self>) {
         self.overlay.close_section_menu();
