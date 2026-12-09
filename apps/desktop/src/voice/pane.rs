@@ -1,8 +1,10 @@
 //! Voice mode's pane (Nexus UI's `voice-pane.tsx`): beside the thread, or over it in a narrow window.
 //! The mark at 120 px with its voice ring, one word under it, then the last two turns as captions (You quiet, Nexus
-//! larger), and Mute · Type · End at the foot. End is the only filled button. Type opens a box under the captions.
+//! larger), and Mute · Type · End at the foot: round buttons with their names under them, End the only filled one.
+//! The mode pill at the top says voice is on and leaves it. Type opens a box under the captions.
 //! The captions are live: the person's last two lines, and the newest six lines of what Nexus says. They fill the room
 //! between the mark and the foot and are clipped there, so a long answer never moves the mark or covers the buttons.
+//! The older lines fade out at the top of Nexus's caption instead of being cut through.
 //! Esc or End leaves voice and keeps the conversation: the summary card and the writes the call asked for land in the
 //! thread ([`VoiceEvent::Ended`]). While Nexus speaks, Space talks over it. The pane itself takes the focus when it
 //! opens, not a button, so Space never presses End by accident.
@@ -53,6 +55,11 @@ const HEARD_LINES: usize = 2;
 /// The captions' room: the person's two lines and Nexus's six, with their labels. It is fixed, so the mark does not move
 /// while Nexus speaks; in a short pane it shrinks, and the captions are clipped, never the mark or the foot.
 const CAPTIONS_ROOM: f32 = 18. + 2. * 19.6 + 10. + 18. + SAID_LINES * SAID_LINE;
+/// The foot's discs, and the room between them (`.voice-pane-disc`, `.voice-pane-foot`).
+const DISC: f32 = 52.;
+const FOOT_GAP: f32 = 36.;
+/// The pane's column is no wider than the web's, centred, when the pane covers a wide thread.
+const COLUMN_MAX: f32 = 560.;
 
 /// The ears and the agent the call uses: the Gateway backend in the app, fakes in the tests.
 pub trait Senses {
@@ -125,6 +132,8 @@ pub struct VoicePane {
     target: Target,
     focus: FocusHandle,
     typing: Option<Entity<InputState>>,
+    /// Nexus's caption starts above its room, as the last frame laid it out: its top fades out.
+    said_cut: Rc<Cell<bool>>,
     /// The executor's clock and the wall clock when the call started: the call's times are epoch ms.
     origin: (Instant, i64),
     landed: bool,
@@ -186,6 +195,7 @@ impl VoicePane {
             target,
             focus,
             typing: None,
+            said_cut: Rc::new(Cell::new(false)),
             origin: (cx.background_executor().now(), wall),
             landed: false,
             latency: None,
@@ -560,33 +570,92 @@ pub fn button(id: &'static str, in_call: bool, palette: crate::palette::Palette)
         .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
 }
 
-/// A pill at the pane's foot (`.voice-pane-button`): a hairline, and filled for End.
-fn pill(id: &'static str, filled: bool, palette: crate::palette::Palette) -> Stateful<Div> {
-    h_flex()
+/// One of Mute · Type · End at the foot (`.voice-pane-button`): a round disc with its icon and a hairline, its name
+/// under it. End's disc is filled, the only filled button (A18). `on` shades the disc while it holds (muted, the box
+/// open).
+fn foot_button(
+    id: &'static str,
+    icon: Lucide,
+    name: &'static str,
+    filled: bool,
+    on: bool,
+    palette: crate::palette::Palette,
+) -> Stateful<Div> {
+    let disc = div()
+        .debug_selector(move || format!("{id}-disc"))
+        .size(px(DISC))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|disc| {
+            if filled {
+                disc.bg(palette.primary)
+                    .group_hover(id, |style| style.opacity(0.9))
+                    .child(Icon::new(icon).size(px(18.)).text_color(palette.primary_foreground))
+            } else {
+                disc.border_1()
+                    .border_color(palette.border)
+                    .when(on, |disc| disc.bg(palette.hover))
+                    .group_hover(id, |style| style.bg(palette.hover))
+                    .child(Icon::new(icon).size(px(18.)).text_color(palette.strong))
+            }
+        });
+    v_flex()
         .id(id)
         .debug_selector(move || id.to_string())
+        .group(id)
         .flex_none()
-        .min_w(px(88.))
-        .h(px(40.))
-        .px(px(18.))
-        .gap(px(6.))
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .child(disc)
+        .child(div().debug_selector(move || format!("{id}-name")).child(name))
+}
+
+/// Send, in the Type box: a small pill with a hairline (`.voice-type .voice-pane-button`).
+fn send_pill(palette: crate::palette::Palette) -> Stateful<Div> {
+    h_flex()
+        .id("voice-type-send")
+        .debug_selector(|| "voice-type-send".into())
+        .flex_none()
+        .h(px(36.))
+        .px(px(16.))
         .justify_center()
         .rounded_full()
+        .border_1()
+        .border_color(palette.border)
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.strong)
         .cursor_pointer()
-        .map(|pill| {
-            if filled {
-                pill.bg(palette.primary)
-                    .text_color(palette.primary_foreground)
-                    .hover(|style| style.opacity(0.9))
-            } else {
-                pill.border_1()
-                    .border_color(palette.border)
-                    .text_color(palette.strong)
-                    .hover(|style| style.bg(palette.hover))
-            }
+        .hover(|style| style.bg(palette.hover))
+}
+
+/// The fade over the top of Nexus's caption: the pane's ground to clear, one line tall, drawn only while older lines
+/// are cut above (`.voice-caption-words`' mask). The words under it fade out instead of being cut through.
+fn caption_fade(cut: bool, ground: Hsla) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(SAID_LINE))
+        .when(cut, |fade| {
+            fade.debug_selector(|| "voice-caption-fade".into()).bg(linear_gradient(
+                180.,
+                linear_color_stop(ground, 0.),
+                linear_color_stop(ground.opacity(0.), 1.),
+            ))
         })
+}
+
+/// Whether Nexus's caption starts above its room: `text` is the caption's bounds, `room_top` the top of its room.
+pub(crate) fn cut_above(text: Bounds<Pixels>, room_top: Pixels) -> bool {
+    text.top() < room_top - px(0.5)
 }
 
 impl Render for VoicePane {
@@ -662,43 +731,64 @@ impl Render for VoicePane {
                 },
             )
         }));
-        v_flex()
-            .id("voice-pane")
-            .debug_selector(|| "voice-pane".into())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .size_full()
-            .overflow_hidden()
+        let ground = crate::frost::cover(&palette);
+        let cut = self.said_cut.get();
+        // The caption's layout says whether its top is cut; the next frame draws the fade (or drops it).
+        let watch_cut = {
+            let said_cut = self.said_cut.clone();
+            let pane = cx.entity().downgrade();
+            move |children: Vec<Bounds<Pixels>>, _: &mut Window, cx: &mut App| {
+                let [said, room_top, ..] = children.as_slice() else {
+                    return;
+                };
+                let now = cut_above(*said, room_top.top());
+                if said_cut.replace(now) != now {
+                    let pane = pane.clone();
+                    cx.defer(move |cx| {
+                        pane.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            }
+        };
+        let column = v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .max_w(px(COLUMN_MAX))
             .pt(px(12.))
             .px(px(24.))
             .pb(px(20.))
-            .bg(crate::frost::cover(&palette))
-            .text_color(palette.foreground)
             .child(
+                // The mode pill, as the web's: voice is on, and a click (or Esc) leaves it.
                 h_flex()
                     .id("voice-head")
                     .debug_selector(|| "voice-head".into())
                     .flex_none()
                     .min_h(px(32.))
-                    .justify_between()
-                    .child(div().text_size(px(13.)).text_color(palette.faint).child("Voice"))
+                    .justify_end()
                     .child(
-                        div()
-                            .id("voice-esc")
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(palette.border)
-                            .text_size(px(11.))
-                            .text_color(palette.faint)
+                        h_flex()
+                            .id("voice-mode")
+                            .debug_selector(|| "voice-mode".into())
+                            .h(px(28.))
+                            .px(px(10.))
+                            .gap(px(6.))
+                            .rounded_full()
+                            .bg(palette.hover)
+                            .text_size(px(13.))
+                            .text_color(palette.strong)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(palette.selected))
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(
-                                    "Esc leaves voice and keeps the conversation",
+                                    "Leave voice and keep the conversation (Esc)",
                                 )
                                 .build(window, cx)
                             })
-                            .child("esc"),
+                            .on_click(cx.listener(|this, _, _, cx| this.end(cx)))
+                            .child(Icon::new(Lucide::Mic).size(px(14.)).text_color(palette.strong))
+                            .child("Voice")
+                            .child(div().text_size(px(12.)).text_color(palette.faint).child("esc")),
                     ),
             )
             .child(
@@ -764,8 +854,10 @@ impl Render for VoicePane {
                                 // glide up as a line comes. The whole answer is in the thread and the call's card.
                                 .child(
                                     v_flex()
+                                        .on_children_prepainted(watch_cut)
                                         .id("voice-caption-said-room")
                                         .debug_selector(|| "voice-caption-said-room".into())
+                                        .relative()
                                         .flex_shrink(1.)
                                         .min_h(px(0.))
                                         .max_h(px(SAID_LINES * SAID_LINE))
@@ -782,7 +874,8 @@ impl Render for VoicePane {
                                                 .text_color(palette.strong)
                                                 .child(said_text)
                                                 .into_any_element(),
-                                        )),
+                                        ))
+                                        .child(caption_fade(cut, ground)),
                                 ),
                         )
                     })
@@ -818,9 +911,7 @@ impl Render for VoicePane {
                                     .child(Input::new(&field).appearance(false)),
                             )
                             .child(
-                                pill("voice-type-send", false, palette)
-                                    .min_w(px(0.))
-                                    .h(px(36.))
+                                send_pill(palette)
                                     .on_click(cx.listener(|this, _, window, cx| this.send_typed(window, cx)))
                                     .child("Send"),
                             )
@@ -828,34 +919,66 @@ impl Render for VoicePane {
             )
             .child(
                 h_flex()
+                    .id("voice-foot")
+                    .debug_selector(|| "voice-foot".into())
                     .flex_none()
-                    .pt(px(20.))
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .justify_between()
+                    .pt(px(28.))
+                    .items_start()
+                    .justify_center()
+                    .gap(px(FOOT_GAP))
                     .child(
-                        pill("voice-mute", false, palette)
-                            .when(muted, |pill| pill.bg(palette.hover))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
-                            .child(
-                                Icon::new(if muted { Lucide::MicOff } else { Lucide::Mic })
-                                    .size(px(15.))
-                                    .text_color(palette.strong),
-                            )
-                            .child(if muted { "Unmute" } else { "Mute" }),
+                        foot_button(
+                            "voice-mute",
+                            if muted { Lucide::MicOff } else { Lucide::Mic },
+                            if muted { "Unmute" } else { "Mute" },
+                            false,
+                            muted,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
                     )
                     .child(
-                        pill("voice-type", false, palette)
-                            .when(self.typing.is_some(), |pill| pill.bg(palette.hover))
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_typing(window, cx)))
-                            .child("Type"),
+                        foot_button(
+                            "voice-type",
+                            Lucide::Keyboard,
+                            "Type",
+                            false,
+                            self.typing.is_some(),
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_typing(window, cx))),
                     )
                     .child(
-                        pill("voice-end", true, palette)
-                            .on_click(cx.listener(|this, _, _, cx| this.end(cx)))
-                            .child("End"),
+                        foot_button("voice-end", Lucide::X, "End", true, false, palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.end(cx))),
                     ),
             )
+            .child(
+                div()
+                    .id("voice-hint")
+                    .debug_selector(|| "voice-hint".into())
+                    .flex_none()
+                    .mt(px(14.))
+                    .text_center()
+                    .text_size(px(12.5))
+                    .text_color(palette.faint)
+                    .child(if muted {
+                        "Muted · Unmute to talk"
+                    } else {
+                        "Open mic · Space talks over Nexus"
+                    }),
+            );
+        v_flex()
+            .id("voice-pane")
+            .debug_selector(|| "voice-pane".into())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .size_full()
+            .overflow_hidden()
+            .items_center()
+            .bg(ground)
+            .text_color(palette.foreground)
+            .child(column)
     }
 }
 

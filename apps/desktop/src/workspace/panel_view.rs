@@ -293,7 +293,7 @@ impl Workspace {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
             Auth::SignedIn
                 if matches!(self.view, View::Chat)
-                    && self.open_chat.entries().is_empty()
+                    && self.open_chat.entries(cx).is_empty()
                     && !self.chat_open.loading =>
             {
                 self.render_panel_empty(palette, cx).into_any_element()

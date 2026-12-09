@@ -429,11 +429,18 @@ What the App Store build declares, and what it shows in each storefront:
 - Release builds have no route that only a hidden link opens: the crash test (and the native `crash` function) and
   the `dev/` routes work in development builds only. `app.json` turns off Expo Router's Sitemap, and a link to no
   screen opens the app's start (`src/app/+not-found.tsx`), not Expo's "Unmatched Route" page.
-- A feature that a build switch turns off is not in the build at all (guideline 2.3.1(a), "hidden, dormant, or
-  undocumented features"): `metro.config.js` leaves its routes out of the bundle (`scripts/route-blocklist.js`):
-  guest mode, and in a production bundle the `dev/` and `diagnostics/` routes. No card, push, Inbox item,
-  notification group, memory section or sentence names them, and copy that lists what the phone has leaves them out. Check after a change with
-  `NODE_ENV=production npx expo export --platform ios` and a search of the bundle for the screens' words.
+- No feature can be switched on after approval (guideline 2.3.1(a), "hidden, dormant, or undocumented features").
+  The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
+  app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
+  blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
+  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
+  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`)
+  leave their code in the bundle, behind a constant that is false. The release workflow sets only
+  `EXPO_PUBLIC_NEXUS_AGENTS_API_URL` and `EXPO_PUBLIC_NEXUS_AGENT_VOICE`. No card, push, Inbox item, notification
+  group, memory section, review note or sentence names a switched-off feature, and copy that lists what the phone has
+  leaves them out. Check after a change with `NODE_ENV=production npx expo export --platform ios` and a search of the
+  bundle for the blocklisted screens' words.
 - Every screen opens from something the person can see. No route exists only for a link (Search's old route and
   the `code/<id>` redirect are gone; the Android share target redirects on iOS), and Organizations is a row in
   Settings, not only a Search result.
@@ -485,6 +492,13 @@ field when you submit a build. This text is the only copy: change it here first,
   (guideline 2.1(a)).
 - Paste the whole quoted block below into Notes, sign-in steps first. Build 10's Notes held only the content
   paragraph, with no sign-in steps.
+- The Notes field holds at most 4000 characters, and the quoted block is about 7800. Until it is split, paste it in
+  two places. Notes: from the start of the block through the paragraph that begins "Two parts of the app" (left
+  out), then the line "The attached review guide lists every feature, each permission's steps and the cloud
+  session steps.", then the second account. That is about 3100 characters. App Review Information › Attachment: a
+  PDF review guide with the rest of the block (the desktop app's parts, cloud sessions with the demo repository and
+  the two session titles, Where each permission is used, Every feature, Managed devices), next to the screen
+  recording. Never shorten a feature's line to make it fit.
 - Submit only after the Nexus UI release that carries the sheet's time limits is live (`stall.ts`). The
   sheet loads from production, so an old Nexus UI keeps the old sheet, whatever the build.
 - Submit only a build whose processing has finished, and check its number against the mobile release record.
@@ -512,23 +526,30 @@ field when you submit a build. This text is the only copy: change it here first,
       repository.
     - A machine sleeps and a session can end over time. Open both sessions on the selected build the day you
       submit, and make new ones if a step no longer works.
-    - Put the demo repository's name and the two sessions' titles in the Notes field, after the quoted block.
+    - Put the demo repository's name and the two sessions' titles after the cloud session steps: in the Notes
+      field after the quoted block, or in the review guide while the block is split (see above).
   - Every permission the binary asks for has a step in the notes that reaches it with the demo account: Camera and
     Photos (attach a photo in a chat), Microphone and Speech Recognition (dictation and voice mode, so the
-    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below). Try each step with the demo account on the selected build.
+    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below), Local
+    Network (a paired computer on the same Wi-Fi, shown in the screen recording). Try each step with the demo account
+    on the selected build.
+  - Every feature the binary ships has a line in the notes: the Siri and Spotlight actions and the controls
+    (`plugins/app-shortcuts/`, `targets/controls/`), the Share extension (`targets/share/`), shared links, Referrals,
+    and each place in the sidebar and Settings. Add a line when a change adds a screen or a system entry point.
   - The text card works with the demo account: in the Assistant, "Text Alex that I'm running late" shows a card that
     asks for Contacts, then opens Messages. If the agent service no longer makes text cards, remove `expo-contacts`,
     `expo-sms` and `src/text-card.tsx` from the build instead, so the binary declares no Contacts use.
   - The demo organization has at least one product registered (Settings › Model access › Gateway), so Products shows a
     product and its run form, not "No products are registered."
   - Production's Gateway has speech-to-text set up, so dictation does not answer "Dictation isn't available here."
-  - Attach a short screen recording of Computers (pairing with the desktop app's QR code and controlling a session)
-    to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair with.
+  - Attach a short screen recording of Computers (pairing with the desktop app's QR code, the Local Network prompt,
+    and controlling a session) to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair
+    with.
 
 > Nexus is the open-source multi-model coding agent. An organization's people use AI models from several providers
 > under the organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
 >
-> Sign-in: tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
+> Sign-in: tick the terms agreement checkbox, then tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
 > Tap Continue. If the sheet asks you to confirm the account, tap Continue again.
 > The sheet closes and the app opens the demo organization.
 >
@@ -548,6 +569,7 @@ field when you submit a build. This text is the only copy: change it here first,
 > To report an answer: under any answer, in a chat or in the Assistant, tap the More button (…), then Report, then a
 > reason. The report goes to the Nexus team with the answer, the model that wrote it, and the sender's name, email
 > and organization. Settings › Send feedback reaches the same team.
+> Shared Pages, chats and comments have Report and Hide content from this author in their menu.
 >
 > Contact: Settings › About › Support opens <https://nexus.inc/support> in Safari.
 >
@@ -603,11 +625,35 @@ field when you submit a build. This text is the only copy: change it here first,
 >   Assistant for voice mode.
 > - Contacts: in the Assistant, ask "Text Alex that I'm running late". Nexus shows a text card, asks for Contacts to
 >   find Alex, and opens Messages with the text. Nothing sends until you tap Send in Messages.
+> - Local Network: the phone talks straight to a paired computer on the same Wi-Fi. iOS asks the first time the
+>   phone connects to a paired computer (Settings › Connections › Computers, or one of its sessions). Without a paired
+>   computer it never asks. The attached recording shows the prompt.
 >
-> Share sheet: in another app, share text, a link or a photo to Nexus to add it to a chat.
->
-> Products (Settings › Model access › Gateway) lists the tools the organization has registered on its Gateway, each with
-> a form that starts a run. The demo organization has one registered.
+> Every feature, and where to find it:
+> - Organizations: tap the organization's name at the top of the sidebar to switch, Personal first. Settings ›
+>   Organizations has the same list.
+> - Inbox (sidebar): what waits for you. Tap an item to open it. Swipe left for Done.
+> - Artifacts (sidebar): your pages and what others shared with you. Open a page, then Share for Copy link or Comments.
+> - Shared links: a Nexus link to a page or chat (https://nexus.inc/a/…) opens it in the app. Copy one from a page's
+>   Share, then tap it in Notes.
+> - Customize (sidebar): one page with Connectors, Skills, Models and Agents tabs. Tap a tab to switch.
+> - Discover: in an empty Nexus chat tap "See what I can do", or Settings › Nexus › Discover. Tap an idea to send it.
+> - Referrals (Settings › Referrals): your invitation link, Message, Share, and who joined. The iPhone app shows no
+>   reward.
+> - Share sheet: in another app, share text, a link or a photo to Nexus. It opens as an unsent draft in a new chat or
+>   in Nexus, as you choose.
+> - Siri, Spotlight and Shortcuts: "Ask Nexus", "Analyze a photo with Nexus" and "Go to Nexus". Each asks you to
+>   unlock the iPhone, then opens the app. Ask opens an unsent draft. Analyze Photo opens the camera in a new chat.
+>   Nothing sends until you tap Send.
+> - Controls (iOS 18): add Ask Nexus, Analyze Photo or Open Nexus to Control Center, the Lock Screen or the Action
+>   button. They run the same actions.
+> - Products (Settings › Model access › Gateway): the tools the organization registered on its Gateway, each with a
+>   form that starts a run. The demo organization has one.
+> - Your settings: Agents and plans (who pays for coding agents), API keys (create and revoke), Connections ›
+>   Integrations.
+> - Organization settings (Settings, under the organization's name): General, Data, Members, Teams, Models, Policy,
+>   Providers, Usage, Budgets, Analytics, Observability, Billing, Repositories, Skills and Audit log. Owners and
+>   admins see all of them and make changes. A member sees fewer, read only.
 >
 > Managed devices: a company that manages its iPhones may set the managed app configuration key `org` to open the
 > app in its organization. Without it, the app works as described above.

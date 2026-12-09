@@ -178,29 +178,33 @@ impl Workspace {
                     .min_w(px(0.))
                     .h_full()
                     .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .min_w(px(0.))
-                            .w_full()
-                            .overflow_hidden()
-                            .when(!workbench_maximized, |area| {
-                                area.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .h_full()
-                                        .overflow_hidden()
-                                        .capture_any_mouse_down(cx.listener(|this, _, _, _| this.manual_workbench()))
-                                        .capture_key_down(cx.listener(|this, _, _, _| this.manual_workbench()))
-                                        .child(self.render_files_body(palette, cx)),
-                                )
-                            })
-                            .children(workbench),
-                    )
-                    .children(self.render_ide_terminal(palette, window, cx)),
+                    .when(!self.bottom_maximized(), |column| {
+                        column.child(
+                            h_flex()
+                                .relative()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .min_w(px(0.))
+                                .w_full()
+                                .overflow_hidden()
+                                .when(!workbench_maximized, |area| {
+                                    area.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .overflow_hidden()
+                                            .capture_any_mouse_down(
+                                                cx.listener(|this, _, _, _| this.manual_workbench()),
+                                            )
+                                            .capture_key_down(cx.listener(|this, _, _, _| this.manual_workbench()))
+                                            .child(self.render_files_body(palette, cx)),
+                                    )
+                                })
+                                .children(workbench),
+                        )
+                    })
+                    .children(self.render_bottom_panel(palette, window, cx)),
             )
             .when(self.chat_column.ide_chat_open, |ide| {
                 ide.child(

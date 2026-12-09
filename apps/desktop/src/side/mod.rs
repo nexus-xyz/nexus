@@ -3,6 +3,7 @@
 
 pub mod browser;
 pub mod changes;
+mod changes_filter;
 mod diff_pane;
 pub(crate) mod file_lifetime;
 pub mod file_view;

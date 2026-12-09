@@ -165,6 +165,7 @@ fn bring_back_sits_in_the_latest_answers_actions_and_becomes_a_queued_note(cx: &
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     };
     chat.update(cx, |chat, cx| {

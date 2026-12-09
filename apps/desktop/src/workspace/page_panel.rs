@@ -347,7 +347,7 @@ impl Workspace {
             .get(path)
             .filter(|media| !matches!(media, crate::code_media::Media::Loading))
             .cloned();
-        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        let siblings = artifact_media::media_paths(&self.session_artifacts(cx));
         self.keep_shown_page(cx);
         self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
         self.side.page_replaced();
@@ -454,7 +454,7 @@ impl Workspace {
         let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
             return;
         };
-        let paths = artifact_media::media_paths(&self.session_artifacts());
+        let paths = artifact_media::media_paths(&self.session_artifacts(cx));
         if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
             self.open_answer_media(&path, window, cx);
         }
