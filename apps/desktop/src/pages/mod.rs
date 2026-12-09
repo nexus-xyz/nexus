@@ -32,7 +32,8 @@ mod design_systems;
 /// Settings › App, and the panel's Settings (`workspace/panel_view.rs`).
 pub mod desktop_app;
 mod devices;
-mod download;
+/// Saving an export, here and in the page's Share popover (`workspace/page_share.rs`).
+pub(crate) mod download;
 mod gateways;
 mod general;
 mod hooks;

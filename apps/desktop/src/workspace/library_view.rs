@@ -31,7 +31,7 @@ const MAX_WIDTH: f32 = 1080.;
 const SIDE: f32 = 48.;
 
 #[path = "library_actions.rs"]
-mod actions;
+pub(super) mod actions;
 
 #[path = "library_gallery.rs"]
 mod gallery;
@@ -1082,7 +1082,7 @@ fn kind_menu_label(kind: Kind) -> &'static str {
 }
 
 /// A kind's icon, as Nexus UI's `ROW_ICON`; All is the grid of every kind.
-fn kind_glyph(kind: Kind) -> Lucide {
+pub(super) fn kind_glyph(kind: Kind) -> Lucide {
     match kind {
         Kind::All => Lucide::LayoutGrid,
         Kind::Chat => Lucide::MessageSquare,
