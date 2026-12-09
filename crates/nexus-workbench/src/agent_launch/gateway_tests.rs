@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -23,37 +24,37 @@ else
 fi
 "#,
     );
-    let settings_reads = Arc::new(Mutex::new(0));
-    let reads = settings_reads.clone();
-    let (gateway, server) = fake_gateway(move |path, _| match path {
-        "/v1/orgs/settings" => {
-            let mut reads = reads.lock().expect("settings read count");
-            *reads += 1;
-            (
-                200,
-                json!({"webSearch.engine": if *reads <= 2 { "borrowed" } else { "off" }}),
-            )
-        }
-        "/v1/agents/sessions" => (200, json!({"id": "sess_launch", "team": "team", "access": "nexus"})),
-        "/v1/models?status=all" => (200, json!({"data": []})),
-        _ => (404, json!({})),
-    })
-    .await;
-    let client = Client::new(nexus_client::ClientOptions::new(&gateway));
-    let prices = RwLock::new(Catalog::default());
     let mut request = auto_request(Via::Nexus);
     request.agent = SessionAgent::Codex;
     request.cwd = root.clone();
     request.model = Some("gpt-example".into());
     request.args = Vec::new();
 
-    for (kind, tool_names, blocked) in [
-        ("desktop", &["nexus", "nexus_browser"][..], false),
-        ("cloud", &["nexus"][..], false),
-        ("cloud", &["nexus"][..], true),
-        ("headless", &[][..], true),
-        ("cli", &[][..], true),
+    for (kind, tool_names, engine, blocked) in [
+        ("desktop", &["nexus", "nexus_browser"][..], Some("borrowed"), false),
+        ("cloud", &["nexus"][..], Some("borrowed"), false),
+        ("cloud", &["nexus"][..], Some("off"), true),
+        ("cloud", &["nexus"][..], None, true),
+        ("headless", &[][..], Some("borrowed"), true),
+        ("cli", &[][..], Some("borrowed"), true),
     ] {
+        let settings_read = Arc::new(AtomicBool::new(false));
+        let read = settings_read.clone();
+        let (gateway, server) = fake_gateway(move |path, _| match path {
+            "/v1/orgs/settings" => {
+                read.store(true, Ordering::Relaxed);
+                match engine {
+                    Some(engine) => (200, json!({"webSearch.engine": engine})),
+                    None => (503, json!({})),
+                }
+            }
+            "/v1/agents/sessions" => (200, json!({"id": "sess_launch", "team": "team", "access": "nexus"})),
+            "/v1/models?status=all" => (200, json!({"data": []})),
+            _ => (404, json!({})),
+        })
+        .await;
+        let client = Client::new(nexus_client::ClientOptions::new(&gateway));
+        let prices = RwLock::new(Catalog::default());
         let configure = |session_id: String, args| async move {
             assert_eq!(session_id, "sess_launch");
             Ok(HostSetup {
@@ -104,9 +105,12 @@ fi
             blocked,
             "{kind}: {received}"
         );
+        assert_eq!(
+            settings_read.load(Ordering::Relaxed),
+            matches!(kind, "desktop" | "cloud")
+        );
+        server.abort();
     }
-    assert_eq!(*settings_reads.lock().expect("settings read count"), 3);
-    server.abort();
     std::fs::remove_dir_all(root).expect("test cleanup");
 }
 
