@@ -817,13 +817,11 @@ impl Workspace {
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
             // A search finds snoozed and settled sessions in place, and folds nothing. The sessions with no folder it
             // found go to the default section with the empty workspace's.
-            // Only the sessions are read here; the chats are read below.
-            let kept = self.filter_kept(sb, &[]);
-            let mut listed = kept.projects;
+            let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = self.projects.iter().find(|project| project.empty_workspace)
-                && !kept.loose.is_empty()
+                && !loose.is_empty()
             {
-                listed.push((empty, kept.loose));
+                listed.push((empty, loose));
             }
             listed
         } else {

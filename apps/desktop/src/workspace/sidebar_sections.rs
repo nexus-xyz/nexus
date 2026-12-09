@@ -526,9 +526,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut chats = Some(chats);
-        let chats_failed = self.chat_sessions.state(cx).error().is_some()
-            && self.chat_sessions.state(cx).list().is_empty()
-            && self.account_gateway().is_some();
+        let sessions = self.chat_sessions.state(cx);
+        let chats_failed = sessions.error().is_some() && sessions.list().is_empty() && self.account_gateway().is_some();
         filed
             .into_iter()
             .filter_map(|filed| {
@@ -639,11 +638,8 @@ impl Workspace {
         // The chats that didn't read say so, with the retry, where Recents said it.
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
-                self.chat_sessions
-                    .state(cx)
-                    .error()
-                    .cloned()
-                    .filter(|_| self.chat_sessions.state(cx).list().is_empty())
+                let sessions = self.chat_sessions.state(cx);
+                sessions.error().cloned().filter(|_| sessions.list().is_empty())
             })
             .flatten()
             .map(|error| {

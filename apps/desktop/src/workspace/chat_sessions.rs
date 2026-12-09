@@ -153,12 +153,6 @@ impl ChatList {
             result
         })
     }
-
-    /// The list's entity, for a view that follows it.
-    #[allow(dead_code)]
-    pub(super) fn entity(&self) -> &Entity<ChatSessions> {
-        &self.entity
-    }
 }
 
 #[cfg(test)]

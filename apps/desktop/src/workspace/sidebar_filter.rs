@@ -323,6 +323,15 @@ impl Workspace {
         Kept { chats, loose, projects }
     }
 
+    /// The sessions the filter keeps, without the chats: the empty workspace's (`loose`) and each project's.
+    pub(super) fn filter_kept_sessions<'a>(
+        &'a self,
+        sb: &'a Sidebar,
+    ) -> (Vec<&'a CodeSession>, Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) {
+        let kept = self.filter_kept(sb, &[]);
+        (kept.loose, kept.projects)
+    }
+
     /// Every row in the order drawn: chats, project sessions, then message hits.
     fn filter_targets(&self, sb: &Sidebar, cx: &App) -> Vec<(Open, bool)> {
         let chats = self.chat_sessions.rows(cx);

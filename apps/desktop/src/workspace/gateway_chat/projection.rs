@@ -390,8 +390,13 @@ impl Workspace {
             .as_ref()
             .is_some_and(|run| run.finished.is_none() && run.restore_edit.is_none())
             && rewrite.is_none();
-        for summary in named {
-            self.chat_sessions.edit(cx, |sessions| sessions.add_if_new(summary));
+        // One change for every chat the run named; a delta that names none sends no change.
+        if !named.is_empty() {
+            self.chat_sessions.edit(cx, |sessions| {
+                for summary in named {
+                    sessions.add_if_new(summary);
+                }
+            });
         }
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry);
