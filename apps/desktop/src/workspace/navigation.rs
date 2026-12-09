@@ -3,7 +3,7 @@ use super::runs::Source;
 use super::settings_shell::{Positions, SavedPosition};
 use super::{Place, RetainedNewCode, View, Workspace};
 use crate::windows::retention::Identity;
-use gpui_kit::{Context, Pixels, Point, Window, px};
+use gpui_kit::{App, Context, Pixels, Point, Window, px};
 use std::collections::HashMap;
 
 mod journal;
@@ -140,6 +140,12 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.library.reader = None;
         }
+        // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
+        // Another session or the New session form: its host's plans (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
+        // Chatting or idle, and the Team sessions view's own poll (`team_presence.rs`).
+        self.team_presence_changed(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
@@ -378,3 +384,94 @@ impl Workspace {
 pub(super) mod test_backend;
 #[cfg(test)]
 mod tests;
+
+/// Where a step back (`-1`) or forward (`1`) from `at` lands in a history of `len` places: none past either end.
+pub(super) fn history_step(at: usize, len: usize, step: isize) -> Option<usize> {
+    at.checked_add_signed(step).filter(|at| *at < len)
+}
+
+impl Workspace {
+    /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
+    pub(super) fn visit(&mut self, place: Place, cx: &App) {
+        if self.journal.restoring || !self.navigation_allowed() {
+            return;
+        }
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.cancel_navigation_restore();
+
+        self.session_anchor = None;
+        if self.journal.current() == Some(&place) {
+            self.journal.revisit(&place, self.route_source(&place));
+            return;
+        }
+        // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
+        if !self.settings.shell.restoring {
+            self.remember_settings_position();
+        }
+        let at = self.journal.at;
+        self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
+        // The next launch opens here (`last_place.rs`).
+        self.remember_place(&place, cx);
+        let source = self.route_source(&place);
+        self.journal.push(place, source);
+    }
+
+    /// Go back (`-1`) or forward (`1`) in the history.
+    pub(super) fn go(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        // A row read from the Library is a step inside it: back is the list as it was.
+        if step < 0 && self.library_reading() {
+            self.library_back(window, cx);
+            return;
+        }
+        let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
+            return;
+        };
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.remember_settings_position();
+        self.cancel_navigation_restore();
+        self.journal.at = at;
+        self.journal.restoring = true;
+        self.settings.shell.restoring = true;
+        self.open_navigation_place(window, cx);
+        self.settings.shell.restoring = false;
+        self.journal.restoring = false;
+        if let Some(place) = self.journal.places.get(at) {
+            self.remember_place(place, cx);
+        }
+        self.restore_settings_position(at, window, cx);
+        cx.notify();
+    }
+
+    /// Open `place` as a visit would: back and forward, and the launch's last place.
+    pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        match place {
+            Place::Chat(None) => {
+                self.reset_chat(cx);
+                if self.resume_live_chat(None, window, cx) {
+                    return;
+                }
+                self.focus_composer(window, cx);
+            }
+            Place::Chat(Some(session)) => self.open(&session, window, cx),
+            Place::Code(id) => self.open_code(&id, window, cx),
+            Place::NewCode => self.open_new_code(window, cx),
+            Place::Library => self.open_library(window, cx),
+            Place::Inbox => self.open_inbox(window, cx),
+            Place::Docs(path) => self.open_docs(path, cx),
+            Place::Issues => self.open_issues(cx),
+            Place::Settings(section) => self.open_settings(section, window, cx),
+            Place::SettingsField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
+            Place::Models => self.open_models(window, cx),
+            Place::Page(id) => self.open_native(id, window, cx),
+            Place::Pull(id) => self.open_pull(&id, window, cx),
+        }
+    }
+}
