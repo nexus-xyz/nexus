@@ -195,6 +195,18 @@ mod tests {
     use super::listed_models;
 
     #[test]
+    #[cfg(not(nexus_marks_held))]
+    fn maker_mark_draws_opencode_as_an_untinted_image() {
+        use super::{Img, Palette, Svg, maker_mark};
+
+        for dark in [false, true] {
+            let palette = Palette::solid_for(dark);
+            assert!(maker_mark("opencode", 16., palette).downcast_mut::<Img>().is_some());
+            assert!(maker_mark("openai", 16., palette).downcast_mut::<Svg>().is_some());
+        }
+    }
+
+    #[test]
     fn a_picker_lists_the_default_model_once() {
         let model = |id: &str, name: &str, resolved: Option<&str>| nexus_workbench::agent_models::Model {
             id: id.into(),

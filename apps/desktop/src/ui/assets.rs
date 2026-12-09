@@ -331,11 +331,12 @@ mod tests {
 
     #[test]
     fn xai_models_and_grok_agents_have_distinct_tinted_marks() {
-        use nexus_workbench::event::SessionAgent;
-
         assert_eq!(crate::model::provider_of("grok-4").as_deref(), Some("xai"));
         #[cfg(feature = "grok")]
-        assert_eq!(crate::agents::ui(SessionAgent::Grok).brand_slug(), "grok");
+        assert_eq!(
+            crate::agents::ui(nexus_workbench::event::SessionAgent::Grok).brand_slug(),
+            "grok"
+        );
 
         for maker in ["xai", "grok"] {
             let path: SharedString = format!("marks/{maker}.svg").into();
@@ -348,11 +349,56 @@ mod tests {
     }
 
     #[test]
-    fn opencode_agent_uses_a_colored_mark_for_each_theme() {
+    #[cfg(not(nexus_marks_held))]
+    fn colored_mark_files_match_the_artwork() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for &(maker, light, dark) in COLORED_MARKS {
+            for (path, _) in [light, dark] {
+                let loaded = Assets.load(path).unwrap().unwrap();
+                assert_eq!(&*loaded, std::fs::read(assets.join(path)).unwrap(), "{maker}: {path}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(nexus_marks_held))]
+    fn opencode_agent_uses_the_colored_mark_for_each_theme() {
         let maker = crate::agents::ui(nexus_workbench::event::SessionAgent::Opencode).brand_slug();
-        for (dark, path) in [(false, "marks/opencode-light.svg"), (true, "marks/opencode-dark.svg")] {
+        for (dark, path, fill) in [
+            (false, "marks/opencode-light.svg", "#1F1F1F"),
+            (true, "marks/opencode-dark.svg", "#EEEEEE"),
+        ] {
             assert_eq!(mark(maker, dark), Some(Mark::Colored(path)));
-            assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
+            let loaded = Assets.load(path).unwrap().unwrap();
+            assert!(
+                std::str::from_utf8(&loaded).unwrap().contains(fill),
+                "{path} lacks {fill}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_color_maker_marks_are_tinted_in_both_themes() {
+        for maker in [
+            "anthropic",
+            "openai",
+            "google",
+            "deepseek",
+            "zai",
+            "meta",
+            "mistral",
+            "qwen",
+            "nvidia",
+            "nexus",
+        ] {
+            let path: SharedString = if maker == "nexus" {
+                APP_MARK.into()
+            } else {
+                format!("marks/{maker}.svg").into()
+            };
+            for dark in [false, true] {
+                assert_eq!(mark(maker, dark), Some(Mark::Tinted(path.clone())), "{maker}");
+            }
         }
     }
 
