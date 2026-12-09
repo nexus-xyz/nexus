@@ -26137,7 +26137,7 @@ SOFTWARE.
 OpenCode logo (assets/marks/opencode-light.svg, opencode-dark.svg) (trademark of Anomaly, no license)
 
 The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
-Used under https://opencode.ai/brand
+Drawn as OpenCode's brand page asks: https://opencode.ai/brand
 The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
 --------------------------------------------------------------------------------
 
