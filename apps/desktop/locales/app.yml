@@ -512,6 +512,30 @@ _version: 2
 "Preview at this window's size: column {px} px, about {chars} characters a line.":
   es: "Vista previa al tamaño de esta ventana: columna de {px} px, unos {chars} caracteres por línea."
   pt-BR: "Prévia no tamanho desta janela: coluna de {px} px, cerca de {chars} caracteres por linha."
+"Show replies":
+  es: "Mostrar respuestas"
+  pt-BR: "Mostrar respostas"
+"How an agent's reply appears while it writes it.":
+  es: "Cómo aparece la respuesta de un agente mientras la escribe."
+  pt-BR: "Como a resposta de um agente aparece enquanto ele a escreve."
+"Paragraph by paragraph":
+  es: "Párrafo por párrafo"
+  pt-BR: "Parágrafo por parágrafo"
+"Show each paragraph, list item or code block once it is complete.":
+  es: "Muestra cada párrafo, elemento de lista o bloque de código cuando está completo."
+  pt-BR: "Mostra cada parágrafo, item de lista ou bloco de código quando estiver completo."
+"When the reply is done":
+  es: "Cuando la respuesta termine"
+  pt-BR: "Quando a resposta terminar"
+"Show the reply in one piece when the agent finishes it.":
+  es: "Muestra la respuesta completa cuando el agente la termina."
+  pt-BR: "Mostra a resposta inteira quando o agente a termina."
+"Word by word":
+  es: "Palabra por palabra"
+  pt-BR: "Palavra por palavra"
+"Show the text as the agent writes it.":
+  es: "Muestra el texto mientras el agente lo escribe."
+  pt-BR: "Mostra o texto enquanto o agente o escreve."
 "Conversation width":
   es: "Ancho de la conversación"
   pt-BR: "Largura da conversa"
