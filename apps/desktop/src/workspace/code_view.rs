@@ -4,6 +4,7 @@
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
 use crate::ui::format;
+use crate::ui::short_links::short_links;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -396,14 +397,14 @@ impl CodeView {
             }
             (Some(text), Some((shown, _))) if *shown == text => false,
             (Some(text), Some((_, view))) => {
-                view.update(cx, |state, cx| state.set_text(&text, cx));
+                view.update(cx, |state, cx| state.set_text(&short_links(&text), cx));
                 if let Some((shown, _)) = &mut self.streamed {
                     *shown = text;
                 }
                 true
             }
             (Some(text), None) => {
-                let view = cx.new(|cx| TextViewState::markdown(&text, cx));
+                let view = cx.new(|cx| TextViewState::markdown(&short_links(&text), cx));
                 self.streamed = Some((text, view));
                 true
             }
@@ -737,7 +738,7 @@ fn retain_texts(
             sync::TextMatch::Update(old_ix) => {
                 let view = cached.get_mut(old_ix).and_then(Option::take);
                 if let (Some(view), Block::Text(markdown)) = (&view, blocks[ix].inner()) {
-                    view.update(cx, |state, cx| state.set_text(markdown, cx));
+                    view.update(cx, |state, cx| state.set_text(&short_links(markdown), cx));
                 }
                 view
             }
@@ -1521,7 +1522,7 @@ impl Workspace {
             && let Some(text) = view.texts.get_mut(ix)
             && text.is_none()
         {
-            let entity = cx.new(|cx| TextViewState::markdown(markdown, cx));
+            let entity = cx.new(|cx| TextViewState::markdown(&short_links(markdown), cx));
             view.cite.observers.insert(
                 entity.entity_id(),
                 cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),
