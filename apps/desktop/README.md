@@ -265,7 +265,7 @@ Then turn on Phone control for this computer.
 
 ## Measure it
 
-With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `src/measure.rs`). It signs
+With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `src/services/measure.rs`). It signs
 in with the API key in `NEXUS_DESKTOP_MEASURE_KEY`, in memory and never in the keychain, and runs a measured send.
 With `NEXUS_DESKTOP_MEASURE_OUT` naming a file, it writes its marks there as JSON when that send is done.
 A harness launches the app with these variables, reads the file and compares runs. Nexus's own harness is not in
@@ -425,7 +425,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `sidebar.rs`: New chat, search, the sessions by day and the account.
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
   - `composer.rs`: the prompt box, the model menu and send or stop.
-- `src/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
+- `src/services/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
 - `src/motion.rs`: Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
 - `src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
   so a fake or a local engine can stand behind it.

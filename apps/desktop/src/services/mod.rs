@@ -33,6 +33,7 @@ pub(crate) mod local_store;
 pub(crate) mod logging;
 pub(crate) mod managed;
 pub(crate) mod mcp;
+pub(crate) mod measure;
 pub(crate) mod microphones;
 pub(crate) mod model;
 pub(crate) mod outbox;

@@ -136,7 +136,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    Before it moves, it must stop importing `desktop_settings` and `paths` (both in `services`, a layer above it),
    and `frost` moves into it (`file_icons` already did).
 2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
-   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
+   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `notify`, `setup` and
    `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
    implements.
 3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
