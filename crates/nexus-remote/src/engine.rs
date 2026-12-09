@@ -479,13 +479,19 @@ impl Engine {
     }
 
     /// Opens a pull request from the session's branch with `title` and `body`.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary, String> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&nexus_workbench::attribution::PrFooter>,
+    ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body });
+                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body).await,
+            None => self.api.pull_request(thread_id, title, body, footer).await,
         }
     }
 

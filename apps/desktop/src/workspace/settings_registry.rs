@@ -1613,7 +1613,6 @@ mod tests {
         "subsessions",
         "commit-co-author",
         "watch-notice-limit",
-        "agent-logos",
     ];
 
     #[test]

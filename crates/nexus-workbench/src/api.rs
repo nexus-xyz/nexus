@@ -577,6 +577,9 @@ struct PullRequestArgs {
     thread_id: String,
     title: String,
     body: String,
+    /// The Nexus footer, when the person turned it on; absent from an older app.
+    #[serde(default)]
+    footer: Option<crate::attribution::PrFooter>,
 }
 
 #[derive(Deserialize)]
@@ -1074,7 +1077,10 @@ impl Api {
             }
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
-                json(self.pull_request(&a.thread_id, &a.title, &a.body).await)
+                json(
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                        .await,
+                )
             }
             "wb_git_state" => {
                 let a: RepoArgs = args_of(name, args)?;
@@ -2139,9 +2145,15 @@ impl Api {
     }
 
     /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&crate::attribution::PrFooter>,
+    ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path).await
+        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
     /// The session's folder as git sees it (its git panel).

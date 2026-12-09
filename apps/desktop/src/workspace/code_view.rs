@@ -1334,7 +1334,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.code_error.is_some()
+        if self.code_list.error.is_some()
             && self.code.is_none()
             && !view.is_draft()
             && crate::machines::get().machine_of(&view.id).is_none()
@@ -1348,7 +1348,7 @@ impl Workspace {
             )
         });
         if missing_session(
-            self.code_overview_loaded && self.code_error.is_none(),
+            self.code_list.loaded && self.code_list.error.is_none(),
             self.session_by_id(&view.id).is_some(),
             view.is_draft(),
             // A cloud session is known by its machine even before its log is read (its machine may sleep).
