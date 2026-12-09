@@ -320,6 +320,7 @@ mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
+mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;

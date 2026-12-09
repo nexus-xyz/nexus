@@ -363,6 +363,7 @@ impl Workspace {
                     this.groups.adding = None;
                     if let Some(id) = this.groups.groups.add(&name, code::now_ms()) {
                         this.save_groups();
+                        this.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
                         if this.groups.adding_in_menu {
                             this.overlay.close_launch_menu();
                             this.new_chat_in(id, window, cx);
@@ -387,6 +388,7 @@ impl Workspace {
     pub(super) fn add_project_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.groups.groups.add(name, code::now_ms()) {
             self.save_groups();
+            self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
             self.overlay.close_launch_menu();
             self.new_chat_in(id, window, cx);
         }
@@ -568,7 +570,7 @@ impl Workspace {
         self.groups.new_project = None;
     }
 
-    /// Show a made project: its group unfolds and is the one picked.
+    /// Show a made project: its group unfolds, is the one picked, and the list scrolls to it (`sidebar_reveal.rs`).
     pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let lead = format!("{GATEWAY_KEY}{id}");
         self.org_scope
@@ -576,7 +578,7 @@ impl Workspace {
             .update(cx, |mode, _| mode.set_made(Some(lead.clone())));
         self.sidebar
             .edit(cx, |sidebar, cx| sidebar.fold_project(&lead, false, cx));
-        cx.notify();
+        self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&lead, cx));
     }
 
     /// What Import's plan reads now (`GatewayGroups::import_inputs`); `paths` reads each folder's path, which the
@@ -910,6 +912,8 @@ impl Workspace {
                     .w(px(action_width))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
+            // A project just made scrolls the list to its head (`sidebar_reveal.rs`).
+            .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
                 palette.icon,

@@ -392,6 +392,47 @@ fn more_makes_a_new_section_under_the_others(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_new_section_scrolls_the_list_to_its_head(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let projects = (0..40)
+        .map(|n| {
+            let id = format!("p{n}");
+            let sessions = (0..3).map(|s| session(&format!("{id}-{s}"), &id)).collect();
+            project(&id, sessions)
+        })
+        .collect();
+    let (workspace, cx) = fixture(cx, projects);
+    // The person scrolled down to the last project, whose menu makes the section.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let list = workspace.sidebar.state(cx).filter.scroll.clone();
+        list.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-100_000.)));
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+    });
+    cx.run_until_parked();
+    let list = bounds(cx, "sidebar-groups");
+    assert!(
+        bounds(cx, "project-p0").bottom() < list.top(),
+        "the list starts scrolled past the top"
+    );
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_section(None, window, cx));
+    cx.run_until_parked();
+    // The head moves the list on its first draw; the list draws again at its new place on the next frame.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let id = workspace.read_with(cx, |workspace, _| {
+        workspace.groups.groups.sections().last().unwrap().id.clone()
+    });
+    let head = bounds(cx, &format!("section-{id}"));
+    let list = bounds(cx, "sidebar-groups");
+    assert!(
+        head.top() >= list.top() && head.bottom() <= list.bottom(),
+        "the new section's head {head:?} is in the list's sight {list:?}"
+    );
+    // Once: the list stays where the person scrolls it after.
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).reveal.asked().is_none()));
+}
+
+#[gpui_kit::test]
 fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
