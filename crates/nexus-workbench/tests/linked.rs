@@ -778,8 +778,6 @@ async fn e6_mode_clamp_on_resume() {
                 assert!(launch.args.iter().any(|arg| arg == "model_reasoning_effort=\"low\""));
             }
             // Not among the agents this test runs.
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]

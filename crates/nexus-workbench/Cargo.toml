@@ -8,7 +8,7 @@ name = "nexus-workbench"
 description = "Nexus for desktop's Code workbench: drives Claude Code and Codex sessions, relays approvals, keeps their event logs."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 publish = false
 license = "MIT"
 
@@ -38,7 +38,6 @@ test = false
 
 [features]
 # Optional parts that GPUI and the Rust CLI opt in to.
-cursor = []
 opencode = ["nexus-client/mcp"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok"]
@@ -51,6 +50,8 @@ base64 = "=0.22.1"
 url = "=2.5.9"
 # Session sync's Gateway adapter (src/session_sync/gateway.rs): the HTTP client and the crypto core (`e2e`).
 nexus-client = { path = "../nexus-client" }
+# The device link's wire and transports (src/device_link/, session_sync/LINK.md).
+nexus-link = { path = "../nexus-link" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # The coding agents and their facts: a session agent's `coding()` (src/event.rs).
 nexus-agent-memory = { path = "../nexus-agent-memory" }
@@ -59,8 +60,8 @@ nexus-agents = { path = "../nexus-agents" }
 # The provider layer's shared values: kinds, offers, credentials and settings (src/provider/).
 nexus-providers = { path = "../nexus-providers" }
 # Pinned to the desktop app's versions.
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"

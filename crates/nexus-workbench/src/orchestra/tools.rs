@@ -151,6 +151,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
                     "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off. Call list_projects to see them."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories, the one to work in: its folder name. Needed when the folder holds more than one; a local subsession gets its worktree from it."},
                     "location": {"type": "string", "enum": ["auto", "cloud", "local"], "default": "auto",
                         "description": LOCATION},
                     "device": {"type": "string", "description": "The computer for a local subsession, by its name or id. Leave it out for this computer. Only this computer runs one today."}
@@ -550,6 +551,7 @@ fn start_args(args: &Map<String, Value>) -> Result<StartChild, OrchError> {
         )?,
         key: optional(args, "key")?,
         project: optional(args, "project")?.filter(|project| !project.trim().is_empty()),
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 
@@ -792,6 +794,22 @@ mod tests {
 
     /// An agent the person turned off for subsessions is not offered: Antigravity by default.
     #[test]
+    fn subsession_tools_omit_unsupported_agents() {
+        let tools = list(SubsessionAgents::all());
+        let start = tools.iter().find(|tool| tool["name"] == START).expect("start_session");
+        let offered = start["inputSchema"]["properties"]["agent"]["enum"]
+            .as_array()
+            .expect("an agent enum");
+        assert!(!offered.contains(&json!("cursor")));
+        assert!(
+            !start["description"]
+                .as_str()
+                .expect("start description")
+                .contains("Cursor")
+        );
+    }
+
+    #[test]
     fn subsession_tools_leave_out_an_agent_turned_off() {
         let tools = list(SubsessionAgents::default());
         for name in [START, HANDOFF, SCHEDULE] {
@@ -807,7 +825,7 @@ mod tests {
         }
         let start = tools[0]["description"].as_str().expect("start description");
         assert!(!start.contains("Antigravity"), "{start}");
-        // Cursor, OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
+        // OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
         // such agents off, the route sentence ends cleanly.
         let gateway_only = SessionAgent::ALL
             .into_iter()

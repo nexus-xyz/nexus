@@ -21,6 +21,8 @@ pub struct AgentSchedule {
     pub catch_up: Option<bool>,
 }
 
+const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
+
 impl Workbench {
     /// The calling session, in the signed-in organization.
     fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
@@ -38,11 +40,12 @@ impl Workbench {
     /// Adds a schedule on the caller's project, as the caller's agent asked. A schedule for another agent takes that
     /// agent's default model, the nearest effort it has under the caller's ([`effort_across`]), and its own sign-in
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
-    /// refused. An unknown or ambiguous explicit model returns `unknown_model`. A caller under a limited launch is
-    /// refused (`project_untrusted`). The schedule starts off: it runs once the person turns it on in Settings.
+    /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
+    /// [`Self::caller_trusted`] can refuse the caller with `project_not_open` or `project_untrusted`.
+    /// The schedule starts off. It runs once the person turns it on in Settings.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
         let record = self.schedule_caller(caller)?;
-        self.caller_trusted(&record)?;
+        self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
         let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);
@@ -65,7 +68,7 @@ impl Workbench {
             request.model = Some(model);
         }
         let current = self.schedule_caller(caller)?;
-        self.caller_trusted(&current)?;
+        self.caller_trusted(&current)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&current, "schedule sessions")?;
         let mode = mode.lower(ceiling);
         if let Some(refusal) = mode_refusal(agent, mode, ceiling) {

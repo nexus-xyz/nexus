@@ -6,6 +6,8 @@
 
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/session_choice.rs"]
+mod session_choice;
 mod support;
 
 #[cfg(unix)]
@@ -191,12 +193,16 @@ fn endpoint(launch: &Launched) -> Option<Endpoint> {
         let table = arg.strip_prefix("mcp_servers.nexus_app={url=\"")?;
         table.split_once('"').map(|(url, _)| url.to_string())
     })?;
+    loopback_endpoint(&url, launch.env(TOKEN_VAR)?)
+}
+
+fn loopback_endpoint(url: &str, token: &str) -> Option<Endpoint> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;
     let (port, path) = rest.split_once('/')?;
     Some(Endpoint {
         port: port.parse().ok()?,
         path: format!("/{path}"),
-        token: launch.env(TOKEN_VAR)?.to_string(),
+        token: token.to_string(),
     })
 }
 
@@ -223,7 +229,10 @@ fn setup_timed(name: &str, timing: Timing) -> Setup {
 /// A root with orchestration on running `prompt`, and the server its run was given. With `relay`, its turn is still
 /// under way; otherwise its first turn has ended and its agent waits for the next message.
 async fn lead_with(name: &str, timing: Timing, prompt: &str) -> Lead {
-    let s = setup_timed(name, timing);
+    lead_from(setup_timed(name, timing), prompt).await
+}
+
+async fn lead_from(s: Setup, prompt: &str) -> Lead {
     let id = if prompt.contains("relay") {
         root_at_work(&s, new_root(&s.project, prompt)).await.id
     } else {
@@ -1079,8 +1088,6 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 assert_eq!(launch.args[at_server - 1], "-c");
                 assert_eq!(launch.args.last().map(String::as_str), Some("app-server"));
             }
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
@@ -1197,8 +1204,6 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         SessionAgent::Nexus => "You said:",
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "grok")]
@@ -1343,12 +1348,16 @@ async fn pending_choice(lead: &Lead) -> nexus_workbench::session_choice::StartCh
     }
 }
 async fn open_start(lead: &Lead, key: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
+    open_call(&lead.at, &start_call(key)).await
+}
+
+async fn open_call(at: &Endpoint, call: &Value) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", at.port))
         .await
         .expect("valid test fixture");
-    let body = start_call(key).to_string();
+    let body = call.to_string();
     stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
+        .write_all(&raw("POST", &at.path, &good_head(at, body.len()), &body))
         .await
         .expect("valid test fixture");
     stream
@@ -1434,10 +1443,8 @@ async fn a_start_loads_the_price_catalog_before_it_admits_the_child() {
     done(lead).await;
 }
 
-/// A start in another project shows that project's folder on the card, and always asks: the agent picked the
-/// project, so neither project's saved preference skips the card.
 #[tokio::test]
-async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_project() {
+async fn a_start_in_another_project_uses_its_saved_choice() {
     use nexus_workbench::session_choice::Preference;
     let lead = lead("choice-cross-project").await;
     let repo = lead.s.root.join("elsewhere");
@@ -1446,64 +1453,65 @@ async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_proje
     git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
     let other = lead.s.workbench.add_project(&repo).expect("a project");
     lead.s.workbench.set_claude_trust(&other.id, true).expect("trusted");
-    lead.s
-        .workbench
-        .set_session_start_preference(&other.id, Preference::New)
-        .expect("valid test fixture");
-    ask(&lead);
-    let call = json!({"jsonrpc":"2.0","id":993,"method":"tools/call","params":{"name":"start_session","arguments":{
-        "agent":"claude","title":"Sample child","prompt":"Build the changelog","key":"cross","project":other.id},
-        "_meta":{"progressToken":"choice-cross"}}});
-    let body = call.to_string();
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
-        .await
-        .expect("valid test fixture");
-    stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
-        .await
-        .expect("valid test fixture");
+    let wb = &lead.s.workbench;
+    wb.set_subsessions(nexus_workbench::linked::Subsessions {
+        first_start: Preference::New,
+        limits: bounded(),
+        ..Default::default()
+    });
+    wb.session_start_overrides(true).expect("clear the fixture's saved New");
+    let cross_start = |key| {
+        let mut call = start_call(key);
+        call["params"]["arguments"]["project"] = json!(other.id);
+        call
+    };
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project")).await)["choice"],
+        "new"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::Here)
+        .expect("save Here for the parent project");
+    assert_eq!(
+        result_data(&post(&lead.at, &start_call("same-project-here")).await)["choice"],
+        "here"
+    );
+    wb.set_session_start_preference(&lead.s.project, Preference::New)
+        .expect("save New only for the parent project");
+
+    let mut stream = open_call(&lead.at, &cross_start("cross-first")).await;
     let choice = pending_choice(&lead).await;
     assert_eq!(choice.workspace, other.path);
-    drop(stream);
+    assert!(choice.cross_project);
+    assert!(choice.can_remember);
+    assert!(
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, true)
+            .expect_err("remembered Here is refused across projects")
+            .contains("only save Do it here")
+    );
+    assert_eq!(wb.session_start_overrides(false), Ok(1));
+    wb.answer_session_start(&lead.id, &choice.id, Preference::New, true)
+        .expect("remember New for the target project");
+    assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "new");
+    assert_eq!(wb.session_start_preference(&other.id), Ok(Preference::New));
+    assert_eq!(wb.session_start_preference(&lead.s.project), Ok(Preference::New));
 
-    // The lead's project says New: a start there needs no card, but one in another project still asks the person.
-    lead.s
-        .workbench
-        .set_session_start_preference(&lead.s.project, Preference::New)
-        .expect("valid test fixture");
-    lead.s
-        .workbench
-        .set_session_start_preference(&other.id, Preference::Ask)
-        .expect("valid test fixture");
-    let call = json!({"jsonrpc":"2.0","id":994,"method":"tools/call","params":{"name":"start_session","arguments":{
-        "agent":"claude","title":"Docs child","prompt":"Build the docs","key":"cross-new","project":other.id},
-        "_meta":{"progressToken":"choice-cross-new"}}});
-    let body = call.to_string();
-    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
-        .await
-        .expect("valid test fixture");
-    stream
-        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
-        .await
-        .expect("valid test fixture");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let choice = loop {
-        let choices = thread(&lead.s.workbench, &lead.id).start_choices;
-        if let Some(choice) = choices.into_iter().find(|choice| choice.title == "Docs child") {
-            break choice;
-        }
-        assert!(Instant::now() < deadline, "no card for a start in another project");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert_eq!(choice.workspace, other.path);
-    lead.s
-        .workbench
-        .answer_session_start(&lead.id, &choice.id, Preference::New, false)
-        .expect("valid test fixture");
-    let data = result_data(&read_answer(&mut stream).await);
+    let data = result_data(&post(&lead.at, &cross_start("cross-new")).await);
     assert_eq!(data["choice"], "new", "{data}");
-    let started = data["session_id"].as_str().unwrap_or_default();
-    assert_eq!(thread(&lead.s.workbench, started).project_id, other.id);
+    let started = data["session_id"].as_str().expect("started child id");
+    assert_eq!(thread(wb, started).project_id, other.id);
+    assert!(thread(wb, &lead.id).start_choices.is_empty());
+
+    for (key, preference) in [("cross-ask", Preference::Ask), ("cross-here", Preference::Here)] {
+        wb.set_session_start_preference(&other.id, preference)
+            .expect("save a choice for the target project");
+        let mut stream = open_call(&lead.at, &cross_start(key)).await;
+        let choice = pending_choice(&lead).await;
+        assert_eq!(choice.workspace, other.path);
+        wb.answer_session_start(&lead.id, &choice.id, Preference::Here, false)
+            .expect("continue in the parent session");
+        assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+        assert_eq!(wb.session_start_preference(&other.id), Ok(preference));
+    }
     done(lead).await;
 }
 
@@ -1689,6 +1697,74 @@ async fn concurrent_retries_share_one_choice_and_one_child() {
         1
     );
     done(lead).await;
+}
+
+#[tokio::test]
+async fn a_crew_only_grant_cannot_call_tools_after_sign_in_changes() {
+    let lead = lead("crew-only-old-sign-in").await;
+    let listed = rpc(&post(&lead.at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert!(tools.iter().any(|tool| tool["name"] == "list_projects"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "terminal_run"));
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"list_projects","arguments":{}}
+    });
+    assert_eq!(rpc(&post(&lead.at, &call).await)["result"]["isError"], false);
+    *lead.s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&lead.at, &call).await.status, 401);
+    done(lead).await;
+}
+
+#[tokio::test]
+async fn a_sandboxed_child_cannot_report_after_sign_in_changes() {
+    let s = setup_with("report-only-old-sign-in", bounded(), true, |config| Config {
+        terminal: true,
+        subsession_agents: nexus_workbench::SubsessionAgents::all(),
+        ..config
+    });
+    s.host
+        .antigravity_sandbox
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut env = s.host.extra.lock().expect("fixture environment");
+        env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());
+        env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());
+    }
+    let parent = root(&s, new_root(&s.project, "Parent")).await;
+    let child = s
+        .workbench
+        .start_child(&parent.id, child(SessionAgent::Antigravity, "Inspect tools"))
+        .await
+        .expect("start a sandboxed child");
+    wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 1).await;
+
+    let endpoint = std::fs::read_to_string(s.host.memory.join("app-endpoint")).expect("fixture endpoint");
+    let endpoint: Value = serde_json::from_str(&endpoint).expect("fixture endpoint JSON");
+    let url = endpoint["url"].as_str().expect("app URL");
+    let token = endpoint["headers"]
+        .as_array()
+        .expect("app headers")
+        .iter()
+        .find(|header| header["name"] == "Authorization")
+        .and_then(|header| header["value"].as_str()?.strip_prefix("Bearer "))
+        .expect("app token");
+    let at = loopback_endpoint(url, token).expect("local MCP endpoint");
+    let listed = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let tools = listed["result"]["tools"].as_array().expect("tool list");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "report_to_parent");
+
+    let call = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"report_to_parent","arguments":{"text":"The fixture is ready."}}
+    });
+    assert_eq!(rpc(&post(&at, &call).await)["result"]["isError"], false);
+    *s.host.choice_identity.lock().expect("identity") = Some("another-person".into());
+    assert_eq!(post(&at, &call).await.status, 401);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
 }
 
 #[tokio::test]

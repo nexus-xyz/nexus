@@ -193,8 +193,8 @@ impl Workspace {
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
         self.projects.clear();
-        self.archived_code.clear();
-        self.archived_projects.clear();
+        self.code_list.archived.clear();
+        self.code_list.archived_projects.clear();
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
@@ -202,12 +202,13 @@ impl Workspace {
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
-        self.library_opening = None;
+        self.library.opening = None;
         // The reader and the sessions that opened pages belong to the old organization too.
         self.library.reader = None;
         self.library.origins.clear();
-        self.page_opening = None;
-        self.page_opening_auto = false;
+        self.page_open.stop();
+        // Each scope's parked artifact, and what is still asked for, are the old organization's.
+        self.side.artifacts.clear();
         self.models_page.providers = None;
     }
 

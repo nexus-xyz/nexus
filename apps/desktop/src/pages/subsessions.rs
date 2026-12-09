@@ -321,7 +321,7 @@ impl SubsessionsPage {
         let detail = if self.service_restart_needed {
             "Restart the Nexus background service to apply this choice."
         } else {
-            "A project can keep its own choice."
+            "A project's saved choice applies to all starts into that project, including requests from agents in other projects."
         };
         let count = self
             .overrides

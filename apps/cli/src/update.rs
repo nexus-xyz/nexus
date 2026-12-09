@@ -9,6 +9,10 @@
 //! Gateway's URL (`<dir>` is `NEXUS_INSTALL_DIR`, default `~/.nexus`). An update writes the new binary to a temporary file
 //! in `lib/`, keeps the current one as `lib/nexus.previous`, and renames the new one over `lib/nexus`, so the CLI is
 //! never half written. A binary not installed that way (cargo, a copy) is left alone, with how to update it instead.
+//! On Windows the installer is Gateway's `/install.ps1`: the binary is `<dir>\bin\nexus.exe` itself, on the user
+//! PATH, `<dir>\lib\install.json` marks the layout as the installer's, and the previous version is
+//! `<dir>\lib\nexus.previous`.
+//! A running `.exe` cannot be replaced there, only renamed, so an update renames it to the previous version first.
 //! The Gateway is asked with `GET /cli/version?target=<os>-<arch>`; a Gateway that does not serve native builds answers
 //! without `target` (it publishes the JavaScript bundle only), and nothing is changed. No request carries a
 //! credential.
@@ -23,13 +27,16 @@ use sha2::{Digest as _, Sha256};
 
 use crate::args::Args;
 use crate::catalog::UPDATE_COMMANDS;
-use crate::client::{CLI_VERSION_HEADER, http_client};
+use crate::client::{CLI_VERSION_HEADER, USER_AGENT};
 use crate::config::write_private;
 use crate::error::{CliError, Result};
 use crate::json::{pretty, s};
 use crate::notice::update_cache_path;
 use crate::style::{Style, iso, kv, now_ms, pad_end, pairs};
 use crate::{Context, VERSION};
+
+mod swap;
+use swap::{SwapError, swap_back, swap_in};
 
 /// The marker the gateway and `--rollback` read a binary's version from (the JavaScript bundle's first-line form).
 #[used]
@@ -51,6 +58,29 @@ pub fn target() -> String {
 }
 
 pub use nexus_client::base::version::binary_version;
+
+/// The user agent of the update check and the download: `nexus-cli/<version> (<os>-<arch>)`, such as
+/// `nexus-cli/0.45.1 (darwin-arm64)`. The platform is [`target`]'s, as the installer and Gateway name it, so the logs
+/// of the Gateway and of the release feeds show how many CLIs check for an update and which versions they run.
+/// Nothing else goes in it: no account, device or path.
+pub fn user_agent() -> String {
+    format!("{USER_AGENT} ({})", target())
+}
+
+/// A blocking client for the update check and the download. The CLI's other clients keep `USER_AGENT` alone: they
+/// also reach servers that are not Nexus's, which are not told the platform.
+fn http_client() -> reqwest::blocking::Client {
+    nexus_client::blocking::http_client(Some(&user_agent()))
+}
+
+/// The line that installs the CLI from this Gateway on this platform.
+pub fn installer_line(base: &str) -> String {
+    if cfg!(windows) {
+        format!("irm {base}/install.ps1 | iex")
+    } else {
+        format!("curl -fsSL {base}/install.sh | bash")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Published {
@@ -90,13 +120,13 @@ pub fn fetch_published(core_url: &str, timeout: Duration) -> Result<Published> {
                     "Nexus Gateway at {base} does not publish a nexus binary for {}.",
                     target()
                 ),
-                format!("Reinstall instead: `curl -fsSL {base}/install.sh | bash`."),
+                format!("Reinstall instead: `{}`.", installer_line(base)),
             )
             .into());
         }
         return Err(CliError::hint(
             format!("Nexus Gateway at {base} does not publish CLI versions yet."),
-            format!("Reinstall instead: `curl -fsSL {base}/install.sh | bash`."),
+            format!("Reinstall instead: `{}`.", installer_line(base)),
         )
         .into());
     }
@@ -142,13 +172,20 @@ pub enum Layout {
 /// seems to have been installed and how to update it.
 pub fn install_layout(exe: Option<&Path>, core_url: &str) -> Layout {
     let base = core_url.strip_suffix('/').unwrap_or(core_url);
-    let reinstall = format!("or install it with Nexus's installer: `curl -fsSL {base}/install.sh | bash`");
+    let line = installer_line(base);
+    let reinstall = format!("or install it with Nexus's installer: `{line}`");
     let Some(exe) = exe else {
         return Layout::Elsewhere {
             how: "This nexus is not running from a file.".into(),
-            hint: format!("Install it with Nexus's installer: `curl -fsSL {base}/install.sh | bash`."),
+            hint: format!("Install it with Nexus's installer: `{line}`."),
         };
     };
+    // Before canonicalize, which on Windows answers a `\\?\` path that would show in every message.
+    if cfg!(windows)
+        && let Some(installed) = windows_layout(exe)
+    {
+        return installed;
+    }
     let path = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let parent = path.parent();
@@ -187,6 +224,19 @@ pub fn install_layout(exe: Option<&Path>, core_url: &str) -> Layout {
         ),
         hint: format!("Update it the way you installed it, {reinstall}."),
     }
+}
+
+/// The Windows installer's layout (`install.ps1`): `<dir>\bin\nexus.exe`, with `<dir>\lib\install.json` beside it.
+/// `lib` in the answer is the binary itself, which an update swaps; the previous version waits in `<dir>\lib`.
+fn windows_layout(path: &Path) -> Option<Layout> {
+    let name = path.file_name()?.to_str()?;
+    let bin = path.parent()?;
+    let dir = bin.parent()?;
+    let named = name.eq_ignore_ascii_case("nexus.exe") && bin.file_name()?.to_str()?.eq_ignore_ascii_case("bin");
+    (named && dir.join("lib").join("install.json").is_file()).then(|| Layout::Installed {
+        lib: path.to_path_buf(),
+        previous: dir.join("lib").join("nexus.previous"),
+    })
 }
 
 /// The binary the installer's wrapper starts: `exec "<path>"`.
@@ -348,7 +398,13 @@ pub fn update_command(ctx: &Context, core_url: &str, args: &Args, json: bool, st
         .into());
     }
     let folder = lib.parent().map(Path::to_path_buf).unwrap_or_default();
-    let temp = folder.join(format!(".nexus-update-{}-{}", std::process::id(), random_hex()));
+    // With `.exe` on Windows, which starts only a file with that extension.
+    let temp = folder.join(format!(
+        ".nexus-update-{}-{}{}",
+        std::process::id(),
+        random_hex(),
+        std::env::consts::EXE_SUFFIX
+    ));
     let installed_result = (|| -> std::result::Result<(), CliError> {
         let fail = |error: std::io::Error| {
             CliError::hint(
@@ -371,12 +427,14 @@ pub fn update_command(ctx: &Context, core_url: &str, args: &Args, json: bool, st
                 "Try again; if it persists, tell your Gateway's administrator.",
             ));
         }
-        // Keep the current version for --rollback (written aside, then renamed), then swap.
-        let keep = PathBuf::from(format!("{}.{}.tmp", previous.display(), random_hex()));
-        std::fs::copy(&lib, &keep).map_err(fail)?;
-        std::fs::rename(&keep, &previous).map_err(fail)?;
-        std::fs::rename(&temp, &lib).map_err(fail)?;
-        Ok(())
+        swap_in(&temp, &lib, &previous).map_err(|SwapError { error, stranded }| match stranded {
+            None => fail(error),
+            Some(old) => missing(
+                &lib,
+                &old,
+                format!("Could not install the new CLI in {}: {error}.", folder.display()),
+            ),
+        })
     })();
     if let Err(error) = installed_result {
         let _ = std::fs::remove_file(&temp);
@@ -545,24 +603,27 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         .ok()
         .and_then(|b| binary_version(&b))
         .unwrap_or_else(|| "the previous version".to_string());
-    let aside = PathBuf::from(format!("{}.{}.tmp", lib.display(), random_hex()));
     let folder = lib.parent().map(Path::to_path_buf).unwrap_or_default();
-    let swapped = std::fs::copy(lib, &aside)
-        .and_then(|_| std::fs::rename(previous, lib))
-        .and_then(|_| std::fs::rename(&aside, previous));
-    if let Err(error) = swapped {
-        let _ = std::fs::remove_file(&aside);
-        return Err(CliError::hint(
-            format!("Could not roll back in {}: {error}.", folder.display()),
-            "Check that you can write to that folder.",
-        )
-        .into());
-    }
+    let leftover = match swap_back(lib, previous) {
+        Ok(leftover) => leftover,
+        Err(SwapError { error, stranded }) => {
+            let message = format!("Could not roll back in {}: {error}.", folder.display());
+            return Err(match stranded {
+                None => CliError::hint(message, "Check that you can write to that folder."),
+                Some(old) => missing(lib, &old, message),
+            }
+            .into());
+        }
+    };
     if json {
-        ctx.io.out(&pretty(&json!({
+        let mut answer = json!({
             "rolledBack": true, "from": current, "to": before,
             "path": lib.display().to_string(), "previous": previous.display().to_string(),
-        })));
+        });
+        if let Some(left) = &leftover {
+            answer["leftover"] = json!(left.display().to_string());
+        }
+        ctx.io.out(&pretty(&answer));
         return Ok(0);
     }
     ctx.io.out(&format!(
@@ -570,6 +631,17 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         style.ok,
         style.bold(&before)
     ));
+    if let Some(left) = &leftover {
+        // The rollback happened; only the binary it replaced could not become `previous`.
+        ctx.io.out(&format!(
+            "  {} nexus {current} could not be kept as {}; it is at {}. {} installs the latest.",
+            style.warn,
+            previous.display(),
+            left.display(),
+            style.cyan("nexus update")
+        ));
+        return Ok(0);
+    }
     ctx.io.out(&format!(
         "  {} {} again undoes it; {} installs the latest.",
         style.arrow,
@@ -577,6 +649,18 @@ fn rollback(ctx: &Context, layout: &Layout, json: bool, style: &Style) -> Result
         style.cyan("nexus update")
     ));
     Ok(0)
+}
+
+/// The error for a swap that moved the old binary and could not move it back: `lib` is missing.
+fn missing(lib: &Path, old: &Path, message: String) -> CliError {
+    CliError::hint(
+        format!(
+            "{message} {} is missing; the CLI that was installed is at {}.",
+            lib.display(),
+            old.display()
+        ),
+        format!("Rename {} to {} to restore it.", old.display(), lib.display()),
+    )
 }
 
 fn refresh_cache(path: &Path, core_url: &str, latest: &str) {
@@ -590,6 +674,58 @@ fn refresh_cache(path: &Path, core_url: &str, latest: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    /// A server on a local port that answers one request with `status` and `body`. Joins to the request's
+    /// `User-Agent`, or `None` when it sent none.
+    fn answer_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<Option<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().ok()?;
+            let mut reader = BufReader::new(stream.try_clone().ok()?);
+            let mut agent = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("user-agent")
+                {
+                    agent = Some(value.trim().to_string());
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .ok()?;
+            agent
+        });
+        (base, served)
+    }
+
+    #[test]
+    fn the_update_check_and_the_download_send_the_version_and_the_platform() {
+        let expected = format!("nexus-cli/{} ({})", env!("NEXUS_CLI_VERSION"), target());
+        assert_eq!(user_agent(), expected);
+        let (base, served) = answer_once(404, "{}");
+        let _ = fetch_published(&base, Duration::from_secs(5));
+        assert_eq!(served.join().expect("the server"), Some(expected.clone()));
+        let (base, served) = answer_once(200, "binary");
+        assert_eq!(download(&format!("{base}/nexus")).expect("the download"), b"binary");
+        assert_eq!(served.join().expect("the server"), Some(expected));
+    }
+
+    #[test]
+    fn the_other_clients_keep_the_plain_user_agent() {
+        // The MCP client of the terminal UI reaches servers the user names: it is not told the platform.
+        let (base, served) = answer_once(200, "");
+        let _ = crate::client::http_client().get(&base).send();
+        assert_eq!(served.join().expect("the server"), Some(USER_AGENT.to_string()));
+    }
 
     #[test]
     fn reads_the_version_a_binary_declares() {
@@ -628,5 +764,40 @@ mod tests {
             }
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn knows_the_windows_installers_layout() {
+        let dir = std::env::temp_dir().join(format!("nexus-layout-win-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("lib")).expect("lib");
+        std::fs::create_dir_all(dir.join("bin")).expect("bin");
+        let exe = dir.join("bin").join("nexus.exe");
+        std::fs::write(&exe, b"binary").expect("write");
+        assert_eq!(windows_layout(&exe), None, "no marker: not the installer's");
+        std::fs::write(dir.join("lib").join("install.json"), b"{}").expect("marker");
+        assert_eq!(
+            windows_layout(&exe),
+            Some(Layout::Installed {
+                lib: exe.clone(),
+                previous: dir.join("lib").join("nexus.previous"),
+            })
+        );
+        assert_eq!(
+            windows_layout(&dir.join("lib").join("nexus.exe")),
+            None,
+            "only bin\\nexus.exe"
+        );
+        assert_eq!(windows_layout(&dir.join("bin").join("other.exe")), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_the_platforms_installer() {
+        let line = installer_line("https://gw.test");
+        if cfg!(windows) {
+            assert_eq!(line, "irm https://gw.test/install.ps1 | iex");
+        } else {
+            assert_eq!(line, "curl -fsSL https://gw.test/install.sh | bash");
+        }
     }
 }

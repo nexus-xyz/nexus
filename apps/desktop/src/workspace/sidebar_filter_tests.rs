@@ -1,6 +1,8 @@
 //! Headless checks for Projects search scope, recovery, and keyboard focus.
 
-use super::{CodeProject, CodeSession, Workspace, matches, searches_messages, snippet_parts};
+use super::{
+    CodeProject, CodeSession, Workspace, dismiss_clears, matches, searches_messages, shows_filter_field, snippet_parts,
+};
 use gpui_kit::{Entity, Focusable, Task, TestAppContext, VisualTestContext, point, px};
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -71,14 +73,7 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
         });
         workspace.toggle_project_filter(window, cx);
         assert!(workspace.project_filter_open(workspace.sidebar.state(cx)));
-        assert!(
-            workspace
-                .render_filter_field(
-                    workspace.sidebar.state(cx),
-                    crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Light, window.appearance())
-                )
-                .is_none()
-        );
+        assert!(!shows_filter_field(workspace.sidebar.state(cx)));
         let input = workspace.sidebar.state(cx).filter.input.clone().unwrap();
         assert!(input.focus_handle(cx).is_focused(window));
         workspace.filter_typed("retries".into(), cx);
@@ -121,6 +116,38 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
         );
         assert!(workspace.sidebar.state(cx).folded_projects.contains("p"));
     });
+}
+
+#[gpui_kit::test]
+fn the_field_x_clears_the_words_then_closes_the_field(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_filter(window, cx);
+        assert!(shows_filter_field(workspace.sidebar.state(cx)));
+        workspace.filter_typed("retries".into(), cx);
+        // The X, with focus anywhere: a click on it is not a key in the field.
+        workspace.dismiss_filter(window, cx);
+        assert!(
+            shows_filter_field(workspace.sidebar.state(cx)),
+            "words typed: the X only clears"
+        );
+        assert!(workspace.sidebar.state(cx).filter.query.is_empty());
+        let input = workspace.sidebar.state(cx).filter.input.clone().unwrap();
+        assert!(
+            input.focus_handle(cx).is_focused(window),
+            "clearing keeps focus in the field"
+        );
+        workspace.dismiss_filter(window, cx);
+        assert!(!workspace.sidebar.state(cx).filter.open, "an empty field closes");
+    });
+}
+
+#[test]
+fn the_x_clears_with_words_and_closes_without() {
+    assert!(dismiss_clears("deploy"));
+    assert!(dismiss_clears(" "));
+    assert!(!dismiss_clears(""));
 }
 
 #[gpui_kit::test]

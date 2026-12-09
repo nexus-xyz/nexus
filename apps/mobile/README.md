@@ -525,8 +525,8 @@ field when you submit a build. This text is the only copy: change it here first,
   - Attach a short screen recording of Computers (pairing with the desktop app's QR code and controlling a session)
     to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair with.
 
-> Nexus is an AI gateway for companies. An organization's people use AI models from several providers under the
-> organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
+> Nexus is the open-source multi-model coding agent. An organization's people use AI models from several providers
+> under the organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
 >
 > Sign-in: tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
 > Tap Continue. If the sheet asks you to confirm the account, tap Continue again.

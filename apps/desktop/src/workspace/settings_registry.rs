@@ -716,6 +716,13 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",
@@ -890,6 +897,13 @@ impl Dest {
                             "auto archive",
                             "sidebar",
                         ],
+                        app,
+                    ),
+                    field(
+                        "Credit Nexus as co-author",
+                        "Adds a Co-authored-by: Nexus line to commits made in Nexus sessions.",
+                        "commit-co-author",
+                        &["co-author", "coauthor", "commit", "trailer", "git", "attribution"],
                         app,
                     ),
                     field(
@@ -1597,6 +1611,7 @@ mod tests {
         "language",
         "shared-memory",
         "subsessions",
+        "commit-co-author",
         "watch-notice-limit",
     ];
 

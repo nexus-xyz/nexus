@@ -3,6 +3,7 @@ import { handoverOf, trustedDevices } from "@nexus/kit/device-trust";
 import { approvePending, deviceFingerprint, findPending, matchesInput, thisDevice, webCryptoSigner, type PairingInput } from "@nexus/kit/pairing";
 import { loadDeviceKey } from "./device-key";
 import { connectionSignal } from "./reconnect";
+import { forgetDevices } from "./remote-cache";
 
 async function approvalContext(core: CoreClient, input: PairingInput, signal: AbortSignal) {
   const [holder, { devices }] = await Promise.all([loadDeviceKey(), core.e2eDevices(connectionSignal(signal))]);
@@ -33,9 +34,10 @@ export async function approveComputer(core: CoreClient, input: PairingInput, pho
   if (phoneId !== phone.id) throw new Error("The phone’s device key changed. Scan the computer’s code again.");
   if (alreadyApproved) return;
   await approvePending({
-    approveE2eDevice(id, body) {
+    async approveE2eDevice(id, body) {
       signal.throwIfAborted();
-      return core.approveE2eDevice(id, body);
+      // A trust change: remote control reads the devices list again.
+      try { return await core.approveE2eDevice(id, body); } finally { forgetDevices(core); }
     },
   }, phone.id, webCryptoSigner(holder), device, input, undefined, handoverOf(devices, trust));
 }

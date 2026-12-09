@@ -91,7 +91,7 @@ impl Workspace {
         self.session_anchor = Some(SessionAnchor {
             id: id.into(),
             in_title,
-            place: self.history.get(self.history_at).cloned(),
+            place: self.journal.current().cloned(),
             handle: cx.focus_handle(),
         });
     }
@@ -105,7 +105,7 @@ impl Workspace {
 
     pub(super) fn restore_session_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(anchor) = &self.session_anchor else { return };
-        let same_place = anchor.place.as_ref() == self.history.get(self.history_at);
+        let same_place = anchor.place.as_ref() == self.journal.current();
         let connected = self.session_by_id(&anchor.id).is_some()
             && if anchor.in_title {
                 matches!(&self.view, View::Code(view) if view.id == anchor.id)
@@ -170,19 +170,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(sb, session, 0, false, aside, now, palette, window, cx)
+        self.render_session_row_at(sb, session, 0, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
-    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). A row in a crew (`session_tree::in_crew`)
-    /// or handed off to names its agent; a handed-off one says under its title which agent it came from.
+    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
-        crew: bool,
         aside: Option<Aside>,
         now: i64,
         palette: Palette,
@@ -301,10 +300,10 @@ impl Workspace {
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
-        let picked = sb.filter.picked.has(&session.id);
-        let state_mark = if picked {
-            Some(super::sidebar::picked_mark(palette))
-        } else {
+        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
+        let selecting = self.selecting(sb);
+        let picked = selecting && sb.filter.picked.has(&session.id);
+        let state_mark = {
             // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
             let in_local_tree = self.cloud_child_in_local_tree(session);
             match cloud {
@@ -333,8 +332,9 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crew || session.handoff_from.is_some();
+        let agent_name = crate::paths::agent_logos();
         let pull = pull_icon_of(&session.id, palette);
+        let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
         let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
         let meta = h_flex()
@@ -342,12 +342,19 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap(px(6.))
+            // The harness's mark, as the hover card and the new-session form draw it; its name is the tooltip.
             .when(agent_name, |meta| {
+                let name = crate::agents::ui(session.agent).short_name();
                 meta.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(crate::agents::ui(session.agent).short_name()),
+                        .id(SharedString::from(format!("session-agent-{}", session.id)))
+                        .flex_none()
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                        .child(super::model_menu::maker_mark(
+                            super::new_code::agent_maker(session.agent),
+                            12.,
+                            palette,
+                        )),
                 )
             })
             .children(pull)
@@ -383,6 +390,8 @@ impl Workspace {
             None,
             palette,
         )
+        // A merged or closed pull request's row recedes to the faint tone; hover still brings it up.
+        .when(ended && !selected && !picked, |row| row.text_color(palette.faint))
         .on_hover({
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| this.hover_session_row(&id, *hovered, cx))
@@ -398,6 +407,14 @@ impl Workspace {
         .relative()
         // Session rows sit under a project or group: the indent is inside the row, so its pill runs from x=8.
         .pl(px(indent))
+        // Select mode's round check, in the indent just before the title.
+        .when(selecting, |row| {
+            row.child(super::sidebar_select::row_check(
+                picked,
+                (indent - 22.).max(4.),
+                palette,
+            ))
+        })
         // A pinned session stays at the top of its project (`session_order.rs`); the pin says why it sits there.
         .when(session.pinned, |row| {
             row.child(glyph(Lucide::Pin, palette.faint).size(px(12.)))
@@ -681,7 +698,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .filter(|candidate| candidate.machine == session.machine)
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)
@@ -780,6 +797,19 @@ impl Workspace {
                 // and the top bar's own).
                 let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
                 body = body
+                    // Select, first: select mode with this session picked, for the bar's bulk actions
+                    // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no
+                    // checks to pick more with.
+                    .when(!session.archived && !in_title, |body| {
+                        body.child(item("select", None, tr("Select")).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.start_select(&id, cx);
+                            })
+                        }))
+                        .child(sep())
+                    })
                     .child(item("open-editor", None, "Open in editor".into()).on_click({
                         let id = id.clone();
                         cx.listener(move |this, _, _, cx| {
@@ -885,10 +915,14 @@ impl Workspace {
                     })
                     // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
                     .when(!session.archived && !session.settled, |body| {
-                        body.child(item("settle", None, "Settle".into()).on_click(update(UpdateArgs {
-                            settled: Some(true),
-                            ..thread(&id)
-                        })))
+                        body.child(item("settle", None, "Settle".into()).on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_session_menu();
+                                this.settle_sessions(vec![id.clone()], cx);
+                            })
+                        }))
                     })
                     .when(session.settled, |body| {
                         body.child(item("keep", None, "Keep in list".into()).on_click(update(UpdateArgs {
@@ -1404,7 +1438,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
         // A cloud session goes with its machine, so no machine stays behind asleep where nobody sees it.
         if let Some(machine) = self.cloud_machine_for(&id) {
@@ -1432,7 +1466,9 @@ impl Workspace {
             .map(|session| session.title.clone())
             .unwrap_or_default();
         self.sidebar.edit(cx, |sidebar, cx| {
-            sidebar.row_exits.start(&id, std::time::Instant::now());
+            sidebar
+                .row_exits
+                .start(&id, row_exit::Leave::Delete, std::time::Instant::now());
             cx.notify();
         });
         let answer = runs.call(
@@ -1584,18 +1620,72 @@ impl Workspace {
     }
 }
 
-/// The session's pull request before its state (canon `session_row` `pr`): one 14px icon in the rows' icon tone, its
-/// shape the pull request's state (draft, open, merged, closed) from the watch's last read. The row's card
-/// ([`pull_card`]) says the state, the number and any other pull requests in words. None before the watch read one.
+/// The session's pull request before its state (canon `session_row` `pr`): its [`pull_mark`] at 14px, from the
+/// watch's last read. The row's card ([`pull_card`]) says the state, the number and any other pull requests in words.
+/// None before the watch read one.
 fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
     let watch = crate::pr_watch::known(thread_id)?;
-    let pull = watch.status.clone()?;
-    // Approved keeps the pull request's own icon: a check at a row's end would read as a state.
-    let icon = match nexus_pull_requests::badge::Badge::of(&pull) {
-        nexus_pull_requests::badge::Badge::Approved => Lucide::GitPullRequest,
+    let pull = watch.status.as_ref()?;
+    Some(pull_mark(
+        SharedString::from(format!("session-pull-{thread_id}")),
+        pull,
+        14.,
+        palette,
+    ))
+}
+
+/// Whether the session's pull request is merged or closed: its row's title recedes, so open work stands out.
+fn pull_ended(thread_id: &str) -> bool {
+    use nexus_pull_requests::badge::Badge;
+    crate::pr_watch::known(thread_id)
+        .and_then(|watch| watch.status)
+        .is_some_and(|pull| matches!(Badge::of(&pull), Badge::Merged | Badge::Closed))
+}
+
+/// Show a red dot for failed checks or a conflict on an open pull request.
+/// Running and passing checks leave the pull request's own icon intact.
+pub(crate) fn checks_failed(pull: &nexus_pull_requests::pull_request::PullRequestStatus) -> bool {
+    pull.state == "OPEN" && (nexus_pull_requests::chip::tally(pull).failed > 0 || pull.mergeable == "CONFLICTING")
+}
+
+/// A pull request's mark wherever a session shows it (its sidebar row, its hover card): the state's icon in the
+/// state's hue ([`pull_color`]), and a red failure dot that takes the place of the icon's head node (its bottom-right
+/// circle). The dot is centred on that node and a little larger, so it covers it whole and the stem runs into it: an
+/// offset dot left a sliver of the node beside it and read as two circles stacked. Approved keeps the pull request's
+/// own icon: a check would read as the row's state.
+pub(crate) fn pull_mark(
+    id: SharedString,
+    pull: &nexus_pull_requests::pull_request::PullRequestStatus,
+    size: f32,
+    palette: Palette,
+) -> AnyElement {
+    use nexus_pull_requests::badge::Badge;
+    let badge = Badge::of(pull);
+    let icon = match badge {
+        Badge::Approved => Lucide::GitPullRequest,
         badge => pull_icon(badge),
     };
-    Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
+    let dot = checks_failed(pull).then(|| {
+        // Lucide draws the head node at (18, 18) of 24 with radius 3 and a 2-unit stroke: 4.7px across at 14px. The
+        // dot is 6px there (5px at 12px), so it hides the node's stroke on every side.
+        let across = (size * 3. / 7.).round();
+        let centre = size * 18. / 24.;
+        div()
+            .absolute()
+            .left(px(centre - across / 2.))
+            .top(px(centre - across / 2.))
+            .size(px(across))
+            .rounded_full()
+            .bg(pull_color(Badge::Closed, palette))
+    });
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(glyph(icon, pull_color(badge, palette)).size(px(size)))
+        .children(dot)
+        .into_any_element()
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
@@ -1627,7 +1717,46 @@ pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Pale
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, delete_title};
+    use super::{DELETE_BODY, checks_failed, delete_title};
+    use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
+
+    fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {
+        PullRequestStatus {
+            number: 42,
+            title: "Sample".into(),
+            url: "https://github.com/example/repo/pull/42".into(),
+            draft: false,
+            state: state.into(),
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(ix, state)| Check {
+                    name: format!("check-{ix}"),
+                    state: (*state).into(),
+                    url: None,
+                })
+                .collect(),
+            review_decision: None,
+            reviews: vec![],
+            mergeable: mergeable.into(),
+            host: nexus_workbench::source_host::Host::GitHub,
+            head_branch: String::new(),
+            base_branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn the_checks_dot_only_shows_failures_and_conflicts_on_open_pull_requests() {
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &[])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["success", "skipped"])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["success", "pending"])));
+        assert!(!checks_failed(&pull("OPEN", "MERGEABLE", &["in_progress"])));
+        assert!(checks_failed(&pull("OPEN", "MERGEABLE", &["pending", "failure"])));
+        assert!(checks_failed(&pull("OPEN", "CONFLICTING", &["success"])));
+        assert!(!checks_failed(&pull("MERGED", "MERGEABLE", &["failure"])));
+        assert!(!checks_failed(&pull("CLOSED", "CONFLICTING", &["pending"])));
+    }
 
     #[test]
     fn the_delete_dialog_names_the_session_and_what_stays() {

@@ -25,6 +25,9 @@ pub(crate) mod code_control;
 #[path = "computer/storage.rs"]
 mod computer;
 
+#[path = "device_link/storage.rs"]
+mod device_link;
+
 #[path = "cli_log/storage.rs"]
 mod cli_log;
 
@@ -151,7 +154,8 @@ create table if not exists threads (
   provider text,
   handoff_from text,
   handoff_at integer,
-  cross_project integer not null default 0
+  cross_project integer not null default 0,
+  idle_reaped integer not null default 0
 );
 create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
@@ -211,6 +215,14 @@ create table if not exists events (
 // The queries that run per event or per click, shared with `hot_queries_use_an_index` so it checks the real text.
 /// After the columns are added: a file from before linked sessions has no `parent_thread_id` until then.
 const LINK_INDEX: &str = "create index if not exists threads_parent on threads (parent_thread_id);";
+/// The setup scripts' events, which every start reads (`unfinished_setups`). Without it that read went through every
+/// event's body: seconds on the UI thread for a store of hundreds of megabytes that the disk cache no longer held.
+/// A file from before it fills it once, at its next start.
+const SETUP_INDEX: &str =
+    "create index if not exists events_setup on events (thread_id, seq) where body like '{\"kind\":\"setup\"%';";
+/// Each setup event, by session and in order. Its condition is the index's, word for word, so it reads the index.
+const SETUP_EVENTS: &str =
+    "select thread_id, body from events where body like '{\"kind\":\"setup\"%' order by thread_id, seq";
 /// A session's name is unique among the store's sessions regardless of case (session_name.rs); most sessions have
 /// none. A file from before case mattered has the exact-case `threads_name` index: it goes, and this one replaces it.
 const NAME_INDEX: &str = "drop index if exists threads_name;
@@ -740,6 +752,7 @@ impl Store {
         db.execute_batch(code_control::SCHEMA).map_err(sql)?;
         code_control::migrate(&db)?;
         db.execute_batch(computer::SCHEMA).map_err(sql)?;
+        db.execute_batch(device_link::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
@@ -787,6 +800,7 @@ impl Store {
             ("threads", "handoff_at", "integer"),
             ("threads", "acted_at", "integer"),
             ("threads", "cross_project", "integer not null default 0"),
+            ("threads", "idle_reaped", "integer not null default 0"),
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
@@ -814,6 +828,14 @@ impl Store {
         session_sync::unbind_unsynced_agents(&db)?;
         hash_plain_schedule_tokens(&db)?;
         db.execute_batch(LINK_INDEX).map_err(sql)?;
+        db.execute_batch(
+            "create index if not exists threads_idle_reaped on threads (scope) where idle_reaped = 1;
+             create index if not exists events_session_messages on events (thread_id, seq, at, body)
+             where case when json_valid(body) then
+                 json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from.kind') = 'session'
+             end;",
+        )
+        .map_err(sql)?;
         db.execute_batch(NAME_INDEX).map_err(sql)?;
         // Files from before search: the index is made and filled from their logs once, in one go, so a crash midway
         // leaves no half-filled index behind.
@@ -834,6 +856,7 @@ impl Store {
         }
         db.execute_batch(SEARCH_CLEANUP).map_err(sql)?;
         db.execute_batch(crate::page::LASTING_INDEX).map_err(sql)?;
+        db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
         Ok(Store {
             db,
@@ -1653,10 +1676,14 @@ impl Store {
         tx.commit().map_err(sql)
     }
 
-    /// The session's halt (`ThreadRecord::halt`), None to clear it. Only that column: `updated_at` stays.
+    /// Sets or clears the halt without changing `updated_at`. Halting revokes an idle resume.
     pub fn set_halt(&self, id: &str, halt: Option<&str>) -> Result<()> {
         self.db
-            .execute("update threads set halt = ?2 where id = ?1", params![id, halt])
+            .execute(
+                "update threads set halt = ?2, idle_reaped = case when ?2 is null then idle_reaped else 0 end
+                 where id = ?1",
+                params![id, halt],
+            )
             .map_err(sql)?;
         Ok(())
     }
@@ -1667,7 +1694,7 @@ impl Store {
             .execute(
                 "with recursive crew(id) as (select id from threads where id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
-             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end
+             update threads set halt = case when id = ?1 then 'person' else coalesce(halt, 'parent') end, idle_reaped = 0
              where id in (select id from crew)",
                 [id],
             )
@@ -1788,12 +1815,7 @@ impl Store {
     /// Setup scripts whose last event says they still run: `(thread id, the last event)`. Called at start-up, when
     /// none can be running any more.
     pub fn unfinished_setups(&self) -> Result<Vec<(String, WbEvent)>> {
-        let mut statement = self
-            .db
-            .prepare(
-                "select thread_id, body from events where body like '{\"kind\":\"setup\"%' order by thread_id, seq",
-            )
-            .map_err(sql)?;
+        let mut statement = self.db.prepare(SETUP_EVENTS).map_err(sql)?;
         let rows = statement
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(sql)?;
@@ -2068,7 +2090,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0,\n  idle_reaped integer not null default 0\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2087,7 +2109,8 @@ mod tests {
                 && !old_schema.contains("provider")
                 && !old_schema.contains("handoff_from")
                 && !old_schema.contains("handoff_at")
-                && !old_schema.contains("cross_project"),
+                && !old_schema.contains("cross_project")
+                && !old_schema.contains("idle_reaped"),
             "the test strips the newer columns"
         );
         db.execute_batch(&old_schema).unwrap_or_else(|e| panic!("{e}"));
@@ -2724,6 +2747,25 @@ mod tests {
         Ok(())
     }
 
+    /// Every start looks for setup scripts left running. It reads their partial index, not every event's body: on a
+    /// large store that the disk cache no longer held, the full read froze the app's window for seconds.
+    #[test]
+    fn the_start_reads_setup_events_through_their_index() -> Result<()> {
+        let store = Store::in_memory()?;
+        let mut statement = store
+            .db
+            .prepare(&format!("explain query plan {SETUP_EVENTS}"))
+            .map_err(sql)?;
+        let mut rows = statement.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            details.push(row.get::<_, String>(3).map_err(sql)?);
+        }
+        let plan = details.join(" | ");
+        assert!(plan.contains("USING INDEX events_setup"), "{plan}");
+        Ok(())
+    }
+
     /// The queries that run per event or per click (the shipped text, unbound parameters read as null). Not every
     /// query: `busy_threads` scans `threads`, which is fine because it runs once at launch.
     #[test]
@@ -2753,6 +2795,72 @@ mod tests {
                 "{query} scans a table: {plan}"
             );
         }
+        for query in [
+            linked_reports::IDLE_REAPED_PARENTS_WITH_RESULTS,
+            linked_reports::HAS_PARENT_MESSAGE,
+        ] {
+            let plan = plan(query)?;
+            assert!(
+                plan.contains("SEARCH m USING COVERING INDEX events_session_messages"),
+                "session messages fall back to the full event log: {plan}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn session_message_index_skips_malformed_event_bodies() -> Result<()> {
+        let store = Store::in_memory()?;
+        store.insert_thread(&record("parent", "scope"))?;
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some("parent".into());
+        child.delivered_seq = 1;
+        store.insert_thread(&child)?;
+        assert!(store.mark_idle_reaped("parent")?);
+
+        // The lasting-event index validates JSON. Leave the session-message index in place.
+        store
+            .db
+            .execute_batch("drop index events_lasting_rewind")
+            .map_err(sql)?;
+        let append_malformed = |seq: i64| {
+            store
+                .db
+                .execute(
+                    "insert into events (thread_id, seq, at, body) values ('child', ?1, ?1, 'not json')",
+                    [seq],
+                )
+                .map_err(sql)
+        };
+        append_malformed(2)?;
+        store.append(
+            "child",
+            3,
+            &WbEvent::User {
+                text: "check the build".into(),
+                images: vec![],
+                from: Some(crate::event::Sender::Session {
+                    thread_id: "parent".into(),
+                    title: "Parent".into(),
+                }),
+            },
+        )?;
+        append_malformed(4)?;
+        store.append(
+            "child",
+            5,
+            &WbEvent::TurnEnd {
+                turn_id: "turn".into(),
+                status: crate::event::TurnStatus::Completed,
+                cost_usd: None,
+                duration_ms: 0,
+                error: None,
+                cursor: None,
+            },
+        )?;
+        let reader = store.reader();
+        assert!(reader.has_parent_message("child", "parent", 1, 5)?);
+        assert_eq!(reader.idle_reaped_parents_with_results("scope")?, ["parent"]);
         Ok(())
     }
 

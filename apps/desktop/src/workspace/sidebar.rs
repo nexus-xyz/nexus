@@ -134,12 +134,15 @@ pub(super) enum SidebarEvent {
     LandSession(Box<super::session_drag_machine::Landing>),
     /// A dragged project landed: its projects' new order.
     ReorderProjects(Vec<String>),
+    ReorderSections(Vec<String>),
     /// A dragged Gateway project landed: the Gateway projects' new order.
     ReorderGatewayProjects(Vec<String>),
     /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
     ClearProjectErrors,
     /// A project's head was clicked: a project just made or imported is no longer the one picked.
     ProjectHeadClicked,
+    /// More's New section: a section under all the others, its name to type (`sidebar_more.rs`).
+    NewSection,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -185,6 +188,8 @@ pub(super) struct Sidebar {
     pub(super) project_drag: super::project_drag::ProjectDragState,
     /// Whether the "Archived" group is open.
     pub(super) archived_open: bool,
+    /// The project whose Delete asks first, in its menu's place or its archived row's (`project_delete.rs`).
+    pub(super) project_delete: Option<String>,
     /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
     pub(super) archived_fold_motion: super::folder_motion::Transition,
     /// The "Snoozed" and "Settled" groups the person unfolded.
@@ -193,6 +198,8 @@ pub(super) struct Sidebar {
     pub(super) aside_fold_motion: std::collections::HashMap<crate::code::Aside, super::folder_motion::Transition>,
     /// Each history head's icon-to-chevron reveal under the pointer (`sidebar_history.rs`), keyed by the group.
     pub(super) history_hover_motion: std::collections::HashMap<&'static str, super::folder_motion::Transition>,
+    /// The More place's menu (`sidebar_more.rs`).
+    pub(super) more: super::sidebar_more::MoreMenu,
 }
 
 impl Sidebar {
@@ -225,10 +232,12 @@ impl Sidebar {
             session_drag: Default::default(),
             project_drag: Default::default(),
             archived_open: false,
+            project_delete: None,
             archived_fold_motion: super::folder_motion::Transition::settled(0.),
             open_aside: Default::default(),
             aside_fold_motion: Default::default(),
             history_hover_motion: Default::default(),
+            more: Default::default(),
         }
     }
 
@@ -334,6 +343,11 @@ impl Workspace {
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
+            SidebarEvent::ReorderSections(order) => {
+                self.groups.groups.set_section_order(order);
+                self.save_groups();
+                cx.notify();
+            }
             SidebarEvent::ReorderProjects(order) => {
                 self.groups.groups.set_project_order(order.clone());
                 self.save_groups();
@@ -354,6 +368,7 @@ impl Workspace {
                 self.org_scope.projects_mode.update(cx, |mode, _| mode.set_made(None));
                 cx.notify();
             }
+            SidebarEvent::NewSection => self.new_section(None, window, cx),
         }
     }
 
@@ -369,6 +384,7 @@ impl Workspace {
         // (`render_sidebar_card`), inset from the window's left and bottom, with a gap to the main pane.
         let frame = div()
             .id("sidebar-frame")
+            .debug_selector(|| "session-sidebar".into())
             .relative()
             .h_full()
             .flex_none()
@@ -487,6 +503,7 @@ impl Workspace {
             (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
+        let selecting = self.selecting(sb);
         v_flex()
             .w(px(self.sidebar_width()))
             .h_full()
@@ -563,9 +580,14 @@ impl Workspace {
                             palette,
                         )
                         .on_click(sb.ask(SidebarEvent::OpenLibrary))
-                    })),
+                    }))
+                    // More, last: Find a session and the sidebar's other less used tools (`sidebar_more.rs`).
+                    .child(sb.render_more_row(palette))
+                    // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
+                    .when(selecting, |places| places.opacity(0.4)),
             )
-            .children(self.render_filter_field(sb, palette))
+            .children(self.render_select_head(sb, palette, cx))
+            .children(self.render_filter_field(sb, palette, cx))
             .child(
                 v_flex()
                     .id("sidebar-groups")
@@ -876,7 +898,7 @@ impl Workspace {
     /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
     /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
     pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
-        (self.code_scope.is_some() && !self.code_overview_loaded) || self.org_scope.projects_mode.read(cx).loading()
+        (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
@@ -915,7 +937,7 @@ impl Workspace {
         if self.sidebar_loading(cx) && !self.filtering(sb) {
             return group.child(super::gateway_rows::loading(palette));
         }
-        if let Some(error) = self.code_error.clone() {
+        if let Some(error) = self.code_list.error.clone() {
             return group.child(note(error, palette.faint)).child(
                 Button::new("sidebar-code-retry")
                     .ghost()
@@ -1247,6 +1269,7 @@ impl Workspace {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
                         this.claude_trust.memory.page = false;
+                        this.set_project_delete(None, cx);
                         this.read_project_menu_trust(&members, cx);
                         this.read_project_menu_memory(&members, cx);
                     })
@@ -1312,7 +1335,14 @@ impl Workspace {
                     if gateway {
                         head.child(self.render_gateway_menu(project, palette, cx))
                     } else {
-                        head.child(self.render_project_actions(project, &ids, palette, window, cx))
+                        head.child(self.render_project_actions(
+                            project,
+                            &ids,
+                            sb.project_delete.as_deref() == Some(project.id.as_str()),
+                            palette,
+                            window,
+                            cx,
+                        ))
                     }
                 });
             // Linked sessions hang under the session that started them (`session-tree.ts`). Five top rows show, each
@@ -1323,7 +1353,6 @@ impl Workspace {
             let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
                     .iter()
                     .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -1335,12 +1364,10 @@ impl Workspace {
                     .collect();
                 let rows: Vec<(AnyElement, usize)> = tree
                     .iter()
-                    .zip(crews)
                     .zip(&families)
                     .filter(|_| expansion.visible())
-                    .map(|(((session, depth), crew), (top, last))| {
-                        let row =
-                            self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                    .map(|((session, depth), (top, last))| {
+                        let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
                         let open = super::sidebar_filter::Open::Code(session.id.clone());
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {
@@ -1493,6 +1520,7 @@ impl Workspace {
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
             self.claude_trust.memory.page = false;
+            self.set_project_delete(None, cx);
             self.read_project_menu_trust(ids, cx);
             self.read_project_menu_memory(ids, cx);
         }
@@ -1503,6 +1531,7 @@ impl Workspace {
         &self,
         project: &code::CodeProject,
         ids: &[String],
+        asking_delete: bool,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1542,6 +1571,15 @@ impl Workspace {
                     }
                 }))
         };
+        let delete = {
+            let id = project.id.clone();
+            menu_row("project-delete", Lucide::Trash, tr("Delete project"), palette)
+                .debug_selector(|| "project-delete".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ask_delete_project(&id, cx);
+                }))
+        };
         // New section comes first, over a line (board M4): a section is the person's, across projects.
         let new_section = menu_row("project-new-section", Lucide::ListPlus, tr("New section"), palette)
             .debug_selector(|| "project-new-section".into())
@@ -1559,7 +1597,9 @@ impl Workspace {
             this.overlay.close_project_menu();
             cx.notify();
         }));
-        let menu = if self.claude_trust.memory.page {
+        let menu = if asking_delete {
+            menu.child(self.render_project_delete(&project.name, ids, palette, cx))
+        } else if self.claude_trust.memory.page {
             menu.child(self.render_project_memory_page(ids, palette, cx))
         } else {
             // New section, then actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
@@ -1571,6 +1611,7 @@ impl Workspace {
                 .child(pin)
                 .child(rename)
                 .child(archive)
+                .child(delete)
                 .when(settings, |menu| {
                     menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
                 })
@@ -1594,6 +1635,102 @@ impl Workspace {
             )
             .with_priority(1),
         )
+    }
+
+    /// Ask before deleting project `id`: its menu, or its archived row, shows the question in its place.
+    pub(super) fn ask_delete_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.set_project_delete(Some(id.to_string()), cx);
+    }
+
+    /// The project Delete asks about, or None: kept on the sidebar, which draws the question.
+    pub(super) fn set_project_delete(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.project_delete = id;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// The question, with Cancel and Delete. `ids` are the project's members, one per computer that has it.
+    pub(super) fn render_project_delete(
+        &self,
+        name: &str,
+        ids: &[String],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cancel = menu_row("project-delete-cancel", Lucide::X, tr("Cancel"), palette)
+            .debug_selector(|| "project-delete-cancel".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_project_delete(None, cx);
+            }));
+        let delete = {
+            let (name, ids) = (name.to_string(), ids.to_vec());
+            menu_row("project-delete-confirm", Lucide::Trash, tr("Delete"), palette)
+                .debug_selector(|| "project-delete-confirm".into())
+                .text_color(palette.destructive)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.delete_project(name.clone(), ids.clone(), cx);
+                }))
+        };
+        v_flex()
+            .debug_selector(|| "project-delete".into())
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_color(palette.foreground)
+                    .child(tr(super::project_delete::QUESTION)),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .text_color(palette.muted)
+                    .child(tr(super::project_delete::WHAT_HAPPENS)),
+            )
+            .child(h_flex().gap(px(6.)).justify_end().child(cancel).child(delete))
+    }
+
+    /// Removes the project from each computer that has it, then says how that went.
+    pub(super) fn delete_project(&mut self, name: String, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.set_project_delete(None, cx);
+        self.overlay.close_project_menu();
+        let mut answers = Vec::new();
+        for id in ids {
+            match self.runs(&id) {
+                Some(runs) => answers.push(runs.call("wb_project_remove", serde_json::json!({ "projectId": id }))),
+                None => {
+                    self.refuse_read_only(cx);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            let answers: Vec<_> = futures::future::join_all(answers)
+                .await
+                .into_iter()
+                .map(|answer| answer.unwrap_or_else(|_| Err("The command's answer was lost.".to_string())))
+                .collect();
+            let shown = this.update(cx, |this, cx| {
+                this.show_notice(
+                    super::project_delete::answer_text(&name, &answers),
+                    None,
+                    super::row_exit::DELETED_STAY,
+                    cx,
+                );
+                this.refresh_code(cx);
+                cx.notify();
+            });
+            if let Err(error) = shown {
+                eprintln!("nexus-desktop-gpui: the project delete's answer had no window: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Pin or archive a project through this build's runner; read-only while the Nexus app holds the sessions.
@@ -1789,6 +1926,13 @@ impl Workspace {
                     },
                 )),
             )
+            // The web's account page, where Google, Apple and the email code connect: two clicks from the sidebar.
+            .when(self.account_gateway().is_some(), |menu| {
+                menu.child(
+                    menu_row("menu-sign-in-methods", Lucide::KeyRound, tr("Sign-in methods"), palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx))),
+                )
+            })
             .child(
                 menu_row("menu-docs", Lucide::BookOpen, tr("Docs"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.open_docs(String::new(), cx))),

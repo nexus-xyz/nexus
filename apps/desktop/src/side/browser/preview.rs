@@ -218,7 +218,9 @@ mod tests {
     #[test]
     fn the_checked_addresses_are_the_tabs_then_the_servers_each_once() {
         let tabs = vec!["http://localhost:3000/".to_string(), String::new()];
-        let found: Vec<String> = (0..10).map(|n| format!("http://localhost:{}/", 3000 + n)).collect();
+        let found: Vec<String> = (0..MAX_TABS + 2)
+            .map(|n| format!("http://localhost:{}/", 3000 + n))
+            .collect();
         let all = addresses(&tabs, &found);
         assert_eq!(all.len(), MAX_TABS);
         assert_eq!(all[0], "http://localhost:3000/");

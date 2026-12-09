@@ -947,7 +947,7 @@ impl Workspace {
             PageFocus::Composer => self.focus_composer(window, cx),
             PageFocus::Workspace => window.focus(&self.focus, cx),
             PageFocus::Own => match self.view {
-                View::Library => self.library_search.update(cx, |state, cx| state.focus(window, cx)),
+                View::Library => self.library.search.update(cx, |state, cx| state.focus(window, cx)),
                 View::Models => self.models_page.search.update(cx, |state, cx| state.focus(window, cx)),
                 _ => {}
             },
@@ -1058,7 +1058,7 @@ impl Workspace {
                 } else if hit.entity == "artifact" {
                     let Some(account) = self.account_gateway() else { return };
                     // In the Workbench's Artifacts tab, as a Code session opens it.
-                    self.page_opening_auto = false;
+                    self.page_open.auto = false;
                     // The engine starts while Gateway answers with the page's address.
                     crate::web::warm();
                     account.frame_artifact(hit.id.clone(), hit.url.clone());
@@ -1097,6 +1097,7 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "SideTool4" => Some("Workbench: Terminal"),
         "SideTool5" => Some("Workbench: Artifacts"),
         "SideTool6" => Some("Workbench: Overview"),
+        "SideTool7" => Some("Workbench: Side chat"),
         // Code's session keys (`session_keys.rs`), with the Nexus app's labels. Mod+1 to Mod+9 fold into one row.
         "JumpSession1" => Some("Jump to the 1st to 9th session in the sidebar"),
         "AddProject" => Some("Add a project (a folder)"),
@@ -1111,6 +1112,8 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "CycleModel" => Some("Next model"),
         "CycleEffort" => Some("Next effort level"),
         "CycleMode" => Some("Next permission mode (Full access only from its menu)"),
+        "AccountMenu" => Some("Pick the plan account new sessions start on"),
+        "NextAccount" => Some("Next plan account"),
         "ArchiveSession" => Some("Archive or restore the session"),
         "SnoozeSession" => Some("Snooze the session (a snoozed one wakes)"),
         "CopyBranch" => Some("Copy the branch name"),

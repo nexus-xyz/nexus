@@ -56,7 +56,7 @@ pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").tr
 /// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
 /// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
 /// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
-/// OpenCode, Cursor, Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
+/// Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
 pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
@@ -763,6 +763,7 @@ mod tests {
             .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
             .collect();
         let expected = BTreeSet::from([
+            "nexus__changePageTrash",
             "nexus__checkPage",
             "nexus__createPage",
             "nexus__getDesignSystem",

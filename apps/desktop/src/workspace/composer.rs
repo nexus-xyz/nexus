@@ -22,11 +22,11 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::artifact_chip_menu::{ArtifactActions, OpenArtifact, SentArtifactChip};
 use super::{PLACEHOLDER, View, Workspace};
 use crate::artifact_refs::ArtifactRef;
 use crate::attachments::{self, Draft, Target};
 use crate::code::{self, Status};
-use crate::file_icons::FileIcon;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -550,6 +550,46 @@ impl Workspace {
             }
         }
     }
+
+    /// "Can't reach the machine. Retrying in N s" and "Try now" over an open session's composer. The working tick
+    /// counts it down (`retry_waiting_machine`); "Try now" tries at once ([`crate::machines::Machines::reconnect`]).
+    fn render_machine_retry(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.view, View::Code(_)) {
+            return None;
+        }
+        let (machine, left) = self.machine_retry_in()?;
+        Some(
+            h_flex()
+                .debug_selector(|| "machine-retry".into())
+                .px(px(14.))
+                .py(px(10.))
+                .gap(px(12.))
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(super::machine_retry::retry_line(left)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .id("machine-retry-now")
+                        .text_color(palette.foreground)
+                        .cursor_pointer()
+                        .child("Try now")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(error) = this.machine_source.reconnect(&machine) {
+                                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 /// Container breakpoints, based on this composer's measured width.
@@ -621,7 +661,7 @@ impl Workspace {
                 });
             })
         };
-        let open_artifact = self.artifact_opener(cx);
+        let open_artifact = ArtifactActions::open_only(self.artifact_opener(cx));
         let remove: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 this.draft.remove(id);
@@ -703,6 +743,7 @@ impl Workspace {
                     .child(section(
                         "composer-blockers",
                         self.render_start_blockers(palette, cx)
+                            .or_else(|| self.render_machine_retry(palette, cx))
                             .or_else(|| self.render_limit_line(palette, cx)),
                     ))
                     // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
@@ -830,6 +871,10 @@ impl Workspace {
                         motion::reveal_width("composer-activity-slot", shown, pill)
                     })
                     .child(self.render_mic(palette, cx))
+                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's.
+                    .when(session && !trading && super::session_voice::available(self), |bar| {
+                        bar.child(super::session_voice::button(self, palette, cx))
+                    })
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading,
@@ -951,12 +996,14 @@ impl Workspace {
             .children(slash)
             .children(mention)
             .when(dragging, |frame| {
+                let chat = matches!(self.view, View::Chat);
                 frame.child(drop_overlay(
-                    if matches!(self.view, View::Chat) {
+                    if chat {
                         tr("Drop images or files to attach them")
                     } else {
                         tr("Drop files to attach them")
                     },
+                    drop_hint(if chat { Target::Chat } else { Target::Code }),
                     palette,
                 ))
             });
@@ -1360,22 +1407,41 @@ impl Workspace {
     }
 }
 
-/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window. The session's
-/// and the side chat's composers draw the same one.
-pub(super) fn drop_overlay(label: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
+/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window, and what it
+/// takes ([`drop_hint`]). It fades in (`motion::fade_in`). The session's and the side chat's composers draw the same one.
+pub(super) fn drop_overlay(label: impl Into<SharedString>, hint: SharedString, palette: Palette) -> impl IntoElement {
+    let overlay = v_flex()
         .absolute()
         .inset_0()
         .rounded(px(RADIUS))
         .border_1()
         .border_color(palette.foreground)
         .bg(palette.raised.opacity(0.92))
-        .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.5))
-        .text_color(palette.foreground)
-        .child(label.into())
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(palette.foreground)
+                .child(label.into()),
+        )
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(hint));
+    motion::fade_in(overlay, "composer-drop")
+}
+
+/// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
+pub(super) fn drop_hint(target: Target) -> SharedString {
+    match target {
+        Target::Chat => tr("Images, CSV, JSON, text and Excel files"),
+        Target::Code => tr("Up to {count} files · {size} each")
+            .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
+            .replace(
+                "{size}",
+                &format::attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES),
+            )
+            .into(),
+    }
 }
 
 /// A row over the composer's text (a note, the queue, the attachments): it opens and closes in height
@@ -1399,12 +1465,11 @@ pub(super) fn toolbar_slot(id: &'static str, shown: bool, button: impl IntoEleme
     motion::reveal_width(id, shown, Some(button))
 }
 
-/// Attachment chips (`.wb-attachment-tray`, brand v5): 26px, radius 6, the strong fill; an image's thumbnail or a file
-/// glyph, the name, the size, and a remove button when `on_remove` is given (the composer's, not a sent question's).
-/// While the draft's files go up in pieces (`Draft::upload`), such a file's chip shows how much has gone, as a percent
-/// and a 2px bar along its foot (`.wb-attachment-percent`, `.wb-attachment-progress`), and its ✕ calls `on_cancel`.
-/// A click on an image's chip calls `on_open` with its place among the draft's images, to show it full size
-/// (`image_viewer.rs`).
+/// Attachment cards (`file_card.rs`): an image's thumbnail or the file's kind ("PDF") on a tile, the name, the kind and
+/// size, and a remove button when `on_remove` is given (the composer's, not a sent question's). While the draft's files
+/// go up in pieces (`Draft::upload`), such a file's card says how much has gone, with a 2 px bar along its foot, and
+/// its ✕ calls `on_cancel`. A click on an image's card calls `on_open` with its place among the draft's images, to show
+/// it full size (`image_viewer.rs`).
 pub(super) fn attachment_chips(
     id: impl Into<SharedString>,
     draft: &Draft,
@@ -1417,9 +1482,10 @@ pub(super) fn attachment_chips(
 }
 
 /// [`attachment_chips`], and a referenced artifact's chip (`artifact_refs.rs`): its kind's icon, its title and the
-/// version it was added at, with a hairline ring that sets it apart from a file. A click calls `on_artifact`, to open
-/// it beside the chat. In the composer (`on_remove` given) a new chip slides 8 px in from the right as it fades in
-/// (brand v5's attaching motion, 200 ms); a sent message's chips load still.
+/// version it was added at, with a hairline ring that sets it apart from a file. A click calls `on_artifact`'s open, to
+/// open it beside the chat; a sent message's chip also has a ⋯ menu when `on_artifact` gives one
+/// (`artifact_chip_menu.rs`). In the composer (`on_remove` given) a new chip slides 8 px in from the right as it fades
+/// in (brand v5's attaching motion, 200 ms); a sent message's chips load still.
 pub(super) fn artifact_chips(
     id: impl Into<SharedString>,
     draft: &Draft,
@@ -1427,7 +1493,7 @@ pub(super) fn artifact_chips(
     on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     on_cancel: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
     on_open: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
-    on_artifact: Option<Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<ArtifactActions>,
 ) -> Div {
     let id: SharedString = id.into();
     let images = draft.images.len();
@@ -1437,14 +1503,24 @@ pub(super) fn artifact_chips(
         .gap(px(6.))
         .children(draft.all().enumerate().map(|(index, attachment)| {
             if let Some(reference) = attachment.artifact.clone() {
-                let chip = artifact_chip(
-                    &id,
-                    attachment.id,
-                    &reference,
-                    palette,
-                    on_remove.clone(),
-                    on_artifact.clone(),
-                );
+                let open = on_artifact.as_ref().map(|actions| actions.open.clone());
+                // A sent chip has the ⋯ menu; the composer's keeps its ✕.
+                if let Some(menu) = on_artifact.as_ref().and_then(|actions| actions.menu.clone())
+                    && on_remove.is_none()
+                {
+                    let (chip_id, attachment_id, chip_ref) = (id.clone(), attachment.id, reference.clone());
+                    return SentArtifactChip {
+                        key: format!("{id}-artifact-{attachment_id}").into(),
+                        reference,
+                        palette,
+                        menu,
+                        chip: Box::new(move |slot| {
+                            artifact_chip(&chip_id, attachment_id, &chip_ref, palette, None, open, Some(slot))
+                        }),
+                    }
+                    .into_any_element();
+                }
+                let chip = artifact_chip(&id, attachment.id, &reference, palette, on_remove.clone(), open, None);
                 return if arriving {
                     chip.with_animation(
                         ElementId::NamedInteger("artifact-arrive".into(), attachment.id),
@@ -1456,21 +1532,10 @@ pub(super) fn artifact_chips(
                     chip.into_any_element()
                 };
             }
-            let glyph = match &attachment.thumbnail {
-                Some(thumbnail) => img(thumbnail.clone())
-                    .size(px(16.))
-                    .rounded(px(3.))
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => img(FileIcon::file(&attachment.name).asset(palette.dark))
-                    .flex_none()
-                    .size(px(14.))
-                    .into_any_element(),
-            };
             let attachment_id = attachment.id;
             let open = on_open.clone().filter(|_| index < images);
             let share = draft.upload.as_ref().and_then(|run| run.share(attachment_id));
-            // A file going up in pieces cancels its send; any other chip removes itself, or has no button while a send runs.
+            // A file going up in pieces cancels its send; any other card removes itself, or has no button while a send runs.
             let action = match share {
                 Some(_) => on_cancel
                     .clone()
@@ -1479,89 +1544,77 @@ pub(super) fn artifact_chips(
                     .clone()
                     .map(|on_remove| ("remove-attachment", tr("Remove"), on_remove)),
             };
-            h_flex()
-                .id(ElementId::NamedInteger(id.clone(), attachment_id))
-                .relative()
-                .h(px(26.))
-                .max_w(px(260.))
-                .pl(px(8.))
-                .pr(px(if action.is_some() { 4. } else { 8. }))
-                .gap(px(6.))
-                .rounded(px(6.))
-                .bg(palette.selected)
-                .text_size(px(12.))
-                .child(
-                    h_flex()
-                        .id(ElementId::NamedInteger("open-attachment".into(), attachment_id))
-                        .h_full()
-                        .min_w(px(0.))
-                        .gap(px(6.))
-                        .child(glyph)
-                        .child(div().min_w(px(0.)).truncate().child(attachment.name.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(palette.muted)
-                                .child(format::attachment_size(attachment.size())),
-                        )
-                        .when_some(open, |name, open| {
-                            name.cursor_pointer()
-                                .tooltip(|window, cx| Tooltip::new(tr("Open full size")).build(window, cx))
-                                .on_click(move |_, window, cx| open(index, window, cx))
-                        }),
+            let button = action.map(|(button, label, action)| {
+                div()
+                    .id(ElementId::NamedInteger(button.into(), attachment_id))
+                    .size(px(20.))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .on_click(move |_, window, cx| action(attachment_id, window, cx))
+                    .child(Icon::new(Lucide::X).size(px(12.)))
+                    .into_any_element()
+            });
+            let kind = super::attached_files::kind(&attachment.name);
+            let word = if attachment.media_type.is_some() {
+                tr("Image")
+            } else {
+                tr(kind.word)
+            };
+            let detail: SharedString = match share {
+                Some(share) => format!("{} · {}%", tr("Uploading"), format::percent_floor(share)).into(),
+                None => super::file_card::detail(&word, attachment.size()).into(),
+            };
+            let card = super::file_card::file_card(
+                super::file_card::FileCard {
+                    id: ElementId::NamedInteger(id.clone(), attachment_id),
+                    name: attachment.name.clone().into(),
+                    label: kind.label.into(),
+                    detail,
+                    thumbnail: attachment.thumbnail.clone(),
+                    progress: share,
+                },
+                button,
+                palette,
+            )
+            .when_some(open, |card, open| {
+                card.cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new(tr("Open full size")).build(window, cx))
+                    .on_click(move |_, window, cx| open(index, window, cx))
+            });
+            // A card dropped in the composer slides in as an artifact's chip does; a sent message's loads still.
+            if arriving {
+                card.with_animation(
+                    ElementId::NamedInteger("file-arrive".into(), attachment_id),
+                    Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
+                    |card, t| card.opacity(t).left(px(8. * (1. - t))),
                 )
-                .when_some(share, |chip, share| {
-                    chip.child(
-                        div()
-                            .flex_none()
-                            .text_color(palette.muted)
-                            .child(format!("{}%", format::percent_floor(share))),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(6.))
-                            .right(px(6.))
-                            .bottom_0()
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(palette.hover)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(share)).bg(palette.muted)),
-                    )
-                })
-                .when_some(action, |chip, (button, label, action)| {
-                    chip.child(
-                        div()
-                            .id(ElementId::NamedInteger(button.into(), attachment_id))
-                            .size(px(18.))
-                            .flex_none()
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.muted)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                            .on_click(move |_, window, cx| action(attachment_id, window, cx))
-                            .child(Icon::new(Lucide::X).size(px(12.))),
-                    )
-                })
                 .into_any_element()
+            } else {
+                card.into_any_element()
+            }
         }))
 }
 
-/// One referenced artifact's chip ([`artifact_chips`]).
+/// One referenced artifact's chip ([`artifact_chips`]). `slot` is a sent chip's end, its version with the ⋯ over it
+/// (`artifact_chip_menu.rs`); without it the version sits after the title.
 fn artifact_chip(
     id: &SharedString,
     attachment_id: u64,
     reference: &Arc<ArtifactRef>,
     palette: Palette,
     on_remove: Option<Rc<dyn Fn(u64, &mut Window, &mut App)>>,
-    on_artifact: Option<Rc<dyn Fn(ArtifactRef, &mut Window, &mut App)>>,
+    on_artifact: Option<OpenArtifact>,
+    slot: Option<AnyElement>,
 ) -> Stateful<Div> {
     let tip: SharedString = format!("{} · {}", reference.kind, reference.version_label()).into();
+    let has_slot = slot.is_some();
     h_flex()
         .id(ElementId::NamedInteger(format!("{id}-artifact").into(), attachment_id))
         .debug_selector(|| "artifact-chip".into())
@@ -1569,13 +1622,17 @@ fn artifact_chip(
         .h(px(26.))
         .max_w(px(280.))
         .pl(px(8.))
-        .pr(px(if on_remove.is_some() { 4. } else { 8. }))
+        .pr(px(if on_remove.is_some() || has_slot { 4. } else { 8. }))
         .gap(px(6.))
         .rounded(px(6.))
         .bg(palette.selected)
         .border_1()
         .border_color(palette.border)
         .text_size(px(12.))
+        // A sent chip answers the pointer as a row does: the hover fill over its own.
+        .when(has_slot, |chip| {
+            chip.hover(move |style| style.bg(palette.selected.blend(palette.hover)))
+        })
         .child(
             h_flex()
                 .id(ElementId::NamedInteger("open-artifact".into(), attachment_id))
@@ -1588,12 +1645,14 @@ fn artifact_chip(
                         .text_color(palette.foreground),
                 )
                 .child(div().min_w(px(0.)).truncate().child(reference.title.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.muted)
-                        .child(reference.version_label()),
-                )
+                .when(!has_slot, |name| {
+                    name.child(
+                        div()
+                            .flex_none()
+                            .text_color(palette.muted)
+                            .child(reference.version_label()),
+                    )
+                })
                 .when_some(on_artifact, |name, open| {
                     let reference = reference.clone();
                     name.cursor_pointer()
@@ -1603,6 +1662,7 @@ fn artifact_chip(
                         .on_click(move |_, window, cx| open((*reference).clone(), window, cx))
                 }),
         )
+        .children(slot)
         .when_some(on_remove, |chip, remove| {
             chip.child(
                 div()

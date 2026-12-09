@@ -3,8 +3,11 @@ use super::runs::Source;
 use super::settings_shell::{Positions, SavedPosition};
 use super::{Place, RetainedNewCode, View, Workspace};
 use crate::windows::retention::Identity;
-use gpui_kit::{Context, Pixels, Point, Window, px};
+use gpui_kit::{App, Context, Pixels, Point, Window, px};
 use std::collections::HashMap;
+
+mod journal;
+pub(super) use journal::Journal;
 
 pub(super) struct Retained {
     places: Vec<Place>,
@@ -41,16 +44,16 @@ impl Workspace {
         if preserve {
             self.remember_settings_position();
         }
-        let restoring = self.navigation_restoring;
-        self.navigation_restoring = true;
+        let restoring = self.journal.restoring;
+        self.journal.restoring = true;
         self.open_settings(section, window, cx);
-        self.navigation_restoring = restoring;
+        self.journal.restoring = restoring;
         if let Some(field) = field {
             self.cancel_navigation_restore();
             self.settings.shell.fields.request(field);
             cx.notify();
         } else if preserve {
-            self.restore_settings_position(self.history_at, window, cx);
+            self.restore_settings_position(self.journal.at, window, cx);
         }
     }
 
@@ -67,17 +70,17 @@ impl Workspace {
         {
             return false;
         }
-        let explicit = self.navigation_explicit;
+        let explicit = self.journal.explicit;
         let selected = self.adopt_gateway_chat(saved.execution, window, cx);
         // Account readiness adopts a parked journal internally. Its explicit visit must not cancel
         // a Return queued before the first Account; a later real user visit still clears that ticket.
-        let browser_return = self.browser_return.take();
-        let files_return = self.files_return.take();
-        let commands_return = self.commands_return.take();
+        let browser_return = self.returns.browser.take();
+        let files_return = self.returns.files.take();
+        let commands_return = self.returns.commands.take();
         self.restore_navigation(saved.navigation, saved.new_code, window, cx);
-        self.browser_return = browser_return;
-        self.files_return = files_return;
-        self.commands_return = commands_return;
+        self.returns.browser = browser_return;
+        self.returns.files = files_return;
+        self.returns.commands = commands_return;
         if !explicit {
             self.restore_gateway_selection(selected, window, cx);
         }
@@ -85,10 +88,10 @@ impl Workspace {
         true
     }
     pub(super) fn navigation_settings_offset(&self) -> Point<Pixels> {
-        if let Some(restore) = &self.navigation_scroll {
-            if restore.epoch == self.navigation_epoch
-                && restore.at == self.history_at
-                && self.history.get(restore.at) == Some(&restore.place)
+        if let Some(restore) = &self.journal.scroll {
+            if restore.epoch == self.journal.epoch
+                && restore.at == self.journal.at
+                && self.journal.places.get(restore.at) == Some(&restore.place)
                 && self.terminal_identity == restore.identity
                 && self.settings.shell.account_scope == restore.scope
             {
@@ -115,6 +118,12 @@ impl Workspace {
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
+        // A session's voice call ends with its session's view (`session_voice.rs`).
+        let open = match &self.view {
+            View::Code(view) => Some(view.id.clone()),
+            _ => None,
+        };
+        self.code_state.voice.end_unless(open.as_deref(), cx);
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
@@ -131,19 +140,17 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.library.reader = None;
         }
+        // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.probe_controlled_from(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
-        self.navigation_epoch = self.navigation_epoch.wrapping_add(1);
-        self.navigation_scroll = None;
+        self.journal.cancel_restore();
         self.settings.shell.fields.clear();
     }
     pub(super) fn clear_navigation(&mut self) {
         self.cancel_navigation_restore();
-        self.history = vec![Place::Chat(None)];
-        self.history_at = 0;
-        self.navigation_explicit = false;
-        self.navigation_sources.clear();
+        self.journal.clear();
         self.settings.shell.positions.clear();
         self.settings.shell.account_scope = None;
         self.settings.shell.query_text.clear();
@@ -151,7 +158,7 @@ impl Workspace {
         self.settings.shell.selected = 0;
     }
     pub(super) fn navigation_allowed(&self) -> bool {
-        !self.navigation_retired
+        !self.journal.retired
             && self.terminal_identity.as_ref().is_none_or(|identity| {
                 identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             })
@@ -189,16 +196,14 @@ impl Workspace {
         self.remember_settings_position();
         let pending_field = self.settings.shell.fields.pending_target();
         self.cancel_navigation_restore();
-        self.navigation_retired = true;
-        let saved = Retained {
-            places: std::mem::take(&mut self.history),
-            at: self.history_at,
+        let (places, at, sources) = self.journal.retire();
+        Retained {
+            places,
+            at,
             positions: std::mem::take(&mut self.settings.shell.positions),
-            sources: std::mem::take(&mut self.navigation_sources),
+            sources,
             pending_field,
-        };
-        self.history_at = 0;
-        saved
+        }
     }
     pub(super) fn restore_navigation(
         &mut self,
@@ -208,10 +213,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // A tray/deep-link/user route already opened in this replacement outranks its parked route.
-        let explicit = self
-            .navigation_explicit
-            .then(|| self.history.get(self.history_at).cloned())
-            .flatten();
+        let explicit = self.journal.explicit.then(|| self.journal.current().cloned()).flatten();
         let explicit_position = matches!(self.view, View::Settings(_)).then(|| {
             (
                 self.settings.shell.account_scope.clone(),
@@ -224,14 +226,7 @@ impl Workspace {
             )
         });
         self.cancel_navigation_restore();
-        self.navigation_retired = false;
-        self.history = if saved.places.is_empty() {
-            vec![Place::Chat(None)]
-        } else {
-            saved.places
-        };
-        self.history_at = saved.at.min(self.history.len() - 1);
-        self.navigation_sources = saved.sources;
+        self.journal.restore(saved.places, saved.at, saved.sources);
         self.settings.shell.positions = saved.positions;
         if let Some(explicit) = explicit {
             let restoring = self.settings.shell.restoring;
@@ -240,11 +235,11 @@ impl Workspace {
             self.settings.shell.restoring = restoring;
             self.open_place(explicit, window, cx);
             if let Some((scope, position)) = explicit_position {
-                self.settings.shell.positions.insert((scope, self.history_at), position);
+                self.settings.shell.positions.insert((scope, self.journal.at), position);
             }
             return;
         }
-        self.navigation_restoring = true;
+        self.journal.restoring = true;
         self.open_navigation_place(window, cx);
         if matches!(self.view, View::NewCode) {
             if let Some(form) = form {
@@ -266,19 +261,19 @@ impl Workspace {
                 self.code_form.use_project();
             }
         }
-        self.navigation_restoring = false;
+        self.journal.restoring = false;
         if let Some(field) = saved.pending_field.filter(|_| matches!(self.view, View::Settings(_))) {
             self.cancel_navigation_restore();
             self.settings.shell.fields.request(field);
             cx.notify();
         } else {
-            self.restore_settings_position(self.history_at, window, cx);
+            self.restore_settings_position(self.journal.at, window, cx);
         }
     }
     pub(super) fn open_navigation_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.history.get(self.history_at).cloned().unwrap_or(Place::Chat(None));
+        let place = self.journal.current().cloned().unwrap_or(Place::Chat(None));
         if matches!(place, Place::Code(_) | Place::Pull(_))
-            && self.navigation_sources.get(&self.history_at) != self.route_source(&place).as_ref()
+            && self.journal.sources.get(&self.journal.at) != self.route_source(&place).as_ref()
         {
             self.reset_chat(cx);
             self.composer.set_note(
@@ -287,7 +282,7 @@ impl Workspace {
             );
             return;
         }
-        if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.navigation_sources.contains_key(&self.history_at) {
+        if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.journal.sources.contains_key(&self.journal.at) {
             self.reset_chat(cx);
             self.composer.edit(cx, |composer, _| {
                 composer.note = Some("Open this session from the sidebar after its source reconnects.".into())
@@ -319,10 +314,10 @@ impl Workspace {
             .shell
             .query
             .update(cx, |state, cx| state.set_value(query, window, cx));
-        self.navigation_scroll = Some(ScrollRestore {
-            epoch: self.navigation_epoch,
+        self.journal.scroll = Some(ScrollRestore {
+            epoch: self.journal.epoch,
             at,
-            place: self.history[at].clone(),
+            place: self.journal.places[at].clone(),
             scope: self.settings.shell.account_scope.clone(),
             identity: self.terminal_identity.clone(),
             offset,
@@ -331,27 +326,27 @@ impl Workspace {
         self.schedule_navigation_scroll(window, cx);
     }
     pub(super) fn schedule_navigation_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(restore) = self.navigation_scroll.as_mut() else {
+        let Some(restore) = self.journal.scroll.as_mut() else {
             return;
         };
         if restore.scheduled {
             return;
         }
         restore.scheduled = true;
-        let epoch = self.navigation_epoch;
+        let epoch = self.journal.epoch;
         let weak = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
             let _ = weak.update(cx, |this, cx| {
                 // An older frame must not even take a newer entry's restoration ticket.
-                if epoch != this.navigation_epoch || !this.navigation_allowed() {
+                if epoch != this.journal.epoch || !this.navigation_allowed() {
                     return;
                 }
-                let Some(mut restore) = this.navigation_scroll.take() else {
+                let Some(mut restore) = this.journal.scroll.take() else {
                     return;
                 };
                 if restore.epoch != epoch
-                    || restore.at != this.history_at
-                    || this.history.get(restore.at) != Some(&restore.place)
+                    || restore.at != this.journal.at
+                    || this.journal.places.get(restore.at) != Some(&restore.place)
                     || this.terminal_identity != restore.identity
                     || this.settings.shell.account_scope != restore.scope
                     || !matches!(this.view, View::Settings(_))
@@ -369,7 +364,7 @@ impl Workspace {
                     this.settings.scroll.set_offset(target);
                 }
                 if target != restore.offset {
-                    this.navigation_scroll = Some(restore);
+                    this.journal.scroll = Some(restore);
                 }
                 // No timer or frame loop: delayed content/resize will notify its ordinary view and
                 // render schedules another attempt. User input or a new route invalidates this ticket.
@@ -385,3 +380,94 @@ impl Workspace {
 pub(super) mod test_backend;
 #[cfg(test)]
 mod tests;
+
+/// Where a step back (`-1`) or forward (`1`) from `at` lands in a history of `len` places: none past either end.
+pub(super) fn history_step(at: usize, len: usize, step: isize) -> Option<usize> {
+    at.checked_add_signed(step).filter(|at| *at < len)
+}
+
+impl Workspace {
+    /// Record a place visited: what was ahead of the current one is dropped, as in a browser.
+    pub(super) fn visit(&mut self, place: Place, cx: &App) {
+        if self.journal.restoring || !self.navigation_allowed() {
+            return;
+        }
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.cancel_navigation_restore();
+
+        self.session_anchor = None;
+        if self.journal.current() == Some(&place) {
+            self.journal.revisit(&place, self.route_source(&place));
+            return;
+        }
+        // Settings' scroll position stays with its entry, for a step back to it; entries ahead are dropped.
+        if !self.settings.shell.restoring {
+            self.remember_settings_position();
+        }
+        let at = self.journal.at;
+        self.settings.shell.positions.retain(|(_, entry), _| *entry <= at);
+        // The next launch opens here (`last_place.rs`).
+        self.remember_place(&place, cx);
+        let source = self.route_source(&place);
+        self.journal.push(place, source);
+    }
+
+    /// Go back (`-1`) or forward (`1`) in the history.
+    pub(super) fn go(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        // A row read from the Library is a step inside it: back is the list as it was.
+        if step < 0 && self.library_reading() {
+            self.library_back(window, cx);
+            return;
+        }
+        let Some(at) = history_step(self.journal.at, self.journal.places.len(), step) else {
+            return;
+        };
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.remember_settings_position();
+        self.cancel_navigation_restore();
+        self.journal.at = at;
+        self.journal.restoring = true;
+        self.settings.shell.restoring = true;
+        self.open_navigation_place(window, cx);
+        self.settings.shell.restoring = false;
+        self.journal.restoring = false;
+        if let Some(place) = self.journal.places.get(at) {
+            self.remember_place(place, cx);
+        }
+        self.restore_settings_position(at, window, cx);
+        cx.notify();
+    }
+
+    /// Open `place` as a visit would: back and forward, and the launch's last place.
+    pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        match place {
+            Place::Chat(None) => {
+                self.reset_chat(cx);
+                if self.resume_live_chat(None, window, cx) {
+                    return;
+                }
+                self.focus_composer(window, cx);
+            }
+            Place::Chat(Some(session)) => self.open(&session, window, cx),
+            Place::Code(id) => self.open_code(&id, window, cx),
+            Place::NewCode => self.open_new_code(window, cx),
+            Place::Library => self.open_library(window, cx),
+            Place::Inbox => self.open_inbox(window, cx),
+            Place::Docs(path) => self.open_docs(path, cx),
+            Place::Issues => self.open_issues(cx),
+            Place::Settings(section) => self.open_settings(section, window, cx),
+            Place::SettingsField(section, anchor) => self.open_settings_field(section, anchor, window, cx),
+            Place::Models => self.open_models(window, cx),
+            Place::Page(id) => self.open_native(id, window, cx),
+            Place::Pull(id) => self.open_pull(&id, window, cx),
+        }
+    }
+}

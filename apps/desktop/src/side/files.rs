@@ -1,8 +1,6 @@
-//! The Code session's Files tab, as the Nexus app's (`pane-files.tsx`): the session folder's
-//! files as a tree, each changed one with its git status letter; a click opens it in the viewer (`file_view.rs`), a
-//! preview of an image or Markdown file and read-only highlighted text otherwise. "Filter files" over the tree keeps
-//! the paths that hold its text, in any case (`nexus_workbench::files::matches_filter`), with every folder open. A server's
-//! session or project lists and reads them through the server's workbench (`server.rs`).
+//! The session's file tree, local editor tabs, and a preview for other files.
+//! The filter keeps matching paths with their folders open. Server files are listed and read through
+//! the server's workbench (`server.rs`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,10 +16,16 @@ use nexus_workbench::files;
 
 pub(crate) use super::file_lifetime::Guard as FilesGuard;
 use super::file_lifetime::{Guard, Lifetime};
-use super::file_view::{FileView, FileViewEvent, FileViewState};
+use super::language_server::Servers;
 use super::{INSET, Place, field_fill, note};
 use crate::file_icons::FileIcon;
 use crate::palette::Palette;
+
+mod explorer_resize;
+pub(crate) mod recent;
+mod tabs;
+use explorer_resize::MAX_EXPLORER_SHARE;
+use tabs::{SavedTabs, Tabs};
 
 const ROW: f32 = 26.;
 /// The most files "Show all" lists: past it the tree would cost more to build on each click than it is worth.
@@ -45,7 +49,9 @@ pub(crate) struct FilesState {
     pub all: bool,
     pub expanded: HashSet<String>,
     pub scroll_top: usize,
-    pub open: Option<FileViewState>,
+    explorer_width: Option<f32>,
+    explorer_closed: bool,
+    tabs: SavedTabs,
 }
 
 type Read = (Result<(Arc<Vec<String>>, bool), String>, HashMap<String, char>);
@@ -66,8 +72,12 @@ pub struct Files {
     rows: Vec<Row>,
     loading: bool,
     error: Option<SharedString>,
-    /// The file open in the viewer (`file_view.rs`), and what it asks of the tool.
-    open: Option<(Entity<FileView>, Subscription)>,
+    tabs: Tabs,
+    ide: bool,
+    explorer_width: Option<f32>,
+    explorer_open: bool,
+    servers: Servers,
+    completions: Option<Entity<super::file_view::completion::Project>>,
     /// "Filter files", and what it holds.
     filter: Option<Entity<InputState>>,
     query: String,
@@ -77,12 +87,9 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Files {
-        Self::new_guarded(place, Arc::new(|| true), window, cx)
-    }
-
-    pub(crate) fn new_guarded(place: Place, guard: Guard, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::restore(place, FilesState::default(), guard, window, cx)
+    #[cfg(test)]
+    pub(crate) fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Files {
+        Self::restore(place, FilesState::default(), Arc::new(|| true), window, cx)
     }
 
     pub(crate) fn restore(
@@ -92,12 +99,35 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut files = Self::unread(place, state, guard, window, cx);
+        Self::for_workspace(place, state, guard, None, window, cx)
+    }
+
+    pub(crate) fn for_workspace(
+        place: Place,
+        state: FilesState,
+        guard: Guard,
+        account: Option<crate::workspace::gateway_access::AccountGateway>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut files = Self::unread(place, state, guard, account, window, cx);
         files.refresh(cx);
         files
     }
-    fn unread(place: Place, state: FilesState, guard: Guard, window: &mut Window, cx: &mut Context<Self>) -> Self {
+
+    fn unread(
+        place: Place,
+        state: FilesState,
+        guard: Guard,
+        account: Option<crate::workspace::gateway_access::AccountGateway>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let lifetime = Lifetime::new(guard);
+        let servers = Servers::new(lifetime.guard());
+        let completions = account
+            .filter(|_| crate::services::config::ide_beta_enabled() && matches!(&place, Place::Here(Ok(_))))
+            .map(|account| cx.new(|_| super::file_view::completion::Project::new(account, lifetime.guard())));
         let filter = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Filter files");
             input.set_value(state.query.clone(), window, cx);
@@ -125,16 +155,19 @@ impl Files {
             rows: Vec::new(),
             loading: false,
             error: None,
-            open: None,
+            tabs: Tabs::default(),
+            ide: false,
+            explorer_width: state.explorer_width,
+            explorer_open: !state.explorer_closed,
+            servers,
+            completions,
             filter: Some(filter),
             query: state.query,
             _filter: Some(events),
             scroll,
             _load: None,
         };
-        if let Some(saved) = state.open {
-            files.restore_file(saved, window, cx);
-        }
+        files.restore_tabs(state.tabs, window, cx);
         files
     }
     #[cfg(test)]
@@ -146,7 +179,7 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut files = Self::unread(place, state, guard, window, cx);
+        let mut files = Self::unread(place, state, guard, None, window, cx);
         files.pending_list = Some(pending);
         files.refresh(cx);
         files
@@ -162,19 +195,19 @@ impl Files {
     /// The path of the file open in the viewer, as it was opened.
     #[cfg(test)]
     pub(crate) fn fixture_open_path(&self, cx: &App) -> Option<String> {
-        Some(self.open.as_ref()?.0.read(cx).fixture_path().to_owned())
+        Some(self.tabs.current()?.read(cx).fixture_path().to_owned())
     }
     #[cfg(test)]
     pub(crate) fn fixture_preview_text(&self, cx: &App) -> Option<String> {
         if !self.is_current() {
             return None;
         }
-        self.open.as_ref()?.0.read(cx).fixture_preview_text().map(str::to_owned)
+        self.tabs.current()?.read(cx).fixture_preview_text().map(str::to_owned)
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture_preview(&self) -> Option<Entity<FileView>> {
-        self.open.as_ref().map(|(view, _)| view.clone())
+    pub(crate) fn fixture_preview(&self) -> Option<Entity<super::file_view::FileView>> {
+        self.tabs.current().cloned()
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -200,7 +233,9 @@ impl Files {
                     .map(|request| request.item_index)
                     .unwrap_or_else(|| scroll.base_handle.logical_scroll_top().0)
             },
-            open: self.open.as_ref().map(|(view, _)| view.read(cx).snapshot()),
+            explorer_width: self.explorer_width,
+            explorer_closed: !self.explorer_open,
+            tabs: self.tabs.snapshot(cx),
         }
     }
     pub(crate) fn retain(&mut self, cx: &mut Context<Self>) -> FilesState {
@@ -216,9 +251,8 @@ impl Files {
         self._load = None;
         self._filter = None;
         self.filter = None;
-        if let Some((view, _)) = self.open.take() {
-            view.update(cx, |view, cx| view.retire(cx));
-        }
+        self.completions = None;
+        self.tabs.retire(cx);
         self.files = Arc::default();
         self.status.clear();
         self.rows.clear();
@@ -227,17 +261,64 @@ impl Files {
         cx.notify();
     }
 
-    /// The tool was shown: the tree's filter takes the keys, ready for typing. An open file keeps them.
+    /// The presentation changes without replacing the tree, tabs or their editors.
+    pub(crate) fn set_ide(&mut self, ide: bool, cx: &mut Context<Self>) {
+        if self.ide != ide {
+            self.ide = ide;
+            cx.notify();
+        }
+    }
+
+    fn ide_source(&self, cx: &App) -> Option<&Entity<super::file_view::FileView>> {
+        let view = self.tabs.current()?;
+        (self.ide && view.read(cx).visible_editor().is_some()).then_some(view)
+    }
+
+    pub(crate) fn selected_code(&self, window: &Window, cx: &App) -> Option<super::file_view::CodeSelection> {
+        self.ide_source(cx)?.read(cx).selected_code(window, cx)
+    }
+
+    pub(crate) fn is_ide(&self) -> bool {
+        self.ide
+    }
+
+    pub(crate) fn ide_explorer_open(&self) -> bool {
+        self.ide && self.explorer_open
+    }
+
+    pub(crate) fn set_ide_explorer_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.explorer_open != open {
+            self.explorer_open = open;
+            cx.notify();
+        }
+    }
+
+    /// The tool was shown: the tree's filter takes the keys when there is no open file.
     pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_none()
-            && let Some(filter) = &self.filter
-        {
+        if self.tabs.current().is_none() {
+            self.focus_explorer(window, cx);
+        }
+    }
+
+    pub(crate) fn focus_explorer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
             filter.update(cx, |input, cx| input.focus(window, cx));
         }
     }
 
-    /// Whether the filter has the keys, as the test reads it.
-    #[cfg(test)]
+    pub(crate) fn focus_editor_area(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(file) = self.tabs.current() {
+            file.update(cx, |file, cx| file.focus_source(window, cx));
+            return true;
+        }
+        if (!self.ide || self.explorer_open) && self.filter.is_some() {
+            self.focus_explorer(window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Whether the tree's filter currently has the keys.
     pub fn filter_focused(&self, window: &Window, cx: &App) -> bool {
         self.filter
             .as_ref()
@@ -335,58 +416,9 @@ impl Files {
         self.open_at(path, None, window, cx);
     }
 
-    pub(crate) fn open_at(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_file(
-            FileViewState {
-                path,
-                line,
-                source: line.is_some(),
-                ..Default::default()
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn restore_file(&mut self, state: FileViewState, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_current() {
-            return;
-        }
-        if let Some((view, _)) = self.open.take() {
-            view.update(cx, |view, cx| view.retire(cx));
-        }
-        let place = self.place.clone();
-        let guard = self.lifetime.guard();
-        let view = cx.new(|cx| FileView::restore(place, state, guard, window, cx));
-        let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| {
-            if !this.is_current() || !view.read(cx).is_current() {
-                return;
-            }
-            match event {
-                FileViewEvent::Close => this.close_file(cx),
-                FileViewEvent::Open(path) => {
-                    this.open_file(path.clone(), window, cx);
-                    cx.notify();
-                }
-            }
-        });
-        self.open = Some((view, events));
-        cx.notify();
-    }
-
     /// Whether the filter holds text: every folder shows open.
     fn filtering(&self) -> bool {
         !self.query.trim().is_empty()
-    }
-
-    fn close_file(&mut self, cx: &mut Context<Self>) {
-        if !self.is_current() {
-            return;
-        }
-        if let Some((view, _)) = self.open.take() {
-            view.update(cx, |view, cx| view.retire(cx));
-        }
-        cx.notify();
     }
 
     fn show_all(&mut self, cx: &mut Context<Self>) {
@@ -605,7 +637,7 @@ pub(super) fn language_of(path: &str) -> &'static str {
         "js" | "mjs" | "cjs" | "jsx" => "javascript",
         "json" | "jsonc" => "json",
         "md" | "mdx" => "markdown",
-        "py" => "python",
+        "py" | "pyi" | "pyw" => "python",
         "go" => "go",
         "toml" => "toml",
         "yaml" | "yml" => "yaml",
@@ -616,6 +648,7 @@ pub(super) fn language_of(path: &str) -> &'static str {
         "c" | "h" => "c",
         "cpp" | "cc" | "hpp" => "cpp",
         "java" => "java",
+        "cs" => "csharp",
         "rb" => "ruby",
         "swift" => "swift",
         "kt" => "kotlin",
@@ -624,7 +657,7 @@ pub(super) fn language_of(path: &str) -> &'static str {
     }
 }
 
-fn status_color(letter: char, palette: Palette) -> Hsla {
+pub(super) fn status_color(letter: char, palette: Palette) -> Hsla {
     match letter {
         'A' | 'U' => Palette::added(),
         'D' => palette.destructive,
@@ -636,13 +669,99 @@ fn status_color(letter: char, palette: Palette) -> Hsla {
 impl Render for Files {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.global::<crate::pages::Theme>().0;
+        let palette = if self.ide { palette } else { palette.solid() };
         if !self.is_current() {
             self.retire(cx);
             return note("This Files view is no longer active.", palette).into_any_element();
         }
-        if let Some((view, _)) = &self.open {
-            return view.clone().into_any_element();
+        let content = match self.tabs.current() {
+            Some(view) => view.clone().into_any_element(),
+            None if self.ide => note("Open a file", palette).into_any_element(),
+            None => self.render_tree(palette, cx),
+        };
+        let editor = v_flex()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .h_full()
+            .bg(palette.background)
+            .when(self.tabs.has_documents() || self.ide_source(cx).is_some(), |files| {
+                files.child(self.render_tabs(palette, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(content),
+            );
+        if !self.ide {
+            return editor.w_full().into_any_element();
         }
+        h_flex()
+            .id("ide-files")
+            .debug_selector(|| "ide-files".into())
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .on_drag_move(cx.listener(Self::resize_explorer))
+            .when(self.explorer_open, |area| {
+                area.child(
+                    v_flex()
+                        .id("ide-explorer")
+                        .debug_selector(|| "ide-explorer".into())
+                        .relative()
+                        .h_full()
+                        .w(relative(0.32))
+                        .max_w(px(224.))
+                        .when_some(self.explorer_width, |tree, width| {
+                            tree.w(px(width)).max_w(relative(MAX_EXPLORER_SHARE))
+                        })
+                        .min_w(px(0.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .px(px(crate::frost::INSET))
+                        .pb(px(crate::frost::INSET))
+                        .child(
+                            v_flex()
+                                .id("ide-explorer-card")
+                                .debug_selector(|| "ide-explorer-card".into())
+                                .relative()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(crate::frost::panel(crate::frost::Look::now(&palette))),
+                                )
+                                .child(
+                                    h_flex()
+                                        .h(px(crate::tokens::HEAD))
+                                        .flex_none()
+                                        .px(px(INSET))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.foreground)
+                                        .child("Files"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h(px(0.))
+                                        .overflow_hidden()
+                                        .child(self.render_tree(palette, cx)),
+                                ),
+                        )
+                        .child(Files::render_explorer_resize(cx)),
+                )
+            })
+            .child(editor.id("ide-editor").debug_selector(|| "ide-editor".into()).flex_1())
+            .into_any_element()
+    }
+}
+
+impl Files {
+    fn render_tree(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(error) = self.error.clone() {
             return note(error, palette).into_any_element();
         }
@@ -661,10 +780,15 @@ impl Render for Files {
             "files",
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let selected_path = this
+                    .tabs
+                    .current()
+                    .map(|file| Path::new(file.read(cx).workspace_path()));
                 range
                     .filter_map(|ix| this.rows.get(ix).cloned().map(|row| (ix, row)))
                     .map(|(ix, row)| {
                         let open = row.folder && (this.filtering() || this.expanded.contains(&row.path));
+                        let selected = !row.folder && selected_path == Some(Path::new(&row.path));
                         h_flex()
                             .id(("file-row", ix))
                             .w_full()
@@ -675,7 +799,8 @@ impl Render for Files {
                             .text_size(px(13.))
                             .text_color(palette.foreground)
                             .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
+                            .when(selected, |row| row.bg(palette.selected))
+                            .when(!selected, |row| row.hover(|style| style.bg(palette.hover)))
                             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
                             // A chevron says a folder opens; a file keeps its place so the names line up.
                             .child(

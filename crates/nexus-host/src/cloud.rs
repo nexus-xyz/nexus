@@ -26,6 +26,10 @@
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
+//!
+//! A machine made for a session that may push also has a push grant: `"push": { "grant": "<sealed>" }`. The host
+//! then points git's helper at itself, sets the author and keeps a token for the agents' `gh` ([`crate::git_push`]).
+//! The token for a push is never on this machine's disk.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,6 +65,22 @@ pub struct CloudFile {
     /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
     #[serde(default)]
     pub check: Option<crate::setup_check::CheckFile>,
+    /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
+    #[serde(default)]
+    pub push: Option<PushFile>,
+}
+
+/// `cloud.json`'s `push`: Gateway's sealed grant for the session's repositories. It is no credential: it opens only
+/// at Gateway, only for this machine's own Nexus token, and only while the session is open ([`crate::git_push`]).
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct PushFile {
+    pub grant: String,
+}
+
+impl std::fmt::Debug for PushFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushFile").finish_non_exhaustive()
+    }
 }
 
 /// `cloud.json`'s `setup`: the primary repository and its grant, and a project's repositories in order.
@@ -230,7 +250,7 @@ pub async fn beat(server: &Server, sources: &Sources) {
 
 /// How often the host looks for `cloud.json` before it starts the machine's own setup: the cloud provider may write it after the
 /// host started.
-const SETUP_LOOK: Duration = Duration::from_secs(2);
+pub(crate) const SETUP_LOOK: Duration = Duration::from_secs(2);
 
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
@@ -250,10 +270,15 @@ pub async fn begin_setup(
         return;
     };
     let primary = repos.remove(0);
+    let history_secrets = host.history_secrets().cloned();
     let token = |grant: String| {
+        if let Some(secrets) = &history_secrets {
+            secrets.remember([grant.as_str()]);
+        }
         Arc::new(GatewayToken {
             sources: sources.clone(),
             grant,
+            history_secrets: history_secrets.clone(),
         })
     };
     let siblings = repos
@@ -264,6 +289,7 @@ pub async fn begin_setup(
         })
         .collect();
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
+    let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
     // A setup check runs the project's saved script, when it has one, and reports how it went.
     server
@@ -273,13 +299,15 @@ pub async fn begin_setup(
     server
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
-    if file.check.is_some() {
-        tokio::spawn(crate::setup_check::watch(server.clone(), sources.clone(), file, repo));
+    if file.check.is_some()
+        && let Some(secrets) = report_secrets
+    {
+        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
 /// GitHub's `owner/name`: two names of letters, digits, `-`, `_` and `.`.
-fn valid_repo(repo: &str) -> bool {
+pub(crate) fn valid_repo(repo: &str) -> bool {
     let name = |part: &str| {
         !part.is_empty()
             && !part.starts_with(['-', '.'])
@@ -295,6 +323,7 @@ fn valid_repo(repo: &str) -> bool {
 pub struct GatewayToken {
     sources: Sources,
     grant: String,
+    history_secrets: Option<crate::secrets::HistorySecrets>,
 }
 
 impl TokenSource for GatewayToken {
@@ -336,6 +365,7 @@ impl TokenSource for GatewayToken {
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
+        let history_secrets = self.history_secrets.clone();
         Box::pin(async move {
             let file =
                 CloudFile::load(&sources.cloud).ok_or_else(|| TokenError::Failed("cloud.json is gone".into()))?;
@@ -358,12 +388,15 @@ impl TokenSource for GatewayToken {
                 )
                 .await
                 .map_err(token_error)?;
-            answer
+            let token = answer
                 .get("token")
                 .and_then(Value::as_str)
                 .filter(|token| !token.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))
+                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))?;
+            if let Some(secrets) = history_secrets {
+                secrets.remember([token]);
+            }
+            Ok(token.to_string())
         })
     }
 }
@@ -537,6 +570,7 @@ mod tests {
                 gateway_url: Some("https://gw".into()),
                 setup: None,
                 check: None,
+                push: None,
             })
         );
         // A setup check's machine also names the project, the version and its script.
@@ -564,6 +598,10 @@ mod tests {
         assert!(!format!("{setup:?}").contains("sealed"));
         std::fs::write(&path, r#"{"machineId":""}"#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(CloudFile::load(&path), None);
+        // A machine for a session that may push has a sealed push grant.
+        std::fs::write(&path, r#"{"machineId":"m1","push":{"grant":"sealed"}}"#).unwrap_or_else(|e| panic!("{e}"));
+        let push = CloudFile::load(&path).and_then(|file| file.push).map(|push| push.grant);
+        assert_eq!(push.as_deref(), Some("sealed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

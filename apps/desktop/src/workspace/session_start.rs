@@ -58,7 +58,7 @@ impl Workspace {
         let Some(request) = session.start_choices.first() else {
             return;
         };
-        if remember && !request.can_remember {
+        if remember && (!request.can_remember || (choice == "here" && request.cross_project)) {
             return;
         }
         let id = session.id.clone();
@@ -153,11 +153,7 @@ impl Workspace {
                 choice.payer().map(|payer| format!(" on {payer}")).unwrap_or_default(),
                 choice.model.as_deref().unwrap_or("Default model")
             )))
-            .child(
-                div()
-                    .text_color(palette.muted)
-                    .child(format!("New worktree in {}", choice.workspace)),
-            )
+            .child(div().text_color(palette.muted).child(choice.place()))
             .child(
                 answer_button("start-details", "Task details", false, !sending, palette).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -201,16 +197,18 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("new", true, cx))),
                         )
-                        .child(
-                            answer_button(
-                                "start-always-here",
-                                "Always do it here",
-                                false,
-                                !sending && choice.can_remember,
-                                palette,
+                        .when(!choice.cross_project, |element| {
+                            element.child(
+                                answer_button(
+                                    "start-always-here",
+                                    "Always do it here",
+                                    false,
+                                    !sending && choice.can_remember,
+                                    palette,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("here", true, cx))),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_session_start("here", true, cx))),
-                        )
+                        })
                         .child(
                             answer_button("start-settings", "Settings", false, !sending, palette).on_click(
                                 cx.listener(|this, _, window, cx| {

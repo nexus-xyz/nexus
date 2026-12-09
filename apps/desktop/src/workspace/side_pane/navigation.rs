@@ -182,7 +182,13 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
-    fn show_workbench_target(&mut self, target: Target, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn show_workbench_target(
+        &mut self,
+        target: Target,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if automatic && !self.side.open {
             return;
         }
@@ -266,7 +272,13 @@ impl Workspace {
             }
             Target::File(path, line) => {
                 if let Some(files) = &self.side.files {
-                    files.update(cx, |files, cx| files.open_at(path, line, window, cx));
+                    files.update(cx, |files, cx| {
+                        if automatic {
+                            files.follow_at(path, line, window, cx);
+                        } else {
+                            files.open_at(path, line, window, cx);
+                        }
+                    });
                 }
             }
             Target::Page(id) => self.open_code_page(&id, automatic, cx),
@@ -322,7 +334,7 @@ impl Workspace {
                 .flex_wrap()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .child(format!("Agent requests browser access · {}", request.url))
+                .child(format!("Agent wants the browser back · {}", request.url))
                 .child(
                     crate::side::chip("workbench-browser-allow", "Allow", false, palette).on_click(cx.listener(
                         move |_, _, _, cx| {

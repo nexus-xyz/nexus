@@ -366,6 +366,22 @@ const PROCESS_ENDED: [&str; 4] = [
 /// The tool calls that read a background command's output, and those that stop it, by name across Claude Code builds.
 const OUTPUT_TOOLS: [&str; 2] = ["BashOutput", "TaskOutput"];
 const STOP_TOOLS: [&str; 3] = ["KillShell", "KillBash", "TaskStop"];
+
+/// Nexus's shared-terminal tool, as Claude names it. A session that has it runs commands through it, not Bash.
+const TERMINAL_RUN: &str = "mcp__nexus_app__terminal_run";
+const TERMINAL_STOP: &str = "mcp__nexus_app__terminal_stop";
+
+/// A `terminal_run` call whose command must outlive the turn (`keep_running`): a service, as a background Bash is.
+fn serves(name: &str, input: &Value) -> bool {
+    name == TERMINAL_RUN && input.get("keep_running") == Some(&Value::Bool(true))
+}
+
+/// What a `terminal_run` answers: the command's terminal id, and whether it already ended (`exitCode` set).
+fn terminal_answer(output: &str) -> Option<(String, Option<i64>)> {
+    let answer: Value = serde_json::from_str(output).ok()?;
+    let id = answer.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())?;
+    Some((id.to_string(), answer.get("exitCode").and_then(Value::as_i64)))
+}
 const RECENT: usize = 4;
 
 fn text<'a>(input: &'a Value, key: &str) -> &'a str {
@@ -384,8 +400,11 @@ fn some(value: &Option<String>) -> Option<&str> {
 /// The command a read or a stop names: `bash_id` / `shell_id` on older builds, `task_id` on newer ones.
 fn target_id(input: &Value) -> &str {
     or(
-        or(text(input, "bash_id"), text(input, "shell_id")),
-        text(input, "task_id"),
+        or(
+            or(text(input, "bash_id"), text(input, "shell_id")),
+            text(input, "task_id"),
+        ),
+        text(input, "id"),
     )
 }
 
@@ -616,6 +635,8 @@ struct FoldState {
     /// Foreground commands Claude Code reported, by task id: their call, and what the report called them.
     foreground: HashMap<String, (String, String)>,
     by_shell: HashMap<String, usize>,
+    /// Calls of Nexus's terminal tool that start a command meant to outlive the turn: their results are JSON.
+    terminal_calls: HashSet<String>,
     /// Task ids on Claude Code's last list of what still runs.
     listed: HashSet<String>,
     /// Each open approval, to the node that holds it, in the order they opened.
@@ -644,6 +665,7 @@ impl FoldState {
             foreground_calls: HashMap::new(),
             foreground: HashMap::new(),
             by_shell: HashMap::new(),
+            terminal_calls: HashSet::new(),
             listed: HashSet::new(),
             pending: Vec::new(),
             live: BTreeSet::new(),
@@ -1386,12 +1408,26 @@ impl FoldState {
                 n.background_call = true;
                 n.backgrounded = Some(true);
                 self.by_call.insert(id.to_string(), node);
+            } else if serves(name, input) {
+                let node = self.add(
+                    id,
+                    AgentKind::Shell,
+                    &first_line(text(input, "command"), 120),
+                    owner,
+                    at,
+                );
+                let n = &mut self.arena[node];
+                n.call_id = Some(id.to_string());
+                n.background_call = true;
+                n.backgrounded = Some(true);
+                self.by_call.insert(id.to_string(), node);
+                self.terminal_calls.insert(id.to_string());
             } else if name == "Bash" {
                 self.foreground_calls
                     .insert(id.to_string(), (text(input, "command").to_string(), at));
             }
         }
-        if STOP_TOOLS.contains(&name)
+        if (STOP_TOOLS.contains(&name) || name == TERMINAL_STOP)
             && let Some(&target) = self.by_shell.get(target_id(input))
             && !self.arena[target].announced
         {
@@ -1423,6 +1459,20 @@ impl FoldState {
                         AgentStatus::Done
                     };
                     self.settle(node, base, StatusSource::Inferred, at);
+                }
+            }
+            Some((node, AgentKind::Shell)) if self.terminal_calls.contains(id) => {
+                // A terminal command answers with JSON: its terminal id, and `exitCode` once it has ended. It runs until
+                // a stop or the next process says otherwise (a command that exits on its own is not seen).
+                match terminal_answer(output) {
+                    Some((terminal, exit)) if !is_error => match exit {
+                        None => {
+                            self.by_shell.insert(terminal, node);
+                        }
+                        Some(0) => self.ended(node, AgentStatus::Done, StatusSource::Inferred, at),
+                        Some(_) => self.ended(node, AgentStatus::Failed, StatusSource::Inferred, at),
+                    },
+                    _ => self.ended(node, AgentStatus::Failed, StatusSource::Inferred, at),
                 }
             }
             Some((node, AgentKind::Shell)) => {

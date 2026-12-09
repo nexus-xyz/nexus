@@ -12,6 +12,10 @@
       "entitlements": {
         "com.apple.security.application-groups": ["group.xyz.nexus.ios"]
       },
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Nexus connects straight to your computer on the same network, so controlling your sessions is faster and stays between your devices.",
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true }
+      },
       "privacyManifests": {
         "NSPrivacyTracking": false,
         "NSPrivacyTrackingDomains": [],
@@ -117,6 +121,7 @@
         }
       ],
       "@bacons/apple-targets",
+      "./plugins/with-app-shortcuts.js",
       ["expo-router", { "sitemap": false }],
       [
         "expo-sharing",

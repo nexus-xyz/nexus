@@ -670,7 +670,7 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
                 once(
                     agent.notice,
                     format!(
-                        "({}). {} uses only your own settings here. To trust this project, right-click it in the Nexus sidebar \
+                        "({}). {} uses only your own settings here. To trust this project, right-click the project in the Nexus sidebar \
                          and choose Trust project.",
                         found.summary(),
                         agent.name
@@ -726,20 +726,16 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     }
 }
 
-/// Whether a session of `agent` at `place` runs under a limited launch ([`limited`]): a project never answered or
-/// not trusted, a review worktree, or a worktree that turns on more than its project's folder. An agent with no
-/// limit of its own is held to Claude's, as the folder is the same. Every agent is listed, so a new one has to choose.
-pub(crate) fn launch_limited(agent: SessionAgent, place: Place) -> bool {
-    let limiter = match agent {
+type SettingsLimit = fn(Place, &[StoredEvent]) -> Launch;
+
+/// The launch restriction an agent supports for untrusted project settings.
+pub(crate) fn settings_limit(agent: SessionAgent) -> Option<SettingsLimit> {
+    match agent {
+        SessionAgent::Claude => Some(launch),
         #[cfg(feature = "opencode")]
-        SessionAgent::Opencode => &OPENCODE,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => &CLAUDE,
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => &CLAUDE,
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok => &CLAUDE,
-    };
-    limited(limiter, place, &[]).is_some()
+        SessionAgent::Opencode => Some(opencode_launch),
+        _ => None,
+    }
 }
 
 impl Workbench {
@@ -778,11 +774,8 @@ impl Workbench {
         review: bool,
         events: &[StoredEvent],
     ) -> Launch {
-        let limit: fn(Place, &[StoredEvent]) -> Launch = match agent {
-            SessionAgent::Claude => launch,
-            #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => opencode_launch,
-            _ => return Launch::default(),
+        let Some(limit) = settings_limit(agent) else {
+            return Launch::default();
         };
         let trusted = self.store().claude_trust(&project.id).unwrap_or_else(|error| {
             eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
@@ -1284,7 +1277,7 @@ mod tests {
         );
         assert!(text.contains("OpenCode uses only your own settings"), "{text}");
         assert!(
-            text.contains("right-click it in the Nexus sidebar and choose Trust project"),
+            text.contains("right-click the project in the Nexus sidebar and choose Trust project"),
             "{text}"
         );
         let said = [StoredEvent {

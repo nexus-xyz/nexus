@@ -2,9 +2,10 @@
  * Typed client for the Nexus API (11 §4 `kit/core-client`). The CLI, Nexus UI and every module use it.
  * It is a thin HTTP client, not an SDK: the API is the contract.
  */
+import { knownAgentName } from "./agent-setup";
 import { recordClockOffset } from "./code-control-clock";
 import type { CodeCommand, CodeCommandCancel, CodeCommandChanged, CodeCommandClaim, CodeCommandEnvelope, CodeCommandResult, CodeControl, CodeControlLease } from "./code-control-types";
-import type { ComputerList, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
+import type { ComputerList, ConnectedComputers, ComputerPresence, ComputerReplyEnvelope, ComputerRequest, ComputerRequestChanged, ComputerRequestClaim, ComputerRequestEnvelope, PhonePairingEnvelope, PhonePairingRequest } from "./computer-types";
 import type { DevicePresence, DevicePresenceBeat, DevicePresenceList } from "./device-presence";
 import type {
   App, AppList, AppClaim, AppDeleted, DeployAppRequest, SetAppCapRequest,
@@ -221,10 +222,16 @@ import type {
   CloudLink,
   CloudLinkRequest,
   CloudMachine,
+  CloudMachineDeleted,
   CloudMachineList,
   CreateSession,
   Session,
+  SessionHistoryAdvanced,
   SessionList,
+  SessionListQuery,
+  SessionPage,
+  CloudSessionFileLink,
+  CloudSessionFiles,
   SessionMessage,
   SessionAnswer,
   VoiceSpeechRequest,
@@ -307,6 +314,10 @@ export class ExportCutError extends Error {
   }
 }
 
+function cloudSessionFilesPath(id: string): string {
+  return `/v1/cloud/sessions/${encodeURIComponent(id)}/files`;
+}
+
 export function createCoreClient(options: CoreClientOptions) {
   const doFetch: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const base = options.baseUrl.replace(/\/$/, "");
@@ -366,6 +377,12 @@ export function createCoreClient(options: CoreClientOptions) {
   async function call<T>(method: string, path: string, body?: unknown, requestId?: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
     const response = await send(method, path, body, requestId, undefined, signal, headers);
     return read<T>(response);
+  }
+
+  async function agentAccess(method: "GET" | "PUT", routes?: Partial<Record<AgentName, AgentRoute | null>>): Promise<AgentAccessResponse> {
+    const access = await call<AgentAccessResponse>(method, "/v1/agents/access", routes);
+    if (!Array.isArray(access?.agents)) return access;
+    return { ...access, agents: access.agents.filter((entry) => knownAgentName(entry.agent) !== undefined) };
   }
 
   /** A whole JSON answer: its body, or a `CoreError` with Gateway's status, message and code. */
@@ -613,6 +630,34 @@ export function createCoreClient(options: CoreClientOptions) {
   }
 
   /**
+   * Follows a cloud session's live stream (`GET /v1/sessions/{id}/events`) from `after`, the last event number you hold.
+   * `on.session` gets the session when it or its machine changed: it replaces the one you hold. `on.history` says the
+   * session's thread holds events up to `event.lastSeq`: read them after your last with `cloudHistoryEvents`. Resolves
+   * `"closed"` when the stream ends; reconnect then with your new last. A refusal (404 from an older Gateway, 429, 503)
+   * rejects with a `CoreError`.
+   */
+  async function streamSessionEvents(
+    id: string,
+    after: number,
+    on: { session?: (session: Session) => void; history?: (event: SessionHistoryAdvanced) => void },
+    signal?: AbortSignal,
+    onOpen?: () => void,
+  ): Promise<"closed"> {
+    const response = await send("GET", `/v1/sessions/${encodeURIComponent(id)}/events${search({ after })}`, undefined, undefined, undefined, signal ?? new AbortController().signal, {
+      accept: "text/event-stream",
+    });
+    if (!response.ok) await read<never>(response);
+    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new CoreError(502, "the session's stream answered without an event stream");
+    onOpen?.();
+    await eachEvent(response.body, (type, data) => {
+      if (type === "session" && data) on.session?.(JSON.parse(data) as Session);
+      if (type === "history" && data) on.history?.(JSON.parse(data) as SessionHistoryAdvanced);
+      return false;
+    });
+    return "closed";
+  }
+
+  /**
    * Rust gateway only: your computer requests' and Code commands' new states, live. `request` and `command`
    * carry ids and state only: read the receipt then. Resolves when the stream ends; reconnect then, and read your
    * pending receipts again, since an event sent while the stream was down is lost. A refusal (403, 404 from an older
@@ -788,6 +833,7 @@ export function createCoreClient(options: CoreClientOptions) {
     syncedEvents: (threadId: string, query: { after?: number; before?: number; limit?: number } = {}) =>
       call<SyncedEventPage>("GET", `/v1/threads/${encodeURIComponent(threadId)}/events${search({ ...query })}`),
     streamSyncedThread,
+    streamSessionEvents,
     sessionPins: (signal?: AbortSignal) =>
       call<SessionPinList>("GET", "/v1/session-pins", undefined, undefined, signal),
     setSessionPin: (source: SessionPinSource, id: string, request: SetSessionPin, signal?: AbortSignal) =>
@@ -798,9 +844,15 @@ export function createCoreClient(options: CoreClientOptions) {
       call<ThreadAnswerRatings>("GET", `/v1/threads/${encodeURIComponent(threadId)}/org-answer-ratings${search({ before })}`, undefined, undefined, signal),
     setThreadAnswerRating: (threadId: string, answerSeq: number, body: SetThreadAnswerRating, signal?: AbortSignal) =>
       call<ThreadAnswerRating>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/answer-ratings/${encodeURIComponent(answerSeq)}`, body, undefined, signal),
-    /** Your cloud agent sessions, newest first. Answers 404 when `NEXUS_SESSIONS_API` is off. */
-    cloudSessions: (signal?: AbortSignal) => call<SessionList>("GET", "/v1/sessions", undefined, undefined, signal),
-    /** Start a cloud coding agent session on a GitHub repository. Always sends `Idempotency-Key`. */
+    /**
+     * One page of your cloud agent sessions, newest first. Pass a page's `nextCursor` as `cursor` for the next one.
+     * `nextCursor` is null on the last page and from an older Gateway. Answers 404 when `NEXUS_SESSIONS_API` is off.
+     */
+    cloudSessions: async (query: SessionListQuery = {}, signal?: AbortSignal): Promise<SessionPage> => {
+      const page = await call<SessionList>("GET", `/v1/sessions${search({ ...query })}`, undefined, undefined, signal);
+      return { sessions: page.sessions, nextCursor: page.nextCursor ?? null };
+    },
+    /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
       call<Session>(
         "POST",
@@ -816,6 +868,20 @@ export function createCoreClient(options: CoreClientOptions) {
     /** One cloud agent session and its cloud machine state. */
     cloudSession: (id: string, signal?: AbortSignal) =>
       call<Session>("GET", `/v1/sessions/${encodeURIComponent(id)}`, undefined, undefined, signal),
+    /** Older Gateways return 404 when they do not keep session files. */
+    cloudSessionFiles: async (id: string, signal?: AbortSignal): Promise<CloudSessionFiles> => {
+      try {
+        return await call<CloudSessionFiles>("GET", cloudSessionFilesPath(id), undefined, undefined, signal);
+      } catch (error) {
+        if (error instanceof CoreError && error.status === 404) return { sessionId: id, enabled: false, files: [] };
+        throw error;
+      }
+    },
+    /** Ask for a fresh link on each open. */
+    cloudSessionFile: (id: string, fileId: string, signal?: AbortSignal) =>
+      call<CloudSessionFileLink>("GET", `${cloudSessionFilesPath(id)}/${encodeURIComponent(fileId)}`, undefined, undefined, signal, {
+        "cache-control": "no-cache, no-store",
+      }),
     /** Send a follow-up message to a cloud agent session (wakes a sleeping machine). */
     sendCloudSessionMessage: (id: string, body: SessionMessage, idempotencyKey?: string, signal?: AbortSignal) =>
       call<Session>("POST", `/v1/sessions/${encodeURIComponent(id)}/messages`, body, idempotencyKey ?? newIdempotencyKey(), signal),
@@ -841,10 +907,16 @@ export function createCoreClient(options: CoreClientOptions) {
     cloudMachines: (signal?: AbortSignal) => call<CloudMachineList>("GET", "/v1/cloud/machines", undefined, undefined, signal),
     /** Rust gateway: one of your cloud machines, its state read from the provider. */
     cloudMachine: (id: string, signal?: AbortSignal) =>
-      call<CloudMachine>("GET", `/v1/cloud/machines/${encodeURIComponent(id)}`, undefined, undefined, signal),
+      call<CloudMachine>("GET", cloudMachinePath(id), undefined, undefined, signal),
     /** Rust gateway: wake your sleeping cloud machine; 202 while the wake waits in the queue. Always sends `Idempotency-Key`. */
     wakeCloudMachine: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
-      call<CloudMachine>("POST", `/v1/cloud/machines/${encodeURIComponent(id)}/wake`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+      call<CloudMachine>("POST", `${cloudMachinePath(id)}/wake`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Put your cloud machine to sleep and keep its disk. Always sends `Idempotency-Key`. */
+    sleepCloudMachine: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
+      call<CloudMachine>("POST", `${cloudMachinePath(id)}/sleep`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+    /** Delete your cloud machine and its disk. */
+    deleteCloudMachine: (id: string, signal?: AbortSignal) =>
+      call<CloudMachineDeleted>("DELETE", cloudMachinePath(id), undefined, undefined, signal),
     /**
      * Rust gateway: `GET /v1/cloud/machines/{id}/connect`, the WebSocket to your machine's host that the desktop app
      * uses (no SSH). `open` makes the socket from the address and the headers this client signs in with: the
@@ -888,6 +960,23 @@ export function createCoreClient(options: CoreClientOptions) {
     cancelCodeCommand: (threadId: string, id: string, body: CodeCommandCancel, signal?: AbortSignal) =>
       call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/cancel`, body, undefined, signal),
     computers: (signal?: AbortSignal) => call<ComputerList>("GET", "/v1/computers", undefined, undefined, signal),
+    /**
+     * Device link v1: your computers with a live link host connection now, on any Gateway copy. A plain read. An older
+     * Gateway answers 404: no computer speaks the link through it.
+     */
+    connectedComputers: (signal?: AbortSignal) => call<ConnectedComputers>("GET", "/v1/computers/connected", undefined, undefined, signal),
+    /**
+     * Device link v1: the phone's leg of a link to one of your computers through Gateway's blind relay
+     * (`GET /v1/computers/{id}/link/connect`, a WebSocket). `proof` is the device's signed headers
+     * (`link/gateway-leg.ts`). `open` makes the platform's WebSocket from the address and the headers.
+     */
+    computerLinkConnect: <T>(computerId: string, proof: Record<string, string>, open: (url: string, headers: Record<string, string>) => T): T => {
+      if (!/^https?:\/\//.test(base)) throw new Error("A computer link needs the Gateway's full address.");
+      const headers: Record<string, string> = { ...options.headers, ...proof };
+      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+      if (options.client) headers["x-nexus-client"] = options.client;
+      return open(`${base.replace(/^http/, "ws")}/v1/computers/${encodeURIComponent(computerId)}/link/connect`, headers);
+    },
     /**
      * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
      * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway
@@ -1238,9 +1327,9 @@ export function createCoreClient(options: CoreClientOptions) {
       call<AgentSessionSummary>("GET", `/v1/agents/sessions/${encodeURIComponent(id)}`, undefined, undefined,
         signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : undefined),
     /** Rust gateway: your coding agents' routes, who pays on each, and the commands that set each agent up (404 on the TypeScript gateway). */
-    agentAccess: () => call<AgentAccessResponse>("GET", "/v1/agents/access"),
+    agentAccess: () => agentAccess("GET"),
     /** Rust gateway: save the route each agent takes when you name none; `null` forgets it. */
-    setAgentAccess: (routes: Partial<Record<AgentName, AgentRoute | null>>) => call<AgentAccessResponse>("PUT", "/v1/agents/access", routes),
+    setAgentAccess: (routes: Partial<Record<AgentName, AgentRoute | null>>) => agentAccess("PUT", routes),
     openapi: () => call<Record<string, unknown>>("GET", "/v1/openapi.json"),
     /** Teams: list, one, and (owners and admins) create, rename, delete, add and remove members. */
     teams: () => call<TeamsResponse>("GET", "/v1/teams"),
@@ -1388,6 +1477,8 @@ export function createCoreClient(options: CoreClientOptions) {
 }
 
 export type CoreClient = ReturnType<typeof createCoreClient>;
+
+const cloudMachinePath = (id: string) => `/v1/cloud/machines/${encodeURIComponent(id)}`;
 export type { SearchGroup, SearchQuery, SearchResponse, SearchResult, SearchSnippet, SearchType } from "./search";
 
 /**

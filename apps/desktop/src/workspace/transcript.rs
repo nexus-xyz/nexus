@@ -550,14 +550,15 @@ impl Workspace {
         };
         let id = page.page_id.clone();
         let path = self.page_path(&id, cx);
-        self.page_opening = Some((id.clone(), page.version));
+        self.page_open.block = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
             return;
         }
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.page_opening_auto = auto;
+        self.page_open.auto = auto;
+        let path = self.artifact_requested(path);
         account_gateway.frame_page_version(id, page.version, path);
         cx.notify();
     }
@@ -601,7 +602,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = (page.page_id.clone(), page.version);
         let open = self.page_card_open(&key);
-        let opening = self.page_opening.as_ref() == Some(&key);
+        let opening = self.page_open.block.as_ref() == Some(&key);
         let icon = if page.format == "md" {
             Lucide::FileText
         } else {
@@ -679,7 +680,7 @@ impl Workspace {
                     None,
                     None,
                     Some(open),
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                 ))
             })
             .when(!entry.text.is_empty(), |column| {
@@ -1081,6 +1082,28 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
             180.,
             linear_color_stop(ground, 0.),
             linear_color_stop(ground.opacity(0.), 1.),
+        ))
+}
+
+/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
+/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
+/// than 24px of room under its last line, so the newest text is never dimmed at rest.
+///
+/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
+/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
+/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
+pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
+    let ground = crate::frost::cover(&palette);
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(24.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(ground.opacity(0.), 0.),
+            linear_color_stop(ground, 1.),
         ))
 }
 

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod cross;
+pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ pub struct TestHost {
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub refuse_next_launch: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
@@ -84,11 +86,7 @@ impl Host for TestHost {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
-        self.choice_identity
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .or_else(|| Some("test-person".into()))
+        self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
@@ -99,6 +97,9 @@ impl Host for TestHost {
             launches.push(request.clone());
             launches.len()
         };
+        if self.refuse_next_launch.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("Fixture refused the launch.".into()) });
+        }
         let memory = self.memory.to_string_lossy().into_owned();
         let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
         #[cfg(feature = "opencode")]
@@ -123,11 +124,6 @@ impl Host for TestHost {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => (
-                env!("CARGO_BIN_EXE_fake-agy"),
-                [("FAKE_CURSOR_DIR".to_string(), memory)],
-            ),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
         };
@@ -302,6 +298,7 @@ fn build(
     }
     let host = Arc::new(TestHost {
         memory,
+        choice_identity: Mutex::new(Some("test-person".into())),
         ..TestHost::default()
     });
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
@@ -375,6 +372,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 

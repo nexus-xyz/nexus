@@ -95,6 +95,9 @@ pub(crate) struct Coordinator {
     /// still lacks, the most recently updated first. Each pass takes as many as it has room for.
     holders_seen: Option<(Identity, u64)>,
     backfill: std::collections::VecDeque<String>,
+    /// The synced side chats this process made private in Gateway. One uploaded before side chats turned private
+    /// first turns private once here (`sync_archives_once`).
+    made_private: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -414,7 +417,10 @@ impl Workbench {
                     continue;
                 }
                 last = tokio::time::Instant::now();
-                self.control_desktop_commands_once().await;
+                // Without the mailbox, the device link's host reads the inbox only at start, on wake and on connect.
+                if self.legacy_mailbox() {
+                    self.control_desktop_commands_once().await;
+                }
             }
         };
         // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
@@ -447,7 +453,10 @@ impl Workbench {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticks.tick().await;
-                self.control_leases_once().await;
+                // The link's `control` messages replace leases.
+                if self.legacy_mailbox() {
+                    self.control_leases_once().await;
+                }
             }
         };
         // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
@@ -527,7 +536,8 @@ impl Workbench {
 
     /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
-        self.persistent()
+        self.legacy_mailbox()
+            && self.persistent()
             && backend.supports_control()
             && self.sync_current(backend)
             && self
@@ -610,6 +620,12 @@ impl Workbench {
         if policy != batch.policy {
             return Err(FailureKind::PolicyChanged);
         }
+        // A side chat is only its opener's: Gateway stores it private before any of its content. Under `NeverLeaves`
+        // no key was stored, so Gateway knows the thread only after its first append; it turns private right after.
+        let side_chat = local(self.record(&target.local))?.summary.side_chat;
+        if side_chat && batch.policy != ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         let through = match remote(backend.append(batch.clone())).await {
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
@@ -625,6 +641,9 @@ impl Workbench {
             }
             other => other?,
         };
+        if side_chat && batch.policy == ContentPolicy::NeverLeaves {
+            remote(backend.set_private(&target.sync_id)).await?;
+        }
         if !self.sync_current(backend) {
             return Err(FailureKind::IdentityChanged);
         }
