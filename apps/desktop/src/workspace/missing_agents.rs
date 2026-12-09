@@ -12,7 +12,8 @@ use nexus_workbench::driver::label;
 use nexus_workbench::event::SessionAgent;
 
 use super::harness::{install_command, readiness};
-use super::model_menu::{harness_mark, maker_mark};
+use super::model_menu::maker_mark;
+use super::new_code::agent_maker;
 use super::{Workspace, menu_item_hover};
 use crate::palette::Palette;
 
@@ -266,7 +267,7 @@ impl Workspace {
                         self.missing_agents()
                             .into_iter()
                             .take(3)
-                            .map(|agent| maker_mark(harness_mark(agent), 12., palette)),
+                            .map(|agent| maker_mark(agent_maker(agent), 12., palette)),
                     )
                 });
                 frame
@@ -299,7 +300,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .opacity(DIM)
-                            .child(maker_mark(harness_mark(agent), 13., palette)),
+                            .child(maker_mark(agent_maker(agent), 13., palette)),
                     )
                     .child(div().flex_1().min_w(px(0.)).truncate().opacity(DIM).child(label(agent)))
                     .when_some(model, |item, model| {
@@ -426,7 +427,7 @@ impl Workspace {
                 .child(text)
         };
         pane.child(head(
-            maker_mark(harness_mark(agent), 16., palette).into_any_element(),
+            maker_mark(agent_maker(agent), 16., palette).into_any_element(),
             label(agent).to_string(),
         ))
         .child(

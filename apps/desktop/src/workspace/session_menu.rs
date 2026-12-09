@@ -351,7 +351,7 @@ impl Workspace {
                         .flex_none()
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                         .child(super::model_menu::maker_mark(
-                            super::model_menu::harness_mark(session.agent),
+                            super::new_code::agent_maker(session.agent),
                             12.,
                             palette,
                         )),
