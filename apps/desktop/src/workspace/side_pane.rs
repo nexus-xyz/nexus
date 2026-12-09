@@ -1844,8 +1844,9 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                // The Workbench's navigation follows the list (`navigation.rs`): it reads it again.
                 SharedTerminalsEvent::Registry => {
+                    this.sync_workbench_navigation(window, cx);
                     cx.notify();
                     return;
                 }

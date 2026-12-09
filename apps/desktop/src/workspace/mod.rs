@@ -2767,6 +2767,8 @@ impl Workspace {
         // transcript now (`agents_tool.rs`).
         self.dock_request_changed(cx);
         self.agent_focus_changed(cx);
+        // The Workbench follows what the agent did in the blocks (`navigation.rs`).
+        self.workbench_navigation_changed(cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -4379,8 +4381,6 @@ impl Render for Workspace {
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
         self.follow_side(due, window, cx);
         if due {
-            // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
-            self.sync_workbench_navigation(window, cx);
             self.sync_chat_column(window, cx);
             self.sync_title_fit(window);
         }
