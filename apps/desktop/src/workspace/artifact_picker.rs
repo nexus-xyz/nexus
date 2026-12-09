@@ -166,7 +166,7 @@ impl Workspace {
         match key.key.as_str() {
             "escape" => self.close_artifact_picker(window, cx),
             "up" | "down" => {
-                let count = self.picker_count();
+                let count = self.picker_count(cx);
                 if let Some(picker) = &mut self.artifact_picker {
                     picker.cursor = picker_navigation::step(picker.cursor, count, key.key == "down");
                     picker.scroll.scroll_to_item(picker.cursor);
@@ -196,17 +196,17 @@ impl Workspace {
                 }
             }
             Mode::Session { .. } => {
-                if let Some(choice) = self.session_choices().into_iter().nth(cursor) {
+                if let Some(choice) = self.session_choices(cx).into_iter().nth(cursor) {
                     self.add_to_session(choice.dest, window, cx);
                 }
             }
         }
     }
 
-    fn picker_count(&self) -> usize {
+    fn picker_count(&self, cx: &App) -> usize {
         match self.artifact_picker.as_ref().map(|picker| &picker.mode) {
             Some(Mode::Compose { .. }) => self.picker_rows().len(),
-            Some(Mode::Session { .. }) => self.session_choices().len(),
+            Some(Mode::Session { .. }) => self.session_choices(cx).len(),
             None => 0,
         }
     }
@@ -226,7 +226,7 @@ impl Workspace {
     }
 
     /// A new chat, a new Code session, then recent sessions, newest first, as the search finds them.
-    fn session_choices(&self) -> Vec<Choice> {
+    fn session_choices(&self, cx: &App) -> Vec<Choice> {
         let query = self
             .artifact_picker
             .as_ref()
@@ -235,6 +235,7 @@ impl Workspace {
         let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
         let mut recent: Vec<(i64, Choice)> = self
             .chat_sessions
+            .state(cx)
             .list()
             .iter()
             .map(|session| {
@@ -333,7 +334,7 @@ impl Workspace {
         match dest {
             Dest::NewCode => self.start_new_session(window, cx),
             Dest::Chat(id) => {
-                if let Some(session) = self.chat_sessions.find(&id).cloned() {
+                if let Some(session) = self.chat_sessions.state(cx).find(&id).cloned() {
                     self.open(&session, window, cx);
                 }
             }
@@ -679,7 +680,7 @@ impl Workspace {
                         reference.version_label()
                     ))),
             );
-        let choices = self.session_choices();
+        let choices = self.session_choices(cx);
         let cursor = picker_navigation::clamp(picker.cursor, choices.len());
         let list: AnyElement = if choices.is_empty() {
             quiet("No session matches this search.", palette).into_any_element()

@@ -431,7 +431,7 @@ impl Workspace {
         let now = code::now_ms();
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        for chat in self.chat_sessions.list() {
+        for chat in self.chat_sessions.state(cx).list() {
             let at = chat.at_ms.unwrap_or(0);
             sessions.push((
                 at,
@@ -1036,7 +1036,7 @@ impl Workspace {
                 }
             },
             Target::Chat(id) => {
-                if let Some(chat) = self.chat_sessions.find(&id).cloned() {
+                if let Some(chat) = self.chat_sessions.state(cx).find(&id).cloned() {
                     self.open(&chat, window, cx);
                 }
             }
@@ -1044,7 +1044,7 @@ impl Workspace {
             Target::Hit(hit) => {
                 let hit = *hit;
                 if hit.entity == "session"
-                    && let Some(chat) = self.chat_sessions.find(&hit.id).cloned()
+                    && let Some(chat) = self.chat_sessions.state(cx).find(&hit.id).cloned()
                 {
                     self.open(&chat, window, cx);
                 } else if hit.entity == "session" {
