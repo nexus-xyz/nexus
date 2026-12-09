@@ -26,7 +26,7 @@ import {
   type AudienceChoice,
   type Shareable,
 } from "@/share";
-import type { HiddenAuthor } from "@/hidden-authors";
+import { hideActionLabel, type HiddenAuthor } from "@/hidden-authors";
 import { WHAT_IS_SENT_CONTENT, type ReportTarget } from "@/report";
 import { ReportChoices, useContentReport } from "@/report-sheet";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
@@ -53,7 +53,8 @@ export type ShareActions = {
   revoke?: () => Promise<void>;
   /**
    * Someone else's: Report it, and with `hide`, hide content from its author on this phone (App Review 1.2 and
-   * 4.7.1, `report-sheet.tsx`).
+   * 4.7.1, `report-sheet.tsx`). The Hide row names what `hide` hides (`hideActionLabel`): the author, the
+   * organization, or only this page or share.
    */
   report?: { target: ReportTarget; hide?: HiddenAuthor };
 };
@@ -435,12 +436,13 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
             {actions.report ? <SheetRow label="Report" tone="danger" onPress={() => setStep("report")} /> : null}
             {actions.report?.hide ? (
               <SheetRow
-                label="Hide content from this author"
+                label={hideActionLabel(actions.report.hide)}
                 tone="danger"
                 onPress={() => {
                   const { target, hide } = actions.report!;
                   onClose();
-                  reporting.block(target, hide!);
+                  // The screen shows the hidden notice at once; it says whether the report went once it has.
+                  void reporting.block(target, hide!);
                 }}
               />
             ) : null}
