@@ -102,10 +102,12 @@ Where step 3 stands for the chat:
 
 - The chat list (`ChatList`) and the open chat's head (`ChatHead`: which chat, its title, archived) are entities.
   Each sends a typed change event.
+- The chat's transcript is a view of its own (`ChatTranscript`, `transcript/view.rs`), as a Code session's is.
+  Its list's rows draw through it.
 - The open chat's entries are still a plain list on `OpenChat`.
   Each entry owns its answer's text view (an entity), and the transcript's draw reads the entries
   while it builds their views with `cx`. So the entries can't simply move behind an entity read.
-  The next step is a transcript view that owns the entries and draws them itself.
+  The next step moves the entries into that view, so it owns them and its rows read them there.
   Streamed tokens would then redraw that view, not the whole window.
 
 ## What render still does
