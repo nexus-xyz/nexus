@@ -1,8 +1,9 @@
 //! The open chat's transcript as a view of its own, cached where the transcript sits (`transcript.rs`), as a Code
 //! session's is (`code_view/transcript_view.rs`).
 //!
-//! It draws again when the Workspace changes, when the open chat's entries change, and when the main area is told to draw again on its own
-//! (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it be.
+//! It draws again when the Workspace changes, when the open chat's entries change, and when the main area is told to
+//! draw again on its own (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it
+//! be.
 //!
 //! The list's items draw through this view too (`render_item`). The chat's entries are an entity of their own
 //! (`ChatEntries`, `open_chat.rs`): this view holds it while it draws, so a row reads its entry here and builds its

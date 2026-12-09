@@ -108,8 +108,9 @@ Where step 3 stands for the chat:
   with `edit_entries`. The transcript view holds that entity while it draws, so each row reads its entry there and
   builds its views with the same `cx`.
 - `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
-- Next: a streamed token notifies the entries, not the main area, so it redraws the transcript alone, not the column
-  around it. That first needs the chat list's `sync_open` out of `render_chat`, which draws in the main area.
+- Next: a streamed token notifies the entries, not the main area.
+  GPUI still draws a notified view's parents, so the main area's own draw must get cheap first.
+  Start with the chat list's `sync_open`: move it out of `render_chat`, which draws in the main area.
 
 ## What render still does
 

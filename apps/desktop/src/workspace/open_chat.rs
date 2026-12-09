@@ -218,6 +218,9 @@ impl OpenChat {
 
     /// Add entries built elsewhere (with ids from `next_id`) at the end.
     pub(super) fn extend(&self, more: Vec<Entry>, cx: &mut App) {
+        if more.is_empty() {
+            return;
+        }
         self.entries.update(cx, |entries, cx| {
             entries.entries.extend(more);
             cx.notify();
@@ -376,7 +379,26 @@ mod tests {
             host.0.taken_up_to(5, cx);
         });
         assert_eq!(count(cx), 2, "taking an id shows nothing new");
+        host.update(cx, |host, cx| host.0.extend(Vec::new(), cx));
+        assert_eq!(count(cx), 2, "nothing added, nothing shown new");
+        host.update(cx, |host, cx| {
+            let id = host.0.next_id(cx);
+            host.0.extend(vec![Entry::user(id, "two".into())], cx)
+        });
+        assert_eq!(count(cx), 3, "entries added at the end");
+        host.update(cx, |host, cx| host.0.truncate(1, cx));
+        assert_eq!(count(cx), 4, "entries dropped from the end");
+        host.update(cx, |host, cx| {
+            let taken = host.0.take_entries(cx);
+            assert_eq!(taken.len(), 1);
+        });
+        assert_eq!(count(cx), 5, "the entries taken out");
+        host.update(cx, |host, cx| {
+            let id = host.0.next_id(cx);
+            host.0.set_entries(vec![Entry::user(id, "three".into())], cx)
+        });
+        assert_eq!(count(cx), 6, "other entries shown in their place");
         host.update(cx, |host, cx| host.0.clear_entries(cx));
-        assert_eq!(count(cx), 3, "the entries cleared");
+        assert_eq!(count(cx), 7, "the entries cleared");
     }
 }
