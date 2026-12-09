@@ -126,7 +126,6 @@ These still run in render on a due frame, and must move to the events that chang
 - `sync_draft` and `sync_placeholder`: the view, the open chat and the turn state changing.
   The draft owner key needs a call in about seven places.
 - `sync_workbench_navigation`: the open session's blocks arriving.
-- `command_due`: a turn ending with Nexus commands queued.
 - `notify::viewing` and `apply_kit_theme`: `set_view`, the window's activation and the theme choice.
   Observers for activation and appearance already exist.
 
