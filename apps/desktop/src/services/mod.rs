@@ -22,7 +22,6 @@ pub(crate) mod github_cli;
 #[cfg(test)]
 pub(crate) mod guest;
 pub(crate) mod http;
-pub(crate) mod internal_access;
 pub(crate) mod keychain;
 pub(crate) mod launch;
 pub(crate) mod layout_dump;

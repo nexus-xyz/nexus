@@ -276,6 +276,13 @@ pub(super) const WORKBENCH: &[Entry] = &[
         Lucide::Maximize2,
         Go::Workbench(Command::Maximize),
     ),
+    entry(
+        "Reset layout",
+        None,
+        "reset layout terminal bottom panel default view",
+        Lucide::RotateCcw,
+        Go::Workbench(Command::ResetLayout),
+    ),
 ];
 
 const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'static str, icon: Lucide, go: Go) -> Entry {
@@ -1087,6 +1094,8 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "ToggleSidePane" => Some("Toggle workbench"),
         "ToggleTerminal" => Some("Toggle terminal"),
         "NewTerminal" => Some("New terminal"),
+        "MaximizeTerminal" => Some("Maximize terminal"),
+        "ResetLayout" => Some("Reset layout"),
         "ToggleMaximizeWorkbench" => Some("Expand workbench"),
         "SideTool1" => Some("Workbench: Changes"),
         "SideTool2" => Some("Workbench: Files"),

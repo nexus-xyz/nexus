@@ -353,7 +353,6 @@ impl SearchPalette {
             } else {
                 "Ctrl Alt \\".to_string()
             }),
-            Go::Workbench(Command::NewTerminal) => Some("Ctrl Shift `".to_string()),
             Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
             _ => None,
         };
