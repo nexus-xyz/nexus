@@ -1678,7 +1678,6 @@ impl Workspace {
                         chip(
                             "code-model-chip",
                             session.agent,
-                            shown.model.as_deref(),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
@@ -2685,7 +2684,7 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
 }
 
 /// The session keeps its agent's mark across model changes.
-pub(super) fn session_model_chip_maker(agent: SessionAgent, _model: Option<&str>) -> &'static str {
+pub(super) fn session_model_chip_maker(agent: SessionAgent) -> &'static str {
     super::new_code::agent_maker(agent)
 }
 
@@ -2694,12 +2693,11 @@ pub(super) fn session_model_chip_maker(agent: SessionAgent, _model: Option<&str>
 pub(super) fn chip(
     id: &'static str,
     agent: SessionAgent,
-    model: Option<&str>,
     label: SharedString,
     open: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let mark = super::model_menu::maker_mark(session_model_chip_maker(agent, model), 14., palette);
+    let mark = super::model_menu::maker_mark(session_model_chip_maker(agent), 14., palette);
     h_flex()
         .id(id)
         .role(Role::Button)

@@ -187,25 +187,18 @@ impl SideChat {
                     .flex_shrink(1.)
                     .relative()
                     .child(
-                        code_dock::chip(
-                            "side-model",
-                            self.summary.agent,
-                            self.summary.model.as_deref(),
-                            model,
-                            open == Some(Section::Model),
-                            p,
-                        )
-                        .debug_selector(|| "side-model".into())
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
-                        .when(self.sending, |chip| chip.opacity(0.4))
-                        .menu_trigger(
-                            open == Some(Section::Model),
-                            cx,
-                            |this| this.settings == Some(Section::Model),
-                            |this, window, cx| this.settings(Section::Model, window, cx),
-                        ),
+                        code_dock::chip("side-model", self.summary.agent, model, open == Some(Section::Model), p)
+                            .debug_selector(|| "side-model".into())
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
+                            .when(self.sending, |chip| chip.opacity(0.4))
+                            .menu_trigger(
+                                open == Some(Section::Model),
+                                cx,
+                                |this| this.settings == Some(Section::Model),
+                                |this, window, cx| this.settings(Section::Model, window, cx),
+                            ),
                     )
                     .when_some(
                         motion::presence("side-model-menu", open == Some(Section::Model), cx),

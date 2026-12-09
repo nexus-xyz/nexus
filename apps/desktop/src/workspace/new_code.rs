@@ -4496,7 +4496,7 @@ mod tests {
                 agent,
                 model: Some(model.into()),
             };
-            assert_eq!(session_model_chip_maker(row.agent, row.model.as_deref()), chip_maker);
+            assert_eq!(session_model_chip_maker(row.agent), chip_maker);
             assert_eq!(model_row_maker(&row, &[]), model_maker);
         }
     }

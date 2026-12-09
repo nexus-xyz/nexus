@@ -97,8 +97,7 @@ impl Workspace {
             .as_ref()
             .map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
         let tip: SharedString = format!("{label} · the Nexus agent on Gateway").into();
-        let model = self.model.as_ref().map(|choice| choice.id.as_str());
-        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, model, label, open, palette)
+        let chip = super::code_dock::chip("chat-model-chip", SessionAgent::Nexus, label, open, palette)
             .min_w_0()
             .flex_shrink(1.)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
