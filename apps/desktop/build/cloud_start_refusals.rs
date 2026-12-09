@@ -16,11 +16,10 @@ pub fn generate(manifest: &Path) {
     ] {
         let post = &contract["paths"][path]["post"];
         assert_eq!(post["operationId"], operation);
-        let responses = post["responses"].as_object().expect("start responses");
-        let listed: Vec<_> = responses
+        let statuses = post["x-nexus-refusal-codes"].as_object().expect("start refusal codes");
+        let listed: Vec<_> = statuses
             .values()
-            .filter_map(|response| response["x-nexus-refusal-codes"].as_object())
-            .flat_map(|entries| entries.keys())
+            .flat_map(|codes| codes.as_object().expect("refusal codes by status").keys())
             .collect();
         assert!(!listed.is_empty(), "{operation} must list its refusal codes");
         codes.extend(listed);

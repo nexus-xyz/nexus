@@ -4372,19 +4372,7 @@
             }
           },
           "400": {
-            "description": "The body is not an object, or `sessionId` is not 1 to 128 letters, digits, `_` and `-` (`invalid_session_id`).",
-            "x-nexus-refusal-codes": {
-              "cloud_refused": "The provider rejected the machine request.",
-              "credential_conflict": "The request supplies conflicting credentials.",
-              "incomplete_identity_headers": "Required identity headers are missing.",
-              "invalid_idempotency_key": "The request key is malformed.",
-              "invalid_operator_grant": "The operator grant identifier is malformed.",
-              "invalid_request": "The request body or a start option is invalid.",
-              "invalid_session_id": "The machine session identifier has an invalid format.",
-              "mixed_identity_headers": "The request combines two sets of identity headers.",
-              "nul_in_string": "A request string contains a null character.",
-              "operator_header_refused": "An operator grant cannot be used with these credentials."
-            }
+            "description": "The body is not an object, or `sessionId` is not 1 to 128 letters, digits, `_` and `-` (`invalid_session_id`)."
           },
           "401": {
             "description": "Unauthorized",
@@ -4394,45 +4382,13 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "client_revoked": "The client that issued this credential was revoked.",
-              "invalid_credential": "The sign-in credential is invalid or expired.",
-              "invalid_proxy_signature": "The request's proxy signature is invalid.",
-              "invalid_ui_signature": "The request's UI signature is invalid.",
-              "missing_credential": "No sign-in credential was sent.",
-              "proxy_signature_required": "The request needs a proxy signature.",
-              "ui_signature_required": "The request needs a UI signature.",
-              "unauthenticated": "Gateway could not authenticate the caller."
             }
           },
           "402": {
-            "description": "Nothing covers 15 minutes of this machine's cloud compute (`budget_exceeded`), so no new compute starts. Nexus pays for cloud compute: it is held on the organization's Nexus balance (its subsidy, then its credits, then its contract), and on its budget. An organization past due gets `payment_past_due`. The refusal is recorded. When a running machine's next 15 minutes are refused, Gateway puts it to sleep, with `stopReason` `budget`.",
-            "x-nexus-refusal-codes": {
-              "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
-              "payment_past_due": "The organization's payment is overdue.",
-              "payment_required": "The organization must resolve payment before the start."
-            }
+            "description": "Nothing covers 15 minutes of this machine's cloud compute (`budget_exceeded`), so no new compute starts. Nexus pays for cloud compute: it is held on the organization's Nexus balance (its subsidy, then its credits, then its contract), and on its budget. An organization past due gets `payment_past_due`. The refusal is recorded. When a running machine's next 15 minutes are refused, Gateway puts it to sleep, with `stopReason` `budget`."
           },
           "403": {
-            "description": "Cloud machines are not turned on for this organization (`cloud_not_enabled`). Only the organizations Nexus lists may start or use a machine; anyone may still list, sleep and delete their own.",
-            "x-nexus-refusal-codes": {
-              "agent_session_token": "This coding agent credential does not admit a cloud start.",
-              "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
-              "client_scope": "The sign-in client lacks permission to start cloud machines.",
-              "cloud_not_enabled": "The organization cannot use cloud machines.",
-              "forbidden": "The caller cannot start cloud machines.",
-              "gateway_access_denied": "This Gateway does not serve this organization.",
-              "identity_unknown": "The signed-in identity is unknown to Nexus.",
-              "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
-              "module_key": "This credential is limited to models and connectors.",
-              "not_a_member": "The signed-in person is not a member of the organization.",
-              "not_in_team": "The caller is not a member of the team named for this start.",
-              "operator_grant_invalid": "The operator grant is invalid or expired.",
-              "operator_scope": "The operator grant does not admit this start.",
-              "person_only": "The request requires a person's sign-in.",
-              "role_required": "The caller's role does not admit cloud starts."
-            }
+            "description": "Cloud machines are not turned on for this organization (`cloud_not_enabled`). Only the organizations Nexus lists may start or use a machine; anyone may still list, sleep and delete their own."
           },
           "404": {
             "description": "Not Found",
@@ -4442,10 +4398,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "not_found": "The route or related resource is unavailable.",
-              "unknown_team": "The named team does not exist in this organization."
             }
           },
           "408": {
@@ -4456,25 +4408,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "request_timeout": "The request body arrived too slowly."
             }
           },
           "409": {
-            "description": "The create took so long that Gateway ended it (`machine_gone`); send a new one.",
-            "x-nexus-refusal-codes": {
-              "cloud_feature_unsupported": "The provider does not support a feature required by the machine.",
-              "cloud_refused": "The provider rejected the machine request.",
-              "conflict": "The current resource state prevents the start.",
-              "idempotency_in_progress": "Another request with this key is still running.",
-              "idempotency_interrupted": "The previous attempt may have stopped before it finished.",
-              "idempotency_response_not_stored": "The first result could not be saved for replay.",
-              "machine_gone": "The machine was ended or removed before the start completed.",
-              "no_runner_provider": "The organization requires its own cloud and has no runner provider.",
-              "runner_egress_unsupported": "The organization's runner cannot enforce the required network rules.",
-              "snapshot_data_expired": "The provider no longer has the machine's saved disk."
-            }
+            "description": "The create took so long that Gateway ended it (`machine_gone`); send a new one."
           },
           "413": {
             "description": "Content Too Large",
@@ -4484,18 +4421,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "request_too_large": "The request body exceeds the size limit."
             }
           },
           "422": {
-            "description": "This `Idempotency-Key` names another machine (`idempotency_key_reused`); send a new key.",
-            "x-nexus-refusal-codes": {
-              "cloud_refused": "The provider rejected the machine request.",
-              "idempotency_key_reused": "This key names a different start request.",
-              "unprocessable": "The request is well formed but cannot be applied."
-            }
+            "description": "This `Idempotency-Key` names another machine (`idempotency_key_reused`); send a new key."
           },
           "426": {
             "description": "Upgrade Required",
@@ -4505,10 +4434,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "cli_too_old": "This Nexus CLI version can no longer use the service.",
-              "desktop_revoked": "This Desktop version can no longer use the service."
             }
           },
           "428": {
@@ -4519,44 +4444,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "idempotency_key_required": "The request has no idempotency key."
             }
           },
           "429": {
-            "description": "Over the caller's rate limit (`rate_limit_error`): retry after `Retry-After` seconds. Also a 429 `concurrency_limit`, with `Retry-After: 1`, when the organization already has its most requests in flight (off unless Gateway sets a cap).",
-            "headers": {
-              "RateLimit-Limit": {
-                "$ref": "#/components/headers/RateLimit-Limit"
-              },
-              "RateLimit-Remaining": {
-                "$ref": "#/components/headers/RateLimit-Remaining"
-              },
-              "RateLimit-Reset": {
-                "$ref": "#/components/headers/RateLimit-Reset"
-              },
-              "Retry-After": {
-                "$ref": "#/components/headers/Retry-After"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-nexus-refusal-codes": {
-              "client_concurrency_limit": "The sign-in client has too many in-flight requests.",
-              "cloud_busy": "The provider refused the start because it is busy.",
-              "cloud_daily_starts": "The caller reached their daily cloud start limit.",
-              "cloud_machine_limit": "The caller reached the live machine limit.",
-              "cloud_trial_busy": "The shared trial machine pool is full.",
-              "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
-              "concurrency_limit": "The organization reached its limit of in-flight requests.",
-              "rate_limited": "The caller or client sent too many requests."
-            }
+            "$ref": "#/components/responses/RateLimited"
           },
           "4XX": {
             "description": "Provider refusal with its original status.",
@@ -4566,42 +4457,13 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "browser_not_ready": "The provider says its browser is not ready.",
-              "desktop_not_ready": "The provider says its desktop is not ready.",
-              "idempotency_in_progress": "The previous start with this key is still running.",
-              "invalid_port": "The provider rejected the machine port.",
-              "invalid_ssh_key": "The provider rejected the machine's SSH key.",
-              "machine_not_running": "The provider says the machine is not running yet.",
-              "port_reserved": "The provider reserves the requested port.",
-              "sandbox_direct_failed": "The provider could not connect to the machine.",
-              "sandbox_not_ready": "The provider says the machine is not ready yet.",
-              "sandbox_restoring": "The provider is restoring the machine.",
-              "sandbox_securing": "The provider is securing the machine.",
-              "sandbox_starting": "The provider is starting the machine.",
-              "ssh_host_key_unavailable": "The provider has no machine host key yet."
             }
           },
           "502": {
-            "description": "The cloud provider failed or did not answer (`cloud_provider_error`); try again.",
-            "x-nexus-refusal-codes": {
-              "cloud_provider_error": "The provider call failed.",
-              "upstream_error": "An upstream service did not answer successfully."
-            }
+            "description": "The cloud provider failed or did not answer (`cloud_provider_error`); try again."
           },
           "503": {
-            "description": "No provider account on this Gateway (`cloud_unavailable`); try again later.",
-            "x-nexus-refusal-codes": {
-              "cloud_capacity": "The provider has no free machines.",
-              "cloud_stopped": "New cloud machines are paused.",
-              "cloud_unavailable": "Cloud compute is unavailable.",
-              "database_busy": "The database is busy.",
-              "draining": "Gateway is temporarily closing to new work.",
-              "operator_log_unavailable": "Gateway could not record this operator's action.",
-              "overloaded": "Gateway reached its total limit of in-flight requests.",
-              "request_body_budget_full": "Gateway cannot take more request bodies yet."
-            }
+            "description": "No provider account on this Gateway (`cloud_unavailable`); try again later."
           },
           "504": {
             "description": "The request exceeded the Gateway deadline.",
@@ -4611,9 +4473,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "timeout": "Gateway did not complete the request before its deadline."
             }
           },
           "5XX": {
@@ -4624,21 +4483,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "browser_not_ready": "The provider says its browser is not ready.",
-              "desktop_not_ready": "The provider says its desktop is not ready.",
-              "idempotency_in_progress": "The previous start with this key is still running.",
-              "invalid_port": "The provider rejected the machine port.",
-              "invalid_ssh_key": "The provider rejected the machine's SSH key.",
-              "machine_not_running": "The provider says the machine is not running yet.",
-              "port_reserved": "The provider reserves the requested port.",
-              "sandbox_direct_failed": "The provider could not connect to the machine.",
-              "sandbox_not_ready": "The provider says the machine is not ready yet.",
-              "sandbox_restoring": "The provider is restoring the machine.",
-              "sandbox_securing": "The provider is securing the machine.",
-              "sandbox_starting": "The provider is starting the machine.",
-              "ssh_host_key_unavailable": "The provider has no machine host key yet."
             }
           },
           "default": {
@@ -4652,7 +4496,144 @@
             }
           }
         },
-        "x-nexus-permission": "cloud.machines.use"
+        "x-nexus-permission": "cloud.machines.use",
+        "x-nexus-refusal-codes": {
+          "400": {
+            "cloud_refused": "The provider rejected the machine request.",
+            "credential_conflict": "The request supplies conflicting credentials.",
+            "incomplete_identity_headers": "Required identity headers are missing.",
+            "invalid_idempotency_key": "The request key is malformed.",
+            "invalid_operator_grant": "The operator grant identifier is malformed.",
+            "invalid_request": "The request body or a start option is invalid.",
+            "invalid_session_id": "The machine session identifier has an invalid format.",
+            "mixed_identity_headers": "The request combines two sets of identity headers.",
+            "nul_in_string": "A request string contains a null character.",
+            "operator_header_refused": "An operator grant cannot be used with these credentials."
+          },
+          "401": {
+            "client_revoked": "The client that issued this credential was revoked.",
+            "invalid_credential": "The sign-in credential is invalid or expired.",
+            "invalid_proxy_signature": "The request's proxy signature is invalid.",
+            "invalid_ui_signature": "The request's UI signature is invalid.",
+            "missing_credential": "No sign-in credential was sent.",
+            "proxy_signature_required": "The request needs a proxy signature.",
+            "ui_signature_required": "The request needs a UI signature.",
+            "unauthenticated": "Gateway could not authenticate the caller."
+          },
+          "402": {
+            "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
+            "payment_past_due": "The organization's payment is overdue.",
+            "payment_required": "The organization must resolve payment before the start."
+          },
+          "403": {
+            "agent_session_token": "This coding agent credential does not admit a cloud start.",
+            "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
+            "client_scope": "The sign-in client lacks permission to start cloud machines.",
+            "cloud_not_enabled": "The organization cannot use cloud machines.",
+            "forbidden": "The caller cannot start cloud machines.",
+            "gateway_access_denied": "This Gateway does not serve this organization.",
+            "identity_unknown": "The signed-in identity is unknown to Nexus.",
+            "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
+            "module_key": "This credential is limited to models and connectors.",
+            "not_a_member": "The signed-in person is not a member of the organization.",
+            "not_in_team": "The caller is not a member of the team named for this start.",
+            "operator_grant_invalid": "The operator grant is invalid or expired.",
+            "operator_scope": "The operator grant does not admit this start.",
+            "person_only": "The request requires a person's sign-in.",
+            "role_required": "The caller's role does not admit cloud starts."
+          },
+          "404": {
+            "not_found": "The route or related resource is unavailable.",
+            "unknown_team": "The named team does not exist in this organization."
+          },
+          "408": {
+            "request_timeout": "The request body arrived too slowly."
+          },
+          "409": {
+            "cloud_feature_unsupported": "The provider does not support a feature required by the machine.",
+            "cloud_refused": "The provider rejected the machine request.",
+            "conflict": "The current resource state prevents the start.",
+            "idempotency_in_progress": "Another request with this key is still running.",
+            "idempotency_interrupted": "The previous attempt may have stopped before it finished.",
+            "idempotency_response_not_stored": "The first result could not be saved for replay.",
+            "machine_gone": "The machine was ended or removed before the start completed.",
+            "no_runner_provider": "The organization requires its own cloud and has no runner provider.",
+            "runner_egress_unsupported": "The organization's runner cannot enforce the required network rules.",
+            "snapshot_data_expired": "The provider no longer has the machine's saved disk."
+          },
+          "413": {
+            "request_too_large": "The request body exceeds the size limit."
+          },
+          "422": {
+            "cloud_refused": "The provider rejected the machine request.",
+            "idempotency_key_reused": "This key names a different start request.",
+            "unprocessable": "The request is well formed but cannot be applied."
+          },
+          "426": {
+            "cli_too_old": "This Nexus CLI version can no longer use the service.",
+            "desktop_revoked": "This Desktop version can no longer use the service."
+          },
+          "428": {
+            "idempotency_key_required": "The request has no idempotency key."
+          },
+          "429": {
+            "client_concurrency_limit": "The sign-in client has too many in-flight requests.",
+            "cloud_busy": "The provider refused the start because it is busy.",
+            "cloud_daily_starts": "The caller reached their daily cloud start limit.",
+            "cloud_machine_limit": "The caller reached the live machine limit.",
+            "cloud_trial_busy": "The shared trial machine pool is full.",
+            "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
+            "concurrency_limit": "The organization reached its limit of in-flight requests.",
+            "rate_limited": "The caller or client sent too many requests."
+          },
+          "4XX": {
+            "browser_not_ready": "The provider says its browser is not ready.",
+            "desktop_not_ready": "The provider says its desktop is not ready.",
+            "idempotency_in_progress": "The previous start with this key is still running.",
+            "invalid_port": "The provider rejected the machine port.",
+            "invalid_ssh_key": "The provider rejected the machine's SSH key.",
+            "machine_not_running": "The provider says the machine is not running yet.",
+            "port_reserved": "The provider reserves the requested port.",
+            "sandbox_direct_failed": "The provider could not connect to the machine.",
+            "sandbox_not_ready": "The provider says the machine is not ready yet.",
+            "sandbox_restoring": "The provider is restoring the machine.",
+            "sandbox_securing": "The provider is securing the machine.",
+            "sandbox_starting": "The provider is starting the machine.",
+            "ssh_host_key_unavailable": "The provider has no machine host key yet."
+          },
+          "502": {
+            "cloud_provider_error": "The provider call failed.",
+            "upstream_error": "An upstream service did not answer successfully."
+          },
+          "503": {
+            "cloud_capacity": "The provider has no free machines.",
+            "cloud_stopped": "New cloud machines are paused.",
+            "cloud_unavailable": "Cloud compute is unavailable.",
+            "database_busy": "The database is busy.",
+            "draining": "Gateway is temporarily closing to new work.",
+            "operator_log_unavailable": "Gateway could not record this operator's action.",
+            "overloaded": "Gateway reached its total limit of in-flight requests.",
+            "request_body_budget_full": "Gateway cannot take more request bodies yet."
+          },
+          "504": {
+            "timeout": "Gateway did not complete the request before its deadline."
+          },
+          "5XX": {
+            "browser_not_ready": "The provider says its browser is not ready.",
+            "desktop_not_ready": "The provider says its desktop is not ready.",
+            "idempotency_in_progress": "The previous start with this key is still running.",
+            "invalid_port": "The provider rejected the machine port.",
+            "invalid_ssh_key": "The provider rejected the machine's SSH key.",
+            "machine_not_running": "The provider says the machine is not running yet.",
+            "port_reserved": "The provider reserves the requested port.",
+            "sandbox_direct_failed": "The provider could not connect to the machine.",
+            "sandbox_not_ready": "The provider says the machine is not ready yet.",
+            "sandbox_restoring": "The provider is restoring the machine.",
+            "sandbox_securing": "The provider is securing the machine.",
+            "sandbox_starting": "The provider is starting the machine.",
+            "ssh_host_key_unavailable": "The provider has no machine host key yet."
+          }
+        }
       }
     },
     "/v1/cloud/machines/pair": {
@@ -5986,41 +5967,7 @@
             }
           },
           "400": {
-            "description": "A field is wrong: `invalid_repo` (not GitHub `owner/name`), `invalid_agent` (not an agent this Gateway runs in cloud sessions), `invalid_model`, `model_required` (no agent and no model), `unknown_model`, `model_coming_soon` or `unsupported_cloud_model` (no cloud agent runs the model), `agent_model_mismatch` (the model runs on another agent; `error.nexus` names `agent`, `model` and `modelAgent`), `invalid_prompt`, `invalid_started_by`, `idempotency_key_required`, or `project_id_unsupported` (`projectId` is reserved).",
-            "x-nexus-refusal-codes": {
-              "agent_model_mismatch": "The selected model runs on another agent.",
-              "agent_retired": "The selected agent is retired.",
-              "ambiguous_local_device": "Several eligible computers are online and none is the default.",
-              "cloud_refused": "The provider rejected the machine request.",
-              "credential_conflict": "The request supplies conflicting credentials.",
-              "device_needs_local": "A computer can be selected only for a local session.",
-              "device_unavailable": "The selected computer cannot run this person's local sessions.",
-              "idempotency_key_required": "The session start has no usable key.",
-              "incomplete_identity_headers": "Required identity headers are missing.",
-              "invalid_agent": "The selected agent cannot run in this environment.",
-              "invalid_device": "The computer identifier is invalid.",
-              "invalid_idempotency_key": "The request key is malformed.",
-              "invalid_location": "The location must be cloud or local.",
-              "invalid_model": "The model name is invalid.",
-              "invalid_operator_grant": "The operator grant identifier is malformed.",
-              "invalid_payer": "The specified payer is invalid.",
-              "invalid_project": "The project identifier is invalid.",
-              "invalid_prompt": "The first message is empty or too long.",
-              "invalid_repo": "The repository is not a GitHub owner/name pair.",
-              "invalid_request": "The request body or a start option is invalid.",
-              "invalid_started_by": "The parent session or start source is invalid.",
-              "mixed_identity_headers": "The request combines two sets of identity headers.",
-              "model_coming_soon": "The selected model is not available yet.",
-              "model_required": "The start needs a model or an agent.",
-              "nul_in_string": "A request string contains a null character.",
-              "operator_header_refused": "An operator grant cannot be used with these credentials.",
-              "payer_mismatch": "A child session must use its parent's payer.",
-              "payer_unsupported": "The chosen payer cannot be used for this session.",
-              "project_id_unsupported": "This Gateway does not accept project starts.",
-              "repo_and_project": "A start can specify either a repository or a project.",
-              "unknown_model": "The selected model is unknown.",
-              "unsupported_cloud_model": "No supported cloud agent runs this model."
-            }
+            "description": "A field is wrong: `invalid_repo` (not GitHub `owner/name`), `invalid_agent` (not an agent this Gateway runs in cloud sessions), `invalid_model`, `model_required` (no agent and no model), `unknown_model`, `model_coming_soon` or `unsupported_cloud_model` (no cloud agent runs the model), `agent_model_mismatch` (the model runs on another agent; `error.nexus` names `agent`, `model` and `modelAgent`), `invalid_prompt`, `invalid_started_by`, `idempotency_key_required`, or `project_id_unsupported` (`projectId` is reserved)."
           },
           "401": {
             "description": "Unauthorized",
@@ -6030,58 +5977,16 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "client_revoked": "The client that issued this credential was revoked.",
-              "invalid_credential": "The sign-in credential is invalid or expired.",
-              "invalid_proxy_signature": "The request's proxy signature is invalid.",
-              "invalid_ui_signature": "The request's UI signature is invalid.",
-              "missing_credential": "No sign-in credential was sent.",
-              "proxy_signature_required": "The request needs a proxy signature.",
-              "ui_signature_required": "The request needs a UI signature.",
-              "unauthenticated": "Gateway could not authenticate the caller."
             }
           },
           "402": {
-            "description": "Nothing covers 15 minutes of the machine's cloud compute (`budget_exceeded`), or the organization is past due (`payment_past_due`).",
-            "x-nexus-refusal-codes": {
-              "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
-              "payment_past_due": "The organization's payment is overdue.",
-              "payment_required": "The organization must resolve payment before the start."
-            }
+            "description": "Nothing covers 15 minutes of the machine's cloud compute (`budget_exceeded`), or the organization is past due (`payment_past_due`)."
           },
           "403": {
-            "description": "Cloud machines are disabled (`cloud_not_enabled`), the organization disallows the GitHub connection (`connector_disabled`), or it needs reconnecting (`connection_expired`).",
-            "x-nexus-refusal-codes": {
-              "agent_session_token": "This coding agent credential does not admit a cloud start.",
-              "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
-              "client_scope": "The sign-in client lacks permission to start cloud machines.",
-              "cloud_not_enabled": "The organization cannot use cloud machines.",
-              "connection_expired": "The selected GitHub connection must be reconnected.",
-              "connection_required": "The named GitHub account is not connected for this person.",
-              "connector_disabled": "The organization disabled the GitHub connection.",
-              "connector_not_offered": "This Gateway does not offer the GitHub connection.",
-              "forbidden": "The caller cannot start cloud machines.",
-              "gateway_access_denied": "This Gateway does not serve this organization.",
-              "identity_unknown": "The signed-in identity is unknown to Nexus.",
-              "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
-              "module_key": "This credential is limited to models and connectors.",
-              "not_a_member": "The signed-in person is not a member of the organization.",
-              "not_in_team": "The caller is not a member of the team named for this start.",
-              "operator_grant_invalid": "The operator grant is invalid or expired.",
-              "operator_scope": "The operator grant does not admit this start.",
-              "person_only": "The request requires a person's sign-in.",
-              "personal_connectors_blocked": "The organization blocks personal connections.",
-              "role_required": "The caller's role does not admit cloud starts."
-            }
+            "description": "Cloud machines are disabled (`cloud_not_enabled`), the organization disallows the GitHub connection (`connector_disabled`), or it needs reconnecting (`connection_expired`)."
           },
           "404": {
-            "description": "a server setting is off.",
-            "x-nexus-refusal-codes": {
-              "not_found": "The route or related resource is unavailable.",
-              "project_not_found": "The project is gone or the caller cannot read it.",
-              "unknown_team": "The named team does not exist in this organization."
-            }
+            "description": "a server setting is off."
           },
           "408": {
             "description": "Request Timeout",
@@ -6091,34 +5996,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "request_timeout": "The request body arrived too slowly."
             }
           },
           "409": {
-            "description": "No `x-nexus-github-token` header and no `github` connection of your own (`github_connection_required`, with `error.nexus.connect` set to `github`): connect your GitHub account, then start again. Or the machine may not set the repository up (`repo_setup_unavailable`): you cannot read it, or the organization's Nexus GitHub App does not reach it.",
-            "x-nexus-refusal-codes": {
-              "cloud_feature_unsupported": "The provider does not support a feature required by the machine.",
-              "cloud_refused": "The provider rejected the machine request.",
-              "conflict": "The current resource state prevents the start.",
-              "depth_limit": "The parent is at the maximum number of nested sessions.",
-              "fan_out_limit": "The parent already runs the maximum number of child sessions.",
-              "github_connection_required": "No usable GitHub sign-in was supplied for the repository.",
-              "idempotency_in_progress": "Another request with this key is still running.",
-              "idempotency_interrupted": "The previous attempt may have stopped before it finished.",
-              "idempotency_response_not_stored": "The first result could not be saved for replay.",
-              "local_host_asleep": "The selected computer is asleep or offline.",
-              "machine_gone": "The machine was ended or removed before the start completed.",
-              "no_local_computer": "No computer is set up to run the person's local sessions.",
-              "no_runner_provider": "The organization requires its own cloud and has no runner provider.",
-              "project_archived": "The project is archived.",
-              "project_has_no_repos": "The project has no eligible GitHub repository.",
-              "repo_setup_unavailable": "Gateway could not confirm repository access for the person and the GitHub App.",
-              "runner_egress_unsupported": "The organization's runner cannot enforce the required network rules.",
-              "snapshot_data_expired": "The provider no longer has the machine's saved disk.",
-              "tree_spend_cap": "The sessions in this tree reached their shared spending limit."
-            }
+            "description": "No `x-nexus-github-token` header and no `github` connection of your own (`github_connection_required`, with `error.nexus.connect` set to `github`): connect your GitHub account, then start again. Or the machine may not set the repository up (`repo_setup_unavailable`): you cannot read it, or the organization's Nexus GitHub App does not reach it."
           },
           "413": {
             "description": "Content Too Large",
@@ -6128,18 +6009,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "request_too_large": "The request body exceeds the size limit."
             }
           },
           "422": {
-            "description": "This key names another session (`idempotency_key_reused`); send a new key.",
-            "x-nexus-refusal-codes": {
-              "cloud_refused": "The provider rejected the machine request.",
-              "idempotency_key_reused": "This key names a different start request.",
-              "unprocessable": "The request is well formed but cannot be applied."
-            }
+            "description": "This key names another session (`idempotency_key_reused`); send a new key."
           },
           "426": {
             "description": "Upgrade Required",
@@ -6149,10 +6022,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "cli_too_old": "This Nexus CLI version can no longer use the service.",
-              "desktop_revoked": "This Desktop version can no longer use the service."
             }
           },
           "428": {
@@ -6163,44 +6032,10 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "idempotency_key_required": "The request has no idempotency key."
             }
           },
           "429": {
-            "description": "Over the caller's rate limit (`rate_limit_error`): retry after `Retry-After` seconds. Also a 429 `concurrency_limit`, with `Retry-After: 1`, when the organization already has its most requests in flight (off unless Gateway sets a cap).",
-            "headers": {
-              "RateLimit-Limit": {
-                "$ref": "#/components/headers/RateLimit-Limit"
-              },
-              "RateLimit-Remaining": {
-                "$ref": "#/components/headers/RateLimit-Remaining"
-              },
-              "RateLimit-Reset": {
-                "$ref": "#/components/headers/RateLimit-Reset"
-              },
-              "Retry-After": {
-                "$ref": "#/components/headers/Retry-After"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-nexus-refusal-codes": {
-              "client_concurrency_limit": "The sign-in client has too many in-flight requests.",
-              "cloud_busy": "The provider refused the start because it is busy.",
-              "cloud_daily_starts": "The caller reached their daily cloud start limit.",
-              "cloud_machine_limit": "The caller reached the live machine limit.",
-              "cloud_trial_busy": "The shared trial machine pool is full.",
-              "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
-              "concurrency_limit": "The organization reached its limit of in-flight requests.",
-              "rate_limited": "The caller or client sent too many requests."
-            }
+            "$ref": "#/components/responses/RateLimited"
           },
           "4XX": {
             "description": "Provider refusal with its original status.",
@@ -6210,42 +6045,13 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "browser_not_ready": "The provider says its browser is not ready.",
-              "desktop_not_ready": "The provider says its desktop is not ready.",
-              "idempotency_in_progress": "The previous start with this key is still running.",
-              "invalid_port": "The provider rejected the machine port.",
-              "invalid_ssh_key": "The provider rejected the machine's SSH key.",
-              "machine_not_running": "The provider says the machine is not running yet.",
-              "port_reserved": "The provider reserves the requested port.",
-              "sandbox_direct_failed": "The provider could not connect to the machine.",
-              "sandbox_not_ready": "The provider says the machine is not ready yet.",
-              "sandbox_restoring": "The provider is restoring the machine.",
-              "sandbox_securing": "The provider is securing the machine.",
-              "sandbox_starting": "The provider is starting the machine.",
-              "ssh_host_key_unavailable": "The provider has no machine host key yet."
             }
           },
           "502": {
-            "description": "The cloud provider failed or did not answer (`cloud_provider_error`); try again.",
-            "x-nexus-refusal-codes": {
-              "cloud_provider_error": "The provider call failed.",
-              "upstream_error": "An upstream service did not answer successfully."
-            }
+            "description": "The cloud provider failed or did not answer (`cloud_provider_error`); try again."
           },
           "503": {
-            "description": "No provider account on this Gateway (`cloud_unavailable`); try again later.",
-            "x-nexus-refusal-codes": {
-              "cloud_capacity": "The provider has no free machines.",
-              "cloud_stopped": "New cloud machines are paused.",
-              "cloud_unavailable": "Cloud compute is unavailable.",
-              "database_busy": "The database is busy.",
-              "draining": "Gateway is temporarily closing to new work.",
-              "operator_log_unavailable": "Gateway could not record this operator's action.",
-              "overloaded": "Gateway reached its total limit of in-flight requests.",
-              "request_body_budget_full": "Gateway cannot take more request bodies yet."
-            }
+            "description": "No provider account on this Gateway (`cloud_unavailable`); try again later."
           },
           "504": {
             "description": "The request exceeded the Gateway deadline.",
@@ -6255,9 +6061,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "timeout": "Gateway did not complete the request before its deadline."
             }
           },
           "5XX": {
@@ -6268,21 +6071,6 @@
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            },
-            "x-nexus-refusal-codes": {
-              "browser_not_ready": "The provider says its browser is not ready.",
-              "desktop_not_ready": "The provider says its desktop is not ready.",
-              "idempotency_in_progress": "The previous start with this key is still running.",
-              "invalid_port": "The provider rejected the machine port.",
-              "invalid_ssh_key": "The provider rejected the machine's SSH key.",
-              "machine_not_running": "The provider says the machine is not running yet.",
-              "port_reserved": "The provider reserves the requested port.",
-              "sandbox_direct_failed": "The provider could not connect to the machine.",
-              "sandbox_not_ready": "The provider says the machine is not ready yet.",
-              "sandbox_restoring": "The provider is restoring the machine.",
-              "sandbox_securing": "The provider is securing the machine.",
-              "sandbox_starting": "The provider is starting the machine.",
-              "ssh_host_key_unavailable": "The provider has no machine host key yet."
             }
           },
           "default": {
@@ -6296,7 +6084,184 @@
             }
           }
         },
-        "x-nexus-permission": "cloud.machines.use"
+        "x-nexus-permission": "cloud.machines.use",
+        "x-nexus-refusal-codes": {
+          "400": {
+            "agent_model_mismatch": "The selected model runs on another agent.",
+            "agent_retired": "The selected agent is retired.",
+            "ambiguous_local_device": "Several eligible computers are online and none is the default.",
+            "cloud_refused": "The provider rejected the machine request.",
+            "credential_conflict": "The request supplies conflicting credentials.",
+            "device_needs_local": "A computer can be selected only for a local session.",
+            "device_unavailable": "The selected computer cannot run this person's local sessions.",
+            "idempotency_key_required": "The session start has no usable key.",
+            "incomplete_identity_headers": "Required identity headers are missing.",
+            "invalid_agent": "The selected agent cannot run in this environment.",
+            "invalid_device": "The computer identifier is invalid.",
+            "invalid_effort": "The request names an unsupported effort level.",
+            "invalid_idempotency_key": "The request key is malformed.",
+            "invalid_location": "The location must be cloud or local.",
+            "invalid_model": "The model name is invalid.",
+            "invalid_operator_grant": "The operator grant identifier is malformed.",
+            "invalid_payer": "The specified payer is invalid.",
+            "invalid_permission_mode": "The request names an unsupported cloud permission mode.",
+            "invalid_project": "The project identifier is invalid.",
+            "invalid_prompt": "The first message is empty or too long.",
+            "invalid_repo": "The repository is not a GitHub owner/name pair.",
+            "invalid_request": "The request body or a start option is invalid.",
+            "invalid_started_by": "The parent session or start source is invalid.",
+            "mixed_identity_headers": "The request combines two sets of identity headers.",
+            "model_coming_soon": "The selected model is not available yet.",
+            "model_required": "The start needs a model or an agent.",
+            "nul_in_string": "A request string contains a null character.",
+            "operator_header_refused": "An operator grant cannot be used with these credentials.",
+            "payer_mismatch": "A child session must use its parent's payer.",
+            "payer_unsupported": "The chosen payer cannot be used for this session.",
+            "project_id_unsupported": "This Gateway does not accept project starts.",
+            "repo_and_project": "A start can specify either a repository or a project.",
+            "start_options_need_cloud": "Permission mode and effort can be sent only when the session runs in the cloud.",
+            "unknown_model": "The selected model is unknown.",
+            "unsupported_cloud_model": "No supported cloud agent runs this model."
+          },
+          "401": {
+            "client_revoked": "The client that issued this credential was revoked.",
+            "invalid_credential": "The sign-in credential is invalid or expired.",
+            "invalid_proxy_signature": "The request's proxy signature is invalid.",
+            "invalid_ui_signature": "The request's UI signature is invalid.",
+            "missing_credential": "No sign-in credential was sent.",
+            "proxy_signature_required": "The request needs a proxy signature.",
+            "ui_signature_required": "The request needs a UI signature.",
+            "unauthenticated": "Gateway could not authenticate the caller."
+          },
+          "402": {
+            "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
+            "payment_past_due": "The organization's payment is overdue.",
+            "payment_required": "The organization must resolve payment before the start."
+          },
+          "403": {
+            "agent_session_token": "This coding agent credential does not admit a cloud start.",
+            "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
+            "client_scope": "The sign-in client lacks permission to start cloud machines.",
+            "cloud_not_enabled": "The organization cannot use cloud machines.",
+            "connection_expired": "The selected GitHub connection must be reconnected.",
+            "connection_required": "The named GitHub account is not connected for this person.",
+            "connector_disabled": "The organization disabled the GitHub connection.",
+            "connector_not_offered": "This Gateway does not offer the GitHub connection.",
+            "forbidden": "The caller cannot start cloud machines.",
+            "gateway_access_denied": "This Gateway does not serve this organization.",
+            "identity_unknown": "The signed-in identity is unknown to Nexus.",
+            "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
+            "module_key": "This credential is limited to models and connectors.",
+            "not_a_member": "The signed-in person is not a member of the organization.",
+            "not_in_team": "The caller is not a member of the team named for this start.",
+            "operator_grant_invalid": "The operator grant is invalid or expired.",
+            "operator_scope": "The operator grant does not admit this start.",
+            "person_only": "The request requires a person's sign-in.",
+            "personal_connectors_blocked": "The organization blocks personal connections.",
+            "role_required": "The caller's role does not admit cloud starts."
+          },
+          "404": {
+            "not_found": "The route or related resource is unavailable.",
+            "project_not_found": "The project is gone or the caller cannot read it.",
+            "unknown_team": "The named team does not exist in this organization."
+          },
+          "408": {
+            "request_timeout": "The request body arrived too slowly."
+          },
+          "409": {
+            "cloud_feature_unsupported": "The provider does not support a feature required by the machine.",
+            "cloud_refused": "The provider rejected the machine request.",
+            "conflict": "The current resource state prevents the start.",
+            "depth_limit": "The parent is at the maximum number of nested sessions.",
+            "fan_out_limit": "The parent already runs the maximum number of child sessions.",
+            "github_connection_required": "No usable GitHub sign-in was supplied for the repository.",
+            "idempotency_in_progress": "Another request with this key is still running.",
+            "idempotency_interrupted": "The previous attempt may have stopped before it finished.",
+            "idempotency_response_not_stored": "The first result could not be saved for replay.",
+            "local_host_asleep": "The selected computer is asleep or offline.",
+            "machine_gone": "The machine was ended or removed before the start completed.",
+            "no_local_computer": "No computer is set up to run the person's local sessions.",
+            "no_runner_provider": "The organization requires its own cloud and has no runner provider.",
+            "project_archived": "The project is archived.",
+            "project_has_no_repos": "The project has no eligible GitHub repository.",
+            "repo_setup_unavailable": "Gateway could not confirm repository access for the person and the GitHub App.",
+            "runner_egress_unsupported": "The organization's runner cannot enforce the required network rules.",
+            "snapshot_data_expired": "The provider no longer has the machine's saved disk.",
+            "tree_spend_cap": "The sessions in this tree reached their shared spending limit."
+          },
+          "413": {
+            "request_too_large": "The request body exceeds the size limit."
+          },
+          "422": {
+            "cloud_refused": "The provider rejected the machine request.",
+            "idempotency_key_reused": "This key names a different start request.",
+            "unprocessable": "The request is well formed but cannot be applied."
+          },
+          "426": {
+            "cli_too_old": "This Nexus CLI version can no longer use the service.",
+            "desktop_revoked": "This Desktop version can no longer use the service."
+          },
+          "428": {
+            "idempotency_key_required": "The request has no idempotency key."
+          },
+          "429": {
+            "client_concurrency_limit": "The sign-in client has too many in-flight requests.",
+            "cloud_busy": "The provider refused the start because it is busy.",
+            "cloud_daily_starts": "The caller reached their daily cloud start limit.",
+            "cloud_machine_limit": "The caller reached the live machine limit.",
+            "cloud_trial_busy": "The shared trial machine pool is full.",
+            "cloud_trial_limit": "The organization reached the concurrent trial machine limit.",
+            "concurrency_limit": "The organization reached its limit of in-flight requests.",
+            "rate_limited": "The caller or client sent too many requests."
+          },
+          "4XX": {
+            "browser_not_ready": "The provider says its browser is not ready.",
+            "desktop_not_ready": "The provider says its desktop is not ready.",
+            "idempotency_in_progress": "The previous start with this key is still running.",
+            "invalid_port": "The provider rejected the machine port.",
+            "invalid_ssh_key": "The provider rejected the machine's SSH key.",
+            "machine_not_running": "The provider says the machine is not running yet.",
+            "port_reserved": "The provider reserves the requested port.",
+            "sandbox_direct_failed": "The provider could not connect to the machine.",
+            "sandbox_not_ready": "The provider says the machine is not ready yet.",
+            "sandbox_restoring": "The provider is restoring the machine.",
+            "sandbox_securing": "The provider is securing the machine.",
+            "sandbox_starting": "The provider is starting the machine.",
+            "ssh_host_key_unavailable": "The provider has no machine host key yet."
+          },
+          "502": {
+            "cloud_provider_error": "The provider call failed.",
+            "upstream_error": "An upstream service did not answer successfully."
+          },
+          "503": {
+            "cloud_capacity": "The provider has no free machines.",
+            "cloud_stopped": "New cloud machines are paused.",
+            "cloud_unavailable": "Cloud compute is unavailable.",
+            "database_busy": "The database is busy.",
+            "draining": "Gateway is temporarily closing to new work.",
+            "operator_log_unavailable": "Gateway could not record this operator's action.",
+            "overloaded": "Gateway reached its total limit of in-flight requests.",
+            "request_body_budget_full": "Gateway cannot take more request bodies yet."
+          },
+          "504": {
+            "timeout": "Gateway did not complete the request before its deadline."
+          },
+          "5XX": {
+            "browser_not_ready": "The provider says its browser is not ready.",
+            "desktop_not_ready": "The provider says its desktop is not ready.",
+            "idempotency_in_progress": "The previous start with this key is still running.",
+            "invalid_port": "The provider rejected the machine port.",
+            "invalid_ssh_key": "The provider rejected the machine's SSH key.",
+            "machine_not_running": "The provider says the machine is not running yet.",
+            "port_reserved": "The provider reserves the requested port.",
+            "sandbox_direct_failed": "The provider could not connect to the machine.",
+            "sandbox_not_ready": "The provider says the machine is not ready yet.",
+            "sandbox_restoring": "The provider is restoring the machine.",
+            "sandbox_securing": "The provider is securing the machine.",
+            "sandbox_starting": "The provider is starting the machine.",
+            "ssh_host_key_unavailable": "The provider has no machine host key yet."
+          }
+        }
       }
     },
     "/v1/sessions/{id}": {

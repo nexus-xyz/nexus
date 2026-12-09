@@ -585,7 +585,10 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     );
     gateway.refuse(Some((402, "budget_exceeded")));
     let refused = start_session(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert!(refused.is_err_and(|error| error.contains("over its budget")));
+    assert_eq!(
+        refused,
+        Err("Your cloud budget or hours can't cover this start. Ask an admin for help.".into())
+    );
     gateway.refuse(None);
     assert!(machines.cloud().is_empty());
 
@@ -1008,11 +1011,11 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
     assert_eq!(
         words::refusal(403, "cloud_not_enabled"),
-        Some("Cloud machines aren't turned on for this organization yet. Ask an admin if you need one.")
+        Some("Cloud machines aren't turned on here yet. Ask an admin if you need one.")
     );
     assert_eq!(
         words::refusal(403, "forbidden"),
-        Some("Your role in this organization can't use cloud machines. Ask an admin if you need one.")
+        Some("Your role can't use cloud machines. Ask an admin if you need one.")
     );
     assert_eq!(
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),
