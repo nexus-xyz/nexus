@@ -37,6 +37,8 @@ nexus-workbench = { path = "../../crates/nexus-workbench", features = ["opencode
 # The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
 # crash capture (`src/services/crash.rs`) and the notification rules (`src/notify.rs`).
 nexus-desktop-core = { path = "../../crates/nexus-desktop-core" }
+# Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
@@ -82,12 +84,6 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
 # CLI's pin.
 qrcodegen = "=1.8.0"
-# The interface's translations (`src/ui/i18n.rs`, `locales/app.yml`): the crate and version gpui-kit's components use, so
-# one locale switches both. Already in the tree.
-rust-i18n = "=4.2.4"
-# The computer's language, the default before a person picks one (`src/ui/i18n.rs`). Already in the tree through
-# cosmic-text.
-sys-locale = "=0.3.2"
 # Dictation: the microphone through cpal (the OS audio API: CoreAudio,
 # WASAPI, ALSA), streamed as 16 kHz PCM over a WebSocket to the speech-to-text address Gateway hands out
 # (`POST /v1/chat/voice-token`).
@@ -152,6 +148,8 @@ tempfile = "=3.27.0"
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
+# The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
@@ -178,7 +176,7 @@ block2 = "0.6.1"
 # versions and features cpal's CoreAudio backend already uses.
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "objc2-core-audio-types", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
-# The panel window's fade and drop (`src/ui/panel_motion.rs`): the timing curve, and the window
+# The panel window's fade and drop (`crates/nexus-desktop-ui/src/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
 # `NEXUS_WEB_SELFTEST=surface` (`src/web/selftest.rs`): an IOSurface-backed BGRA pixel buffer GPUI draws as a surface.
@@ -200,7 +198,7 @@ gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["fon
 gtk = "=0.18.2"
 ash = "0.38"
 gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
-# The last light or dark the app saw, for windows that open before the desktop portal answers (`src/ui/appearance.rs`,
+# The last light or dark the app saw, for windows that open before the desktop portal answers (`crates/nexus-desktop-ui/src/appearance.rs`,
 # the patched copy in `vendor/`).
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
 # The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.
