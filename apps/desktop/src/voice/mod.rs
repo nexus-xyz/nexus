@@ -17,9 +17,11 @@
 //!   falls back on. `latency.rs`: how long a turn waits for its first sound, for the debug log.
 //! - `pane.rs`: the pane, which runs the call. `summary.rs`: the card in the thread.
 //! - `relay.rs`: a Code session's call: each spoken turn goes to the session's agent, and the end of its turn is said.
+//!   A side chat's call relays the same way. `chat_relay.rs`: the main chat's, where the answer's end is said.
 
 mod ask;
 pub mod call;
+pub mod chat_relay;
 pub mod ears;
 pub mod gateway_voice;
 mod latency;

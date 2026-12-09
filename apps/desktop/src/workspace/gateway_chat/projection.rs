@@ -485,6 +485,8 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
+        // A spoken turn in the chat hears its answer once it ends (`session_voice.rs`).
+        super::super::session_voice::follow_chat(self, cx);
         // A streamed token changed only the entries, which tell the transcript themselves (`transcript/view.rs`).
         // GPUI draws the transcript's parents with it, the main area included. Anything else draws the whole window.
         if !streamed
