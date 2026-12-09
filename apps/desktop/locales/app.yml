@@ -851,15 +851,18 @@ _version: 2
 "Only when nothing would be lost: no uncommitted changes, no unpushed commits":
   es: "Solo cuando no se perdería nada: sin cambios sin confirmar ni commits sin enviar"
   pt-BR: "Só quando nada seria perdido: sem alterações não confirmadas nem commits não enviados"
-"Terminal":
-  es: "Terminal"
-  pt-BR: "Terminal"
-"Subsessions":
-  es: "Subsesiones"
-  pt-BR: "Subsessões"
-"End the agent process":
-  es: "Terminar el proceso del agente"
-  pt-BR: "Encerrar o processo do agente"
+"Open terminal":
+  es: "Abrir terminal"
+  pt-BR: "Abrir terminal"
+"Allow subsessions":
+  es: "Permitir subsesiones"
+  pt-BR: "Permitir subsessões"
+"Stop agent":
+  es: "Detener el agente"
+  pt-BR: "Parar o agente"
+"Not running":
+  es: "No está en ejecución"
+  pt-BR: "Não está em execução"
 "The update's answer was lost.":
   es: "Se perdió la respuesta de la actualización."
   pt-BR: "A resposta da atualização foi perdida."
