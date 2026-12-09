@@ -219,7 +219,7 @@ fn client(gateway: &str) -> Client {
     // A round is sent once: it may have counted.
     Client::new(ClientOptions {
         retry: false,
-        ..crate::gateway::client_options(gateway, None)
+        ..super::gateway_identity::client_options(gateway, None)
     })
 }
 

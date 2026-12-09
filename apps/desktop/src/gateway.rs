@@ -28,27 +28,8 @@ use serde_json::{Value, json};
 use crate::dictation::{self, Dictation, DictationEvent, Problem, Socket};
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
 
-/// `x-nexus-client` on every Gateway call from this build: `desktop/<version>`, the desktop app's surface and this
-/// build's own version ([`crate::channel::VERSION`], such as `0.11.0`). Gateway's desktop
-/// revocations (`desktop_revoked.rs`), logs and metrics read it.
-pub fn client() -> String {
-    format!("desktop/{}", crate::channel::VERSION)
-}
-
-/// `user-agent` on this build's own HTTP calls: `nexus-desktop/<version>`.
-pub fn user_agent() -> String {
-    format!("nexus-desktop/{}", crate::channel::VERSION)
-}
-
-/// The options every Gateway call from this build starts from: [`client`] and [`user_agent`].
-pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
-    ClientOptions {
-        api_key: token,
-        client: Some(client()),
-        user_agent: Some(user_agent()),
-        ..ClientOptions::new(gateway)
-    }
-}
+// Who this build says it is to Gateway, and the options every call starts from (`services/gateway_identity.rs`).
+pub use crate::services::gateway_identity::{client, client_options};
 
 /// A chat as `GET /v1/chat/sessions/{id}` answers it, for [`Event::Opened`].
 #[derive(Debug, Clone)]
