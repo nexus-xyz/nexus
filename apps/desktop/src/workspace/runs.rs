@@ -455,6 +455,18 @@ impl Runs {
         }
     }
 
+    /// An approved purchase reached its confirmation: its receipt goes in the session's log, here or on its server.
+    pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
+        match self {
+            Runs::Here(runner) => runner.receipt(thread_id, receipt),
+            Runs::There(relay) => relay.run(
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+                |_| None,
+            ),
+        }
+    }
+
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         match self {
             Runs::Here(runner) => runner.queue_cancel(thread_id, seq),

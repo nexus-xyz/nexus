@@ -1187,6 +1187,12 @@ impl Workspace {
                     }
                     BrowserEvent::Activity(tab) => this.native_browser_activity(&session, tab, cx),
                     BrowserEvent::Permission => cx.notify(),
+                    // An approved purchase's receipt goes in the session's log (`browser/agent/checkout.rs`).
+                    BrowserEvent::Receipt(receipt) => {
+                        if let Some(runs) = this.runs(&session) {
+                            runs.receipt(session.clone(), receipt.clone());
+                        }
+                    }
                 }
             },
         );
