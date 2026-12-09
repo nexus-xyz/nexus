@@ -122,6 +122,7 @@ pub mod pull_link;
 mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
+mod receipt;
 pub mod restack;
 pub mod resume_recovery;
 mod rewind;
