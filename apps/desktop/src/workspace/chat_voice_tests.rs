@@ -106,10 +106,16 @@ fn the_panels_composer_has_the_voice_button_and_a_call_takes_the_chats_place(cx:
     let fake = Fake::default();
     call(&panel, &fake, cx);
     let pane = cx.debug_bounds("voice-pane").expect("the call view shows");
-    // In place of the chat: the panel's full width, from under its head to its foot.
+    // In place of the chat: the bounds of the panel's body, under its head, measured in the same frame. Off macOS the
+    // content drops in as the panel opens (`panel_motion::WINDOW`), so the frame's offset applies to both.
+    let body = cx.debug_bounds("panel-body").expect("the panel's body");
+    assert_eq!(pane, body);
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(pane.size.width, window.width);
-    assert_eq!(pane.bottom(), window.height);
+    if crate::panel_motion::WINDOW {
+        // Where the window moves instead of its content, the body reaches the window's foot.
+        assert_eq!(pane.bottom(), window.height);
+    }
     assert!(cx.debug_bounds("voice-end").is_some(), "Mute · Type · End");
     assert!(
         cx.debug_bounds("panel-voice").is_none(),
