@@ -22,7 +22,8 @@ pub const MAXIMIZE_WORKBENCH: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-enter"
 };
-pub const NEW_TERMINAL: &str = "ctrl-shift-`";
+/// ⇧⌃`: the bottom panel over the whole workspace, or back.
+pub const MAXIMIZE_TERMINAL: &str = "ctrl-shift-`";
 pub const ADD_IDE_SELECTION: &str = if cfg!(target_os = "macos") {
     "cmd-l"
 } else {
