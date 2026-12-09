@@ -18,7 +18,7 @@ pub(super) struct RenderSync {
     changed: bool,
     /// The Workbench's open and maximized at the last frame: when they change, the transcript's width does.
     pub(super) side_layout: (bool, bool),
-    /// The Workspace's observation of itself that calls `changed`, and brings the composer's placeholder up to date.
+    /// The Workspace's observation of itself that calls `changed`, and brings the composer's draft and placeholder up to date.
     _observer: Option<Subscription>,
 }
 

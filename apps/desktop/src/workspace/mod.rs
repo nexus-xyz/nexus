@@ -353,7 +353,6 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -918,12 +917,14 @@ impl Workspace {
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
-        // composer's placeholder follows the view, the open chat and the turn state, all the Workspace's own: it follows
-        // them here, after the change, whether or not the window draws.
+        // composer's draft and placeholder follow the view, the open chat, the turn state and the drafts store (whose
+        // changes notify the Workspace, above): they follow them here, after the change, whether or not the window draws.
+        // Typing keeps the draft as it types (`ComposerEvent::Edited`).
         let workspace = cx.entity();
         let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
             this.render_sync.changed();
             if !this.panel {
+                this.sync_draft(window, cx);
                 this.sync_placeholder(window, cx);
             }
         });
@@ -2202,319 +2203,6 @@ impl Workspace {
         }
     }
 
-    fn repick_project_after_overview(&mut self) {
-        // A failed/partial discovery must not turn the retained project's route into Home.
-        if !self.side.restoring_route() {
-            self.repick_new_code_project();
-        }
-    }
-
-    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
-    /// never lands: its rows belong to another organization.
-    fn gateway_tree_answered(
-        &mut self,
-        scope: &Option<String>,
-        sessions: Option<Vec<nexus_client::sessions::Session>>,
-        cx: &mut Context<Self>,
-    ) {
-        if &self.code_scope != scope {
-            return;
-        }
-        self.code_state.gateway_tree.answered(sessions);
-        let mut projects = std::mem::take(&mut self.projects);
-        self.code_state.gateway_tree.nest(&mut projects);
-        self.projects = projects;
-        self.probe_controlled_from(cx);
-        cx.notify();
-    }
-
-    /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
-    fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
-        if !self.code_list.begin() {
-            return;
-        }
-        let scope = self.code_scope.clone();
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let opening_error = if local.is_none() {
-            self.code_list.error.as_ref().map(ToString::to_string)
-        } else {
-            None
-        };
-        // A new background service can create its database after the first scope open. Try again when the
-        // service reports a connection or a store change, even when the runner was already available.
-        let pending_reader = if local.is_none() {
-            scope
-                .clone()
-                .zip(self.runner.as_ref().map(|runner| runner.store_source().0))
-        } else {
-            None
-        };
-        let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
-        let machines = self.machine_source.clone();
-        let only_local = self.is_local();
-        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
-        // a signed-out window keeps the window for the read it can make. The list never waits for them.
-        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
-        let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
-            .map(|gateway| {
-                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
-                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
-                async move {
-                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
-                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
-                        _ => None,
-                    }
-                }
-            });
-        let read = cx.background_executor().spawn(async move {
-            let mut opening_error = opening_error;
-            let mut reopened = None;
-            if let Some((scope, data)) = pending_reader {
-                match CodeStore::open_in(&data, scope) {
-                    Ok(Some(mut store)) => {
-                        if include_local {
-                            store.include_local();
-                        }
-                        reopened = Some(store);
-                    }
-                    Ok(None) => {}
-                    Err(error) => opening_error = Some(error),
-                }
-            }
-            let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived, archived_projects, children) = match local {
-                Some(reader) => {
-                    let (projects, archived) = reader.overview();
-                    (projects, archived, reader.archived_projects(), reader.cloud_children())
-                }
-                None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                },
-            };
-            let (mut projects, local_error) =
-                code_recovery::with_remote(projects, if only_local { Vec::new() } else { machines.projects() });
-            // A cloud child sits in its local parent's tree, not in a cloud project of its own.
-            crate::code::cloud_children::adopt(&mut projects, &children, &machines.cloud());
-            // One order for this computer's, the servers' and the cloud's projects; activity never moves one.
-            projects.sort_by(crate::code::project_order);
-            let archived = archived.map(|mut archived| {
-                if !only_local {
-                    archived.extend(machines.archived_sessions());
-                }
-                archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                archived
-            });
-            (projects, archived, archived_projects, local_error, reopened)
-        });
-        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
-        if let Some(tree_read) = tree_read {
-            let scope = scope.clone();
-            cx.spawn(async move |this, cx| {
-                let sessions = tree_read.await;
-                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
-            })
-            .detach();
-        }
-        self.code_list.started(cx.spawn(async move |this, cx| {
-            let (projects, archived, archived_projects, local_error, reopened) = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                // The running read has ended, so nothing below can owe another one: read the ask once here.
-                let again = this.code_list.landed();
-                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
-                let mut projects = projects;
-                this.code_state.gateway_tree.nest(&mut projects);
-                this.projects = projects;
-                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
-                this.claim_section_starts();
-                // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
-                // the import offer looks again at what could join.
-                this.link_project_folders(cx);
-                this.read_linked_for_offer(cx);
-                this.code_list.error = local_error.map(Into::into);
-                // A project can be selected after this read started. Let the queued read validate that selection.
-                if !again {
-                    this.repick_project_after_overview();
-                }
-                if let Some(store) = reopened {
-                    this.code = Some(store);
-                    this.read_code_transcript(cx);
-                }
-                if let Ok(archived) = archived {
-                    this.code_list.archived = archived;
-                }
-                // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
-                // (`plan_probe.rs`).
-                this.probe_controlled_from(cx);
-                this.probe_plans_in_view(cx);
-                // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
-                this.settle_due_command(cx);
-                if let Ok(archived_projects) = archived_projects {
-                    this.code_list.archived_projects = archived_projects;
-                }
-                // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
-                // asked: it has folded already (`row_exit.rs`).
-                let listed: HashMap<String, (bool, bool)> = this
-                    .projects
-                    .iter()
-                    .flat_map(|project| &project.sessions)
-                    .chain(&this.code_list.archived)
-                    .map(|session| (session.id.clone(), (session.archived, session.settled)))
-                    .collect();
-                let reduced = cx.reduce_motion();
-                this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar.row_exits.forget(
-                        |id, leave| {
-                            listed
-                                .get(id)
-                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
-                        },
-                        std::time::Instant::now(),
-                        reduced,
-                    );
-                    cx.notify();
-                });
-                this.note_seen(cx);
-                // The open session's machine is known now (`seen.rs`).
-                this.viewing_changed(cx);
-                this.note_inbox_completion_seen(cx);
-                if let View::Code(view) = &this.view
-                    && !view.is_draft()
-                    && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
-                {
-                    this.open_chat.edit_head(cx, |head| head.set_title(title.into()));
-                }
-                this.sync_working();
-                // A New session opened before this first read picks its row now that the projects are in.
-                this.settle_new_session(cx);
-                // The place the last launch ended on opens now that its session can be found.
-                this.settle_last_place(cx);
-                if again {
-                    this.refresh_code_overview(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
-    fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
-        let View::Code(view) = &mut self.view else { return };
-        if view.is_draft() {
-            return;
-        }
-        if view.reading.is_some() {
-            view.read_again = true;
-            return;
-        }
-        let id = view.id.clone();
-        let scope = self.code_scope.clone();
-        let machines = self.machine_source.clone();
-        let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let last_seq = view.last_seq;
-        let loaded = view.loaded;
-        let start = view.start;
-        let older = std::mem::take(&mut view.older);
-        let read = cx.background_executor().spawn(async move {
-            match machine {
-                Some(machine) => machines
-                    .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
-                None => local.map(|reader| {
-                    if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
-                        Ok((None, None))
-                    } else {
-                        reader
-                            .transcript(&id, start, older)
-                            .map(|read| (Some(read), reader.commands(&id)))
-                    }
-                }),
-            }
-        });
-        view.reading = Some(cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                this.land_code_transcript(result, local_preview, cx);
-                // The working line's clock, as the read left the session (`code_view.rs`).
-                this.sync_working();
-            });
-        }));
-    }
-
-    /// The open session's transcript read landed. What it changes shows in the Code view: it draws again, and not
-    /// the views that observe the Workspace. A page or a preview it opens is the Workspace's.
-    pub(super) fn land_code_transcript(
-        &mut self,
-        result: Option<Result<(Option<crate::code::Transcript>, Option<Vec<String>>), String>>,
-        local_preview: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let View::Code(view) = &mut self.view else { return };
-        // The task belongs to this view. Replacing the view drops it and cancels this callback.
-        view.reading = None;
-        let again = std::mem::take(&mut view.read_again);
-        let cloud_session = self
-            .cloud_machines
-            .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
-        let mut preview = None;
-        match result {
-            Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
-            {
-                if local_preview {
-                    preview = view
-                        .auto_browser
-                        .observe(&read.signals, read.last)
-                        .map(|offer| (view.id.clone(), offer));
-                }
-                view.commands = commands;
-                view.set(read, cx);
-                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
-                self.code_state.voice.follow(&view.id, &view.blocks, cx);
-                self.note_inbox_completion_seen(cx);
-            }
-            Some(Err(_)) if view.pending.is_some() || cloud_session => {}
-            Some(Err(error)) => view.error = Some(error.into()),
-            _ => {}
-        }
-        let offered = self.auto_open_code_page(cx);
-        self.load_answer_files(cx);
-        let previewed = preview.is_some();
-        if let Some((thread, offer)) = preview {
-            self.check_preview(thread, offer, cx);
-        }
-        self.stream_changed(cx);
-        if again {
-            self.read_code_transcript(cx);
-        }
-        // A session key that waited on an older page finishes its move (`code_nav.rs`).
-        self.move_code(code_view::CodeView::nav_landed, cx);
-        // A request may have arrived: its card takes the keys (`code_dock.rs`). The sub-agent shown may be in the
-        // transcript now (`agents_tool.rs`).
-        self.dock_request_changed(cx);
-        self.agent_focus_changed(cx);
-        // The Workbench follows what the agent did in the blocks (`navigation.rs`).
-        self.workbench_navigation_changed(cx);
-        if offered || previewed {
-            cx.notify();
-        } else {
-            self.notify_code_view(cx);
-            // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
-            self.notify_title(cx);
-        }
-    }
-
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
     /// pull request change.
     pub fn open_notified(&mut self, thread_id: &str, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3358,10 +3046,6 @@ impl Render for Workspace {
             self.sync_browser_return(window, cx);
             self.sync_files_return(window, cx);
             self.sync_commands_return(window, cx);
-        }
-        if due {
-            // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
-            self.sync_draft(window, cx);
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
