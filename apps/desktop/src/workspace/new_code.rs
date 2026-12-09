@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
-use super::model_menu::{bottom_fade, maker_mark};
+use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
@@ -49,6 +49,17 @@ pub(super) const PINNED_MAX: usize = 9;
 /// The model panel's size; its list scrolls inside it.
 const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
+/// How far the model panel keeps from the window's edges (`snap_to_window_with_margin`).
+const PANEL_MARGIN: f32 = 8.;
+
+/// The model panel's width in a window `window` wide: its full width, or the window's less its margins, so its right
+/// pane never runs off a narrow window such as the Ask Nexus panel. Before the first frame (`0`), its full width.
+pub(super) fn model_panel_width(window: f32) -> f32 {
+    if window <= 0. {
+        return PANEL_WIDTH;
+    }
+    PANEL_WIDTH.min(window - 2. * PANEL_MARGIN)
+}
 
 /// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
 pub(super) const DROP: f32 = -4.;
@@ -112,6 +123,7 @@ pub(super) struct LaunchList {
     missing: Vec<super::missing_agents::MissingRow>,
     missing_view: super::missing_agents::MissingView,
     blocked: Vec<crate::model::ModelChoice>,
+    blocked_harness: Option<SessionAgent>,
     /// The organization the blocked models' locks name.
     org: String,
     names: RowNames,
@@ -2599,7 +2611,7 @@ impl Workspace {
             Payer::Plan => div()
                 .flex_none()
                 .when(!pinned, |mark| mark.opacity(0.55))
-                .child(maker_mark(agent_maker(form.agent), 14., palette))
+                .child(maker_mark(harness_mark(form.agent), 14., palette))
                 .into_any_element(),
             Payer::Checking => Icon::new(Lucide::LoaderCircle)
                 .size(px(14.))
@@ -3019,12 +3031,15 @@ impl Workspace {
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
         // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
-        let lists_gateway = plain
-            || self
-                .launch_picker_catalog()
-                .iter()
-                .any(|catalog| self.opencode_on_gateway(catalog.agent));
-        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && lists_gateway {
+        let blocked_harness = if plain {
+            None
+        } else {
+            self.launch_picker_catalog()
+                .into_iter()
+                .map(|catalog| catalog.agent)
+                .find(|&agent| self.opencode_on_gateway(agent))
+        };
+        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && (plain || blocked_harness.is_some()) {
             super::blocked_models::blocked_models(&self.models, query)
                 .into_iter()
                 .cloned()
@@ -3082,6 +3097,7 @@ impl Workspace {
             missing_view: self.missing_view(cx),
             missing,
             blocked,
+            blocked_harness,
             org,
             picked,
             session,
@@ -3329,7 +3345,7 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.dismiss_code_model_menu(window, cx);
                 }))
-                .w(px(PANEL_WIDTH))
+                .w(px(model_panel_width(self.window_width())))
                 .p(px(16.))
                 .text_sm()
                 .text_color(palette.muted)
@@ -3392,17 +3408,15 @@ impl Workspace {
             })
             .child("esc close");
         let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
-            Some(row) if plain && row.agent == SessionAgent::Nexus => {
-                Some(self.render_gateway_detail(row.clone(), palette, cx))
-            }
-            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some() && !plain, palette, cx)),
+            Some(row) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
+            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
             None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
         v_flex()
             .id("launch-model-menu")
             .occlude()
-            .w(px(PANEL_WIDTH))
+            .w(px(model_panel_width(self.window_width())))
             .h(px(LAUNCH_BODY))
             .rounded(px(12.))
             .bg(palette.menu)
@@ -3538,7 +3552,14 @@ impl Workspace {
             PanelItem::Blocked(ix) => match launch.blocked.get(ix) {
                 Some(model) => {
                     let fixer = self.fixer(cx);
-                    super::blocked_models::render_blocked_model(model, &launch.org, &fixer, palette, cx)
+                    super::blocked_models::render_blocked_model(
+                        model,
+                        launch.blocked_harness,
+                        &launch.org,
+                        &fixer,
+                        palette,
+                        cx,
+                    )
                 }
                 None => div().into_any_element(),
             },
@@ -3619,13 +3640,27 @@ impl Workspace {
             .filter(|ix| *ix < PINNED_MAX)
             .map(|ix| (ix + 1).to_string());
         let pick_row = row.clone();
+        let maker = if launch.plain {
+            let model = row.model.as_deref();
+            let catalog_maker = model
+                .and_then(|id| self.models.iter().find(|choice| choice.id == id))
+                .map(|choice| choice.maker.as_str());
+            provider_model_maker(model, catalog_maker)
+        } else {
+            Some(harness_mark(row.agent).into())
+        };
         let name = launch
             .names
             .name(row)
             .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
+        let tip = SharedString::from(match &runs_by {
+            Some(agent) => format!("{name} · {agent}"),
+            None => name.clone(),
+        });
         h_flex()
             .id(("launch-row", ix))
             .debug_selector(move || format!("launch-row-{ix}"))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .flex_none()
             .w_full()
             .h(px(28.))
@@ -3642,7 +3677,7 @@ impl Workspace {
                 }
             }))
             .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-            .child(maker_mark(agent_maker(row.agent), 13., palette))
+            .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
             .child(div().flex_1().min_w(px(0.)).truncate().child(name))
             .when_some(runs_by, |item, agent| {
                 item.child(
@@ -3727,7 +3762,7 @@ impl Workspace {
         };
         let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
 
-        // The head: the maker, the model's name and, for a new session, its pin.
+        // The head shows the agent's mark, the model's name and its pin.
         let head = h_flex()
             .gap(px(10.))
             .child(
@@ -3739,17 +3774,21 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(agent_maker(row.agent), 16., palette)),
+                    .child(maker_mark(harness_mark(row.agent), 16., palette)),
             )
-            .child(
+            .child({
+                let name = SharedString::from(self.row_name(&row));
+                let tip = name.clone();
                 div()
+                    .id("launch-detail-name")
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
                     .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.row_name(&row)),
-            )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(name)
+            })
             .when(!in_session, |head| {
                 head.child(self.pin_button(row.clone(), palette, cx))
             });
@@ -3853,6 +3892,8 @@ impl Workspace {
                         current == effort,
                         true,
                     )
+                    // Each level keeps its word whole: on a narrow pane the track wraps.
+                    .flex_none()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if in_session && this.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
                             this.request_agent_switch(row.clone(), effort, cx);
@@ -4287,7 +4328,7 @@ pub(super) fn plan_only(agent: SessionAgent) -> bool {
             .is_some()
 }
 
-/// Which maker's mark stands for an agent.
+/// Which brand mark stands for an agent.
 pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
@@ -4645,6 +4686,13 @@ mod tests {
     }
 
     #[cfg(feature = "grok")]
+    #[test]
+    fn the_model_panel_fits_a_narrow_window() {
+        assert_eq!(model_panel_width(0.), PANEL_WIDTH, "before the first frame");
+        assert_eq!(model_panel_width(1280.), PANEL_WIDTH);
+        assert_eq!(model_panel_width(440.), 424., "the Ask Nexus panel");
+    }
+
     #[test]
     fn grok_can_start_on_its_own_local_plan() {
         use super::*;

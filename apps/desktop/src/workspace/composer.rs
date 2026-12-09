@@ -809,15 +809,18 @@ impl Workspace {
             // The text sits 16px in and 14px down, as the Nexus app's: the text area keeps 10px and 8px of its own, so
             // 6px here. 62px tall at least puts the toolbar's middle 90px down, where the Nexus app's is.
             .child(
-                composer_input(Textarea::new(&self.composer.text).appearance(false).on_paste(paste))
-                    .id("composer-text")
-                    .when_some(
-                        match &self.view {
-                            View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(62., 240.)),
-                            _ => None,
-                        },
-                        |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                    ),
+                composer_input(Workspace::pill_textarea(
+                    Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
+                    cx.weak_entity(),
+                ))
+                .id("composer-text")
+                .when_some(
+                    match &self.view {
+                        View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(62., 240.)),
+                        _ => None,
+                    },
+                    |area, height| area.max_h(px(height)).overflow_y_scroll(),
+                ),
             )
             .child(
                 composer_toolbar()
@@ -871,9 +874,14 @@ impl Workspace {
                         motion::reveal_width("composer-activity-slot", shown, pill)
                     })
                     .child(self.render_mic(palette, cx))
-                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's.
-                    .when(session && !trading && super::session_voice::available(self), |bar| {
+                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever this composer
+                    // can send: New session, a session, or the main chat.
+                    .when(!trading && super::session_voice::available(self), |bar| {
                         bar.child(super::session_voice::button(self, palette, cx))
+                    })
+                    // The panel's chat has it too (`chat_voice.rs`).
+                    .when(super::chat_voice::available(self), |bar| {
+                        bar.child(super::chat_voice::button(self, palette, cx))
                     })
                     .child(toolbar_slot(
                         "stop-slot",
@@ -966,7 +974,7 @@ impl Workspace {
                     && !action.secondary
                     && (this.chat_skill_complete(window, cx)
                         || this.slash_complete_active(true, window, cx)
-                        || this.mention_pick_active(window, cx))
+                        || this.mention_pick_active(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -975,7 +983,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
-                    || this.mention_pick_active(window, cx)
+                    || this.mention_pick_active(true, window, cx)
                     || this.indent_list_item(false, window, cx)
                 {
                     cx.stop_propagation();

@@ -455,6 +455,18 @@ impl Runs {
         }
     }
 
+    /// An approved purchase reached its confirmation: its receipt goes in the session's log, here or on its server.
+    pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
+        match self {
+            Runs::Here(runner) => runner.receipt(thread_id, receipt),
+            Runs::There(relay) => relay.run(
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+                |_| None,
+            ),
+        }
+    }
+
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         match self {
             Runs::Here(runner) => runner.queue_cancel(thread_id, seq),
@@ -888,6 +900,10 @@ impl Workspace {
             .collect();
         let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
         let agents = view.stream_agents(drafts);
+        // A spoken turn hears the answer as the agent writes it (`session_voice.rs`).
+        self.code_state
+            .voice
+            .follow(&view.id, &view.blocks, text.as_deref(), cx);
         view.stream(text, cx) | agents
     }
 
@@ -948,6 +964,8 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|runner| runner.owns_project_result(&scope, generation))
                     {
+                        // Its head joins the list wherever its order puts it: the list scrolls to it.
+                        self.sidebar.edit(cx, |sidebar, cx| sidebar.reveal(&id, cx));
                         self.open_new_code_in(id, window, cx);
                     } else {
                         self.project_add_refused("The project was added, but the active workspace changed.", cx);
@@ -979,6 +997,8 @@ impl Workspace {
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
+                    // A spoken first prompt hears that its session did not start (`session_voice.rs`).
+                    self.code_state.voice.unsent(&draft, cx);
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
                     if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {

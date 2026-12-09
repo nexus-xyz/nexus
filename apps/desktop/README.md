@@ -265,7 +265,7 @@ Then turn on Phone control for this computer.
 
 ## Measure it
 
-With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `src/measure.rs`). It signs
+With `NEXUS_DESKTOP_MEASURE` set, the app times itself (`nexus_desktop_core::metrics`, `src/services/measure.rs`). It signs
 in with the API key in `NEXUS_DESKTOP_MEASURE_KEY`, in memory and never in the keychain, and runs a measured send.
 With `NEXUS_DESKTOP_MEASURE_OUT` naming a file, it writes its marks there as JSON when that send is done.
 A harness launches the app with these variables, reads the file and compares runs. Nexus's own harness is not in
@@ -381,12 +381,11 @@ Settings › App shows the version, channel and state, with Check for updates an
 
 There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this
 repository). Settings › App's Update channel picks Stable or Beta, for everyone, Nexus employees included. A stable
-build starts on Stable. A beta build, and an internal build from before the beta replaced it, starts on Beta. Beta
-reads the beta and stable feeds and takes the newer release. Each feed is checked with its own channel's key. Back on
-Stable, a beta or internal build stays until a stable release is newer than it. No build reads the internal feed
-(`desktop/internal/`) any more. A version without the choice refuses a beta: install a beta by
-hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
-sends you to that page too, not to the stable download page.
+build starts on Stable. A beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release.
+Each feed is checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than
+it. A version without the choice refuses a beta: install a beta by hand from this repository's
+[releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken sends you to that page too,
+not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
 - Windows: the installer runs silently with `/UPDATE` after the app quits, then starts the new version.
@@ -426,7 +425,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
   - `sidebar.rs`: New chat, search, the sessions by day and the account.
   - `transcript.rs`: the messages, the empty state and the jump to the latest.
   - `composer.rs`: the prompt box, the model menu and send or stop.
-- `src/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
+- `src/services/measure.rs` and `src/workspace/measure_send.rs`: the timing marks and the measured send ("Measure it").
 - `src/motion.rs`: Nexus UI's durations and ease-out curve, and the arrive and fade-in animations.
 - `src/backend.rs`: what the UI asks of Nexus, as one trait. The workspace holds a `Backend`, not the Gateway client,
   so a fake or a local engine can stand behind it.

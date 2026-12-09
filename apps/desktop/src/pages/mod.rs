@@ -15,7 +15,7 @@ use crate::palette::Palette;
 pub mod ui;
 
 pub(crate) mod agent;
-/// The Assistant's views beside its chat: Errands, Discover, What Nexus knows and Approvals.
+/// The Assistant's views beside its chat: Discover, What Nexus knows and Approvals.
 pub(crate) mod assistant_views;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
@@ -80,9 +80,8 @@ pub enum PageId {
     Usage,
     /// The Assistant: only with an agent API (`agent.rs`).
     Agent,
-    /// The Assistant's other views (`assistant_views.rs`): Errands, Discover, What Nexus knows, Approvals,
+    /// The Assistant's other views (`assistant_views.rs`): Discover, What Nexus knows, Approvals,
     /// Passwords and payments and Privacy. Only with an agent API, as the Assistant.
-    AgentErrands,
     AgentDiscover,
     AgentMemory,
     AgentApprovals,
@@ -128,11 +127,10 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 39] = [
+    pub const ALL: [PageId; 38] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
-        PageId::AgentErrands,
         PageId::AgentDiscover,
         PageId::AgentMemory,
         PageId::AgentApprovals,
@@ -185,8 +183,7 @@ impl PageId {
     pub fn is_assistant_view(self) -> bool {
         matches!(
             self,
-            PageId::AgentErrands
-                | PageId::AgentDiscover
+            PageId::AgentDiscover
                 | PageId::AgentMemory
                 | PageId::AgentApprovals
                 | PageId::AgentVault
@@ -200,7 +197,6 @@ impl PageId {
             PageId::Overview => "Overview",
             PageId::Usage => "Usage",
             PageId::Agent => "Nexus",
-            PageId::AgentErrands => "Errands",
             PageId::AgentDiscover => "Discover",
             // Nexus UI's name for the view; "What Nexus knows" before the design named it.
             PageId::AgentMemory => "Memory",
@@ -246,8 +242,7 @@ impl PageId {
             PageId::Overview => overview::NATIVE,
             PageId::Usage => usage::NATIVE,
             PageId::Agent => agent::NATIVE,
-            PageId::AgentErrands
-            | PageId::AgentDiscover
+            PageId::AgentDiscover
             | PageId::AgentMemory
             | PageId::AgentApprovals
             | PageId::AgentVault
@@ -291,7 +286,6 @@ impl PageId {
             PageId::Usage => "usage",
             PageId::Agent => "agent",
             // Nexus UI's views of the Assistant (`?view=`).
-            PageId::AgentErrands => "agent?view=errands",
             PageId::AgentDiscover => "agent?view=discover",
             PageId::AgentMemory => "agent?view=memory",
             PageId::AgentApprovals => "agent?view=approvals",
@@ -511,8 +505,7 @@ impl PageId {
                     .into(),
                 )
             }),
-            Self::AgentErrands
-            | Self::AgentDiscover
+            Self::AgentDiscover
             | Self::AgentMemory
             | Self::AgentApprovals
             | Self::AgentVault

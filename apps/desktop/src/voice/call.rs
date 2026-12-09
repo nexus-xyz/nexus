@@ -2,6 +2,15 @@
 //! open; each turn the person speaks is asked as a normal message in the conversation, and Nexus says the answer. The
 //! person can talk over Nexus, mute the microphone, type, or end the call.
 //!
+//! An answer is said as it streams: its first sentence as soon as it is written ([`Call::streamed`]), the next ones
+//! after it, and the rest once the agent is done ([`Call::answered`]). The caption and the echo filter keep only the
+//! words the voice has begun ([`Call::progress`]).
+//!
+//! A relayed turn (a Code session's, a chat's, the side chat's) streams the same way, from its place's own agent: its
+//! sentences go to the voice as its prose comes ([`Call::streamed`]). While the agent works without writing, the voice
+//! ends what it said and the call thinks ([`Call::paused`]); the next prose starts the voice again. A card the agent
+//! waits on is said once ([`Call::waits`]), and the turn's end says its last line ([`Call::relay_ended`]).
+//!
 //! The web's engine calls its ears, voice and timers itself. This one says what to do as [`Command`]s, and the pane
 //! (`pane.rs`) does it and reports back: the ears opened or failed, a turn was heard, the agent answered, the voice
 //! finished, a timer fired. Each answer, word and timer carries the turn or the timer it belongs to, so a late one
@@ -11,7 +20,8 @@ use nexus_desktop_core::agent::Message;
 
 use crate::dictation::Problem;
 
-use super::spoken::{is_echo, repeats};
+use super::reveal::{current_word, said_through, word_count};
+use super::spoken::{continuation, is_echo, repeats, spoken_extras};
 
 /// The call's eight states, and the two that end or weaken it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,8 +122,12 @@ pub enum Command {
     Close,
     /// Ask the words as a normal turn of the conversation; answer with `turn`.
     Ask { turn: u64, words: String },
-    /// Say the text; its words and its end come back with `turn`.
+    /// Start saying the text; its words and its end come back with `turn`. More may follow until `Finish`.
     Speak { turn: u64, text: String },
+    /// Say these sentences after what `turn`'s voice says now.
+    More { turn: u64, text: String },
+    /// Nothing more comes for `turn`'s voice: it ends once said.
+    Finish { turn: u64 },
     /// Stop the voice at once.
     Hush,
     /// Fire `timer` after `ms`.
@@ -152,10 +166,10 @@ pub struct VoiceRecord {
     pub messages: Vec<Message>,
 }
 
-/// The answer the voice says or just said, as the microphone may hear it back.
-#[derive(Debug)]
+/// The answer the voice says or just said, as the microphone may hear it back: its words are the part of
+/// [`Call::said`] the voice has begun ([`Call::spoken_part`]).
+#[derive(Debug, Default)]
 struct Echo {
-    said: String,
     /// When the voice stopped; `None` while it speaks.
     quiet_at: Option<i64>,
     /// The ears heard words of a turn while the answer could be heard, and that turn has not ended.
@@ -195,10 +209,21 @@ pub struct Call {
     opening: u64,
     echo: Option<Echo>,
     pending: Option<String>,
-    /// The turn whose ask is in flight.
-    asking: Option<u64>,
-    /// The call ended while that turn's ask was in flight: its answer is waited for, unspoken, for the record.
-    late: Option<u64>,
+    /// The turns whose asks are in flight. A turn the person talked over while it streamed is still waited for, and
+    /// so is every one once the call ended: their answers land in the thread, unspoken.
+    asking: Vec<u64>,
+    /// This turn's answer is said as it streams, and its end has not come.
+    streaming: bool,
+    /// This turn's answer has been given to the voice.
+    voiced: bool,
+    /// The turns are relayed to a place's own agent, which streams their answers in pieces and ends them.
+    relay: bool,
+    /// A relayed turn's prose paused: the agent works on something else.
+    paused: bool,
+    /// What a relayed turn says once the voice ends the utterance it closed: prose that came meanwhile, its end.
+    after: Vec<String>,
+    /// The words of `said` before the voice's utterance now: its progress counts from there.
+    base: usize,
     last_sound: i64,
     timers: u64,
     yield_timer: Option<(u64, u64)>,
@@ -210,8 +235,10 @@ pub struct Call {
     commands: Vec<Command>,
     /// The person's words: live while they talk, then the last thing they said.
     pub heard: String,
-    /// The last thing Nexus said.
+    /// What Nexus says or said last: all of it given to the voice.
     pub said: String,
+    /// The words of `said` the voice has begun; `None` when the voice cannot tell, and all of it shows.
+    shown: Option<usize>,
     pub problem: Option<String>,
     /// The voice's level, 0 to 1: the microphone's while listening, a pulse per word while speaking.
     pub level: f32,
@@ -232,8 +259,13 @@ impl Call {
             opening: 0,
             echo: None,
             pending: None,
-            asking: None,
-            late: None,
+            asking: Vec::new(),
+            streaming: false,
+            voiced: false,
+            relay: false,
+            paused: false,
+            after: Vec::new(),
+            base: 0,
             last_sound: now,
             timers: 0,
             yield_timer: None,
@@ -245,9 +277,19 @@ impl Call {
             commands: Vec::new(),
             heard: String::new(),
             said: String::new(),
+            shown: None,
             problem: None,
             level: 0.,
             level_event: None,
+        }
+    }
+
+    /// A call whose turns go to a place's own agent ([`Command::Ask`] relays them), and whose answers stream back in
+    /// pieces: [`Call::streamed`], [`Call::paused`], [`Call::waits`], then [`Call::relay_ended`].
+    pub fn relayed(now: i64) -> Call {
+        Call {
+            relay: true,
+            ..Call::new(now)
         }
     }
 
@@ -403,9 +445,15 @@ impl Call {
         });
         self.heard = said.clone();
         self.said.clear();
+        self.shown = None;
+        self.streaming = false;
+        self.voiced = false;
+        self.paused = false;
+        self.after.clear();
+        self.base = 0;
         self.problem = None;
         self.set(VoiceState::Thinking);
-        self.asking = Some(self.turn);
+        self.asking.push(self.turn);
         self.commands.push(Command::Ask {
             turn: self.turn,
             words: said,
@@ -423,22 +471,189 @@ impl Call {
         }
     }
 
-    /// The agent answered `turn`'s ask.
-    pub fn answered(&mut self, turn: u64, reply: VoiceReply, now: i64) {
-        if self.asking == Some(turn) {
-            self.asking = None;
+    /// A sentence of `turn`'s answer, whole, while the answer still streams: the first one starts the voice, the next
+    /// ones follow it. In a relayed turn, prose after a pause starts the voice again.
+    pub fn streamed(&mut self, turn: u64, sentence: &str) {
+        let sentence = sentence.trim();
+        if self.ended || turn != self.turn || sentence.is_empty() {
+            return;
         }
-        if self.ended {
-            if self.late == Some(turn) {
-                self.late = None;
-                if let VoiceReply::Said { say, messages, .. } = reply {
-                    self.keep(&say, messages, now);
+        if self.relay {
+            self.paused = false;
+            if self.voiced && !self.streaming {
+                match self.state {
+                    // The voice still says what it closed: this follows once it ends.
+                    VoiceState::Speaking => self.after.push(sentence.to_string()),
+                    VoiceState::Thinking | VoiceState::NeedsYou if self.asking.contains(&turn) => {
+                        self.needs_you = false;
+                        self.utter(turn, sentence);
+                    }
+                    _ => {}
                 }
+                return;
+            }
+        }
+        match self.state {
+            VoiceState::Thinking if !self.voiced => {
+                self.said = sentence.to_string();
+                self.shown = None;
+                self.streaming = true;
+                self.voiced = true;
+                self.echo = Some(Echo::default());
+                self.set(VoiceState::Speaking);
+                self.commands.push(Command::Speak {
+                    turn,
+                    text: sentence.to_string(),
+                });
+            }
+            VoiceState::Speaking if self.streaming => {
+                self.said.push(' ');
+                self.said.push_str(sentence);
+                self.commands.push(Command::More {
+                    turn,
+                    text: sentence.to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Start a new utterance of `turn`'s answer with `text`, after what the voice already said of it.
+    fn utter(&mut self, turn: u64, text: &str) {
+        if self.said.is_empty() {
+            self.base = 0;
+            self.said = text.to_string();
+            self.shown = None;
+        } else {
+            self.base = word_count(&self.said);
+            self.said.push(' ');
+            self.said.push_str(text);
+            if self.shown.is_some() {
+                self.shown = Some(self.base);
+            }
+        }
+        self.streaming = true;
+        self.voiced = true;
+        self.echo = Some(Echo::default());
+        self.set(VoiceState::Speaking);
+        self.commands.push(Command::Speak {
+            turn,
+            text: text.to_string(),
+        });
+    }
+
+    /// Close the utterance under way: the voice ends once it said it.
+    fn close_utterance(&mut self, turn: u64) {
+        self.streaming = false;
+        self.commands.push(Command::Finish { turn });
+    }
+
+    /// A relayed turn's prose paused: the agent works on something else (a tool, a sub-agent). The voice ends what it
+    /// says, and the call thinks until the next prose or the end.
+    pub fn paused(&mut self, turn: u64) {
+        if !self.relay || self.ended || turn != self.turn {
+            return;
+        }
+        self.paused = true;
+        if self.state == VoiceState::Speaking && self.streaming {
+            self.close_utterance(turn);
+        }
+    }
+
+    /// A relayed turn waits on a card in its place (an approval, a question): `line` says so, once. The call never
+    /// answers it; once said, it rests on Needs you, and the person may speak.
+    pub fn waits(&mut self, turn: u64, line: &str) {
+        let line = line.trim();
+        if !self.relay || self.ended || turn != self.turn || line.is_empty() {
+            return;
+        }
+        self.needs_you = true;
+        match self.state {
+            VoiceState::Speaking if self.streaming => {
+                self.said.push(' ');
+                self.said.push_str(line);
+                self.commands.push(Command::More {
+                    turn,
+                    text: line.to_string(),
+                });
+                self.close_utterance(turn);
+            }
+            VoiceState::Speaking => self.after.push(line.to_string()),
+            _ => {
+                self.utter(turn, line);
+                self.close_utterance(turn);
+            }
+        }
+    }
+
+    /// A relayed turn ended in its place: `reply` says its last line, after what the voice said of it, or why it
+    /// ended. A stale turn (talked over, or the call ended) only stops being waited for.
+    pub fn relay_ended(&mut self, turn: u64, reply: VoiceReply, now: i64) {
+        self.asking.retain(|asked| *asked != turn);
+        if self.ended || turn != self.turn {
+            if self.ended && self.asking.is_empty() && self.ended_at.is_none() {
                 self.ended_at = Some(now);
             }
             return;
         }
-        if turn != self.turn {
+        self.paused = false;
+        let tail = match reply {
+            VoiceReply::Problem { text, offline } => {
+                if offline {
+                    self.trouble = Some(Trouble::Lost);
+                    self.schedule_retry();
+                }
+                self.problem = Some(if offline { POOR_CONNECTION.into() } else { text });
+                String::new()
+            }
+            VoiceReply::Said { say, needs_you, .. } => {
+                self.needs_you = needs_you;
+                say.trim().to_string()
+            }
+        };
+        let mut whole = self.said.clone();
+        for line in self.after.iter().chain(Some(&tail).filter(|tail| !tail.is_empty())) {
+            if !whole.is_empty() {
+                whole.push(' ');
+            }
+            whole.push_str(line);
+        }
+        self.keep(&whole, Vec::new(), now);
+        match self.state {
+            VoiceState::Speaking if self.streaming => {
+                if !tail.is_empty() {
+                    self.said.push(' ');
+                    self.said.push_str(&tail);
+                    self.commands.push(Command::More { turn, text: tail });
+                }
+                self.close_utterance(turn);
+            }
+            // The voice ends what it closed, then says the rest ([`Call::spoken`]).
+            VoiceState::Speaking => {
+                if !tail.is_empty() {
+                    self.after.push(tail);
+                }
+            }
+            _ if tail.is_empty() => self.set(self.rest()),
+            _ => {
+                self.utter(turn, &tail);
+                self.close_utterance(turn);
+            }
+        }
+    }
+
+    /// The agent answered `turn`'s ask.
+    pub fn answered(&mut self, turn: u64, reply: VoiceReply, now: i64) {
+        let waited = self.asking.contains(&turn);
+        self.asking.retain(|asked| *asked != turn);
+        if self.ended || turn != self.turn {
+            // Ended, or talked over while it streamed: the answer lands in the thread, unspoken.
+            if waited && let VoiceReply::Said { say, messages, .. } = reply {
+                self.keep(&say, messages, now);
+            }
+            if self.ended && self.asking.is_empty() && self.ended_at.is_none() {
+                self.ended_at = Some(now);
+            }
             return;
         }
         match reply {
@@ -448,6 +663,12 @@ impl Call {
                     self.schedule_retry();
                 }
                 self.problem = Some(if offline { POOR_CONNECTION.into() } else { text });
+                if self.streaming {
+                    // What was said stays said; the voice ends after it.
+                    self.streaming = false;
+                    self.commands.push(Command::Finish { turn });
+                    return;
+                }
                 self.set(self.rest());
             }
             VoiceReply::Said {
@@ -455,21 +676,70 @@ impl Call {
                 needs_you,
                 messages,
             } => {
+                let extras = spoken_extras(&messages);
                 self.keep(&say, messages, now);
                 self.needs_you = needs_you;
+                if self.streaming {
+                    // The rest of the answer follows what was said; an answer the agent rewrote keeps what the voice
+                    // already said, and adds only what waits for the person.
+                    self.streaming = false;
+                    let rest = continuation(&self.said, &say).unwrap_or(extras);
+                    if !rest.is_empty() {
+                        self.said.push(' ');
+                        self.said.push_str(&rest);
+                        self.commands.push(Command::More { turn, text: rest });
+                    }
+                    self.commands.push(Command::Finish { turn });
+                    return;
+                }
+                if self.voiced {
+                    // Its voice already ended: the answer only lands.
+                    return self.settle();
+                }
                 self.said = say.clone();
+                self.shown = None;
                 if say.is_empty() {
                     return self.set(self.rest());
                 }
-                self.echo = Some(Echo {
-                    said: say.clone(),
-                    quiet_at: None,
-                    turn_open: false,
-                });
+                self.voiced = true;
+                self.echo = Some(Echo::default());
                 self.set(VoiceState::Speaking);
                 self.commands.push(Command::Speak { turn, text: say });
+                self.commands.push(Command::Finish { turn });
             }
         }
+    }
+
+    /// Whether `turn`'s answer is still waited for.
+    pub fn waits_for(&self, turn: u64) -> bool {
+        self.asking.contains(&turn)
+    }
+
+    /// The voice has begun `words` words of `turn`'s answer: the caption and the echo filter keep those.
+    pub fn progress(&mut self, turn: u64, words: usize) {
+        let words = self.base + words;
+        if turn == self.turn && self.state == VoiceState::Speaking && self.shown != Some(words) {
+            self.shown = Some(words);
+        }
+    }
+
+    /// The part of `said` the voice has begun.
+    fn spoken_part(&self) -> &str {
+        match self.shown {
+            Some(words) => said_through(&self.said, words),
+            None => &self.said,
+        }
+    }
+
+    /// The caption of what Nexus says: the words begun, and the byte range of the one being said, if it is still
+    /// speaking. The words not yet said do not show.
+    pub fn caption(&self) -> (&str, Option<std::ops::Range<usize>>) {
+        let shown = self.spoken_part();
+        let current = match self.shown {
+            Some(words) if self.state == VoiceState::Speaking && words > 0 => Some(current_word(&self.said, words)),
+            _ => None,
+        };
+        (shown, current)
     }
 
     /// The voice said a word of `turn`'s answer.
@@ -485,8 +755,29 @@ impl Call {
         if turn != self.turn || self.state != VoiceState::Speaking {
             return;
         }
+        // The voice said it all.
+        self.streaming = false;
+        if self.shown.is_some() {
+            self.shown = Some(word_count(&self.said));
+        }
         if let Some(echo) = &mut self.echo {
             echo.quiet_at = Some(now);
+        }
+        if self.relay {
+            let open = self.asking.contains(&turn);
+            if !self.after.is_empty() {
+                // What came while the voice ended its utterance: said now, and closed unless prose still comes.
+                let next = std::mem::take(&mut self.after).join(" ");
+                self.utter(turn, &next);
+                if !open || self.paused || self.needs_you {
+                    self.close_utterance(turn);
+                }
+                return;
+            }
+            if open && !self.needs_you {
+                // The agent still works on the turn.
+                return self.set(VoiceState::Thinking);
+            }
         }
         self.set(self.rest());
     }
@@ -494,7 +785,7 @@ impl Call {
     /// What Nexus is saying, while it speaks.
     fn saying(&self) -> &str {
         match &self.echo {
-            Some(echo) if self.state == VoiceState::Speaking => &echo.said,
+            Some(_) if self.state == VoiceState::Speaking => self.spoken_part(),
             _ => "",
         }
     }
@@ -503,7 +794,16 @@ impl Call {
     fn lingering_echo(&self, words: &str, now: i64) -> bool {
         self.echo
             .as_ref()
-            .is_some_and(|echo| echo.lingers(now) && repeats(words, &echo.said))
+            .is_some_and(|echo| echo.lingers(now) && repeats(words, self.spoken_part()))
+    }
+
+    /// A relayed turn still under way, cut short: its record keeps what the voice said of it.
+    fn keep_said(&mut self) {
+        if self.relay && self.voiced && self.asking.contains(&self.turn) {
+            let said = self.spoken_part().to_string();
+            let at = self.turns.last().map_or(self.started_at, |turn| turn.at);
+            self.keep(&said, Vec::new(), at);
+        }
     }
 
     /// Talks over Nexus: it stops at once, settles for 600 ms, and listens.
@@ -511,8 +811,12 @@ impl Call {
         if self.ended || self.state != VoiceState::Speaking {
             return;
         }
+        self.keep_said();
         self.turn += 1;
         self.commands.push(Command::Hush);
+        // The queued sentences are dropped; the caption keeps the words said.
+        self.streaming = false;
+        self.after.clear();
         // The person talks: what they say is theirs, even when it repeats the answer.
         self.echo = None;
         self.set(VoiceState::Interrupted);
@@ -683,6 +987,7 @@ impl Call {
         if self.ended {
             return;
         }
+        self.keep_said();
         self.ended = true;
         self.turn += 1;
         self.yield_timer = None;
@@ -691,12 +996,9 @@ impl Call {
         if self.state == VoiceState::Speaking {
             self.commands.push(Command::Hush);
         }
-        self.late = if self.state == VoiceState::Thinking {
-            self.asking
-        } else {
-            None
-        };
-        if self.late.is_none() {
+        self.streaming = false;
+        self.after.clear();
+        if self.asking.is_empty() {
             self.ended_at = Some(now);
         }
         self.set(VoiceState::Ended);
@@ -716,3 +1018,7 @@ impl Call {
 #[cfg(test)]
 #[path = "call_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "call_relay_tests.rs"]
+mod relay_tests;

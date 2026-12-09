@@ -1106,6 +1106,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
+                "mcp__nexus_app__edit_message",
+                "mcp__nexus_app__message_status",
                 "mcp__nexus_app__list_schedules",
             ]
         );
@@ -1389,7 +1391,9 @@ async fn a_lead_messages_its_child_through_the_server() {
     let args = json!({"session_id": c.id, "text": "And the tests"});
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("message_session", &args)).await);
     assert!(!error, "{data}");
-    assert_eq!(data, json!({"session_id": c.id, "status": "started"}));
+    assert_eq!(data["session_id"], json!(c.id));
+    assert_eq!(data["status"], "started");
+    assert!(data["message_id"].is_i64(), "{data}");
     let events = wait_for(&lead.s.workbench, &c.id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(users(&events)[1].0, "And the tests");
     // The lead is not its own child.
@@ -1581,6 +1585,17 @@ async fn new_starts_exactly_one_child_and_remembered_new_still_enforces_plan_mod
         .expect("valid test fixture");
     let started = result_data(&read_answer(&mut stream).await);
     let id = started["session_id"].as_str().expect("valid test fixture").to_string();
+    // The answer names the child's branch, though its worktree is made after it: the name is decided first.
+    let branch = started["branch"].as_str().expect("the child's branch").to_string();
+    assert!(branch.starts_with("nexus/build-the-changelog-"), "{branch}");
+    until("the child's worktree", || {
+        thread(&lead.s.workbench, &id).worktree.is_some()
+    })
+    .await;
+    assert_eq!(
+        thread(&lead.s.workbench, &id).worktree.map(|worktree| worktree.branch),
+        Some(branch)
+    );
     // The answer says what the child's agent runs with: Claude Code's own setting for the child's mode.
     let mode = thread(&lead.s.workbench, &id).permission_mode;
     assert_eq!(started["runsAs"], json!({"--permission-mode": mode.as_str()}));

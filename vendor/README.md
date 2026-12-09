@@ -13,6 +13,8 @@ The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui-pre/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
+  `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
   unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
@@ -26,6 +28,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
 - `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
   reads it to skip its bookkeeping on frames where only a view inside it changed.
+- `gpui-pre/src/window.rs` and `window/a11y.rs`: `Window::force_a11y_active()` builds the accessibility tree with no
+  screen reader running. The debug driver (`apps/desktop/src/services/debug_driver.rs`) reads it in debug builds.
 - `gpui-pre/src/scene.rs`: on macOS and iOS, `PaintSurface` has an `owner` field, a value the renderer keeps until
   the GPU has finished the frame. `gpui-pre/src/window.rs`: `Window::paint_surface_with_owner(bounds, image_buffer,
   owner)` sets it. When the owner drops, the buffer's producer may write the buffer again.

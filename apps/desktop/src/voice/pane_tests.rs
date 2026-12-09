@@ -17,8 +17,12 @@ struct World {
     ears: Vec<UnboundedSender<Heard>>,
     asks: Vec<(String, UnboundedSender<Chunk>)>,
     said: Vec<String>,
+    more: Vec<String>,
+    closed: bool,
     stops: usize,
     speaking: bool,
+    /// The words the voice has begun, as it reports them.
+    words: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +53,14 @@ impl Speaker for Fake {
         true
     }
 
+    fn more(&mut self, text: &str) {
+        self.0.borrow_mut().more.push(text.to_string());
+    }
+
+    fn close(&mut self) {
+        self.0.borrow_mut().closed = true;
+    }
+
     fn stop(&mut self) {
         let mut world = self.0.borrow_mut();
         world.stops += 1;
@@ -57,6 +69,13 @@ impl Speaker for Fake {
 
     fn speaking(&self) -> bool {
         self.0.borrow().speaking
+    }
+
+    fn progress(&self) -> super::super::speaker::Progress {
+        super::super::speaker::Progress {
+            words: self.0.borrow().words,
+            ..Default::default()
+        }
     }
 }
 
@@ -81,6 +100,35 @@ impl Fake {
                 status: 200,
                 content_type: "text/event-stream".into(),
             },
+            Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
+            Chunk::End,
+        ] {
+            out.unbounded_send(chunk).expect("the pane reads the answer");
+        }
+    }
+
+    /// The agent API streams the last ask's answer as these text deltas, not done yet.
+    fn stream(&self, deltas: &[&str]) {
+        let world = self.0.borrow();
+        let (_, out) = world.asks.last().expect("an ask");
+        out.unbounded_send(Chunk::Head {
+            status: 200,
+            content_type: "text/event-stream".into(),
+        })
+        .expect("the pane reads the answer");
+        for delta in deltas {
+            let data = serde_json::json!({ "delta": delta });
+            out.unbounded_send(Chunk::Data(format!("event: text\ndata: {data}\n\n").into_bytes()))
+                .expect("the pane reads the answer");
+        }
+    }
+
+    /// The streamed answer ends with `messages`.
+    fn done(&self, messages: serde_json::Value) {
+        let done = serde_json::json!({ "status": 200, "conversation": "c-1", "messages": messages });
+        let world = self.0.borrow();
+        let (_, out) = world.asks.last().expect("an ask");
+        for chunk in [
             Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
             Chunk::End,
         ] {
@@ -125,7 +173,7 @@ fn open(
         )));
     });
     let (pane, cx) = cx.add_window_view(move |window, cx| match session {
-        true => VoicePane::for_session(Rc::new(senses), Box::new(speaker), window, cx),
+        true => VoicePane::for_place(Rc::new(senses), Box::new(speaker), "session", window, cx),
         false => VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx),
     });
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -185,6 +233,94 @@ fn it_listens_with_the_pane_focused_and_mute_type_end_in_order(cx: &mut TestAppC
     let typing = cx.debug_bounds("voice-type").expect("Type");
     let end = cx.debug_bounds("voice-end").expect("End");
     assert!(mute.left() < typing.left() && typing.left() < end.left());
+}
+
+/// Draws the window twice: the caption's fade follows the layout of the frame before.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn mute_type_end_are_round_buttons_in_one_row_with_their_names_under_them(cx: &mut TestAppContext) {
+    let (_, _, _, cx) = pane(cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let buttons = ["voice-mute", "voice-type", "voice-end"].map(|id| cx.debug_bounds(id).expect(id));
+    let [mute, typing, end] = buttons;
+    // One row, in order, the same size, and spaced alike.
+    assert!(mute.right() < typing.left() && typing.right() < end.left());
+    for button in [typing, end] {
+        assert!((button.top() - mute.top()).abs() < gpui_kit::px(0.5), "{button:?}");
+        assert_eq!(button.size, mute.size);
+    }
+    assert!(((typing.left() - mute.right()) - (end.left() - typing.right())).abs() < gpui_kit::px(0.5));
+    // Each holds a 52 px disc and its name under it: taller than the disc.
+    assert!(mute.size.width >= gpui_kit::px(super::DISC), "{mute:?}");
+    assert!(mute.size.height > gpui_kit::px(super::DISC + 8.), "{mute:?}");
+    // The row is centred in the pane.
+    let pane = cx.debug_bounds("voice-pane").expect("the pane");
+    let middle = (mute.left() + end.right()) / 2.;
+    assert!(
+        (middle - pane.center().x).abs() < gpui_kit::px(1.),
+        "{middle:?} in {pane:?}"
+    );
+    // Each name sits under its disc, centred on it.
+    for (id, disc, name) in [
+        ("voice-mute", "voice-mute-disc", "voice-mute-name"),
+        ("voice-type", "voice-type-disc", "voice-type-name"),
+        ("voice-end", "voice-end-disc", "voice-end-name"),
+    ] {
+        let disc = cx.debug_bounds(disc).expect("a disc");
+        let name = cx.debug_bounds(name).expect("a name");
+        assert_eq!(disc.size.width, gpui_kit::px(super::DISC));
+        assert!(
+            name.top() >= disc.bottom() + gpui_kit::px(8.) - gpui_kit::px(0.5),
+            "{name:?} under {disc:?}"
+        );
+        assert!((name.center().x - disc.center().x).abs() < gpui_kit::px(1.), "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_short_answer_has_no_fade_and_a_long_one_fades_its_top(cx: &mut TestAppContext) {
+    let (_, fake, _, cx) = pane(cx);
+    fake.hear(Heard::Turn("Is it raining?".into()));
+    cx.run_until_parked();
+    fake.answer(serde_json::json!([{ "kind": "answer", "text": "No.", "model": "m" }]));
+    cx.run_until_parked();
+    settle(cx);
+    assert!(cx.debug_bounds("voice-caption-said").is_some());
+    assert!(
+        cx.debug_bounds("voice-caption-fade").is_none(),
+        "nothing is cut, so nothing fades"
+    );
+    fake.finish_speaking();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    fake.hear(Heard::Turn("Tell me about Perelman.".into()));
+    cx.run_until_parked();
+    fake.answer(serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]));
+    cx.run_until_parked();
+    settle(cx);
+    let room = cx.debug_bounds("voice-caption-said-room").expect("the room");
+    let fade = cx.debug_bounds("voice-caption-fade").expect("the top fades");
+    assert_eq!(fade.top(), room.top());
+    assert_eq!(fade.size.width, room.size.width);
+    assert!((fade.size.height - gpui_kit::px(super::SAID_LINE)).abs() < gpui_kit::px(0.5));
+}
+
+#[test]
+fn the_caption_is_cut_only_when_it_starts_above_its_room() {
+    use gpui_kit::{Bounds, point, px, size};
+    let text = |top: f32| Bounds::new(point(px(0.), px(top)), size(px(300.), px(200.)));
+    assert!(super::cut_above(text(40.), px(100.)));
+    assert!(!super::cut_above(text(100.), px(100.)));
+    assert!(
+        !super::cut_above(text(99.8), px(100.)),
+        "half a pixel of rounding is not a cut"
+    );
 }
 
 #[gpui_kit::test]
@@ -392,4 +528,48 @@ fn a_long_answer_in_a_short_pane_keeps_its_newest_lines_between_the_mark_and_the
         "{said:?} in {room:?}"
     );
     assert!(said.top() < room.top(), "the start of a long answer is clipped");
+}
+
+#[gpui_kit::test]
+fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = pane(cx);
+    fake.hear(Heard::Turn("Book the Uber.".into()));
+    cx.run_until_parked();
+    let body = fake.0.borrow().asks[0].0.clone();
+    assert!(body.contains("\"voice\":true"), "the agent knows it is spoken: {body}");
+    fake.stream(&["Sure. The Uber", " is about 64 dollars. Want"]);
+    cx.run_until_parked();
+    assert_eq!(
+        state(&pane, cx),
+        VoiceState::Speaking,
+        "the first sentence speaks before the answer ends"
+    );
+    assert_eq!(fake.0.borrow().said, ["Sure."]);
+    assert_eq!(fake.0.borrow().more, ["The Uber is about 64 dollars."]);
+    assert!(!fake.0.borrow().closed);
+
+    // The caption shows the words the voice began, and no more.
+    fake.0.borrow_mut().words = Some(2);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let caption = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.call.caption().0.to_string());
+    assert_eq!(caption(cx), "Sure. The");
+    assert!(shows("voice-caption-said", cx));
+
+    fake.done(
+        serde_json::json!([{ "kind": "answer", "text": "Sure. The Uber is about 64 dollars. Want it?", "model": "m" }]),
+    );
+    cx.run_until_parked();
+    assert_eq!(fake.0.borrow().more, ["The Uber is about 64 dollars.", "Want it?"]);
+    assert!(fake.0.borrow().closed, "the voice ends once it said the rest");
+    assert!(events.borrow().contains(&VoiceEvent::Kept("c-1".into())));
+    fake.finish_speaking();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Listening);
+    assert_eq!(
+        caption(cx),
+        "Sure. The Uber is about 64 dollars. Want it?",
+        "once said, all of it shows"
+    );
 }

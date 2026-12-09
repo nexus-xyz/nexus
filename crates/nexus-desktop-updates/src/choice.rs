@@ -4,8 +4,7 @@
 //!   ([`Channel::feeds`]).
 //! - **Leaving the beta never installs an older version.** A beta build stays until a stable release is newer than it
 //!   ([`crate::fetch_newest`]).
-//! - **Staff choose like everyone.** No build reads the internal feed or asks Gateway which feed to read. An internal
-//!   build follows the beta unless its person chose stable, and moves to the first beta or stable release newer than it.
+//! - **Staff choose like everyone.** No account decides which feed a build reads.
 //! - **Each feed is checked with its own channel's keys** ([`Keys::of`]). Every release build carries the beta keys, so
 //!   a stable build can check the beta feed once its person chooses it.
 
@@ -34,19 +33,19 @@ impl ChannelChoice {
         }
     }
 
-    /// The choice in force for a build of `installed`: the person's, else the build's own. A beta or internal build
+    /// The choice in force for a build of `installed`: the person's, else the build's own. A beta build
     /// follows the beta, and a stable build follows stable.
     pub fn of(chosen: Option<Self>, installed: &str) -> Self {
         chosen.unwrap_or(match Channel::of(installed) {
-            Some(Channel::Beta | Channel::Internal) => Self::Beta,
+            Some(Channel::Beta) => Self::Beta,
             _ => Self::Stable,
         })
     }
 
-    /// The choice to save at launch, when none is saved: a beta or internal build saves the beta. Its person then
+    /// The choice to save at launch, when none is saved: a beta build saves the beta. Its person then
     /// stays on the beta after a stable release passes their build, until they choose stable.
     pub fn to_keep(chosen: Option<Self>, installed: &str) -> Option<Self> {
-        let prerelease = matches!(Channel::of(installed), Some(Channel::Beta | Channel::Internal));
+        let prerelease = matches!(Channel::of(installed), Some(Channel::Beta));
         (chosen.is_none() && prerelease).then_some(Self::Beta)
     }
 
@@ -67,7 +66,7 @@ impl ChannelChoice {
     }
 
     /// The lines under Settings › App's Update channel, for a build of `installed`: when the choice takes effect, what
-    /// the beta trades, and, for a beta or internal build on stable, when it moves to stable.
+    /// the beta trades, and, for a beta build on stable, when it moves to stable.
     pub fn lines(self, installed: &str) -> Vec<String> {
         let mut lines = vec![
             "This computer switches channel at Nexus's next update check.".to_string(),
@@ -99,7 +98,7 @@ impl ChannelChoice {
 /// whitespace (`verify.rs`). The release workflow compiles them in.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Keys<'a> {
-    /// The build's own channel's keys, `NEXUS_UPDATER_PUBKEY`. Stable and internal builds carry the stable keys here.
+    /// The build's own channel's keys, `NEXUS_UPDATER_PUBKEY`. A stable build carries the stable keys here.
     pub own: Option<&'a str>,
     /// The stable feed's keys, `NEXUS_UPDATER_STABLE_PUBKEY`.
     pub stable: Option<&'a str>,
@@ -109,17 +108,16 @@ pub struct Keys<'a> {
 
 impl<'a> Keys<'a> {
     /// The keys that check `feed`'s files in a build of channel `build`. `None` means this build does not read `feed`.
-    /// A feed is checked with its own channel's keys only. Stable and internal builds carry the stable keys as their own.
-    /// The beta feed takes the beta keys. No build reads the internal feed any more: its builds moved to the beta.
+    /// A feed is checked with its own channel's keys only. A stable build carries the stable keys as its own.
+    /// The beta feed takes the beta keys.
     pub fn of(self, feed: Channel, build: Option<Channel>) -> Option<&'a str> {
-        use Channel::{Beta, Internal, Stable};
+        use Channel::{Beta, Stable};
         let present = |key: Option<&'a str>| key.map(str::trim).filter(|key| !key.is_empty());
         match (feed, build?) {
             (Stable, Beta) => present(self.stable),
-            (Stable, Stable | Internal) => present(self.stable).or(present(self.own)),
+            (Stable, Stable) => present(self.stable).or(present(self.own)),
             (Beta, Beta) => present(self.beta).or(present(self.own)),
-            (Beta, Stable | Internal) => present(self.beta),
-            (Internal, _) => None,
+            (Beta, Stable) => present(self.beta),
         }
     }
 }

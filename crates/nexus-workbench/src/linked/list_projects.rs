@@ -44,7 +44,7 @@ impl Workbench {
                     .and_then(|()| project_verdict(own, project, root, cross_project, trusted))
                     .err();
                 let github = project.remotes.iter().find_map(|remote| github_repo(remote));
-                projects.push(json!({
+                let mut listed = json!({
                     "id": project.id,
                     "name": project.name,
                     "folder": project.path,
@@ -54,7 +54,13 @@ impl Workbench {
                     "start_with": start_with(&all, project, github.as_deref()),
                     "can_start": refusal.is_none(),
                     "refusal": refusal,
-                }));
+                });
+                // A folder of repositories: start_session's `repo` names one of them.
+                let folder = std::path::Path::new(&project.path);
+                if !crate::git::in_repo(folder) {
+                    listed["repos"] = json!(crate::repo_names(folder));
+                }
+                projects.push(listed);
             }
             Ok(json!({
                 "cross_project": visible,
