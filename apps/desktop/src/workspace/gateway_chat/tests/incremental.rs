@@ -205,15 +205,15 @@ fn switching_sessions_shows_each_run_and_its_tokens(cx: &mut TestAppContext) {
             .map(|entry| format!("{}{}", entry.text, entry.streamed))
             .collect::<Vec<_>>()
     };
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.id(), Some("b"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("b"));
         assert_eq!(texts(workspace), ["B", "b1"]);
     });
     workspace.update_in(cx, |workspace, window, cx| workspace.open(&chat("a"), window, cx));
     delta(&probe, &a, "a3");
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.id(), Some("a"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("a"));
         assert_eq!(texts(workspace), ["A", "a1 a2 a3"]);
     });
     delta(&probe, &b, " b2");

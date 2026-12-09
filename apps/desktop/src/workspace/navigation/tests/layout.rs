@@ -276,7 +276,9 @@ fn native_back_forward_clicks_drive_the_restored_journal_and_stop_at_ends(cx: &m
     cx.simulate_click(forward.center(), Modifiers::none());
     cx.run_until_parked();
     draw(cx);
-    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.open_chat.id(), Some("b")));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("b"))
+    });
     let forward = cx.debug_bounds("forward").expect("disabled native Forward control");
     cx.simulate_click(forward.center(), Modifiers::none());
     cx.run_until_parked();

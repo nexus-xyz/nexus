@@ -663,8 +663,8 @@ pub struct Workspace {
     backdrop_motion: backdrop::Motion,
     /// The chat list and the archived chats (`chat_sessions.rs`).
     chat_sessions: chat_sessions::ChatList,
-    /// The open chat's id and the title over the main area, its entries, the next entry's id and whether it is
-    /// archived (`open_chat.rs`).
+    /// The open chat: which one it is, its title and whether it is archived (its own entity, with a change event),
+    /// and its entries with the next entry's id (`open_chat.rs`).
     open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
@@ -1205,7 +1205,7 @@ impl Workspace {
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
             chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
-            open_chat: open_chat::OpenChat::new("New chat".into()),
+            open_chat: open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify()),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1387,7 +1387,7 @@ impl Workspace {
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(cx),
                             Event::ChatRead { id, .. }
-                                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() =>
+                                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() =>
                             {
                                 self.read_chat(id)
                             }
@@ -1406,7 +1406,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() {
                     match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
                             self.chat_open.loading = true;
@@ -1548,11 +1548,11 @@ impl Workspace {
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
-                    && self.open_chat.id().is_some()
+                    && self.open_chat.head(cx).id().is_some()
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.id().is_none();
+                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1791,7 +1791,9 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.open_chat.is(&chat.id) && !self.chat_open.loading && !self.open_chat.entries().is_empty() =>
+                if self.open_chat.head(cx).is(&chat.id)
+                    && !self.chat_open.loading
+                    && !self.open_chat.entries().is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
                     && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
@@ -1799,10 +1801,10 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            Event::Opened(Ok(chat)) if self.open_chat.is(&chat.id) => {
+            Event::Opened(Ok(chat)) if self.open_chat.head(cx).is(&chat.id) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
-                self.open_chat.set_archived(chat.archived);
+                self.open_chat.edit_head(cx, |head| head.set_archived(chat.archived));
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
                 if !self
                     .chat_open
@@ -1830,10 +1832,11 @@ impl Workspace {
             Event::Created { turn, id, title } if self.chat_turns.asking == Some(turn) => {
                 let draft_owner = self.draft_owner(cx);
                 self.chat_queue_named(&id);
-                self.open_chat.made(id.clone());
+                self.open_chat.edit_head(cx, |head| head.made(id.clone()));
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
-                self.open_chat.set_title(title.clone().into());
+                self.open_chat
+                    .edit_head(cx, |head| head.set_title(title.clone().into()));
                 self.chat_sessions.edit(cx, |sessions| {
                     sessions.add_first(SessionSummary {
                         id,
@@ -1876,13 +1879,13 @@ impl Workspace {
                 }
                 self.chat_turns.asking = None;
                 // Once, read-only: the stored message has the model, cost and tokens the stream did not carry.
-                if let Some(id) = self.open_chat.id().map(String::from) {
+                if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id);
                 }
                 // Gateway orders the list by activity and may have renamed the session.
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
-                    if let Some(id) = self.open_chat.id().map(String::from) {
+                    if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                         account.suggest(id);
                     }
                     // The answer's spend can bring the free start's end near.
@@ -1905,7 +1908,7 @@ impl Workspace {
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
-                if self.open_chat.is(&session) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&session) && self.chat_turns.asking.is_none() {
                     self.suggestion = Some(suggestion.into());
                 }
             }
@@ -2646,7 +2649,7 @@ impl Workspace {
                     && !view.is_draft()
                     && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
                 {
-                    this.open_chat.set_title(title.into());
+                    this.open_chat.edit_head(cx, |head| head.set_title(title.into()));
                 }
                 this.sync_working();
                 // A New session opened before this first read picks its row now that the projects are in.
@@ -2964,7 +2967,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.open_chat.set_title(title);
+        self.open_chat.edit_head(cx, |head| head.set_title(title));
         let view = View::Code(CodeView::new(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
@@ -3150,7 +3153,9 @@ impl Workspace {
             return;
         }
         if self.chat_share.as_ref().is_some_and(|sheet| {
-            !sheet.read(cx).closed && matches!(self.view, View::Chat) && self.open_chat.is(&sheet.read(cx).session)
+            !sheet.read(cx).closed
+                && matches!(self.view, View::Chat)
+                && self.open_chat.head(cx).is(&sheet.read(cx).session)
         }) {
             return;
         }
@@ -3774,7 +3779,7 @@ impl Render for Workspace {
         self.follow_side(due, window, cx);
         if due {
             self.sync_chat_column(window, cx);
-            self.sync_title_fit(window);
+            self.sync_title_fit(window, cx);
         }
         // The Workbench opening, closing or giving back the room changes the transcript's width, and so its height: one
         // read to its end stays at its end.
