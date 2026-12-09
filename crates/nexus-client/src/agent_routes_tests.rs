@@ -141,12 +141,79 @@ fn the_launch_key_is_the_session_s_the_sign_in_s_or_none() {
         assert_eq!(key_without_session(Agent::Antigravity, route), Some(AgentKey::None));
         assert_eq!(key_without_session(Agent::Grok, route), Some(AgentKey::None));
     }
-    assert_eq!(
-        key_without_session(Agent::Opencode, Route::Gateway),
-        Some(AgentKey::SignIn)
-    );
+    // OpenCode through Gateway asks for a session key; whether it runs on it is Gateway's answer's
+    // (`mint_result_for`).
+    assert_eq!(key_without_session(Agent::Opencode, Route::Gateway), None);
     assert_eq!(
         key_without_session(Agent::Opencode, Route::Subscription),
         Some(AgentKey::None)
     );
+}
+
+#[test]
+fn opencode_runs_on_the_session_key_only_where_it_reaches_the_chat_route() {
+    use crate::agent_entries::Agent;
+    use crate::error::Transport;
+    use serde_json::json;
+    let session = AgentKey::Session("nxa_abc.def".into());
+    // Gateway says the key reaches the chat route: OpenCode runs on it.
+    let on = json!({ "token": "nxa_abc.def", "expiresAt": "2026-12-11T00:00:00.000Z", CHAT_COMPLETIONS: true });
+    assert_eq!(
+        mint_result_for(Agent::Opencode, Ok(on)),
+        (Mint::Minted, session.clone())
+    );
+    // Off, or a Gateway that names no such field: OpenCode keeps the launch's own key, quietly.
+    for answer in [
+        json!({ "token": "nxa_abc.def", CHAT_COMPLETIONS: false }),
+        json!({ "token": "nxa_abc.def" }),
+        json!({ "token": "nxa_abc.def", CHAT_COMPLETIONS: "true" }),
+        json!({ "token": "nxa_abc.def", CHAT_COMPLETIONS: null }),
+    ] {
+        assert_eq!(
+            mint_result_for(Agent::Opencode, Ok(answer.clone())),
+            (Mint::NotReached, AgentKey::SignIn),
+            "{answer}"
+        );
+    }
+    assert_eq!(Mint::NotReached.warning(), None);
+    // Claude Code and Codex call no chat route: the field changes nothing for them.
+    for agent in [Agent::Claude, Agent::Codex] {
+        for answer in [
+            json!({ "token": "nxa_abc.def" }),
+            json!({ "token": "nxa_abc.def", CHAT_COMPLETIONS: false }),
+            json!({ "token": "nxa_abc.def", CHAT_COMPLETIONS: true }),
+        ] {
+            assert_eq!(mint_result_for(agent, Ok(answer)), (Mint::Minted, session.clone()));
+        }
+    }
+    // OpenCode reads every other answer as the other agents do: 404/405 and other 4xx keep the launch's own key; a 5xx,
+    // a transport failure or a malformed answer stops the launch.
+    for off in [refused(404, json!({})), refused(405, json!({}))] {
+        assert_eq!(
+            mint_result_for(Agent::Opencode, off),
+            (Mint::NotOffered, AgentKey::SignIn)
+        );
+    }
+    let (mint, key) = mint_result_for(
+        Agent::Opencode,
+        refused(
+            403,
+            json!({ "error": { "message": "refused", "code": "agent_session_token" } }),
+        ),
+    );
+    assert!(matches!(mint, Mint::Refused { status: 403, .. }), "{mint:?}");
+    assert!(mint.warning().is_some());
+    assert_eq!(key, AgentKey::SignIn);
+    for failed in [
+        refused(500, json!({})),
+        refused(503, json!({})),
+        Err(Transport::Timeout.into()),
+        Err(Transport::Unreachable("connection refused".into()).into()),
+        Ok(json!({ CHAT_COMPLETIONS: true })),
+        Ok(json!({ "token": "nx_person", CHAT_COMPLETIONS: true })),
+    ] {
+        let (mint, key) = mint_result_for(Agent::Opencode, failed);
+        assert!(matches!(mint, Mint::Failed(_)), "{mint:?}");
+        assert_eq!(key, AgentKey::None);
+    }
 }
