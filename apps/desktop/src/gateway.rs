@@ -1303,9 +1303,9 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
-    /// Voice mode's voice: one piece of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
-    pub fn say(&self, text: String) -> crate::voice::gateway_voice::Fetching {
-        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), text)
+    /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
+    pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)
     }
 
     /// Search Gateway for the palette (`GET /v1/search`): chats, artifacts, people, teams and models.

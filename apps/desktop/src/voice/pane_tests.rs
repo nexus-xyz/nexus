@@ -17,8 +17,12 @@ struct World {
     ears: Vec<UnboundedSender<Heard>>,
     asks: Vec<(String, UnboundedSender<Chunk>)>,
     said: Vec<String>,
+    more: Vec<String>,
+    closed: bool,
     stops: usize,
     speaking: bool,
+    /// The words the voice has begun, as it reports them.
+    words: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +53,14 @@ impl Speaker for Fake {
         true
     }
 
+    fn more(&mut self, text: &str) {
+        self.0.borrow_mut().more.push(text.to_string());
+    }
+
+    fn close(&mut self) {
+        self.0.borrow_mut().closed = true;
+    }
+
     fn stop(&mut self) {
         let mut world = self.0.borrow_mut();
         world.stops += 1;
@@ -57,6 +69,13 @@ impl Speaker for Fake {
 
     fn speaking(&self) -> bool {
         self.0.borrow().speaking
+    }
+
+    fn progress(&self) -> super::super::speaker::Progress {
+        super::super::speaker::Progress {
+            words: self.0.borrow().words,
+            ..Default::default()
+        }
     }
 }
 
@@ -81,6 +100,35 @@ impl Fake {
                 status: 200,
                 content_type: "text/event-stream".into(),
             },
+            Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
+            Chunk::End,
+        ] {
+            out.unbounded_send(chunk).expect("the pane reads the answer");
+        }
+    }
+
+    /// The agent API streams the last ask's answer as these text deltas, not done yet.
+    fn stream(&self, deltas: &[&str]) {
+        let world = self.0.borrow();
+        let (_, out) = world.asks.last().expect("an ask");
+        out.unbounded_send(Chunk::Head {
+            status: 200,
+            content_type: "text/event-stream".into(),
+        })
+        .expect("the pane reads the answer");
+        for delta in deltas {
+            let data = serde_json::json!({ "delta": delta });
+            out.unbounded_send(Chunk::Data(format!("event: text\ndata: {data}\n\n").into_bytes()))
+                .expect("the pane reads the answer");
+        }
+    }
+
+    /// The streamed answer ends with `messages`.
+    fn done(&self, messages: serde_json::Value) {
+        let done = serde_json::json!({ "status": 200, "conversation": "c-1", "messages": messages });
+        let world = self.0.borrow();
+        let (_, out) = world.asks.last().expect("an ask");
+        for chunk in [
             Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
             Chunk::End,
         ] {
@@ -392,4 +440,48 @@ fn a_long_answer_in_a_short_pane_keeps_its_newest_lines_between_the_mark_and_the
         "{said:?} in {room:?}"
     );
     assert!(said.top() < room.top(), "the start of a long answer is clipped");
+}
+
+#[gpui_kit::test]
+fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = pane(cx);
+    fake.hear(Heard::Turn("Book the Uber.".into()));
+    cx.run_until_parked();
+    let body = fake.0.borrow().asks[0].0.clone();
+    assert!(body.contains("\"voice\":true"), "the agent knows it is spoken: {body}");
+    fake.stream(&["Sure. The Uber", " is about 64 dollars. Want"]);
+    cx.run_until_parked();
+    assert_eq!(
+        state(&pane, cx),
+        VoiceState::Speaking,
+        "the first sentence speaks before the answer ends"
+    );
+    assert_eq!(fake.0.borrow().said, ["Sure."]);
+    assert_eq!(fake.0.borrow().more, ["The Uber is about 64 dollars."]);
+    assert!(!fake.0.borrow().closed);
+
+    // The caption shows the words the voice began, and no more.
+    fake.0.borrow_mut().words = Some(2);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let caption = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.call.caption().0.to_string());
+    assert_eq!(caption(cx), "Sure. The");
+    assert!(shows("voice-caption-said", cx));
+
+    fake.done(
+        serde_json::json!([{ "kind": "answer", "text": "Sure. The Uber is about 64 dollars. Want it?", "model": "m" }]),
+    );
+    cx.run_until_parked();
+    assert_eq!(fake.0.borrow().more, ["The Uber is about 64 dollars.", "Want it?"]);
+    assert!(fake.0.borrow().closed, "the voice ends once it said the rest");
+    assert!(events.borrow().contains(&VoiceEvent::Kept("c-1".into())));
+    fake.finish_speaking();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(state(&pane, cx), VoiceState::Listening);
+    assert_eq!(
+        caption(cx),
+        "Sure. The Uber is about 64 dollars. Want it?",
+        "once said, all of it shows"
+    );
 }

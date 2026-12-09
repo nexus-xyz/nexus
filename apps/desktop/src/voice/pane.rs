@@ -10,6 +10,10 @@
 //! The pane runs the call (`call.rs`): it does each [`Command`] (the ears, the ask, the voice, the timers) and tells
 //! the call what came of it. It redraws only when what it shows changed; the level goes to the mark, which draws
 //! its own frames (`mark.rs`).
+//!
+//! The answer is said as it streams: each sentence goes to the voice as soon as it is whole. While Nexus speaks, the
+//! pane looks at the voice each frame: the caption shows the words it has begun, the one it says now marked, and the
+//! ring follows its loudness. The caption's lines glide up as new ones come; the word under the mark fades in.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,15 +27,16 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent::{self as rules, Message};
 
-use super::ask::AskReading;
+use super::ask::{AskReading, Read};
 use super::call::{Call, Command, Timer, VoiceReply, VoiceState};
 use super::ears::{Heard, Hearing};
+use super::latency::Latency;
 use super::mark::VoiceMark;
 use super::speaker::Speaker;
 use super::spoken::{VoiceSummary, summarize};
 
-/// How often the pane looks whether the voice still speaks.
-const SPEAKING_POLL: Duration = Duration::from_millis(100);
+/// How often the pane looks how far the voice got, and whether it still speaks: each frame, at 30 fps.
+const SPEAKING_POLL: Duration = Duration::from_millis(33);
 /// Without word events the level pulses this often, slower than 3 Hz (`browser-voice.ts`'s `PULSE_MS`).
 const PULSE: Duration = Duration::from_millis(350);
 /// A voice may report silence for a moment after it starts: an end sooner than this is not trusted.
@@ -106,6 +111,7 @@ struct Shown {
     state: VoiceState,
     heard: String,
     said: String,
+    current: Option<std::ops::Range<usize>>,
     problem: Option<String>,
     muted: bool,
 }
@@ -122,8 +128,13 @@ pub struct VoicePane {
     /// The executor's clock and the wall clock when the call started: the call's times are epoch ms.
     origin: (Instant, i64),
     landed: bool,
+    /// The last ask's turn and its waits, for the debug log.
+    latency: Option<(u64, Latency)>,
+    /// The words the voice had begun at the last look.
+    words: Option<usize>,
     _hearing: Option<Task<()>>,
-    _asking: Option<Task<()>>,
+    /// The asks in flight, by turn: one the person talked over still lands its answer in the thread.
+    _asking: Vec<(u64, Task<()>)>,
     _speaking: Option<Task<()>>,
     _yield: Option<Task<()>>,
     _retry: Option<Task<()>>,
@@ -177,8 +188,10 @@ impl VoicePane {
             typing: None,
             origin: (cx.background_executor().now(), wall),
             landed: false,
+            latency: None,
+            words: None,
             _hearing: None,
-            _asking: None,
+            _asking: Vec::new(),
             _speaking: None,
             _yield: None,
             _retry: None,
@@ -209,10 +222,12 @@ impl VoicePane {
     }
 
     fn shown(&self) -> Shown {
+        let (said, current) = self.call.caption();
         Shown {
             state: self.call.state(),
             heard: self.call.heard.clone(),
-            said: self.call.said.clone(),
+            said: said.to_string(),
+            current,
             problem: self.call.problem.clone(),
             muted: self.call.muted(),
         }
@@ -277,16 +292,16 @@ impl VoicePane {
                     Target::Assistant { conversation } => conversation.as_deref(),
                     Target::Session => return cx.emit(VoiceEvent::Relay { turn, words }),
                 };
-                let body = rules::ask_body(&words, conversation);
+                let body = rules::voice_ask_body(&words, conversation);
                 let crate::agent::Stream { mut chunks, _stop } = self.senses.ask(crate::agent::Call::Ask { body });
-                self._asking = Some(cx.spawn(async move |this, cx| {
+                self.latency = Some((turn, Latency::asked(Instant::now())));
+                let task = cx.spawn(async move |this, cx| {
                     let _stop = _stop;
                     let mut reading = AskReading::default();
                     while let Some(chunk) = chunks.next().await {
                         let last = matches!(chunk, crate::agent::Chunk::End | crate::agent::Chunk::Broken);
-                        if let Some(conversation) = reading.chunk(chunk)
-                            && this.update(cx, |pane, cx| pane.keep(conversation, cx)).is_err()
-                        {
+                        let read = reading.chunk(chunk);
+                        if this.update(cx, |pane, cx| pane.read(turn, read, cx)).is_err() {
                             return;
                         }
                         if last {
@@ -297,9 +312,13 @@ impl VoicePane {
                     if let Err(error) = this.update(cx, |pane, cx| pane.answered(turn, reply, cx)) {
                         eprintln!("nexus-desktop-gpui: voice: the answer came after the pane closed: {error}");
                     }
-                }));
+                });
+                let call = &self.call;
+                self._asking.retain(|(asked, _)| call.waits_for(*asked));
+                self._asking.push((turn, task));
             }
             Command::Speak { turn, text } => {
+                self.words = None;
                 if !self.speaker.speak(&text) {
                     self._speaking = None;
                     let now = self.now(cx);
@@ -315,11 +334,13 @@ impl VoicePane {
                         let now = cx.background_executor().now();
                         let go = this.update(cx, |pane, cx| {
                             let speaking = pane.speaker.speaking() || now.duration_since(started) < SPEECH_GRACE;
+                            let pulse = pane.follow_voice(turn, cx);
                             if !speaking {
                                 pane.act(cx, |call, now| call.spoken(turn, now));
                                 return false;
                             }
-                            if now.duration_since(pulsed) >= PULSE {
+                            // A voice with no meter and no words pulses the level on its own.
+                            if pulse && now.duration_since(pulsed) >= PULSE {
                                 pulsed = now;
                                 pane.act(cx, |call, _| call.word(turn));
                             }
@@ -331,6 +352,8 @@ impl VoicePane {
                     }
                 }));
             }
+            Command::More { text, .. } => self.speaker.more(&text),
+            Command::Finish { .. } => self.speaker.close(),
             Command::Hush => {
                 self.speaker.stop();
                 self._speaking = None;
@@ -347,6 +370,62 @@ impl VoicePane {
                 }
             }
         }
+    }
+
+    /// What one chunk of `turn`'s answer gave: its conversation, and the sentences the voice says now.
+    fn read(&mut self, turn: u64, read: Read, cx: &mut Context<Self>) {
+        if let Some((asked, latency)) = self.latency.as_mut()
+            && *asked == turn
+        {
+            let now = Instant::now();
+            if read.text {
+                latency.text(now);
+            }
+            if !read.sentences.is_empty() {
+                latency.sentence(now);
+            }
+        }
+        if let Some(conversation) = read.kept {
+            self.keep(conversation, cx);
+        }
+        if !read.sentences.is_empty() {
+            self.act(cx, |call, _| {
+                for sentence in &read.sentences {
+                    call.streamed(turn, sentence);
+                }
+            });
+        }
+    }
+
+    /// Follow the voice of `turn` for one frame: the words it began go to the caption, its loudness to the ring.
+    /// Whether it gives neither, so the level must pulse on its own.
+    fn follow_voice(&mut self, turn: u64, cx: &mut Context<Self>) -> bool {
+        let progress = self.speaker.progress();
+        if let Some((asked, latency)) = self.latency.as_mut()
+            && *asked == turn
+        {
+            latency.voice(progress.first_bytes, progress.first_sound);
+            if let Some(line) = latency.take_line() {
+                log::debug!("{line}");
+            }
+        }
+        if let Some(loudness) = progress.loudness {
+            self.level.set(loudness);
+        }
+        if let Some(words) = progress.words
+            && self.words != Some(words)
+        {
+            let pulse = progress.loudness.is_none() && self.words.is_some_and(|before| words > before);
+            self.words = Some(words);
+            self.act(cx, |call, _| {
+                call.progress(turn, words);
+                // The system voice has no meter: each word it starts pulses the ring.
+                if pulse {
+                    call.word(turn);
+                }
+            });
+        }
+        progress.words.is_none() && progress.loudness.is_none()
     }
 
     fn heard(&mut self, opening: u64, heard: Heard, cx: &mut Context<Self>) {
@@ -572,6 +651,17 @@ impl Render for VoicePane {
                 })
         });
         let muted = self.call.muted();
+        let (said, current) = self.call.caption();
+        let said = said.to_string();
+        let said_text = StyledText::new(said.clone()).with_highlights(current.map(|word| {
+            (
+                word,
+                HighlightStyle {
+                    background_color: Some(palette.hover),
+                    ..HighlightStyle::default()
+                },
+            )
+        }));
         v_flex()
             .id("voice-pane")
             .debug_selector(|| "voice-pane".into())
@@ -626,7 +716,11 @@ impl Render for VoicePane {
                             .text_size(px(15.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.strong)
-                            .child(state.word()),
+                            // Each state's word fades in, as the mark cross-fades to it.
+                            .child(crate::motion::fade_in(
+                                div().child(state.word()),
+                                ElementId::NamedInteger("voice-word-fade".into(), state as u64),
+                            )),
                     ),
             )
             .child(
@@ -657,7 +751,7 @@ impl Render for VoicePane {
                                 ),
                         )
                     })
-                    .when(!self.call.said.is_empty(), |captions| {
+                    .when(!said.is_empty(), |captions| {
                         captions.child(
                             v_flex()
                                 .id("voice-caption-nexus")
@@ -665,8 +759,9 @@ impl Render for VoicePane {
                                 .flex_shrink(1.)
                                 .min_h(px(0.))
                                 .child(label("Nexus"))
-                                // Live captions: the newest lines, as the voice says them. The box is bottom-aligned and
-                                // clips the older lines above; the whole answer is in the thread and the call's card.
+                                // Live captions: the words the voice has begun, the one it says now marked; the rest
+                                // does not show yet. The box is bottom-aligned and clips the older lines above, which
+                                // glide up as a line comes. The whole answer is in the thread and the call's card.
                                 .child(
                                     v_flex()
                                         .id("voice-caption-said-room")
@@ -676,7 +771,8 @@ impl Render for VoicePane {
                                         .max_h(px(SAID_LINES * SAID_LINE))
                                         .overflow_hidden()
                                         .justify_end()
-                                        .child(
+                                        .child(crate::motion::settle_up(
+                                            "voice-caption-said-settle",
                                             div()
                                                 .id("voice-caption-said")
                                                 .debug_selector(|| "voice-caption-said".into())
@@ -684,8 +780,9 @@ impl Render for VoicePane {
                                                 .text_size(px(16.))
                                                 .line_height(px(SAID_LINE))
                                                 .text_color(palette.strong)
-                                                .child(self.call.said.clone()),
-                                        ),
+                                                .child(said_text)
+                                                .into_any_element(),
+                                        )),
                                 ),
                         )
                     })

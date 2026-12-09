@@ -526,6 +526,10 @@ pub fn ask_body(message: &str, conversation: Option<&str>) -> String {
 /// [`ask_body`] from a named surface (`desktop` for the Mac chat bar), as the web asks from `web`. An agent API without
 /// shared conversations ignores it.
 pub fn ask_body_on(message: &str, conversation: Option<&str>, surface: Option<&str>) -> String {
+    ask_value(message, conversation, surface).to_string()
+}
+
+fn ask_value(message: &str, conversation: Option<&str>, surface: Option<&str>) -> serde_json::Value {
     let mut body = json!({ "message": message, "stream": true });
     if let Some(surface) = surface.filter(|surface| !surface.is_empty()) {
         body["surface"] = json!(surface);
@@ -533,6 +537,14 @@ pub fn ask_body_on(message: &str, conversation: Option<&str>, surface: Option<&s
     if let Some(conversation) = conversation.filter(|id| !id.is_empty()) {
         body["conversation"] = json!(conversation);
     }
+    body
+}
+
+/// [`ask_body`] for a voice turn: `"voice": true` tells the agent its answer is spoken, so it answers in short, plain
+/// sentences. An agent API that does not know the field ignores it.
+pub fn voice_ask_body(message: &str, conversation: Option<&str>) -> String {
+    let mut body = ask_value(message, conversation, None);
+    body["voice"] = json!(true);
     body.to_string()
 }
 
@@ -1579,6 +1591,15 @@ mod tests {
             r#"{"message":"hi","stream":true,"conversation":"c1"}"#
         );
         assert_eq!(ask_body("hi", None), r#"{"message":"hi","stream":true}"#);
+    }
+
+    #[test]
+    fn a_voice_ask_says_it_is_spoken_and_a_typed_one_does_not() {
+        assert_eq!(
+            voice_ask_body("hi", Some("c1")),
+            r#"{"message":"hi","stream":true,"conversation":"c1","voice":true}"#
+        );
+        assert!(!ask_body("hi", Some("c1")).contains("voice"));
     }
 
     const RECORDED: &str = concat!(
