@@ -543,7 +543,7 @@ impl Workbench {
     /// counts from the tree's root across projects.
     ///
     /// The child has the parent's organization and route (the person's own sign-in for an agent Gateway has no route
-    /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's own login), and the
+    /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's account chosen in Settings), and the
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
@@ -766,7 +766,7 @@ impl Workbench {
             );
         }
         // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
-        // on that agent's own login ([`child_via`], `account` below).
+        // on that agent's account chosen in Settings ([`child_via`], `account` below).
         if child.agent != p.agent && self.config().cross_agent_off {
             return refuse(
                 OrchCode::AgentNotAllowed,
@@ -858,8 +858,13 @@ impl Workbench {
                 fast: false,
                 via: child_via(child.agent, p.via),
                 provider: None,
-                // The parent's plan account, for the same agent only: a Claude account is no Codex login.
-                account: p.account.clone().filter(|_| child.agent == p.agent),
+                // The parent's plan account for the same agent. A Claude account is no Codex login, so a child of
+                // another agent starts where that agent's new sessions start: its account chosen in Settings.
+                account: if child.agent == p.agent {
+                    p.account.clone()
+                } else {
+                    self.active_account_of(child.agent)
+                },
                 status: ThreadStatus::Starting,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
