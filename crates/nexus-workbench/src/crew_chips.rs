@@ -1,6 +1,6 @@
-//! What the session screen says about a session's crew of linked sessions (desktop-linked-sessions.md, "The crew in the
-//! app"): the chips under the composer, and how many sessions below it still work (for its Stop). Read from the
-//! summaries' live fields, never from the log.
+//! What the session screen says about a session's subsessions and its parent (desktop-linked-sessions.md, "The crew
+//! in the app"): the chips under the composer, and how many subsessions below it still work (for its Stop). Read from
+//! the summaries' live fields, never from the log.
 //!
 //! The tests are in `crew_chips/tests.rs`. No I/O and no screen code here.
 
@@ -176,8 +176,8 @@ pub fn crew_chips(facts: &Facts, place: &Place) -> Vec<Chip> {
             "send a message to continue".to_string()
         } else {
             match place.root_title.as_deref().filter(|title| !title.trim().is_empty()) {
-                Some(title) => format!("write to the top session «{title}» to continue"),
-                None => "write to the top session to continue".to_owned(),
+                Some(title) => format!("write to the session you started, «{title}», to continue"),
+                None => "write to the session you started to continue".to_owned(),
             }
         };
         let why = if let Some(trip) = facts.crew_spend_trip {
