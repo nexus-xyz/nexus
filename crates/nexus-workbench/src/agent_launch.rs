@@ -1,5 +1,7 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
+pub mod gateway;
+
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::provider::{
@@ -195,6 +197,18 @@ pub async fn prepare_with_auto(
     home: Option<&str>,
     auto: Option<AutoContext<'_>>,
 ) -> Result<(Option<String>, Vec<String>), String> {
+    prepare_for_launch(client, request, program, env, home, auto, false).await
+}
+
+async fn prepare_for_launch(
+    client: &Client,
+    request: &crate::LaunchRequest,
+    program: &Path,
+    mut env: HashMap<String, String>,
+    home: Option<&str>,
+    mut auto: Option<AutoContext<'_>>,
+    use_cloud_models: bool,
+) -> Result<(Option<String>, Vec<String>), String> {
     let agent = request.agent;
     let entry = agent.coding().map(|coding| coding.entry());
     let through_gateway = entry.is_none_or(|entry| entry.billing.gateway.is_some());
@@ -219,7 +233,31 @@ pub async fn prepare_with_auto(
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
-    crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
+    let probe = use_cloud_models
+        && agent == SessionAgent::Codex
+        && request.via == Via::Subscription
+        && agents::is_auto_name(request.model.as_deref())
+        && auto.is_some();
+    let payer_env = if probe { env.clone() } else { std::mem::take(&mut env) };
+    crate::computer::settings::check_launch_payer(request, program.to_path_buf(), payer_env).await?;
+    let known = if probe {
+        if let Some(dir) = &request.account_dir
+            && let Some(variable) = crate::accounts::account_variable(agent)
+        {
+            env.insert(variable.into(), dir.to_string_lossy().into_owned());
+        }
+        nexus_local_agents::agents::local(nexus_agents::Agent::Codex)
+            .models(program, &path_env, None, Some(&env))
+            .await
+    } else {
+        None
+    };
+    if let (Some(known), Some(auto)) = (&known, &mut auto) {
+        if known.is_empty() {
+            return Err("Codex listed no models for this account. Pick a model or check your sign-in.".into());
+        }
+        auto.installed.clone_from(known);
+    }
     // agy's model is its own id, as `agy models` lists it. The session sets it as it opens
     // (`session/set_config_option`), never on agy's command line; none is agy's default.
     let model = if !through_gateway {
@@ -239,6 +277,16 @@ pub async fn prepare_with_auto(
     } else {
         choose_model(client, request.agent, request.model.as_deref()).await?
     };
+    if let (Some(known), Some(model)) = (&known, &model) {
+        let wanted = model_key(model);
+        if !known.iter().any(|entry| {
+            model_key(&entry.id) == wanted || entry.resolved_id.as_deref().is_some_and(|id| model_key(id) == wanted)
+        }) {
+            return Err(format!(
+                "Auto chose {model}, which Codex did not list for this account. Pick a model available on this machine."
+            ));
+        }
+    }
     let mut args = request.args.clone();
     if through_gateway
         && let Some(model) = &model
@@ -685,6 +733,16 @@ pub async fn open_session(
     facts: &crate::provider::SessionFacts,
 ) -> Result<OpenedSession, String> {
     let (model, args) = prepare_with_auto(client, request, program, env, home, auto).await?;
+    open_prepared_session(client, request, model, args, facts).await
+}
+
+async fn open_prepared_session(
+    client: &Client,
+    request: &crate::LaunchRequest,
+    model: Option<String>,
+    args: Vec<String>,
+    facts: &crate::provider::SessionFacts,
+) -> Result<OpenedSession, String> {
     let mut body = json!({
         "agent": request.agent.as_str(),
         "via": request.via.as_str(),
