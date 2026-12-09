@@ -43,6 +43,12 @@ pub trait Machine: Send + Sync + 'static {
     /// Whether the organization allows sessions on a person's own subscription (`agentSubscriptions`). False when
     /// it cannot be read.
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool>;
+    /// [`subscriptions_allowed`](Machine::subscriptions_allowed), or why the check failed: a rate limit or a failed
+    /// read is not the organization's answer. By default it never fails, and false reads as plans turned off.
+    fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool>> {
+        let allowed = self.subscriptions_allowed();
+        Box::pin(async move { Ok(allowed.await) })
+    }
     /// The installed agent's own models ([`crate::agent_models::discover`]); None when discovery fails.
     fn discover_models(
         &self,
@@ -1375,7 +1381,7 @@ impl Api {
                         crate::driver::label(args.target.agent)
                     ));
                 }
-                if args.target.via == Via::Subscription && !self.machine.subscriptions_allowed().await {
+                if args.target.via == Via::Subscription && !self.machine.subscriptions_check().await? {
                     return Err("Your organization has subscription plans turned off.".into());
                 }
                 json(self.wb.switch_agent(&args.thread_id, args.target).await)
