@@ -381,12 +381,11 @@ Settings › App shows the version, channel and state, with Check for updates an
 
 There are two channels: stable (`desktop/stable/`) and beta (`desktop-oss/beta/`, the `-beta.<N>` releases of this
 repository). Settings › App's Update channel picks Stable or Beta, for everyone, Nexus employees included. A stable
-build starts on Stable. A beta build, and an internal build from before the beta replaced it, starts on Beta. Beta
-reads the beta and stable feeds and takes the newer release. Each feed is checked with its own channel's key. Back on
-Stable, a beta or internal build stays until a stable release is newer than it. No build reads the internal feed
-(`desktop/internal/`) any more. A version without the choice refuses a beta: install a beta by
-hand from this repository's [releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken
-sends you to that page too, not to the stable download page.
+build starts on Stable. A beta build starts on Beta. Beta reads the beta and stable feeds and takes the newer release.
+Each feed is checked with its own channel's key. Back on Stable, a beta build stays until a stable release is newer than
+it. A version without the choice refuses a beta: install a beta by hand from this repository's
+[releases](https://github.com/nexus-xyz/nexus/releases). A beta whose update key is broken sends you to that page too,
+not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
 - Windows: the installer runs silently with `/UPDATE` after the app quits, then starts the new version.
