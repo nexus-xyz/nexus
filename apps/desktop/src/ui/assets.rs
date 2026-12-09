@@ -85,6 +85,9 @@ const MARKS: &[(&str, &[u8])] = &[
     ("nexus", held!("marks/nexus.svg")),
 ];
 
+pub const MARK_STAND_IN: &str = "held/stand-in.svg";
+const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../assets/held/stand-in.svg");
+
 type MarkFile = (&'static str, &'static [u8]);
 
 // Maker, light theme, dark theme.
@@ -239,8 +242,7 @@ pub fn has_mark(maker: &str) -> bool {
 
 pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
     if let Some((_, light, dark_file)) = COLORED_MARKS.iter().find(|(name, _, _)| *name == maker) {
-        let (path, _) = if dark { dark_file } else { light };
-        return Some(Mark::Colored(path));
+        return Some(colored_or_stand_in(if dark { *dark_file } else { *light }));
     }
     if maker == "nexus" {
         return Some(Mark::Tinted(APP_MARK.into()));
@@ -251,8 +253,19 @@ pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
         .then(|| Mark::Tinted(format!("marks/{maker}.svg").into()))
 }
 
+fn colored_or_stand_in((path, bytes): MarkFile) -> Mark {
+    if bytes == MARK_STAND_IN_BYTES {
+        Mark::Tinted(MARK_STAND_IN.into())
+    } else {
+        Mark::Colored(path)
+    }
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == MARK_STAND_IN {
+            return Ok(Some(Cow::Borrowed(MARK_STAND_IN_BYTES)));
+        }
         if path == WORDMARK {
             return Ok(Some(Cow::Borrowed(held!("brand/nexus-wordmark.svg"))));
         }
@@ -375,6 +388,17 @@ mod tests {
                 "{path} lacks {fill}"
             );
         }
+    }
+
+    #[test]
+    fn a_missing_colored_mark_uses_a_tinted_ring() {
+        let staged = ("marks/missing.svg", MARK_STAND_IN_BYTES);
+        let Mark::Tinted(path) = colored_or_stand_in(staged) else {
+            panic!("expected the tinted stand-in");
+        };
+        let loaded = Assets.load(&path).unwrap().unwrap();
+        assert_eq!(&*loaded, MARK_STAND_IN_BYTES);
+        assert!(std::str::from_utf8(&loaded).unwrap().contains("currentColor"));
     }
 
     #[test]

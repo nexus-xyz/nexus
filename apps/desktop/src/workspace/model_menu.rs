@@ -157,6 +157,8 @@ pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement
         Some(crate::assets::Mark::Tinted(path)) => {
             let ink = if maker == "nexus" {
                 palette.foreground
+            } else if path.as_ref() == crate::assets::MARK_STAND_IN {
+                palette.strong
             } else {
                 crate::assets::mark_color(maker).unwrap_or(palette.strong)
             };
