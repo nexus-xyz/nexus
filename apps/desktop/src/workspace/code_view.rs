@@ -2879,9 +2879,7 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
-                        agent
-                            .or_else(|| self.code_session().map(|session| session.agent))
-                            .map(|agent| (agent, model.as_deref())),
+                        agent.or_else(|| self.code_session().map(|session| session.agent)),
                         status == TurnStatus::Error,
                         frame,
                         palette,

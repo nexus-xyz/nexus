@@ -1,106 +1,59 @@
-use super::{
-    SessionAgent, harness_model_maker, listed_models, maker_initial, maker_of, model_row_maker, provider_model_maker,
-};
+use super::{SessionAgent, harness_mark, listed_models, maker_initial, maker_of, provider_model_maker};
 
 #[test]
 fn harness_model_slots_use_the_agent_mark() {
     use SessionAgent::{Antigravity, Claude, Codex, Opencode};
 
-    for (slot, agent, model, expected) in [
-        ("Code chip", Opencode, Some("anthropic/claude-opus-4"), "opencode"),
-        ("Code footer", Opencode, Some("xai/grok-4"), "opencode"),
-        ("launch payer", Claude, Some("claude-opus-4"), "anthropic"),
-        ("agent detail head", Antigravity, Some("gpt-5"), "google"),
-        ("side chat chip", Antigravity, Some("claude-opus-4"), "google"),
-        ("side chat Default row", Opencode, None, "opencode"),
-        ("side chat model row", Claude, Some("claude-opus-4"), "anthropic"),
-        ("side chat footer", Codex, Some("gpt-5.1-codex"), "openai"),
+    for (slot, agent, expected) in [
+        ("Code chip", Opencode, "opencode"),
+        ("Code footer", Opencode, "opencode"),
+        ("launch payer", Claude, "anthropic"),
+        ("agent detail head", Antigravity, "google"),
+        ("side chat chip", Antigravity, "google"),
+        ("side chat Default row", Opencode, "opencode"),
+        ("side chat model row", Claude, "anthropic"),
+        ("side chat footer", Codex, "openai"),
+        ("launch Default row", Opencode, "opencode"),
+        ("launch Auto row", Opencode, "opencode"),
+        ("launch unknown model row", Opencode, "opencode"),
+        ("launch qualified unknown model row", Opencode, "opencode"),
+        ("launch model row", Opencode, "opencode"),
+        ("blocked OpenCode row", Opencode, "opencode"),
         #[cfg(feature = "grok")]
-        ("Grok Default detail head", SessionAgent::Grok, None, "grok"),
+        ("Grok Default detail head", SessionAgent::Grok, "grok"),
         #[cfg(feature = "grok")]
-        ("Grok model detail head", SessionAgent::Grok, Some("grok-4"), "grok"),
+        ("Grok model detail head", SessionAgent::Grok, "grok"),
     ] {
-        assert_eq!(harness_model_maker(agent, model), expected, "{slot}");
+        assert_eq!(harness_mark(agent), expected, "{slot}");
         assert!(crate::assets::has_mark(expected));
     }
 }
 
 #[test]
-fn shared_picker_rows_use_the_mark_for_their_context() {
-    for (slot, harness, model, catalog_maker, expected) in [
-        (
-            "launch Default row",
-            Some(SessionAgent::Opencode),
-            None,
-            None,
-            "opencode",
-        ),
-        (
-            "launch Auto row",
-            Some(SessionAgent::Opencode),
-            Some("auto"),
-            None,
-            "opencode",
-        ),
-        (
-            "launch unknown model row",
-            Some(SessionAgent::Opencode),
-            Some("mystery"),
-            None,
-            "opencode",
-        ),
-        (
-            "launch qualified unknown model row",
-            Some(SessionAgent::Opencode),
-            Some("openrouter/someone/unknown-model"),
-            None,
-            "opencode",
-        ),
-        (
-            "launch model row",
-            Some(SessionAgent::Opencode),
-            Some("anthropic/claude-opus-4"),
-            Some("anthropic"),
-            "opencode",
-        ),
-        (
-            "blocked OpenCode row",
-            Some(SessionAgent::Opencode),
-            Some("xai/grok-4"),
-            Some("xai"),
-            "opencode",
-        ),
-        ("Gateway Auto row", None, None, None, "nexus"),
+fn gateway_picker_rows_use_the_model_mark() {
+    for (slot, model, catalog_maker, expected) in [
+        ("Gateway Auto row", None, None, "nexus"),
         (
             "Gateway model row",
-            None,
             Some("deepseek/deepseek-v4.1-flash"),
             None,
             "deepseek",
         ),
         (
             "blocked Gateway row",
-            None,
             Some("custom/model"),
             Some("example-ai"),
             "example-ai",
         ),
-        (
-            "Gateway catalog override",
-            None,
-            Some("deepseek/glm-5.3"),
-            Some("zai"),
-            "zai",
-        ),
+        ("Gateway catalog override", Some("deepseek/glm-5.3"), Some("zai"), "zai"),
         (
             "Gateway catalog fallback",
-            None,
             Some("deepseek/glm-5.3"),
             Some("example-ai"),
             "deepseek",
         ),
     ] {
-        let actual = model_row_maker(harness, model, catalog_maker);
+        let actual = provider_model_maker(model, catalog_maker);
         assert_eq!(actual.as_deref(), Some(expected), "{slot}");
     }
 }
@@ -143,7 +96,7 @@ fn gateway_picker_rows_infer_makers_of_qualified_model_ids() {
         ("xai/grok-4", "xai"),
     ] {
         assert_eq!(
-            model_row_maker(None, Some(model), None).as_deref(),
+            provider_model_maker(Some(model), None).as_deref(),
             Some(maker),
             "{model}"
         );
@@ -185,10 +138,7 @@ fn turn_footer_marks_follow_agent_switch_events() {
         let marks = blocks_at(events[start..].iter().cloned())
             .into_iter()
             .filter_map(|block| match block {
-                Block::Turn { agent, model, .. } => Some(harness_model_maker(
-                    agent.unwrap_or(SessionAgent::Opencode),
-                    model.as_deref(),
-                )),
+                Block::Turn { agent, .. } => Some(harness_mark(agent.unwrap_or(SessionAgent::Opencode))),
                 _ => None,
             })
             .collect::<Vec<_>>();

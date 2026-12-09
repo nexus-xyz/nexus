@@ -9,7 +9,7 @@ use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;
 
 use super::glyph;
-use super::model_menu::{harness_model_maker, maker_mark};
+use super::model_menu::{harness_mark, maker_mark};
 use crate::palette::Palette;
 
 /// Icon buttons inside transcript blocks, footers and message actions: 24 square, a 14 icon.
@@ -70,7 +70,7 @@ pub(super) fn line(
     id: impl Into<ElementId>,
     words: String,
     tip: Option<SharedString>,
-    turn: Option<(SessionAgent, Option<&str>)>,
+    agent: Option<SessionAgent>,
     failed: bool,
     frame: Option<super::message_actions::Frame>,
     palette: Palette,
@@ -93,8 +93,8 @@ pub(super) fn line(
                 let details = h_flex()
                     .min_w(px(0.))
                     .gap(px(4.))
-                    .when_some(turn, |details, (agent, model)| {
-                        details.child(maker_mark(harness_model_maker(agent, model), 12., palette))
+                    .when_some(agent, |details, agent| {
+                        details.child(maker_mark(harness_mark(agent), 12., palette))
                     })
                     .child(words);
                 line.child(super::message_actions::fade("answer-line-fade", details, frame))

@@ -3,7 +3,7 @@
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
-use crate::workspace::model_menu::harness_model_maker;
+use crate::workspace::model_menu::harness_mark;
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
@@ -277,7 +277,7 @@ impl SideChat {
                     "Default".into(),
                     None,
                     selected.is_none(),
-                    Some(harness_model_maker(agent, None)),
+                    Some(harness_mark(agent)),
                     p,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
@@ -289,7 +289,7 @@ impl SideChat {
                     model.name.clone().into(),
                     None,
                     selected == Some(id.as_str()),
-                    Some(harness_model_maker(agent, Some(&id))),
+                    Some(harness_mark(agent)),
                     p,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))

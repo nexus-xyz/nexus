@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use nexus_workbench::event::SessionAgent;
 
-use super::model_menu::{maker_mark, model_row_maker};
+use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use crate::model::{AUTO, ModelChoice};
 use crate::palette::Palette;
 use crate::setup::Fixer;
@@ -41,7 +41,10 @@ pub(super) fn render_blocked_models(
     blocked_models(models, query)
         .into_iter()
         .map(|model| {
-            let maker = model_row_maker(harness, Some(&model.id), Some(&model.maker));
+            let maker = match harness {
+                Some(agent) => Some(harness_mark(agent).into()),
+                None => provider_model_maker(Some(&model.id), Some(&model.maker)),
+            };
             let lock = org_lock(Item::Model, &model.id, &model.name, org);
             v_flex()
                 .id(SharedString::from(format!("blocked-model-{}", model.id)))

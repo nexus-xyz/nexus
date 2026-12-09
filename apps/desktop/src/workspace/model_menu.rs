@@ -151,20 +151,8 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
 }
 
 /// Every model in a harness takes the agent's mark.
-pub(super) fn harness_model_maker(agent: SessionAgent, _model: Option<&str>) -> &'static str {
+pub(super) fn harness_mark(agent: SessionAgent) -> &'static str {
     agent_maker(agent)
-}
-
-/// Choose the mark for a row shared by harness and direct Gateway pickers.
-pub(super) fn model_row_maker(
-    harness: Option<SessionAgent>,
-    model: Option<&str>,
-    catalog_maker: Option<&str>,
-) -> Option<String> {
-    match harness {
-        Some(agent) => Some(harness_model_maker(agent, model).into()),
-        None => provider_model_maker(model, catalog_maker),
-    }
 }
 
 /// The mark for a raw provider model, or None when its maker is unknown.

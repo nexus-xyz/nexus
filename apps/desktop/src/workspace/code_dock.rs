@@ -1677,10 +1677,7 @@ impl Workspace {
                     .child(
                         chip(
                             "code-model-chip",
-                            Some(super::model_menu::harness_model_maker(
-                                session.agent,
-                                shown.model.as_deref(),
-                            )),
+                            Some(super::model_menu::harness_mark(session.agent)),
                             model_label.clone(),
                             open == Some(Menu::Model),
                             palette,
