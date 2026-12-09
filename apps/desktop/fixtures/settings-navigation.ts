@@ -93,6 +93,7 @@ export function settingsNav({ desktop, managedGateway = false, serverPages, bill
             { label: "Theme", description: "Follow your system, or choose light or dark mode.", anchor: "theme", keywords: ["appearance", "color", "colour"] },
             ...(desktop ? [{ label: "Text size", description: "Scale text in the app, code, and terminal.", anchor: "text-size", keywords: ["font", "zoom", "larger", "smaller", "scale"] }] : []),
             { label: "Reduce motion", description: "Reduce animated effects in the app.", anchor: "reduce-motion", keywords: ["animations", "movement", "accessibility"] },
+            { label: "Agent logos", description: "Show which agent runs each session, as Claude's or Codex's mark.", anchor: "agent-logos", keywords: ["icon", "claude", "codex", "provider", "harness", "badge"] },
             { label: "Notifications", description: "Get an alert when a session needs your attention.", anchor: "notifications", keywords: ["alerts", "sound", "banner", "finished", "completion"] },
             { label: "Keyboard shortcuts", description: "Find keyboard commands for moving around Nexus.", anchor: "shortcuts", keywords: ["hotkeys", "keybindings", "keys"] },
             ...(personal ? [] : [{ label: "Show when I'm online", description: "Let teammates see when you have Nexus open, and what you are doing.", anchor: "show-online", keywords: ["presence", "online", "status", "team", "privacy", "green dot", "activity"] }]),

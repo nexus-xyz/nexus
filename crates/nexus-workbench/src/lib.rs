@@ -27,6 +27,7 @@ pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod attention;
+pub mod attribution;
 pub mod awake;
 pub mod browser_routing;
 pub mod changes_source;
@@ -3956,6 +3957,7 @@ impl Workbench {
         title: &str,
         body: &str,
         path: &str,
+        footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
         let record = self.record(thread_id)?;
         let worktree = record
@@ -3974,7 +3976,7 @@ impl Workbench {
         if title.is_empty() {
             return Err("Give the pull request a title.".into());
         }
-        let (body, path) = (body.to_string(), path.to_string());
+        let (body, path, footer) = (body.to_string(), path.to_string(), footer.cloned());
         let marked = self.inner.host.marks_commits().await;
         let url = tokio::task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
@@ -3986,6 +3988,12 @@ impl Workbench {
                     .split_once('/')
                     .map_or(worktree.base.clone(), |(_, name)| name.to_string())
             });
+            let body = match &footer {
+                Some(footer) if git::may_carry_footer(dir, footer.own_repos_only, &path) => {
+                    attribution::with_footer(&body, &footer.text)
+                }
+                _ => body,
+            };
             git::pull_request(dir, &base, &title, &body, &path)
         })
         .await
@@ -5605,6 +5613,19 @@ impl Workbench {
                 &launch.session_mcp,
                 allow_reads,
             );
+            // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
+            let dir = self
+                .config()
+                .instructions
+                .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
+            let text = harness::opencode::instructions_text(&launch.session_mcp);
+            match driver::instructions_file_with_text(&dir, &text) {
+                Ok(file) => harness::opencode::with_instructions(&mut launch.spawn.env, &file),
+                Err(error) => eprintln!(
+                    "nexus-workbench: could not write the agent instructions in {}: {error}",
+                    dir.display()
+                ),
+            }
         }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));

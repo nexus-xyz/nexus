@@ -105,6 +105,36 @@ fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn opencode_reads_the_media_guidance_from_an_instructions_file_its_config_names() {
+    use nexus_workbench::driver::MEDIA_GUIDANCE;
+
+    let s = setup("opencode-instructions", Default::default());
+    let session = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Opencode,
+            permission_mode: PermissionMode::AcceptEdits,
+            orchestration: false,
+            ..new_root(&s.project, "hello")
+        },
+    )
+    .await;
+    let config = &opencode_configs(&s)[0];
+    let files = config["instructions"].as_array().expect("an instructions list");
+    assert_eq!(files.len(), 1, "{config}");
+    let text = std::fs::read_to_string(files[0].as_str().expect("a path")).expect("the instructions file");
+    assert!(text.contains(MEDIA_GUIDANCE));
+    let args = std::fs::read_to_string(s.host.memory.join("args")).expect("the stand-in reports its arguments");
+    assert_eq!(args.trim(), r#"["acp"]"#);
+    let events = s.workbench.events(&session.id, 0).expect("session events");
+    assert!(!events.iter().any(|stored| matches!(
+        &stored.event, WbEvent::User { text, .. } if text.contains(MEDIA_GUIDANCE)
+    )));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
     use nexus_workbench::{mcp_servers::SessionMcp, orchestra::SERVER};
     use serde_json::json;
