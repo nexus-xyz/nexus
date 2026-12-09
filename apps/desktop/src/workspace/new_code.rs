@@ -973,7 +973,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_overview_loaded;
+        self.new_session_unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         self.open_new_code(window, cx);
         self.code_form.plain = self.new_session_plain(cx);
@@ -1012,7 +1012,7 @@ impl Workspace {
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
     /// later click show the same row. Only while nothing was typed, attached or opened there yet.
     pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_overview_loaded {
+        if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
         self.new_session_unsettled = false;

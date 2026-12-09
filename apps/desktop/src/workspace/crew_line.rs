@@ -51,7 +51,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code);
+            .chain(&self.code_list.archived);
         let crews = Crews::new(sessions.map(|session| Session {
             id: &session.id,
             parent: session.parent.as_deref(),

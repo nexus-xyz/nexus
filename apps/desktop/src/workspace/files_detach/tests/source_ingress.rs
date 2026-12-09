@@ -59,8 +59,8 @@ fn seed_ide_sessions(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) 
         let code = workspace.code.as_ref().expect("local fixture store");
         let (projects, archived) = code.reader().overview();
         workspace.projects = projects.expect("fixture projects with their stored sessions");
-        workspace.archived_code = archived.expect("fixture archive");
-        workspace.code_overview_loaded = true;
+        workspace.code_list.archived = archived.expect("fixture archive");
+        workspace.code_list.loaded = true;
         assert!(workspace.session_by_id(THREAD).is_some());
         cx.notify();
     });
