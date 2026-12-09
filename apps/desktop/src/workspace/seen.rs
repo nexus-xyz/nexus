@@ -156,7 +156,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| project.sessions.iter())
-            .chain(self.archived_code.iter())
+            .chain(self.code_list.archived.iter())
             .flat_map(|session| {
                 std::iter::once((session.id.as_str(), session.updated_at)).chain(
                     session
