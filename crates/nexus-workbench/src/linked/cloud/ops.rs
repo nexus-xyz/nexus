@@ -64,6 +64,9 @@ impl CloudView {
             last_message: cut_message(&text),
             cost_usd: 0.0,
             branch: None,
+            base: None,
+            changes: None,
+            tests: crate::branch_changes::tests_line(&text),
             seq,
         };
         Some((result, turn.is_none()))
@@ -200,6 +203,10 @@ impl Workbench {
                 has_result: view.result().is_some(),
                 waiting_on: None,
                 location: Some(super::ChildTransport::Gateway),
+                branch: None,
+                base: None,
+                diff: None,
+                group_id: None,
             });
         }
         Ok(children)

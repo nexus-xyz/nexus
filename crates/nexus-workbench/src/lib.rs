@@ -29,6 +29,7 @@ pub mod attachments;
 pub mod attention;
 pub mod attribution;
 pub mod awake;
+pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
@@ -175,6 +176,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agents::{Take, TaskBook};
+pub use crate::branch_changes::{BranchChanges, ChangedFile, DiffStat};
 use crate::changes_source::{checkpoint_prefix, seq_of};
 pub use crate::diff_source::{Commit, DiffSource, DiffTargets};
 use crate::driver::{Background, Out, Protocol, Say};
@@ -3391,6 +3393,7 @@ impl Workbench {
                 pull_request: None,
                 pull_requests: Vec::new(),
                 review: None,
+                changes: None,
             })
         })
         .await
@@ -3432,6 +3435,7 @@ impl Workbench {
                     number: review.number,
                     url: review.url,
                 }),
+                changes: None,
             })
         })
         .await
@@ -3704,6 +3708,7 @@ impl Workbench {
                 pull_request: None,
                 pull_requests: Vec::new(),
                 review,
+                changes: None,
             })
         })
         .await
@@ -3934,26 +3939,73 @@ impl Workbench {
     /// After a turn: what the folder looks like now, named by the turn's end event (off the runtime's workers), then
     /// `written`. The run's next turn waits for it (`send_lined_up`); `Out::Result` armed it (`LiveState::checkpoint`)
     /// when it took that turn's message.
+    ///
+    /// A subsession in a worktree also gets what its branch changed against its base, from that checkpoint
+    /// ([`branch_changes`]), saved on its worktree before `written`: its result waits for them
+    /// (`linked::results`), then its parent is told it moved.
     fn checkpoint_after(&self, thread_id: &str, seq: i64, written: watch::Sender<bool>) {
         // An archived session keeps no checkpoints (see `drop_checkpoints`), nor does a side chat (side_chat.rs).
-        let Some(dir) = self
+        let Some((record, dir)) = self
             .record(thread_id)
             .ok()
             .filter(|record| !record.summary.archived && !record.summary.side_chat)
-            .and_then(|record| self.workdir(&record))
+            .and_then(|record| self.workdir(&record).map(|dir| (record, dir)))
         else {
             let _ = written.send(true);
             return;
         };
+        // A subsession in a worktree: its result waits for this checkpoint (`linked::results`).
+        let holds_result = record.summary.parent_thread_id.is_some() && record.summary.worktree.is_some();
+        // The base a subsession's branch is measured against: its worktree's.
+        let base = record
+            .summary
+            .worktree
+            .as_ref()
+            .filter(|worktree| record.summary.parent_thread_id.is_some() && !worktree.removed)
+            .map(|worktree| worktree.base.clone());
         let refname = format!("{}{seq:010}", checkpoint_prefix(thread_id));
         self.checkpoints().insert(thread_id.to_string(), written.subscribe());
+        let this = self.clone();
+        let id = thread_id.to_string();
+        // Only git runs off the runtime: saving the changes and telling the parent go back on it, where every other
+        // save and offer runs, so their locks are never taken from two threads at once.
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            if git::in_repo(&dir)
-                && let Err(error) = git::checkpoint(&dir, &refname)
-            {
-                eprintln!("nexus-workbench: checkpoint {refname}: {error}");
+            let mut checkpointed = false;
+            if git::in_repo(&dir) {
+                match git::checkpoint(&dir, &refname) {
+                    Ok(()) => checkpointed = true,
+                    Err(error) => eprintln!("nexus-workbench: checkpoint {refname}: {error}"),
+                }
             }
-            let _ = written.send(true);
+            let changes = base.filter(|_| checkpointed).and_then(|base| {
+                match branch_changes::branch_changes(&dir, &base, &refname, seq) {
+                    Ok(changes) => Some(changes),
+                    Err(error) => {
+                        eprintln!("nexus-workbench: {id}: changes against {base}: {error}");
+                        None
+                    }
+                }
+            });
+            runtime.spawn(async move {
+                if let Some(changes) = changes {
+                    let saved = this.change_at(&id, false, |record| {
+                        if let Some(worktree) = record.summary.worktree.as_mut()
+                            && worktree.changes.as_ref().is_none_or(|known| known.seq <= seq)
+                        {
+                            worktree.changes = Some(changes);
+                        }
+                    });
+                    if let Err(error) = saved {
+                        eprintln!("nexus-workbench: {id}: {error}");
+                    }
+                }
+                let _ = written.send(true);
+                // Its result waited for this: its parent offers it now.
+                if holds_result {
+                    this.child_moved(&id);
+                }
+            });
         });
     }
 
@@ -4201,6 +4253,8 @@ impl Workbench {
     pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32> {
         // A turn's end reaches the log before its checkpoint ref exists. Validate after that write, including busy state.
         self.checkpoint_written(thread_id).await;
+        // A subsession whose turn just ended holds the revert until what its branch changed is measured.
+        self.children_measured(thread_id).await;
         let busy = |this: &Workbench| -> Result<bool> {
             let live_busy = this.live(thread_id).is_some_and(|live| {
                 let state = live.state();
@@ -4484,6 +4538,8 @@ impl Workbench {
         }
         // A slash command goes alone: Claude Code runs it only as the whole message. The results go after its turn.
         let batch = if person && !text.trim_start().starts_with('/') {
+            // A result still being measured goes with this message too.
+            self.children_measured(thread_id).await;
             self.results_for_person(&record)?
         } else {
             None
@@ -4569,9 +4625,8 @@ impl Workbench {
             })
             .await;
         }
-        let started = self
-            .start(record, say, user.seq, StartTurn::message(person), admitted_execution)
-            .await;
+        // Boxed: `start` is a large future, and every caller up to a phone's request would carry it inline.
+        let started = Box::pin(self.start(record, say, user.seq, StartTurn::message(person), admitted_execution)).await;
         if started.is_ok()
             && let Some(batch) = batch
         {

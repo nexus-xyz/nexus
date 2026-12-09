@@ -976,6 +976,7 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         });
         store.insert_thread(&unsent).unwrap_or_else(|e| panic!("{e}"));
         // Its worktree saved, and nothing logged yet: setup was still running.

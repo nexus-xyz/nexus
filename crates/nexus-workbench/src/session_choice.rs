@@ -536,9 +536,13 @@ impl Workbench {
             }
             return Ok(here());
         }
-        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|summary| {
-            let runs_as = self.runs_as(&summary);
-            json!({"choice":"new", "session_id":summary.id, "branch":summary.worktree.map(|w|w.branch), "status":"starting", "runsAs":runs_as})
+        // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
+        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|started| {
+            let runs_as = self.runs_as(&started.summary);
+            let branch = started
+                .branch
+                .or_else(|| started.summary.worktree.map(|w| w.branch));
+            json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "status":"starting", "runsAs":runs_as})
         })
     }
 }
