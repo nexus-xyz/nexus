@@ -1039,7 +1039,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view = View::Code(super::code_view::CodeView::new(session.into(), window, cx));
+        let view = View::Code(super::code_view::CodeView::new(session.into(), window, cx));
+        self.set_view(view, cx);
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Browser;
         self.side.open = true;
