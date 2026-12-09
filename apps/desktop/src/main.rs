@@ -76,7 +76,7 @@ pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i
 use gpui_kit::*;
 
 use crate::workspace::{
-    AskAboutNexus, FindChat, MaximizeTerminal, NewErrand, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
+    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
     SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
@@ -147,8 +147,8 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!(","), OpenSettings, Some("Workspace")),
         // The Assistant, as its sidebar row's hint shows (`workspace/sidebar.rs`).
         KeyBinding::new(shortcut!("j"), OpenAssistant, Some("Workspace")),
-        // A new errand, as ⌘K's New errand row shows (`workspace/assistant_errands.rs`).
-        KeyBinding::new(shortcut!("shift-j"), NewErrand, Some("Workspace")),
+        // A new conversation with Nexus, as the `+` over its thread shows (`workspace/assistant_conversations.rs`).
+        KeyBinding::new(shortcut!("shift-j"), NewConversation, Some("Workspace")),
         // The account switcher, as its last row shows (`workspace/org_menu.rs`).
         KeyBinding::new(
             if cfg!(target_os = "macos") {
