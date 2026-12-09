@@ -353,7 +353,6 @@ mod web_sources;
 mod working_times;
 
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -404,8 +403,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7, ToggleChatBrowser,
-    ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
+    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -662,9 +661,9 @@ pub struct Workspace {
     /// The moving background's clock and latest frame (`backdrop.rs`).
     backdrop_motion: backdrop::Motion,
     /// The chat list and the archived chats (`chat_sessions.rs`).
-    chat_sessions: chat_sessions::ChatSessions,
-    /// The open chat's id and the title over the main area, its entries, the next entry's id and whether it is
-    /// archived (`open_chat.rs`).
+    chat_sessions: chat_sessions::ChatList,
+    /// The open chat: which one it is, its title and whether it is archived (its own entity, with a change event),
+    /// and its entries with the next entry's id (`open_chat.rs`).
     open_chat: open_chat::OpenChat,
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
@@ -878,6 +877,8 @@ impl Workspace {
                 if !window.is_window_active() {
                     this.dismiss_cite(cx);
                 }
+                // What the person looks at, so its session is not notified (`seen.rs`).
+                this.tell_viewing(window, cx);
                 crate::motion::caret_follows_focus(window, cx);
                 crate::web::app_focused(window.is_window_active() || cx.active_window().is_some());
                 cx.notify()
@@ -915,8 +916,18 @@ impl Workspace {
         // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
-        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
-        let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
+        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
+        // composer's draft and placeholder follow the view, the open chat, the turn state and the drafts store (whose
+        // changes notify the Workspace, above): they follow them here, after the change, whether or not the window draws.
+        // Typing keeps the draft as it types (`ComposerEvent::Edited`).
+        let workspace = cx.entity();
+        let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.render_sync.changed();
+            if !this.panel {
+                this.sync_draft(window, cx);
+                this.sync_placeholder(window, cx);
+            }
+        });
         let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
@@ -1116,7 +1127,8 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
@@ -1202,8 +1214,8 @@ impl Workspace {
             menu_side: Default::default(),
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
-            chat_sessions: chat_sessions::ChatSessions::default(),
-            open_chat: open_chat::OpenChat::new("New chat".into()),
+            chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
+            open_chat,
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
@@ -1340,7 +1352,8 @@ impl Workspace {
             return;
         }
         if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
-            live_chat::update_entries(self.open_chat.entries_mut(), &event, cx);
+            self.open_chat
+                .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
         let streamed = matches!(event, Event::Delta { .. });
@@ -1385,7 +1398,7 @@ impl Workspace {
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(cx),
                             Event::ChatRead { id, .. }
-                                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() =>
+                                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() =>
                             {
                                 self.read_chat(id)
                             }
@@ -1404,7 +1417,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if self.open_chat.is(&id) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&id) && self.chat_turns.asking.is_none() {
                     match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
                             self.chat_open.loading = true;
@@ -1412,7 +1425,8 @@ impl Workspace {
                         }
                         warm_chat::Apply::Metadata => {
                             if let Ok(chat) = chat {
-                                transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages);
+                                self.open_chat
+                                    .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages));
                             }
                         }
                         warm_chat::Apply::Ignore => {}
@@ -1546,11 +1560,11 @@ impl Workspace {
                 if self.org_scope.had_account(cx)
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
-                    && self.open_chat.id().is_some()
+                    && self.open_chat.head(cx).id().is_some()
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.id().is_none();
+                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1771,10 +1785,10 @@ impl Workspace {
             }
             Event::Sessions(answer) => {
                 let read = answer.is_ok();
-                self.chat_sessions.load_result(answer);
+                self.chat_sessions.edit(cx, |sessions| sessions.load_result(answer));
                 if read {
                     self.measure_ready(cx);
-                    self.preload_chats();
+                    self.preload_chats(cx);
                 }
             }
             Event::Models(models) => {
@@ -1789,33 +1803,37 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.open_chat.is(&chat.id) && !self.chat_open.loading && !self.open_chat.entries().is_empty() =>
+                if self.open_chat.head(cx).is(&chat.id)
+                    && !self.chat_open.loading
+                    && !self.open_chat.entries(cx).is_empty() =>
             {
                 if self.chat_turns.asking.is_none()
-                    && transcript::fill_meta(self.open_chat.entries_mut(), &chat.messages)
+                    && self
+                        .open_chat
+                        .edit_entries(cx, |entries, _| transcript::fill_meta(entries, &chat.messages))
                 {
                     cx.notify();
                 }
             }
-            Event::Opened(Ok(chat)) if self.open_chat.is(&chat.id) => {
+            Event::Opened(Ok(chat)) if self.open_chat.head(cx).is(&chat.id) => {
                 self.chat_opened(&chat);
                 self.moved(&chat);
-                self.open_chat.set_archived(chat.archived);
+                self.open_chat.edit_head(cx, |head| head.set_archived(chat.archived));
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
                 if !self
                     .chat_open
                     .kept
-                    .matches(&chat.id, &chat.messages, self.open_chat.entries())
+                    .matches(&chat.id, &chat.messages, self.open_chat.entries(cx))
                 {
                     let entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
-                    self.open_chat.set_entries(entries);
+                    self.open_chat.set_entries(entries, cx);
                 }
                 self.chat_open
                     .kept
-                    .shown(&chat.id, chat.messages, self.open_chat.entries());
+                    .shown(&chat.id, chat.messages, self.open_chat.entries(cx));
                 self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
@@ -1828,15 +1846,18 @@ impl Workspace {
             Event::Created { turn, id, title } if self.chat_turns.asking == Some(turn) => {
                 let draft_owner = self.draft_owner(cx);
                 self.chat_queue_named(&id);
-                self.open_chat.made(id.clone());
+                self.open_chat.edit_head(cx, |head| head.made(id.clone()));
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
-                self.open_chat.set_title(title.clone().into());
-                self.chat_sessions.add_first(SessionSummary {
-                    id,
-                    title,
-                    day: Some(crate::model::today()),
-                    at_ms: Some(crate::code::now_ms()),
+                self.open_chat
+                    .edit_head(cx, |head| head.set_title(title.clone().into()));
+                self.chat_sessions.edit(cx, |sessions| {
+                    sessions.add_first(SessionSummary {
+                        id,
+                        title,
+                        day: Some(crate::model::today()),
+                        at_ms: Some(crate::code::now_ms()),
+                    })
                 });
             }
             Event::Asked { turn, .. } if self.chat_turns.asking == Some(turn) => {
@@ -1872,13 +1893,13 @@ impl Workspace {
                 }
                 self.chat_turns.asking = None;
                 // Once, read-only: the stored message has the model, cost and tokens the stream did not carry.
-                if let Some(id) = self.open_chat.id().map(String::from) {
+                if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id);
                 }
                 // Gateway orders the list by activity and may have renamed the session.
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
-                    if let Some(id) = self.open_chat.id().map(String::from) {
+                    if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                         account.suggest(id);
                     }
                     // The answer's spend can bring the free start's end near.
@@ -1901,7 +1922,7 @@ impl Workspace {
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
-                if self.open_chat.is(&session) && self.chat_turns.asking.is_none() {
+                if self.open_chat.head(cx).is(&session) && self.chat_turns.asking.is_none() {
                     self.suggestion = Some(suggestion.into());
                 }
             }
@@ -2000,60 +2021,6 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn discard_private_terminals(&mut self, cx: &mut Context<Self>) {
-        self.revoke_gateway_chat();
-        self.gateway_account_authority = None;
-        self.pending_account_authority = None;
-        if self.terminal_identity.is_some() {
-            self.clear_navigation();
-        }
-        self.side.clear_files(false, cx);
-        self.side.clear_commands(false, cx);
-        self.side.clear_browsers(cx);
-        self.side.clear_side_chats(cx);
-        self.side.clear_private_terminals();
-        self.terminal_identity = None;
-    }
-
-    /// Called after native closure, while the registry still owns this Workspace.
-    pub(crate) fn retain_primary_terminals(&mut self, cx: &mut Context<Self>) -> Option<RetainedPrimary> {
-        let identity = self.terminal_identity.clone()?;
-        if !matches!(self.auth, Auth::SignedIn)
-            || !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
-        {
-            return None;
-        }
-        let execution = self.retain_gateway_chat(cx);
-        let navigation = self.retain_navigation();
-        Some(RetainedPrimary {
-            identity,
-            execution,
-            navigation,
-            new_code: matches!(self.view, View::NewCode).then(|| RetainedNewCode {
-                project: self.code_form.project.clone(),
-                source: self
-                    .code_form
-                    .project
-                    .as_ref()
-                    .and_then(|id| self.route_source(&Place::Code(id.clone()))),
-                plain: self.code_form.plain,
-                cloud: self.cloud_ui.on,
-            }),
-            terminals: self.retain_private_terminals(cx),
-        })
-    }
-
-    fn restore_primary_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(identity) = self.terminal_identity.as_ref() else {
-            return false;
-        };
-        let Some(saved) = crate::windows::take_primary_terminals(window.window_handle().window_id(), identity, cx)
-        else {
-            return false;
-        };
-        self.apply_primary_retained(saved, window, cx)
-    }
-
     /// Forget what was read from the signed-in Gateway: the account, the chats, the Inbox and the Code sessions shown.
     fn clear_session(&mut self, cx: &mut Context<Self>) {
         browser_detach::identity_changed(None, cx);
@@ -2130,7 +2097,7 @@ impl Workspace {
         let (_, url) = crate::desktop_settings::update(|settings| {
             crate::desktop_settings::switch_gateway(settings, &from, signed_in, url)
         })?;
-        // A Gateway picked at sign-in on an internal build is read first at launch (`sign_in.rs`): keep it in step.
+        // A Gateway picked at sign-in on a development build is read first at launch (`sign_in.rs`): keep it in step.
         if crate::paths::app_gateway_url().is_some() {
             crate::paths::save_app_gateway_url(&url);
         }
@@ -2175,14 +2142,14 @@ impl Workspace {
             self.settings.shell.views.clear();
             self.open_settings(section, window, cx);
         }
-        // Another Gateway: the team presence's scope names it.
+        // Another Gateway: the team presence's scope names it, and the chat's skills are its own (`chat_skills.rs`).
         self.team_presence_changed(cx);
+        self.read_chat_skills(cx);
         cx.notify();
     }
 
     fn clear_account_services(&self) {
         gateway_access::AccountGateway::clear_workspace_services();
-        self.machine_source.set_account_client(None);
         if self.byo_entry() {
             self.machine_source.sync(&Default::default());
         }
@@ -2215,207 +2182,6 @@ impl Workspace {
         }
     }
 
-    /// Open the Code sessions store for this Gateway and `org`, as the Nexus app scopes them (`<gateway>|<org>`).
-    /// This build runs the sessions when the Nexus app does not (`code_run.rs`); else it only reads them.
-    fn open_code_store(&mut self, org: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = format!("{}|{}", self.gateway.url(), org);
-        self.open_code_scope(scope.into(), window, cx);
-    }
-
-    fn open_code_scope(
-        &mut self,
-        scope: nexus_workbench::session_scope::SessionScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.code_scope.as_deref() != Some(scope.as_str()) {
-            self.side.clear_side_chats(cx);
-            // Another scope's lists wait for their first read (`sidebar_loading`); the same scope opened again keeps
-            // its rows on screen while they are read again.
-            self.code_list.loaded = false;
-        }
-        if let View::Code(view) = &mut self.view {
-            view.reading = None;
-            view.read_again = false;
-        }
-        self.code_list.cancel();
-        self.code_scope = Some(scope.as_str().to_owned());
-        self.code_state.gateway_tree.for_scope(scope.as_str());
-        inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
-        self.load_diff_comments(cx);
-        match &self.runner {
-            Some(runner) => runner.set_scope(scope.as_str()),
-            None => self.try_run_code(window, cx),
-        }
-        if self.runner.is_none()
-            && let Some(data) = crate::paths::data_dir()
-        {
-            cx.background_spawn(async move { crate::local_store::migrate(&data) })
-                .detach();
-        }
-        match CodeStore::open(scope) {
-            Ok(mut store) => {
-                if self.byo_entry()
-                    && matches!(self.auth, Auth::SignedIn)
-                    && let Some(store) = &mut store
-                {
-                    store.include_local();
-                }
-                self.code = store;
-                self.code_list.error = None;
-            }
-            Err(error) => {
-                self.code = None;
-                self.code_list.error = Some(format!("Could not read Code sessions: {error}").into());
-            }
-        }
-        self.refresh_code(cx);
-    }
-
-    /// Try the store's lock once, and run the Code sessions here when it is taken.
-    fn try_run_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.code_scope.clone() else {
-            return;
-        };
-        // Isolated view tests supply their snapshots; never run a native file watcher on their scheduler.
-        #[cfg(test)]
-        if self.byo_entry() && self.local_mode.isolated {
-            return;
-        }
-        // The runner another window, or a closed one, holds (`windows.rs`), else the store's lock.
-        let (result, started) =
-            match crate::windows::runner(cx, self.gateway.url(), &scope, self.gateway.runner_sign_in()) {
-                Ok(runner) => (Ok(()), Some(runner)),
-                Err(refused) => (Err(refused), None),
-            };
-        self.owner = self.owner.tried(result, std::time::Instant::now());
-        let Some(runner) = started else {
-            // Read only: the agents' models still come from this computer, so the chips name them.
-            if self.code_agents.is_empty() {
-                let agents = crate::code_run::read_agents();
-                cx.spawn(async move |this, cx| {
-                    if let Ok(agents) = agents.await {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.code_agents.is_empty() {
-                                this.code_agents = agents;
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }
-            return;
-        };
-        self.runner = Some(runner);
-        self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
-        self.probe_controlled_from(cx);
-        // Cloud machines and organization notifications only run for an account.
-        if let Some(account) = self.account_gateway() {
-            account.update_workspace_services(true);
-        }
-        read_only::took_over(window, cx);
-    }
-
-    /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.
-    pub(crate) fn adopt_runner(&mut self, runner: Rc<CodeRunner>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.runner.is_some() {
-            return;
-        }
-        if let Some(scope) = &self.code_scope {
-            runner.set_scope(scope);
-        }
-        self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
-        self.runner = Some(runner);
-        self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
-        self.probe_controlled_from(cx);
-        if let Some(account) = self.account_gateway() {
-            account.update_workspace_services(true);
-        }
-        read_only::took_over(window, cx);
-        if let Some(scope) = self.code_scope.clone() {
-            self.open_code_scope(scope.into(), window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Whether this window waits for `event`, a reply to what it asked (`windows::Reach::Waiting`): a session it is
-    /// starting, or a clone it runs.
-    pub(crate) fn waits_for(&self, event: &CodeEvent, cx: &App) -> bool {
-        match event {
-            // The window that started it, by its draft view: not every window that waits on a start.
-            CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
-                self.code_form.starting.as_ref() == Some(draft)
-                    || self.local_mode.starts.contains_key(draft)
-                    || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
-            }
-            CodeEvent::Cloned(_) => self.cloning(cx),
-            _ => false,
-        }
-    }
-
-    /// "Take over": the person quits the Nexus app, and this build tries the lock until it is free or the wait ends.
-    /// The Nexus app is never stopped from here (`owner.rs`).
-    pub(super) fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.owner = self.owner.take_over(std::time::Instant::now());
-        if !self.owner.polling() {
-            return;
-        }
-        self._take_over = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(crate::owner::POLL).await;
-                let polling = this.update_in(cx, |this, window, cx| {
-                    this.try_run_code(window, cx);
-                    if this.runner.is_some()
-                        && let Some(scope) = this.code_scope.clone()
-                    {
-                        // The store may not have existed while the Nexus app never wrote it: open it now.
-                        this.open_code_scope(scope.into(), window, cx);
-                        if let Some(runner) = &this.runner {
-                            runner.load_access();
-                        }
-                    }
-                    cx.notify();
-                    this.owner.polling()
-                });
-                if !matches!(polling, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
-    /// The open session's answer streamed further (`stream.rs`): draw it, keeping the end in view when it was.
-    pub(super) fn sync_stream(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.open_side_chat() {
-            chat.update(cx, |chat, cx| chat.sync_stream(cx));
-        }
-        if self.stream_changed(cx) {
-            self.notify_code_view(cx);
-        }
-    }
-
-    fn stream_changed(&mut self, cx: &mut Context<Self>) -> bool {
-        let View::Code(view) = &mut self.view else {
-            return false;
-        };
-        // The transcript's list follows its own end (`FollowMode::Tail`) when the tail item is measured again.
-        let text = crate::stream::text(&view.id);
-        // What the running sub-agents are still writing, drawn at the end of their open rows.
-        let running: Vec<String> = view
-            .agents
-            .iter()
-            .filter(|(_, at)| at.running)
-            .map(|(call, _)| call.clone())
-            .collect();
-        let drafts = crate::stream::agent_texts(&view.id, running.iter().map(String::as_str));
-        let agents = view.stream_agents(drafts);
-        view.stream(text, cx) | agents
-    }
-
     /// The servers changed (`machines.rs`): their status, projects or a followed session's events.
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
@@ -2439,467 +2205,6 @@ impl Workspace {
                 self.reload_inbox();
             }
         }
-    }
-
-    /// Read the projects again, this computer's then each server's, and the open Code session when it moved.
-    fn refresh_code(&mut self, cx: &mut Context<Self>) {
-        let _span = crate::watchdog::span("Workspace::refresh_code");
-        self.update_code_blocker();
-        self.refresh_code_overview(cx);
-        self.read_code_transcript(cx);
-        if self.stream_changed(cx) {
-            cx.notify();
-        }
-        self.sync_working();
-    }
-
-    fn repick_project_after_overview(&mut self) {
-        // A failed/partial discovery must not turn the retained project's route into Home.
-        if !self.side.restoring_route() {
-            self.repick_new_code_project();
-        }
-    }
-
-    /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
-    /// never lands: its rows belong to another organization.
-    fn gateway_tree_answered(
-        &mut self,
-        scope: &Option<String>,
-        sessions: Option<Vec<nexus_client::sessions::Session>>,
-        cx: &mut Context<Self>,
-    ) {
-        if &self.code_scope != scope {
-            return;
-        }
-        self.code_state.gateway_tree.answered(sessions);
-        let mut projects = std::mem::take(&mut self.projects);
-        self.code_state.gateway_tree.nest(&mut projects);
-        self.projects = projects;
-        self.probe_controlled_from(cx);
-        cx.notify();
-    }
-
-    /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
-    fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
-        if !self.code_list.begin() {
-            return;
-        }
-        let scope = self.code_scope.clone();
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let opening_error = if local.is_none() {
-            self.code_list.error.as_ref().map(ToString::to_string)
-        } else {
-            None
-        };
-        // A new background service can create its database after the first scope open. Try again when the
-        // service reports a connection or a store change, even when the runner was already available.
-        let pending_reader = if local.is_none() {
-            scope
-                .clone()
-                .zip(self.runner.as_ref().map(|runner| runner.store_source().0))
-        } else {
-            None
-        };
-        let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
-        let machines = self.machine_source.clone();
-        let only_local = self.is_local();
-        // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
-        // a signed-out window keeps the window for the read it can make. The list never waits for them.
-        let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
-        let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
-            .map(|gateway| {
-                let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
-                let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
-                async move {
-                    match futures::future::select(Box::pin(answer), Box::pin(deadline)).await {
-                        futures::future::Either::Left((Ok(answer), _)) => Some(nexus_client::sessions::rows(&answer)),
-                        _ => None,
-                    }
-                }
-            });
-        let read = cx.background_executor().spawn(async move {
-            let mut opening_error = opening_error;
-            let mut reopened = None;
-            if let Some((scope, data)) = pending_reader {
-                match CodeStore::open_in(&data, scope) {
-                    Ok(Some(mut store)) => {
-                        if include_local {
-                            store.include_local();
-                        }
-                        reopened = Some(store);
-                    }
-                    Ok(None) => {}
-                    Err(error) => opening_error = Some(error),
-                }
-            }
-            let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived, archived_projects, children) = match local {
-                Some(reader) => {
-                    let (projects, archived) = reader.overview();
-                    (projects, archived, reader.archived_projects(), reader.cloud_children())
-                }
-                None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
-                },
-            };
-            let (mut projects, local_error) =
-                code_recovery::with_remote(projects, if only_local { Vec::new() } else { machines.projects() });
-            // A cloud child sits in its local parent's tree, not in a cloud project of its own.
-            crate::code::cloud_children::adopt(&mut projects, &children, &machines.cloud());
-            // One order for this computer's, the servers' and the cloud's projects; activity never moves one.
-            projects.sort_by(crate::code::project_order);
-            let archived = archived.map(|mut archived| {
-                if !only_local {
-                    archived.extend(machines.archived_sessions());
-                }
-                archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                archived
-            });
-            (projects, archived, archived_projects, local_error, reopened)
-        });
-        // Its own task: the session list on screen does not wait for it, and it files the projects when it lands.
-        if let Some(tree_read) = tree_read {
-            let scope = scope.clone();
-            cx.spawn(async move |this, cx| {
-                let sessions = tree_read.await;
-                let _ = this.update(cx, |this, cx| this.gateway_tree_answered(&scope, sessions, cx));
-            })
-            .detach();
-        }
-        self.code_list.started(cx.spawn(async move |this, cx| {
-            let (projects, archived, archived_projects, local_error, reopened) = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                // The running read has ended, so nothing below can owe another one: read the ask once here.
-                let again = this.code_list.landed();
-                // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
-                let mut projects = projects;
-                this.code_state.gateway_tree.nest(&mut projects);
-                this.projects = projects;
-                // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
-                this.claim_section_starts();
-                // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`), and
-                // the import offer looks again at what could join.
-                this.link_project_folders(cx);
-                this.read_linked_for_offer(cx);
-                this.code_list.error = local_error.map(Into::into);
-                // A project can be selected after this read started. Let the queued read validate that selection.
-                if !again {
-                    this.repick_project_after_overview();
-                }
-                if let Some(store) = reopened {
-                    this.code = Some(store);
-                    this.read_code_transcript(cx);
-                }
-                if let Ok(archived) = archived {
-                    this.code_list.archived = archived;
-                }
-                // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
-                // (`plan_probe.rs`).
-                this.probe_controlled_from(cx);
-                this.probe_plans_in_view(cx);
-                if let Ok(archived_projects) = archived_projects {
-                    this.code_list.archived_projects = archived_projects;
-                }
-                // A leaving row's slot goes once its session is gone from the lists, or is archived or settled as
-                // asked: it has folded already (`row_exit.rs`).
-                let listed: HashMap<String, (bool, bool)> = this
-                    .projects
-                    .iter()
-                    .flat_map(|project| &project.sessions)
-                    .chain(&this.code_list.archived)
-                    .map(|session| (session.id.clone(), (session.archived, session.settled)))
-                    .collect();
-                let reduced = cx.reduce_motion();
-                this.sidebar.edit(cx, |sidebar, cx| {
-                    sidebar.row_exits.forget(
-                        |id, leave| {
-                            listed
-                                .get(id)
-                                .is_some_and(|&(archived, settled)| leave.still_there(archived, settled))
-                        },
-                        std::time::Instant::now(),
-                        reduced,
-                    );
-                    cx.notify();
-                });
-                this.note_seen(cx);
-                this.note_inbox_completion_seen(cx);
-                if let View::Code(view) = &this.view
-                    && !view.is_draft()
-                    && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
-                {
-                    this.open_chat.set_title(title.into());
-                }
-                this.sync_working();
-                // A New session opened before this first read picks its row now that the projects are in.
-                this.settle_new_session(cx);
-                // The place the last launch ended on opens now that its session can be found.
-                this.settle_last_place(cx);
-                if again {
-                    this.refresh_code_overview(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Read and reduce the event log away from the UI thread. Changes during a read coalesce into one follow-up.
-    fn read_code_transcript(&mut self, cx: &mut Context<Self>) {
-        let View::Code(view) = &mut self.view else { return };
-        if view.is_draft() {
-            return;
-        }
-        if view.reading.is_some() {
-            view.read_again = true;
-            return;
-        }
-        let id = view.id.clone();
-        let scope = self.code_scope.clone();
-        let machines = self.machine_source.clone();
-        let machine = machines.machine_of(&id);
-        // This computer's dev servers, or a server's through an SSH forward (`auto_preview.rs`); not a cloud machine's.
-        let local_preview = machine.as_deref().is_none_or(|machine| machines.is_server(machine));
-        let local = self.code.as_ref().map(CodeStore::reader);
-        let last_seq = view.last_seq;
-        let loaded = view.loaded;
-        let start = view.start;
-        let older = std::mem::take(&mut view.older);
-        let read = cx.background_executor().spawn(async move {
-            match machine {
-                Some(machine) => machines
-                    .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
-                None => local.map(|reader| {
-                    if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
-                        Ok((None, None))
-                    } else {
-                        reader
-                            .transcript(&id, start, older)
-                            .map(|read| (Some(read), reader.commands(&id)))
-                    }
-                }),
-            }
-        });
-        view.reading = Some(cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.code_scope != scope {
-                    return;
-                }
-                this.land_code_transcript(result, local_preview, cx);
-                // The working line's clock, as the read left the session (`code_view.rs`).
-                this.sync_working();
-            });
-        }));
-    }
-
-    /// The open session's transcript read landed. What it changes shows in the Code view: it draws again, and not
-    /// the views that observe the Workspace. A page or a preview it opens is the Workspace's.
-    pub(super) fn land_code_transcript(
-        &mut self,
-        result: Option<Result<(Option<crate::code::Transcript>, Option<Vec<String>>), String>>,
-        local_preview: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let View::Code(view) = &mut self.view else { return };
-        // The task belongs to this view. Replacing the view drops it and cancels this callback.
-        view.reading = None;
-        let again = std::mem::take(&mut view.read_again);
-        let cloud_session = self
-            .cloud_machines
-            .iter()
-            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
-        let mut preview = None;
-        match result {
-            Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
-            {
-                if local_preview {
-                    preview = view
-                        .auto_browser
-                        .observe(&read.signals, read.last)
-                        .map(|offer| (view.id.clone(), offer));
-                }
-                view.commands = commands;
-                view.set(read, cx);
-                // A spoken turn waits for the agent's turn to end (`session_voice.rs`).
-                self.code_state.voice.follow(&view.id, &view.blocks, cx);
-                self.note_inbox_completion_seen(cx);
-            }
-            Some(Err(_)) if view.pending.is_some() || cloud_session => {}
-            Some(Err(error)) => view.error = Some(error.into()),
-            _ => {}
-        }
-        let offered = self.auto_open_code_page(cx);
-        self.load_answer_files(cx);
-        let previewed = preview.is_some();
-        if let Some((thread, offer)) = preview {
-            self.check_preview(thread, offer, cx);
-        }
-        self.stream_changed(cx);
-        if again {
-            self.read_code_transcript(cx);
-        }
-        // A session key that waited on an older page finishes its move (`code_nav.rs`).
-        self.move_code(code_view::CodeView::nav_landed, cx);
-        if offered || previewed {
-            cx.notify();
-        } else {
-            self.notify_code_view(cx);
-            // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
-            self.notify_title(cx);
-        }
-    }
-
-    /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
-    pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        let _span = crate::watchdog::span("Workspace::on_code_events");
-        // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
-        if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
-            self.sync_stream(cx);
-            return;
-        }
-        for event in events {
-            match event {
-                CodeEvent::Changed | CodeEvent::Streamed => {}
-                CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
-                // The draft view takes the session's id in place; with it closed, the session only joins the list.
-                CodeEvent::Created { draft, id } => {
-                    if self.local_mode.starts.remove(&draft).is_some() {
-                        self.record_first_local_turn();
-                    }
-                    self.release_pending_first_provider(&draft, cx);
-                    if self.code_form.starting.as_ref() == Some(&draft) {
-                        self.code_form.starting = None;
-                        if let Some(start) = self.cloud_ui.starting.take() {
-                            self.place_project_start(&start);
-                        }
-                        self.clear_first_provider(cx);
-                        // Started from a sidebar project with no repository: the session is filed there.
-                        self.file_new_chat(&id);
-                    }
-                    // Started from a section's "+": it goes in that section, even with New session opened again since.
-                    self.file_section_start(&draft, &id);
-                    if self.pending_created(&draft, &id, cx) {
-                        self.rename_draft(&draft, &id, cx);
-                    }
-                    self.refresh_code(cx);
-                }
-                // A project added from the sidebar or the project menu opens a new session in it.
-                CodeEvent::ProjectAdded {
-                    id, scope, generation, ..
-                } => {
-                    if self.project_scope_ready(cx)
-                        && self.code_scope.as_deref() == Some(scope.as_str())
-                        && self
-                            .runner
-                            .as_ref()
-                            .is_some_and(|runner| runner.owns_project_result(&scope, generation))
-                    {
-                        self.open_new_code_in(id, window, cx);
-                    } else {
-                        self.project_add_refused("The project was added, but the active workspace changed.", cx);
-                    }
-                }
-                CodeEvent::ProjectAddFailed { error, .. } => self.show_project_add_failure(&error, cx),
-                CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
-                CodeEvent::Agents(agents) => {
-                    self.code_agents = agents;
-                    self.refresh_auto_route(cx);
-                }
-                // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
-                CodeEvent::Access { credential, access } => {
-                    if credential.is_some() && credential == self.gateway.marker() {
-                        self.code_form.access = Some(access);
-                        self.refresh_auto_route(cx);
-                        self.plans_access_read(window, cx);
-                        // A key that landed sends the message held for it.
-                        self.key_check(window, cx);
-                    }
-                }
-                CodeEvent::Unsent {
-                    thread_id,
-                    text,
-                    attachments,
-                    error,
-                } => {
-                    self.code_state.voice.unsent(&thread_id, cx);
-                    self.unsent(&thread_id, text, attachments, error, window, cx)
-                }
-                CodeEvent::StartFailed { draft, error } => {
-                    // Another window's start, or one already answered, is not this one's.
-                    let ours = self.code_form.starting.as_ref() == Some(&draft);
-                    if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {
-                        self.fail_start_upload(window, cx);
-                    }
-                    let start = if ours {
-                        self.code_form.starting = None;
-                        self.cloud_ui.starting.take()
-                    } else {
-                        None
-                    };
-                    let provider_start = self.local_mode.starts.remove(&draft).flatten();
-                    self.release_pending_first_provider(&draft, cx);
-                    if ours
-                        && self.is_local()
-                        && matches!(&self.view, View::Code(view) if view.id == draft
-                            && view.pending.as_ref().is_some_and(|pending| pending.new.provider.is_some()))
-                    {
-                        self.edit_pending(window, cx);
-                        self.code_form.require_provider_reselection(error);
-                        self.load_local_provider_choices(cx);
-                        continue;
-                    }
-                    if let Some(start) = provider_start {
-                        self.sync_draft(window, cx);
-                        self.restore_submitted_draft(start.submission, None, window, cx);
-                        self.local_mode.failed_provider_drafts.insert(start.project, error);
-                        continue;
-                    }
-                    // Gateway refused a project start: back to this computer, message kept (`cloud_default.rs`).
-                    let refused = start
-                        .as_ref()
-                        .and_then(|start| start.project.as_ref())
-                        .and_then(crate::cloud::project_start::ProjectRun::take_refused);
-                    if ours && let Some(line) = refused {
-                        self.project_start_refused(&draft, start, line, window, cx);
-                        continue;
-                    }
-                    if self.pending_failed(&draft, &error) {
-                        self.start_waits_for_sign_in(&draft, &error, cx);
-                    } else {
-                        // Its view is closed (another session is open): its messages are not lost with it.
-                        match start {
-                            Some(start) => {
-                                self.keep_failed_start(&start, window, cx);
-                                self.composer.set_note(
-                                    Some(format!("{error} Your messages are kept in New session.").into()),
-                                    cx,
-                                );
-                            }
-                            None => self.composer.set_note(Some(error.into()), cx),
-                        }
-                    }
-                }
-                // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
-                CodeEvent::Failed(error) => {
-                    // A queued chip's Send now or take back that failed can be pressed again.
-                    if let View::Code(view) = &mut self.view {
-                        view.dock.acting.clear();
-                    }
-                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
-                }
-            }
-        }
-        self.refresh_code(cx);
-        // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
-        self.follow_secret_request(window, cx);
-        cx.notify();
     }
 
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
@@ -2944,7 +2249,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.open_chat.set_title(title);
+        self.open_chat.edit_head(cx, |head| head.set_title(title));
         let view = View::Code(CodeView::new(id.to_string(), window, cx));
         self.set_view(view, cx);
         self.load_diff_comments(cx);
@@ -3130,7 +2435,9 @@ impl Workspace {
             return;
         }
         if self.chat_share.as_ref().is_some_and(|sheet| {
-            !sheet.read(cx).closed && matches!(self.view, View::Chat) && self.open_chat.is(&sheet.read(cx).session)
+            !sheet.read(cx).closed
+                && matches!(self.view, View::Chat)
+                && self.open_chat.head(cx).is(&sheet.read(cx).session)
         }) {
             return;
         }
@@ -3675,7 +2982,7 @@ impl Workspace {
                             bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(self.render_ide_toggle(palette, cx))
-                        .children(self.render_ide_terminal_toggle(palette, cx))
+                        .children(self.render_bottom_panel_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
@@ -3715,22 +3022,8 @@ impl Render for Workspace {
         let due = self.render_sync.due(window.is_refreshing());
         if due {
             crate::measure::renders::workspace_synced();
-            self.sync_model_rows(cx);
-            // A turn ended with Nexus commands queued behind it: the first runs after this frame.
-            if self.command_due() {
-                cx.defer_in(window, |this, window, cx| this.run_due_command(window, cx));
-            }
-            // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
-            if self.sync_agent_focus() {
-                cx.notify();
-            }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        if due {
-            self.read_chat_skills(cx);
-            self.prepare_question_fields(window, cx);
-            self.focus_approval(window, cx);
-        }
         if self.panel {
             if due {
                 self.sync_chat_column(window, cx);
@@ -3749,22 +3042,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
-            // machine too, as a server's notifications name it.
-            let on_screen = match &self.view {
-                View::Code(view) => Some(view.id.as_str()),
-                View::Pull(page) => Some(page.read(cx).thread_id()),
-                _ => None,
-            };
-            let on_screen = on_screen.map(|id| {
-                let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
-                crate::notify::screen_key(machine, id)
-            });
-            crate::notify::viewing(
-                window.window_handle().window_id().as_u64(),
-                window.is_window_active(),
-                on_screen.as_deref(),
-            );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         }
         // A pending return waits on its source window and store, which change without notifying this one. Each
@@ -3774,19 +3051,12 @@ impl Render for Workspace {
             self.sync_files_return(window, cx);
             self.sync_commands_return(window, cx);
         }
-        if due {
-            // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
-            self.sync_draft(window, cx);
-            self.sync_placeholder(window, cx);
-        }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
         self.follow_side(due, window, cx);
         if due {
-            // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
-            self.sync_workbench_navigation(window, cx);
             self.sync_chat_column(window, cx);
-            self.sync_title_fit(window);
+            self.sync_title_fit(window, cx);
         }
         // The Workbench opening, closing or giving back the room changes the transcript's width, and so its height: one
         // read to its end stays at its end.
@@ -3822,6 +3092,13 @@ impl Render for Workspace {
         };
         let side_maximized = side_frame.is_some_and(|frame| frame.expanded_at_rest());
         let ide = self.ide_active();
+        // The bottom panel spans under the session and the Workbench; the IDE draws its own under its files.
+        let bottom = if ide || onboarding || !show_navigation {
+            None
+        } else {
+            self.render_bottom_panel(palette, window, cx)
+        };
+        let bottom_maximized = self.bottom_maximized();
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
             Auth::SignedIn if onboarding => self.render_onboarding(palette, window, cx),
@@ -3835,7 +3112,12 @@ impl Render for Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_sidebar(cx))
-                .child(under_head(palette).children(side_pane))
+                .child(with_bottom_panel(
+                    palette,
+                    side_pane.into_iter().collect(),
+                    bottom,
+                    bottom_maximized,
+                ))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
                 let landing = self.onboarding.landing();
@@ -3867,7 +3149,12 @@ impl Render for Workspace {
                     .relative()
                     .size_full()
                     .child(self.render_sidebar(cx))
-                    .child(under_head(palette).child(main).children(side_pane))
+                    .child(with_bottom_panel(
+                        palette,
+                        std::iter::once(main.into_any_element()).chain(side_pane).collect(),
+                        bottom,
+                        bottom_maximized,
+                    ))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3887,6 +3174,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_stash_prompt))
             .on_action(cx.listener(Self::on_toggle_side_pane))
             .on_action(cx.listener(Self::on_toggle_terminal))
+            .on_action(cx.listener(Self::on_maximize_terminal))
+            .on_action(cx.listener(Self::on_reset_layout))
             .on_action(cx.listener(Self::on_toggle_chat_browser))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
@@ -4171,6 +3460,23 @@ pub(super) fn under_head(palette: Palette) -> Div {
         .debug_selector(|| "under-head".into())
         .border_t(px(crate::tokens::HAIRLINE))
         .border_color(palette.border)
+}
+
+/// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
+fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+    let Some(panel) = panel else {
+        return under_head(palette).children(row);
+    };
+    under_head(palette).child(
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .when(!maximized, |column| {
+                column.child(h_flex().relative().flex_1().min_h(px(0.)).w_full().children(row))
+            })
+            .child(panel),
+    )
 }
 
 /// A 28px icon button in the title bar.

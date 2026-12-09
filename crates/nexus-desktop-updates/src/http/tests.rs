@@ -141,7 +141,6 @@ fn feed(server: &Server, installed: &str, mode: Mode, cache: Option<&Scratch>) -
         target: "test".into(),
         installed: installed.into(),
         pubkey: KEY.into(),
-        authorization: None,
         mode,
         cache: cache.map(|scratch| Cache::new(scratch.0.clone())),
         progress: Box::new(|_, _, _, _| {}),
@@ -285,10 +284,10 @@ async fn a_file_outside_the_manifests_folder_is_refused() {
     for url in [
         "https://evil.test/desktop/stable/1.0.0/update.txt".to_string(),
         "{a}/desktop-gpui/stable/1.0.0/update.txt".into(),
-        "{a}/desktop/stable/../internal/x".into(),
+        "{a}/desktop/stable/../beta/x".into(),
         // Encoded or trailing dot segments: the client resolves them before it fetches.
-        "{a}/desktop/stable/%2e%2e/internal/x".into(),
-        "{a}/desktop/stable/.%2E/internal/x".into(),
+        "{a}/desktop/stable/%2e%2e/beta/x".into(),
+        "{a}/desktop/stable/.%2E/beta/x".into(),
         "{a}/desktop/stable/..".into(),
     ] {
         let server = serve(|address| vec![(LATEST.into(), 200, manifest("1.0.0", &url.replace("{a}", address)))]);
@@ -335,74 +334,74 @@ async fn a_platform_without_a_signed_file_is_not_offered() {
     );
 }
 
-/// Staff on an old internal build read the internal feed and the stable feed. Each feed checks its own files with its
+/// A beta build reads the beta feed and the stable feed. Each feed checks its own files with its
 /// own key and under its own folder: the stable release verifies only with the stable feed's key.
 #[tokio::test]
 async fn each_feed_checks_its_files_with_its_own_key_and_folder() {
     const NEXT: &str = include_str!("../../fixtures/next.pub");
-    const INTERNAL: &str = "/desktop/internal/latest.json";
+    const BETA: &str = "/desktop-oss/beta/latest.json";
     let server = serve(|address| {
         vec![
             (
-                INTERNAL.into(),
+                BETA.into(),
                 200,
                 manifest(
-                    "0.9.0-internal.5",
-                    &format!("{address}/desktop/internal/0.9.0-internal.5/update.txt"),
+                    "0.9.0-beta.5",
+                    &format!("{address}/desktop-oss/beta/0.9.0-beta.5/update.txt"),
                 ),
             ),
             (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{FILE}"))),
             (FILE.into(), 200, BYTES.to_vec()),
         ]
     });
-    let installed = "0.9.0-internal.5";
+    let installed = "0.9.0-beta.5";
     let at = |path: &str, key: &str| Feed {
         endpoint: format!("{}{path}", server.address),
         pubkey: key.into(),
         ..feed(&server, installed, Mode::Install, None)
     };
-    // The internal feed trusts another key: the stable release still verifies, with the stable feed's key.
-    let (internal, stable) = (at(INTERNAL, NEXT), at(LATEST, KEY));
-    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
-    let release = fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+    // The beta feed trusts another key: the stable release still verifies, with the stable feed's key.
+    let (beta, stable) = (at(BETA, NEXT), at(LATEST, KEY));
+    let feeds = [(Channel::Beta, &beta), (Channel::Stable, &stable)];
+    let release = fetch_newest(&feeds, installed, None, Some(Channel::Beta))
         .await
         .expect("checked")
         .expect("the newer stable");
     assert_eq!(release.version, "1.0.0");
     assert!(matches!(release.artifact, Prepared::Verified { .. }));
-    // With the internal feed's key on the stable feed, the same file is refused.
-    let (internal, stable) = (at(INTERNAL, KEY), at(LATEST, NEXT));
-    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
-    let failure = fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+    // With the beta feed's key on the stable feed, the same file is refused.
+    let (beta, stable) = (at(BETA, KEY), at(LATEST, NEXT));
+    let feeds = [(Channel::Beta, &beta), (Channel::Stable, &stable)];
+    let failure = fetch_newest(&feeds, installed, None, Some(Channel::Beta))
         .await
         .expect_err("the wrong key");
     assert_eq!(failure.code, "verification_failed");
-    // A stable manifest that points into the internal folder is refused: a file must be under its own feed's folder.
+    // A stable manifest that points into the beta folder is refused: a file must be under its own feed's folder.
     let crossed = serve(|address| {
         vec![(
             LATEST.into(),
             200,
-            manifest("1.0.0", &format!("{address}/desktop/internal/1.0.0/update.txt")),
+            manifest("1.0.0", &format!("{address}/desktop-oss/beta/1.0.0/update.txt")),
         )]
     });
     let stable = Feed {
         endpoint: format!("{}{LATEST}", crossed.address),
         ..feed(&crossed, installed, Mode::Install, None)
     };
-    let failure = fetch_newest(&[(Channel::Stable, &stable)], installed, None, Some(Channel::Internal))
+    let failure = fetch_newest(&[(Channel::Stable, &stable)], installed, None, Some(Channel::Beta))
         .await
         .expect_err("outside the folder");
     assert_eq!(failure.code, "invalid_download_origin");
 }
 
-/// An internal feed that refuses the credential, beside a stable feed at the installed version: up to date, and the
+/// A beta feed that refuses the request, beside a stable feed at the installed version: up to date, and the
 /// refusal's status is in the message when it is the answer.
 #[tokio::test]
-async fn a_refused_internal_feed_beside_an_answering_stable_feed_is_up_to_date() {
-    const INTERNAL: &str = "/desktop/internal/latest.json";
+async fn a_refused_beta_feed_beside_an_answering_stable_feed_is_up_to_date() {
+    const BETA: &str = "/desktop-oss/beta/latest.json";
     let server = serve(|address| {
         vec![
-            (INTERNAL.into(), 401, b"{}".to_vec()),
+            (BETA.into(), 401, b"{}".to_vec()),
             (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{FILE}"))),
         ]
     });
@@ -410,17 +409,17 @@ async fn a_refused_internal_feed_beside_an_answering_stable_feed_is_up_to_date()
         endpoint: format!("{}{path}", server.address),
         ..feed(&server, "1.0.0", Mode::Install, None)
     };
-    let (internal, stable) = (at(INTERNAL), at(LATEST));
-    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    let (beta, stable) = (at(BETA), at(LATEST));
+    let feeds = [(Channel::Beta, &beta), (Channel::Stable, &stable)];
     assert!(
-        fetch_newest(&feeds, "1.0.0", None, Some(Channel::Internal))
+        fetch_newest(&feeds, "1.0.0", None, Some(Channel::Beta))
             .await
             .expect("up to date")
             .is_none()
     );
-    let failure = fetch_newest(&feeds[..1], "1.0.0", None, Some(Channel::Internal))
+    let failure = fetch_newest(&feeds[..1], "1.0.0", None, Some(Channel::Beta))
         .await
-        .expect_err("the internal feed alone");
+        .expect_err("the beta feed alone");
     assert_eq!(failure.code, "release_not_found");
     assert!(failure.message.contains("(HTTP 401)"), "{}", failure.message);
 }
@@ -435,10 +434,6 @@ fn the_user_agent_names_the_version_the_platform_and_the_channel() {
     assert_eq!(
         user_agent("0.11.4", "linux-x86_64", Channel::Stable),
         "nexus-desktop/0.11.4 (linux-x86_64; stable)"
-    );
-    assert_eq!(
-        user_agent("0.12.0-internal.7", "windows-x86_64", Channel::Internal),
-        "nexus-desktop/0.12.0-internal.7 (windows-x86_64; internal)"
     );
 }
 
@@ -457,38 +452,38 @@ async fn the_manifest_and_the_download_carry_the_user_agent() {
     assert_eq!(server.agents(FILE), vec![expected]);
 }
 
-/// Each feed of a check names its own channel: an internal build reads the internal feed and the stable one.
+/// Each feed of a check names its own channel: a beta build reads the beta feed and the stable one.
 #[tokio::test]
 async fn each_feed_names_its_own_channel() {
-    const INTERNAL: &str = "/desktop/internal/latest.json";
+    const BETA: &str = "/desktop-oss/beta/latest.json";
     let server = serve(|address| {
         vec![
             (
-                INTERNAL.into(),
+                BETA.into(),
                 200,
-                manifest("0.9.0-internal.5", &format!("{address}/old/update.txt")),
+                manifest("0.9.0-beta.5", &format!("{address}/old/update.txt")),
             ),
             (
                 LATEST.into(),
                 200,
-                manifest("0.9.0-internal.5", &format!("{address}{FILE}")),
+                manifest("0.9.0-beta.5", &format!("{address}{FILE}")),
             ),
         ]
     });
-    let installed = "0.9.0-internal.5";
+    let installed = "0.9.0-beta.5";
     let at = |path: &str, channel| Feed {
         channel,
         endpoint: format!("{}{path}", server.address),
         ..feed(&server, installed, Mode::Install, None)
     };
-    let (internal, stable) = (at(INTERNAL, Channel::Internal), at(LATEST, Channel::Stable));
-    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
-    fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+    let (beta, stable) = (at(BETA, Channel::Beta), at(LATEST, Channel::Stable));
+    let feeds = [(Channel::Beta, &beta), (Channel::Stable, &stable)];
+    fetch_newest(&feeds, installed, None, Some(Channel::Beta))
         .await
         .expect("up to date");
     let platform = crate::manifest::target().unwrap_or("unknown");
     let agent = |channel: &str| Some(format!("nexus-desktop/{installed} ({platform}; {channel})"));
-    assert_eq!(server.agents(INTERNAL), vec![agent("internal")]);
+    assert_eq!(server.agents(BETA), vec![agent("beta")]);
     assert_eq!(server.agents(LATEST), vec![agent("stable")]);
 }
 
@@ -500,7 +495,7 @@ async fn a_version_a_header_cannot_carry_does_not_stop_the_check() {
     let feed = feed(&server, installed, Mode::Install, None);
     assert!(feed.agent().is_none());
     // The manifest is read, and the request carried no agent.
-    super::manifest(&feed.client, &feed.endpoint, None, feed.agent().as_ref())
+    super::manifest(&feed.client, &feed.endpoint, feed.agent().as_ref())
         .await
         .expect("the manifest");
     assert_eq!(server.agents(LATEST), vec![None]);

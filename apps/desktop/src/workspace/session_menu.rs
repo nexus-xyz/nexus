@@ -773,7 +773,7 @@ impl Workspace {
                     | MenuPage::KeepAwake
                     | MenuPage::Delete
             ) {
-                340.
+                crate::tokens::menu::CONFIRM_WIDTH
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
                 // Its longest row, "Until tomorrow morning" with its wake time, and the custom time page in its place.
                 crate::tokens::menu::SNOOZE_WIDTH
@@ -1584,8 +1584,8 @@ impl Workspace {
         match (event, open.target) {
             (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
                 if !title.is_empty()
-                    && title != self.open_chat.title().as_ref()
-                    && let Some(id) = self.open_chat.id().map(String::from)
+                    && title != self.open_chat.head(cx).title().as_ref()
+                    && let Some(id) = self.open_chat.head(cx).id().map(String::from)
                 {
                     self.rename_chat(id, title, cx);
                 }

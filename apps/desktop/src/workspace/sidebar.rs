@@ -339,7 +339,7 @@ impl Workspace {
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenChat(chat) => self.open(chat, window, cx),
-            SidebarEvent::PreloadChat(id) => self.preload_chat(id),
+            SidebarEvent::PreloadChat(id) => self.preload_chat(id, cx),
             SidebarEvent::LoadArchived => self.load_archived(cx),
             SidebarEvent::FilterTyped => self.filter_search(cx),
             SidebarEvent::LandSession(landing) => self.land_session(&landing.drag, &landing.target, &landing.plan, cx),
@@ -499,8 +499,8 @@ impl Workspace {
         if let View::Settings(section) = &self.view {
             return self.render_settings_nav(*section, palette, window, cx);
         }
-        let chat_selected =
-            (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
+        let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
+            || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);
@@ -647,19 +647,20 @@ impl Workspace {
                     .then(|| self.render_cloud_strip(palette, cx))
                     .flatten(),
             )
+            // In select mode the bar takes the footer's place: the status cards step out, as the places step back, so
+            // no card of another radius and fill stacks under the bar (`sidebar_select.rs`). Errors (the cloud strip)
+            // stay.
             .children(
-                self.account_gateway()
-                    .is_some()
+                (!selecting && self.account_gateway().is_some())
                     .then(|| self.render_sidebar_budget(palette, cx))
                     .flatten(),
             )
             .children(
-                self.account_gateway()
-                    .is_some()
+                (!selecting && self.account_gateway().is_some())
                     .then(|| self.render_setup_checklist(palette, cx))
                     .flatten(),
             )
-            .children(self.render_sidebar_awake(palette, cx))
+            .children((!selecting).then(|| self.render_sidebar_awake(palette, cx)).flatten())
             .child(self.render_person(palette, cx))
             // The pointer on the card holds the session rows (`sidebar_hold.rs`).
             .relative()
@@ -817,12 +818,11 @@ impl Workspace {
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
             // A search finds snoozed and settled sessions in place, and folds nothing. The sessions with no folder it
             // found go to the default section with the empty workspace's.
-            let kept = self.filter_kept(sb);
-            let mut listed = kept.projects;
+            let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = self.projects.iter().find(|project| project.empty_workspace)
-                && !kept.loose.is_empty()
+                && !loose.is_empty()
             {
-                listed.push((empty, kept.loose));
+                listed.push((empty, loose));
             }
             listed
         } else {
@@ -858,15 +858,15 @@ impl Workspace {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
         // The chats in no project are in the default section too, where Recents listed them.
+        let chat_rows = self.chat_sessions.rows(cx);
         let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
             Vec::new()
         } else if filtering && !self.project_filter_open(sb) {
-            self.filter_kept(sb).chats
+            self.filter_kept(sb, &chat_rows).chats
         } else if filtering {
             Vec::new()
         } else {
-            self.chat_sessions
-                .list()
+            chat_rows
                 .iter()
                 .filter(|session| self.chat_project(&session.id).is_none())
                 .collect()
@@ -914,6 +914,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let chat_rows = self.chat_sessions.rows(cx);
         let group = v_flex().child(
             h_flex()
                 .group("projects-head")
@@ -1101,7 +1102,7 @@ impl Workspace {
                 Vec::new()
             } else {
                 ids.iter()
-                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone())))
+                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
             // Cloud sessions on this repository whose machine was not read yet: their rows file here too.

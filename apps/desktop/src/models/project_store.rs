@@ -39,6 +39,10 @@ pub struct RepoRef {
     pub key: String,
     /// `owner/name`, as shown.
     pub full_name: String,
+    /// The Gateway's key for it (`github:<id>`), which its routes take. None for a local project's.
+    pub repo_key: Option<String>,
+    /// The branch a cloud machine clones it at (`baseBranch`). None: the default branch, or a Gateway that does not say.
+    pub base_branch: Option<String>,
 }
 
 /// One project, whichever source it comes from.
@@ -91,11 +95,16 @@ pub fn parse_project(value: &Value) -> Result<ProjectSummary, String> {
         .map(|repos| {
             repos
                 .iter()
-                .filter_map(|repo| repo.get("fullName").and_then(Value::as_str))
-                .map(|full_name| RepoRef {
-                    // `repoKey` is GitHub's numeric id, which no remote carries: the name is what a folder can match.
-                    key: format!("github.com/{full_name}").to_lowercase(),
-                    full_name: full_name.to_string(),
+                .filter_map(|repo| {
+                    let text = |field: &str| repo.get(field).and_then(Value::as_str).filter(|text| !text.is_empty());
+                    let full_name = text("fullName")?;
+                    Some(RepoRef {
+                        // `repoKey` is GitHub's numeric id, which no remote carries: the name is what a folder can match.
+                        key: format!("github.com/{full_name}").to_lowercase(),
+                        full_name: full_name.to_string(),
+                        repo_key: text("repoKey").map(str::to_string),
+                        base_branch: text("baseBranch").map(str::to_string),
+                    })
                 })
                 .collect()
         })
@@ -129,6 +138,8 @@ pub fn local_summaries(projects: &[CodeProject], plain: &[PlainProject]) -> Vec<
                 .map(|key| RepoRef {
                     full_name: key.splitn(2, '/').nth(1).unwrap_or(&key).to_string(),
                     key,
+                    repo_key: None,
+                    base_branch: None,
                 })
                 .into_iter()
                 .collect(),
