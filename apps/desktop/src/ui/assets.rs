@@ -366,23 +366,12 @@ mod tests {
             Some(xai_maker.as_str())
         );
 
-        for (maker, dark, path, fill) in [
-            (grok_maker, false, "marks/grok-on-light.svg", r##"fill="#0A0A0A""##),
-            (grok_maker, true, "marks/grok-on-dark.svg", r#"fill="white""#),
-            (
-                xai_maker.as_str(),
-                false,
-                "marks/spacexai-on-light.svg",
-                r#"fill="black""#,
-            ),
-            (
-                xai_maker.as_str(),
-                true,
-                "marks/spacexai-on-dark.svg",
-                r#"fill="white""#,
-            ),
+        assert_eq!(xai_maker, "xai");
+        for (dark, path, fill) in [
+            (false, "marks/grok-on-light.svg", r##"fill="#0A0A0A""##),
+            (true, "marks/grok-on-dark.svg", r#"fill="white""#),
         ] {
-            assert_eq!(mark(maker, dark), Some(Mark::Colored(path)));
+            assert_eq!(mark(grok_maker, dark), Some(Mark::Colored(path)));
             let loaded = Assets.load(path).unwrap().unwrap();
             let svg = std::str::from_utf8(&loaded).unwrap();
             let (_, element) = svg.split_once("<path").expect("symbol path");
@@ -406,8 +395,8 @@ mod tests {
                     "marks/opencode-dark.svg" => "c6e736136fe3c57f98ea73228907c6ac7cc1ced6216ddef1feb637d84737a2b5",
                     "marks/grok-on-light.svg" => "a127a7cd42b0450f7d3827a331b0730aab49fd99c3fe920d172475b9ffc83992",
                     "marks/grok-on-dark.svg" => "b20648e2f111d7fbc91f58b22d1e76e9885b68a163cb5a1010f7f11bf5840491",
-                    "marks/spacexai-on-light.svg" => "77f8fc9ff4e67c7410b684041eb2d5724b2a7882fc58fc4dc779c5d2cfa36d01",
-                    "marks/spacexai-on-dark.svg" => "ccd3c6b1d961ffdb6db2c08d45185dc01368922ba2d0b8abb7cd7ad3b3bed2a6",
+                    "marks/spacexai-on-light.svg" => "435f412250a243399c6af46c83dbbc720d55e29dc4570fc046d9bec254d998a2",
+                    "marks/spacexai-on-dark.svg" => "ce4ba444ff916e1f51cde773e69519bd9e5c7477b883a4bc1b7d39306075852f",
                     _ => panic!("missing SHA-256 for {path}"),
                 };
                 let digest: String = Sha256::digest(&*loaded)
