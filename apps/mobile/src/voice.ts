@@ -1,8 +1,9 @@
 import { answerConnects, connectAsk, isNo, isYes, type AgentConnect, type AgentMessage } from "@nexus/kit";
+import { refusalWords } from "./plan";
 import type { VoiceState } from "./voice-motion";
 import { saidThrough, wordCount } from "./voice-reveal";
 import { createSplitter, spokenSentence } from "./voice-sentences";
-import { ASK_FAILED, refusalLine, sentence, spokenText } from "./voice-spoken";
+import { ASK_FAILED, sentence, spokenText } from "./voice-spoken";
 
 export type { VoiceState };
 
@@ -106,31 +107,37 @@ export const HEARING_TEXT: Record<Hearing, string> = {
 
 /**
  * What the agent's reply gives voice mode, all as plain words to say. `answer`: the answers' words. `extra`: what else
- * is said after them (a write that waits, or the question to connect an account). `problem`: the short line for a
- * refusal or a failed ask, said last and shown as the problem line, never in the caption. `connect`: the accounts the
- * answer needs first, which voice mode asks to connect (A6·e).
+ * is said after them (a write that waits, the question to connect an account, or `REFUSED`). `next`: what the person
+ * does next after a refusal, shown as the problem line and never said. `problem`: the short line for a failed ask, said
+ * last and shown as the problem line, never in the caption. `connect`: the accounts the answer needs first, which voice
+ * mode asks to connect (A6·e).
  */
 export interface VoiceReply {
   answer: string;
   extra?: string;
   needsYou: boolean;
   connect?: AgentConnect[];
+  next?: string;
   problem?: string;
 }
 
 export const UNANSWERED: VoiceReply = { answer: "", needsYou: false, problem: ASK_FAILED };
 
+/** What Nexus says for a refusal. The refusal's words go on screen (`next`), because they are written to be read. */
+export const REFUSED = "I can't do that yet. The next step is on screen.";
+
 /**
- * The words Nexus says for a reply: its answers without Markdown or code, and, for a write it asks for, that it needs
- * you. The phone never approves a write (Nexus never writes from here), so it says where to approve. A refusal is one
- * short line: its detail can hold an error or a command, and it stays in the thread. An answer that needs an account
- * first is replaced by a question to connect it.
+ * The words Nexus says for a reply: its answers without Markdown or code, and, for a refusal or a write it asks for,
+ * that it needs you. A refusal is never read out: Nexus says `REFUSED`, and its reason shows on screen in the phone's
+ * words (`refusalWords`, from the refusal's short `detail`; Gateway's raw message is never used). The phone never
+ * approves a write (Nexus never writes from here), so it says where to approve. An answer that needs an account first
+ * is replaced by a question to connect it.
  */
 export function spokenReply(messages: AgentMessage[]): VoiceReply {
   const answers: string[] = [];
   const extras: string[] = [];
+  const refusals: string[] = [];
   let needsYou = false;
-  let problem: string | undefined;
   const connect: AgentConnect[] = [];
   for (const message of messages) {
     for (const hint of message.kind === "answer" ? answerConnects(message) : []) {
@@ -140,19 +147,24 @@ export function spokenReply(messages: AgentMessage[]): VoiceReply {
   for (const message of messages) {
     // An answer that needs an account is asked as a question, not read out (A6·e).
     if (message.kind === "answer" && !connect.length) answers.push(spokenText(message.text));
-    else if (message.kind === "refused") problem ??= refusalLine(message);
+    else if (message.kind === "refused") refusals.push(refusalWords(message.detail));
     else if (message.kind === "pending_action") {
       needsYou = true;
       extras.push(`${sentence(message.write.summary)} That needs your approval in Nexus UI.`);
     }
   }
   if (connect.length) extras.unshift(connectAsk(connect));
+  if (refusals.length) {
+    needsYou = true;
+    extras.push(REFUSED);
+  }
   const reply: VoiceReply = { answer: answers.filter(Boolean).join(" "), needsYou };
   const extra = extras.join(" ");
   if (extra) reply.extra = extra;
   if (connect.length) reply.connect = connect;
-  if (problem) reply.problem = problem;
-  return reply.answer || extra || problem ? reply : UNANSWERED;
+  const next = [...new Set(refusals.filter(Boolean))].join("\n\n");
+  if (next) reply.next = next;
+  return reply.answer || extra ? reply : UNANSWERED;
 }
 
 /** The phone's speech recognizer, as the engine drives it. */
@@ -377,6 +389,7 @@ export function createVoiceMode(env: VoiceEnv, events: VoiceEvents): VoiceMode {
     else voice.give(reply.answer);
     offer(reply.connect ?? []);
     voice.give(reply.extra ?? "");
+    if (reply.next) events.problem(reply.next);
     if (reply.problem) {
       events.problem(reply.problem);
       voice.give(reply.problem, false);

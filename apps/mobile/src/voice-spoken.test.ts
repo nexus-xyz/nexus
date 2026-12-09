@@ -1,38 +1,27 @@
 import type { AgentMessage } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { spokenReply, UNANSWERED } from "./voice";
-import { ASK_FAILED, DETAILS, refusalLine, spokenText } from "./voice-spoken";
+import { REFUSED, spokenReply, UNANSWERED } from "./voice";
+import { ASK_FAILED, DETAILS, spokenText } from "./voice-spoken";
 
 // What voice mode says for a refusal or a failed ask: one short human line, never the raw error or a command.
-
-type Refused = Extract<AgentMessage, { kind: "refused" }>;
-const refused = (fields: Partial<Refused>): Refused => ({ kind: "refused", rule: "r", detail: "", ...fields });
 
 /** The detail the agent API sent for an organization with no model key. */
 const NO_KEY =
   "no Anthropic key for this organization: the Gateway API and coding agents run on the organization's own key, never on Nexus credit … an owner or admin adds one with `nexus keys add anthropic <key>`";
 
-describe("the line for a refusal", () => {
-  it("never says the raw error or a command: a missing key is one short line", () => {
-    const line = refusalLine(refused({ detail: NO_KEY }));
-    expect(line).toBe(`I can't answer in this organization yet. ${DETAILS}`);
-    expect(line).not.toMatch(/`|nexus keys|Anthropic/);
-    expect(spokenReply([refused({ detail: NO_KEY })])).toEqual({ answer: "", needsYou: false, problem: line });
+describe("a refusal in voice mode", () => {
+  it("says one short line and never the raw error or the command, which shows on screen in the phone's words", () => {
+    const reply = spokenReply([{ kind: "refused", rule: "r", detail: NO_KEY }]);
+    expect(reply.extra).toBe(REFUSED);
+    expect(`${reply.answer} ${reply.extra}`).not.toMatch(/`|nexus keys|Anthropic/);
+    expect(reply.next).toBe("No Anthropic key for this organization. An owner or admin adds one under Settings → API keys.");
   });
 
-  it("names what the refusal waits for, in plain words", () => {
-    expect(refusalLine(refused({ detail: "Your budget is used up.", billingUrl: "https://nexus.example/billing" }))).toBe(`That needs a payment first. ${DETAILS}`);
-    expect(refusalLine(refused({ code: "write_consent_required", consent: {} as Refused["consent"] }))).toBe(`That needs your OK first. ${DETAILS}`);
-    expect(refusalLine(refused({ detail: "Booking needs Face ID on your phone." }))).toBe(`I can't do that here. ${DETAILS}`);
-  });
-
-  it("says one line however many refusals came, after the answer", () => {
+  it("says the answer, then one line however many refusals came", () => {
     const answer: AgentMessage = { kind: "answer", text: "I tried.", model: "m", costUsd: 0 };
-    expect(spokenReply([answer, refused({ detail: NO_KEY }), refused({ detail: "Other." })])).toEqual({
-      answer: "I tried.",
-      needsYou: false,
-      problem: `I can't answer in this organization yet. ${DETAILS}`,
-    });
+    const reply = spokenReply([answer, { kind: "refused", rule: "r", detail: NO_KEY }, { kind: "refused", rule: "r", detail: NO_KEY }]);
+    expect(reply).toMatchObject({ answer: "I tried.", extra: REFUSED, needsYou: true });
+    expect(reply.next).not.toContain("\n");
   });
 
   it("a failed ask, or a reply with nothing to say, is one short line too", () => {

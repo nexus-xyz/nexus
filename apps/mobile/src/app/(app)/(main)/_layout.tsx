@@ -63,6 +63,7 @@ export default function MainLayout() {
             (`settings-group/[key]`, titled with the row's name), as the desktop's Settings groups them. */}
         <Stack.Screen name="settings-group/[key]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="privacy" options={{ title: "Privacy", ...grouped }} />
+        <Stack.Screen name="hidden-content" options={{ title: "Hidden people and content", ...grouped }} />
         <Stack.Screen name="assistant-settings" options={{ title: "Nexus", ...grouped }} />
         <Stack.Screen name="about" options={{ title: "About", ...grouped }} />
         <Stack.Screen name="profile" options={{ title: "Profile" }} />

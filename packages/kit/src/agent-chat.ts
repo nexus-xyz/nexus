@@ -166,10 +166,11 @@ export type AgentMessage =
       remembered?: AgentRemembered[];
     }
   /**
-   * `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent API keeps it on the
-   * conversation. Read it with `writeConsentOf`; the write is not sent again.
+   * `detail`: a short plain line to show. `gateway`: Gateway's raw refusal, when there was one, for logs and support;
+   * an app never shows or speaks it. `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent
+   * API keeps it on the conversation. Read it with `writeConsentOf`; the write is not sent again.
    */
-  | { kind: "refused"; rule: string; detail: string; code?: string; billingUrl?: string; notice?: string; consent?: WriteConsent }
+  | { kind: "refused"; rule: string; detail: string; code?: string; gateway?: string; billingUrl?: string; notice?: string; consent?: WriteConsent }
   /**
    * A write that waits for the person. `asks`: the A9 card (`agent-writes.ts`). `inChat`: what the person may do in the
    * chat (`POST /agent/writes/{card}/approve` or `…/decline`); without it, they decide only on `approveUrl`. `edit`: the

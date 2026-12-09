@@ -1424,6 +1424,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
                     "acted": false, "done": ["Asked: hi"], "turns": [{ "who": "you", "text": "hi", "at": 1 }] } }),
         ),
+        (
+            "wb_receipt",
+            json!({ "threadId": t, "receipt": { "merchant": "shop.example.com", "amount": "$12.00",
+                    "url": "https://shop.example.com/thanks", "at": 1 } }),
+        ),
     ];
     for name in COMMANDS {
         assert!(

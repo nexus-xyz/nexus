@@ -49,11 +49,19 @@ pub(crate) fn person_dir(
 }
 
 /// A test process's stand-in for the person's folders: one folder per process under the build's `target/`.
+/// The folder is emptied on first use: Windows reuses process ids soon, so a later test process would read an
+/// earlier one's files, such as a saved bottom panel layout that opens a real shell.
 #[cfg(test)]
 pub(crate) fn test_root() -> PathBuf {
-    PathBuf::from(env!("OUT_DIR"))
-        .join("test-folders")
-        .join(std::process::id().to_string())
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = PathBuf::from(env!("OUT_DIR"))
+            .join("test-folders")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    })
+    .clone()
 }
 
 /// The app's data folder: the Code sessions' event log (`workbench.sqlite3`), plan accounts and attachments.
@@ -120,6 +128,8 @@ pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>)
 #[cfg(test)]
 impl IsolatedAppSettings {
     pub(crate) fn new() -> Self {
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
+        crate::services::ui_saved::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));

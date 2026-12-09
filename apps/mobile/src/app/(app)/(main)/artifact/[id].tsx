@@ -6,7 +6,7 @@ import { AnswerSheet, type AnswerMenuTarget } from "@/answer-sheet";
 import { useArtifacts, useAuth, useCore } from "@/auth";
 import { artifactHideTarget, artifactKeys, hiddenBy } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
-import { artifactReportTarget } from "@/report";
+import { artifactReportTarget, sharedAnswerContext } from "@/report";
 import { useToast } from "@/toast";
 import { useHiddenAuthors } from "@/use-hidden-authors";
 import { DesignControls } from "@/design-controls";
@@ -245,6 +245,7 @@ export default function ArtifactReader() {
       {/* A shared answer's menu, as in a chat: Copy, Share and Report (App Review 1.2). */}
       <AnswerSheet
         answer={answerMenu}
+        shared={artifact && !artifact.mine ? sharedAnswerContext(artifact, external(artifact), id) : undefined}
         onClose={() => setAnswerMenu(null)}
         onCopied={() => toast({ text: "Copied", icon: "copy" })}
         onReported={() => toast({ text: "Reported. Thanks for telling us.", icon: "flag" })}

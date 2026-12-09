@@ -1,37 +1,19 @@
-import { parseMarkdownBlocks, parseMarkdownInline, type AgentMessage, type MarkdownInline, type MarkdownList } from "@nexus/kit";
+import { parseMarkdownBlocks, parseMarkdownInline, type MarkdownInline, type MarkdownList } from "@nexus/kit";
 
 /**
  * What voice mode says, as the desktop's `voice/spoken.rs` words it: an answer's Markdown as plain sentences, and one
- * short human line for a refusal or a failed ask. The voice never reads Markdown, code, a URL, a raw error or a
- * command. The full detail stays in the thread.
+ * short human line for a failed ask. The voice never reads Markdown, code, a URL, a raw error or a command. A refusal's
+ * line is `REFUSED` (`voice.ts`), with its reason in the phone's words (`refusalWords`, `plan.ts`).
  */
 
 /** Where the answer shows, which the voice names for what it does not read out. */
 const PLACE = "thread";
 
-/** The line after every problem the call says: the detail is in the thread, never in the caption. */
+/** Where a failed ask's detail is: in the thread, never in the caption. */
 export const DETAILS = "The details are in the thread.";
 
 /** The ask failed: the network, the agent service, or a stream cut short. */
 export const ASK_FAILED = `I couldn't get an answer. ${DETAILS}`;
-
-type Refused = Extract<AgentMessage, { kind: "refused" }>;
-
-/** The organization has no model key, or a key it needs is missing. */
-const MISSING_KEY = /\b(api[ _-]?)?keys?\b|credential/i;
-
-/**
- * The short line the call says for a refusal. The refusal's own detail can hold an error code or a CLI command, so it
- * is never said: it lands in the thread with the reply.
- */
-export function refusalLine(refused: Refused): string {
-  if (refused.consent) return `That needs your OK first. ${DETAILS}`;
-  if (refused.billingUrl) return `That needs a payment first. ${DETAILS}`;
-  if ([refused.code, refused.rule, refused.detail].some((part) => part && MISSING_KEY.test(part))) {
-    return `I can't answer in this organization yet. ${DETAILS}`;
-  }
-  return `I can't do that here. ${DETAILS}`;
-}
 
 /** A bare URL as the voice says it: its host, never the whole address. */
 function hostOf(url: string): string {

@@ -273,6 +273,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
 mod section_pick;
@@ -320,6 +321,7 @@ mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
+mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
@@ -1839,6 +1841,8 @@ impl Workspace {
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                     self.open_chat.set_entries(entries, cx);
+                    // The panel's voice calls in this chat: their cards, which Gateway does not keep.
+                    chat_voice::restore_cards(self, &chat.id, cx);
                 }
                 self.chat_open
                     .kept
@@ -2822,6 +2826,14 @@ impl Workspace {
             _ if plain && self.question_key(key, window, cx) => {
                 cx.stop_propagation();
             }
+            // Esc in the panel during a voice call ends the call, never the panel: the next Esc closes it. With the
+            // focus in the pane, the pane's own Esc does it (in its Type box, Esc closes the box) (`chat_voice.rs`).
+            "escape" if self.panel && plain && chat_voice::pane(self, cx).is_some() => {
+                if !chat_voice::pane_focused(self, window, cx) {
+                    chat_voice::end(self, window, cx);
+                    cx.stop_propagation();
+                }
+            }
             "escape" if self.esc_stops_turn() => {
                 self.stop(window, cx);
                 cx.stop_propagation();
@@ -3357,7 +3369,11 @@ impl Workspace {
                 // A voice call's pane beside the session (`session_voice.rs`).
                 session_voice::beside(self, session, window, palette, cx)
             }
-            View::NewCode => self.render_new_code(palette, cx).into_any_element(),
+            View::NewCode => {
+                let home = self.render_new_code(palette, cx).into_any_element();
+                // A voice call opened here, before its session exists (`session_voice.rs`).
+                session_voice::beside(self, home, window, palette, cx)
+            }
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),

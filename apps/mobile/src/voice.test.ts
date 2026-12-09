@@ -6,6 +6,7 @@ import {
   DENIED,
   hearing,
   HOLD_MS,
+  REFUSED,
   levelOf,
   SPEAKING_AUDIO,
   spokenReply,
@@ -18,7 +19,7 @@ import {
   type VoiceReply,
   type VoiceState,
 } from "./voice";
-import { ASK_FAILED, DETAILS } from "./voice-spoken";
+import { ASK_FAILED } from "./voice-spoken";
 
 // Voice mode in the Assistant (A18, A17): the engine on fake speech modules, what Nexus says, and the voice a tone picks.
 
@@ -335,16 +336,18 @@ describe("an answer said as it streams", () => {
     expect(h.states.at(-1)).toBe("interrupted");
   });
 
-  it("a refusal after streamed words is said last and shown as the problem, not in the caption", async () => {
+  it("a refusal after streamed words says REFUSED last and shows the next step, ending in Needs you", async () => {
     const h = await asking();
     h.stream("Let me check. ");
-    const line = `I can't answer in this organization yet. ${DETAILS}`;
-    h.answer({ answer: "Let me check.", needsYou: false, problem: line });
+    const next = "No Anthropic key for this organization. An owner or admin adds one under Settings → API keys.";
+    h.answer({ answer: "Let me check.", extra: REFUSED, needsYou: true, next });
     await h.settle();
-    expect(h.calls.slice(-3)).toEqual(["speak:Let me check.", `more:${line}`, "close"]);
-    expect(h.shown.problem).toBe(line);
-    h.speech().words(12);
+    expect(h.calls.slice(-3)).toEqual(["speak:Let me check.", `more:${REFUSED}`, "close"]);
+    expect(h.shown.problem).toBe(next);
+    h.speech().words(3);
     expect(h.shown.said).toBe("Let me check.");
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("needs-you");
   });
 });
 
@@ -407,7 +410,7 @@ describe("what Nexus says for a reply", () => {
       "Run npm ci, then: The code is in the thread. See the guide.",
     );
   });
-  it("says a write needs approval in Nexus UI, and a refusal as one short line", () => {
+  it("says a write needs approval in Nexus UI", () => {
     const write: AgentMessage = {
       kind: "pending_action",
       card: "c",
@@ -416,8 +419,40 @@ describe("what Nexus says for a reply", () => {
       detail: "d",
     };
     expect(spokenReply([write])).toEqual({ answer: "", extra: "Post the dinner text in #family. That needs your approval in Nexus UI.", needsYou: true });
-    expect(spokenReply([{ kind: "refused", rule: "r", detail: "Your budget is used up." }])).toEqual({ answer: "", needsYou: false, problem: `I can't do that here. ${DETAILS}` });
     expect(spokenReply([])).toBe(UNANSWERED);
+  });
+  it("never reads a refusal out: it says it needs you, and the reason shows on screen", () => {
+    const refusal: AgentMessage = { kind: "refused", rule: "r", detail: "Your budget is used up." };
+    expect(spokenReply([refusal])).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "Your budget is used up." });
+  });
+  it("puts a missing provider key in the phone's words, not Gateway's words for the CLI", () => {
+    const detail =
+      "no Anthropic key for this organization: the Gateway API and coding agents run on the organization's own key, never on Nexus credit, which pays only for Nexus features (chat, Wiki, Review); an owner or admin adds one with `nexus keys add anthropic <key>`";
+    const reply = spokenReply([{ kind: "refused", rule: "other", detail }]);
+    expect(reply).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "No Anthropic key for this organization. An owner or admin adds one under Settings → API keys." });
+  });
+  it("shows a refusal's short detail and never Gateway's raw message", () => {
+    const gateway = "provider_key_required: run `nexus keys add anthropic <key>`";
+    const reply = spokenReply([{ kind: "refused", rule: "other", code: "provider_key_required", detail: "This organization needs its own Anthropic key.", gateway }]);
+    expect(reply).toEqual({ answer: "", extra: REFUSED, needsYou: true, next: "This organization needs its own Anthropic key." });
+    expect(JSON.stringify(reply)).not.toContain("nexus keys");
+  });
+});
+
+describe("a refused turn", () => {
+  it("says one short line, shows the next step, and ends in needs-you", async () => {
+    const h = harness({ reply: spokenReply([{ kind: "refused", rule: "other", detail: "no Anthropic key for this organization: …" }]) });
+    await h.mode.press();
+    h.mode.heard.result("what can you tell me about yourself");
+    h.mode.heard.end();
+    await h.settle();
+    expect(h.calls.slice(-2)).toEqual([`speak:${REFUSED}`, "close"]);
+    // The caption shows the line as the voice says it.
+    h.speech().words(20);
+    expect(h.shown.said).toBe(REFUSED);
+    expect(h.shown.problem).toMatch(/^No Anthropic key for this organization\. .*Settings → API keys\.$/);
+    h.speech().done();
+    expect(h.states.at(-1)).toBe("needs-you");
   });
 });
 

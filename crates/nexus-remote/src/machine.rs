@@ -35,7 +35,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use futures::future::BoxFuture;
-use nexus_workbench::api::HostInfo;
+use nexus_workbench::api::{HostInfo, PROTOCOL};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -51,6 +51,8 @@ pub struct Opened {
     /// The version this app installs there; None when the link installs nothing (a socket in tests), or when another
     /// host stands in for this app's unpublished version ([`crate::install::Ready::exact`]).
     pub version: Option<String>,
+    /// Whether the installer protects the running host on a managed SSH connection.
+    pub protects_running_version: bool,
     /// The `ssh … proxy` child: the stream ends when it is dropped (killed).
     pub keep: Option<tokio::process::Child>,
     /// The app's Gateway sign-in, said in the hello: only to the app's own service ([`crate::local`]).
@@ -131,6 +133,7 @@ impl Link for SshLink {
                 // replace it with, and a silent update would only restart it and connect again.
                 version: ready.exact.then_some(ready.version),
                 keep: Some(child),
+                protects_running_version: self.installer.protects_running_version(),
                 sign_in: None,
             })
         })
@@ -160,6 +163,7 @@ impl Link for SocketLink {
                 token: self.token.clone(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
@@ -303,6 +307,17 @@ enum Failure {
     Other(String),
     /// Waiting will not fix it: no more tries until "Try again".
     Stopped(String),
+}
+
+/// A newer protocol requires a newer Desktop when the connection keeps the running host.
+fn hello_failure(error: HelloError, keeps_host: bool) -> Failure {
+    match error {
+        HelloError::Protocol { host, .. } if keeps_host && host.protocol > PROTOCOL => {
+            Failure::Stopped("The Nexus host is still running. Update Desktop to connect to it.".into())
+        }
+        HelloError::Protocol { error, host } => Failure::NeedsUpdate { host, error },
+        HelloError::Failed(error) => Failure::Other(error),
+    }
 }
 
 struct Session {
@@ -588,8 +603,10 @@ impl Inner {
         let (connection, host, pushed) = match client::open(opened.stream, &opened.token, opened.sign_in.as_ref()).await
         {
             Ok(open) => open,
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => {
+                let keeps_host = opened.protects_running_version && opened.version.is_none();
+                return Err(hello_failure(error, keeps_host));
+            }
         };
         let mut update = None;
         if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {
@@ -628,8 +645,7 @@ impl Inner {
     async fn connect_socket(&self, opened: SocketOpened) -> std::result::Result<Session, Failure> {
         let (connection, host, pushed) = match client::open_socket(opened.socket, &opened.token, None, true).await {
             Ok(open) => open,
-            Err(HelloError::Protocol { error, host }) => return Err(Failure::NeedsUpdate { host, error }),
-            Err(HelloError::Failed(error)) => return Err(Failure::Other(error)),
+            Err(error) => return Err(hello_failure(error, true)),
         };
         for (call, args) in opened.setup {
             if let Err(error) = connection.call(&call, args).await {
@@ -834,6 +850,32 @@ mod tests {
             event: "wb:event".into(),
             payload: json!({ "threadId": thread, "seq": seq }),
         }
+    }
+
+    #[test]
+    fn a_kept_host_on_a_newer_protocol_tells_the_user_to_update_desktop() {
+        let incompatible = |protocol| HelloError::Protocol {
+            error: "incompatible protocol".into(),
+            host: Box::new(HostInfo {
+                version: "2.0.0".into(),
+                protocol,
+                machine: "cloud".into(),
+                org: None,
+                features: Vec::new(),
+            }),
+        };
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), true),
+            Failure::Stopped(message) if message.contains("Update Desktop")
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL + 1), false),
+            Failure::NeedsUpdate { .. }
+        ));
+        assert!(matches!(
+            hello_failure(incompatible(PROTOCOL - 1), true),
+            Failure::NeedsUpdate { .. }
+        ));
     }
 
     #[tokio::test]

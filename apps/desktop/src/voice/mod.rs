@@ -11,7 +11,10 @@
 //! - `spoken.rs`: what Nexus says for an answer, the echo filter, and the end-of-call card.
 //! - `motion.rs`: the mark's motion maths. `mark.rs` draws it.
 //! - `ears.rs`: the microphone and the speech service, dictation's path. `ask.rs`: a turn's ask.
-//! - `gateway_voice.rs`: the Gateway's voice (ElevenLabs), in pieces. `speaker.rs`: the system voice it falls back on.
+//! - `microphone.rs`: the call's microphone, with the Mac's echo cancellation (`voice_io.rs`) where it can.
+//! - `sentences.rs`: the answer cut into sentences as it streams. `reveal.rs`: when each spoken word shows.
+//! - `gateway_voice.rs`: the Gateway's voice (ElevenLabs), a sentence at a time. `speaker.rs`: the system voice it
+//!   falls back on. `latency.rs`: how long a turn waits for its first sound, for the debug log.
 //! - `pane.rs`: the pane, which runs the call. `summary.rs`: the card in the thread.
 //! - `relay.rs`: a Code session's call: each spoken turn goes to the session's agent, and the end of its turn is said.
 
@@ -19,13 +22,19 @@ mod ask;
 pub mod call;
 pub mod ears;
 pub mod gateway_voice;
+mod latency;
 mod mark;
+mod microphone;
 pub mod motion;
 pub mod pane;
 pub mod relay;
+pub mod reveal;
+mod sentences;
 pub mod speaker;
 pub mod spoken;
 mod summary;
+#[cfg(target_os = "macos")]
+mod voice_io;
 
 pub use ears::Hearing;
 pub use pane::{BackendSenses, VoiceEvent, VoicePane};

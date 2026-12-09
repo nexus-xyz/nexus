@@ -2,12 +2,12 @@ import type { AnswerReportReason, Feedback } from "@nexus/kit";
 import { useCallback, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useCore } from "@/auth";
-import type { HiddenAuthor } from "@/hidden-authors";
+import { markReport, type HiddenAuthor } from "@/hidden-authors";
 import { REASONS, contentReportBody, reportFailure, type ReportTarget } from "@/report";
 import { device } from "@/reporting";
 import { SheetRow } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
-import { useHiddenAuthors } from "@/use-hidden-authors";
+import { hiddenAuthors, useHiddenAuthors } from "@/use-hidden-authors";
 
 /**
  * A report's step inside a sheet (App Review 1.2): why, what goes with it, a row per reason. The answer menu, the share
@@ -66,19 +66,42 @@ export function useReportSender() {
 }
 
 /**
- * Report and hide for shared content. `report` sends the reason; `hide` hides the author on this phone at once and tells
- * Nexus's team with the reason `blocked`. A failed notice doesn't bring the content back.
+ * Hide, and tell Nexus's team with the reason `blocked`. `block` hides the author on this phone at once, then waits for
+ * the report and records on the entry whether it went (`markReport`), so the notice says "team was told" only when it
+ * did. True when it went. A failed report doesn't bring the content back: the entry keeps it for `retry` (the notice's
+ * and Settings' Try again). There is no background retry.
  */
-export function useContentReport() {
+export function useHideReport() {
   const core = useCore();
-  const sender = useReportSender();
   const { hide, unhide } = useHiddenAuthors();
-  const report = (target: ReportTarget, reason: AnswerReportReason, onSent: () => void) => sender.send(contentReportBody(target, reason, device), onSent);
+  const tell = useCallback(
+    async (key: string, target: ReportTarget) => {
+      let sent: boolean;
+      try {
+        await core.sendFeedback(contentReportBody(target, "blocked", device));
+        sent = true;
+      } catch {
+        sent = false;
+      }
+      hiddenAuthors.change((list) => markReport(list, key, sent, target));
+      return sent;
+    },
+    [core],
+  );
   const block = (target: ReportTarget, entry: HiddenAuthor) => {
-    hide(entry);
-    void core.sendFeedback(contentReportBody(target, "blocked", device)).catch(() => undefined);
+    hide({ ...entry, unsent: target });
+    return tell(entry.key, target);
   };
-  return { ...sender, report, block, unhide };
+  const retry = (entry: HiddenAuthor) => (entry.unsent ? tell(entry.key, entry.unsent) : Promise.resolve(true));
+  return { block, retry, unhide };
+}
+
+/** Report and hide for shared content. `report` sends the reason; `block` hides (`useHideReport`). */
+export function useContentReport() {
+  const sender = useReportSender();
+  const { block, retry, unhide } = useHideReport();
+  const report = (target: ReportTarget, reason: AnswerReportReason, onSent: () => void) => sender.send(contentReportBody(target, reason, device), onSent);
+  return { ...sender, report, block, retry, unhide };
 }
 
 const styles = StyleSheet.create({
