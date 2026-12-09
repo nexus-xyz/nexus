@@ -55,7 +55,10 @@
           cloud sessions), `invalid_model`, `model_required` (no agent and no model), `unknown_model`,
           `model_coming_soon` or `unsupported_cloud_model` (no cloud agent runs the model), `agent_model_mismatch` (the
           model runs on another agent; `error.nexus` names `agent`, `model` and `modelAgent`), `invalid_prompt`,
-          `invalid_started_by`, `idempotency_key_required`, or `project_id_unsupported` (`projectId` is reserved).
+          `invalid_started_by`, `idempotency_key_required`, or `project_id_unsupported` (`projectId` is reserved). With
+          `location: local`: `invalid_location`, `device_needs_local`, `invalid_device`, `device_unavailable` (the
+          device is not one of your computers that runs local sessions) or `ambiguous_local_device` (several computers
+          online, no default and no tree computer; `error.nexus.computers` lists them as `{ id, name, online }`).
       "402":
         description: >-
           Nothing covers 15 minutes of the machine's cloud compute (`budget_exceeded`), or the organization is past due
@@ -71,7 +74,9 @@
           No `x-nexus-github-token` header and no `github` connection of your own (`github_connection_required`, with
           `error.nexus.connect` set to `github`): connect your GitHub account, then start again. Or the machine may not
           set the repository up (`repo_setup_unavailable`): you cannot read it, or the organization's Nexus GitHub App
-          does not reach it.
+          does not reach it. With `location: local`: `local_host_asleep` (the picked computer is asleep or offline;
+          `error.nexus` names `computerId` and `name`, or lists `computers` when none is awake) or `no_local_computer`
+          (none of your computers runs local sessions yet).
       "422":
         description: This key names another session (`idempotency_key_reused`); send a new key.
       "428":
@@ -95,7 +100,37 @@
     tags:
       - Sessions
     operationId: listSessions
-    summary: Your headless cloud sessions in this organization, newest first (at most 50), each with its cloud machine.
+    summary: >-
+      Your headless cloud sessions in this organization, newest first, each with its cloud machine. With `parent`, only
+      the sessions that session started.
+    description: >-
+      The list pages: 50 sessions without `limit`. The order is `createdAt`, newest first, then `id`, descending. Send
+      `nextCursor` back as `cursor` for the next page; it is null on the last page.
+    parameters:
+      - name: parent
+        in: query
+        required: false
+        schema:
+          type: string
+        description: >-
+          A session's id: list only your sessions that it started. Another person's session, or an unknown id, lists
+          nothing.
+      - name: limit
+        in: query
+        required: false
+        description: Sessions per page, 1 to 200 (default 50).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      - name: cursor
+        in: query
+        required: false
+        description: >-
+          `nextCursor` from the previous page. A cursor this API did not return answers 400 `invalid_cursor`. An empty
+          value is no cursor.
+        schema:
+          type: string
     responses:
       "200":
         description: OK
@@ -103,6 +138,12 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/SessionList
+      "400":
+        description: A bad `limit` (`invalid_limit`) or `cursor` (`invalid_cursor`)
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
       "404":
         description: a server setting is off.
       "429":
@@ -161,8 +202,9 @@
     operationId: sendSessionMessage
     summary: >-
       Send the session's agent its next message. It waits for the machine's host, after the messages before it, and a
-      sleeping machine wakes for it (with the wake's limits and charges). A message whose answer the host lost is not
-      sent again: the session's `error` says so.
+      sleeping machine wakes for it (with the wake's limits and charges). A local session whose computer sleeps keeps
+      the message until the computer wakes: no wake is asked. A message whose answer the host lost is not sent again:
+      the session's `error` says so.
     parameters:
       - name: id
         in: path
@@ -249,6 +291,14 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
+      "403":
+        description: >-
+          a server setting does not list the organization (`cloud_not_enabled`): cloud session features apply only to
+          the organizations it lists.
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
       "404":
         description: >-
           No such session of yours: another person's session and another organization's are as absent as a missing one.
@@ -321,6 +371,14 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
+      "403":
+        description: >-
+          a server setting does not list the organization (`cloud_not_enabled`): cloud session features apply only to
+          the organizations it lists.
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
       "404":
         description: >-
           No such session of yours: another person's session and another organization's are as absent as a missing one.
@@ -363,7 +421,8 @@
     summary: >-
       Stop the session. Before its agent started, it ends now and its machine goes to sleep. After, Gateway asks the
       machine's host to stop the agent, and the session ends (`stopped`) once it did; the machine then sleeps when idle.
-      A stop of an ended session changes nothing.
+      A local session whose computer sleeps (presence expired, no live runner lease) ends at once instead. A stop of an
+      ended session changes nothing.
     parameters:
       - name: id
         in: path

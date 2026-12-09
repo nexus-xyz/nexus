@@ -161,8 +161,6 @@ paths:
     $ref: ./paths/agent.yaml#/~1v1~1agent~1pause
   /v1/agent/privacy:
     $ref: ./paths/agent.yaml#/~1v1~1agent~1privacy
-  /v1/agent/proactivity:
-    $ref: ./paths/agent.yaml#/~1v1~1agent~1proactivity
   /v1/agent/projects:
     $ref: ./paths/agent.yaml#/~1v1~1agent~1projects
   /v1/agent/projects/link:
@@ -225,8 +223,16 @@ paths:
     $ref: ./paths/agents.yaml#/~1v1~1agents~1sessions~1{id}~1usage
   /v1/analytics/agents:
     $ref: ./paths/usage.yaml#/~1v1~1analytics~1agents
+  /v1/analytics/agents/sessions:
+    $ref: ./paths/usage.yaml#/~1v1~1analytics~1agents~1sessions
+  /v1/analytics/agents/subscription:
+    $ref: ./paths/usage.yaml#/~1v1~1analytics~1agents~1subscription
+  /v1/analytics/artifacts:
+    $ref: ./paths/usage.yaml#/~1v1~1analytics~1artifacts
   /v1/analytics/chat:
     $ref: ./paths/usage.yaml#/~1v1~1analytics~1chat
+  /v1/analytics/cloud:
+    $ref: ./paths/usage.yaml#/~1v1~1analytics~1cloud
   /v1/analytics/usage:
     $ref: ./paths/usage.yaml#/~1v1~1analytics~1usage
   /v1/analytics/usage/export.csv:
@@ -405,6 +411,8 @@ paths:
     $ref: ./paths/computers.yaml#/~1v1~1computers
   /v1/computers/stream:
     $ref: ./paths/computers.yaml#/~1v1~1computers~1stream
+  /v1/computers/{computerId}:
+    $ref: ./paths/computers.yaml#/~1v1~1computers~1{computerId}
   /v1/computers/{computerId}/presence:
     $ref: ./paths/computers.yaml#/~1v1~1computers~1{computerId}~1presence
   /v1/computers/{computerId}/requests:
@@ -447,6 +455,8 @@ paths:
     $ref: ./paths/developer-clients.yaml#/~1v1~1developer~1clients~1{id}~1revoke
   /v1/devices:
     $ref: ./paths/devices.yaml#/~1v1~1devices
+  /v1/devices/presence:
+    $ref: ./paths/devices.yaml#/~1v1~1devices~1presence
   /v1/devices/recover:
     $ref: ./paths/devices.yaml#/~1v1~1devices~1recover
   /v1/devices/recover/challenge:
@@ -455,6 +465,8 @@ paths:
     $ref: ./paths/devices.yaml#/~1v1~1devices~1{id}~1approve
   /v1/devices/{id}/keys:
     $ref: ./paths/devices.yaml#/~1v1~1devices~1{id}~1keys
+  /v1/devices/{id}/presence:
+    $ref: ./paths/devices.yaml#/~1v1~1devices~1{id}~1presence
   /v1/devices/{id}/revoke:
     $ref: ./paths/devices.yaml#/~1v1~1devices~1{id}~1revoke
   /v1/devices/{inviterDeviceId}/pairing-requests:

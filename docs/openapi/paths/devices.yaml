@@ -93,6 +93,38 @@
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: chat.use
     x-idempotency: required
+/v1/devices/presence:
+  get:
+    tags:
+      - Devices
+    operationId: listDevicePresence
+    summary: "When each of your devices last said it is here, latest first: which phones are online now."
+    description: >-
+      Only devices that sent a heartbeat (`publishDevicePresence`) and are not revoked are listed. `lastSeenAt` and
+      `serverTime` are Gateway's clock in milliseconds since the epoch, so a client compares the two and not its own
+      clock. An older Gateway answers 404: read it as no data.
+    responses:
+      "200":
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/DevicePresenceList
+      "403":
+        description: "Not a person: an agent link, a module or a service account (`person_required`)"
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: chat.use
 /v1/devices/recover:
   post:
     tags:
@@ -350,6 +382,79 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: chat.use
+/v1/devices/{id}/presence:
+  put:
+    tags:
+      - Devices
+    operationId: publishDevicePresence
+    summary: "Say that your device is here now: a heartbeat signed by its own key."
+    description: >-
+      A phone sends one while its app is open. `signature` is the device's Ed25519 signature, base64url, over the UTF-8
+      bytes `nexus-device-presence-v1\n` followed by the scope's `gateway`, `tenantId` and `personId`, the `deviceId`
+      and `issuedAt`, each written as `<UTF-8 byte length>:<text>`. `issuedAt` counts for 60 seconds and may be 5
+      seconds ahead of Gateway's clock. Gateway keeps its own clock's time, and writes a device's time at most every 15
+      seconds: a heartbeat sooner answers the time kept.
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+        description: The device's id (`dev_…`)
+      - $ref: ../components/common.yaml#/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas.yaml#/DevicePresenceBeat
+    responses:
+      "200":
+        description: The time kept for the device
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/DevicePresence
+      "400":
+        description: A malformed body, a `deviceId` that is not the path's, or a signature that is not 64 bytes
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "403":
+        description: >-
+          The scope is not the caller's (`device_scope_mismatch`), the signature does not verify with the device's
+          signing key (`invalid_signature`), the holder is a recovery key (`recovery_key_cannot_sign`), or not a person
+          (`person_required`)
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "404":
+        description: Not your device (`device_not_found`)
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "409":
+        description: >-
+          The device is not trusted (`device_not_trusted`), or `issuedAt` is stale or ahead of Gateway's clock
+          (`device_presence_stale`)
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "429":
+        $ref: ../components/common.yaml#/responses/RateLimited
+      default:
+        description: Error
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-nexus-permission: chat.use
+    x-idempotency: optional
 /v1/devices/{id}/revoke:
   post:
     tags:

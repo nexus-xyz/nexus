@@ -607,6 +607,15 @@
           The fencing token the runner got when it took the session (POST /v1/sessions/{id}/runner). A change whose
           token is not the session's current one is refused with 409 `lost_runner` before the outside system is called,
           and audited as `connector.write` with `outcome: denied`.
+      - name: x-nexus-conversation
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_]{1,64}$
+        description: >-
+          The Assistant conversation a held send comes from. It must be the caller's own. A reply in the send's thread
+          returns to it.
       - $ref: ../components/common.yaml#/parameters/IdempotencyKeyRequired
     requestBody:
       required: true
@@ -623,6 +632,61 @@
             schema:
               type: object
               description: The operation's answer.
+      "202":
+        description: >-
+          Held: an agent link's message send waits 10 seconds for Undo (POST /v1/connector-holds/{id}/cancel), then runs
+          as the agent's write with its approval. Nothing was called yet.
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - held
+              properties:
+                held:
+                  type: object
+                  description: "A held send: never its message."
+                  required:
+                    - id
+                    - connector
+                    - operation
+                    - status
+                    - releaseAt
+                  properties:
+                    id:
+                      type: string
+                      pattern: ^hold_[0-9a-f]{32}$
+                    connector:
+                      type: string
+                    operation:
+                      type: string
+                    status:
+                      type: string
+                      enum:
+                        - pending
+                        - sending
+                        - sent
+                        - failed
+                        - cancelled
+                    releaseAt:
+                      type: string
+                      format: date-time
+                      description: When it leaves, unless undone
+                    settledAt:
+                      type:
+                        - string
+                        - "null"
+                      format: date-time
+                    conversationId:
+                      type:
+                        - string
+                        - "null"
+                      description: The Assistant conversation that sent it
+                    outcome:
+                      type:
+                        - object
+                        - "null"
+                      description: "How it ended: `status`, and `code` when it failed"
       "428":
         $ref: ../components/common.yaml#/responses/PreconditionRequired
       "429":

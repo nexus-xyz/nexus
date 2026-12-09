@@ -888,6 +888,174 @@ AgentSession:
           type: array
           items:
             type: string
+AgentSessionCounts:
+  type: object
+  properties:
+    started:
+      type: integer
+      minimum: 0
+    succeeded:
+      type: integer
+      minimum: 0
+    failed:
+      type: integer
+      minimum: 0
+    interrupted:
+      type: integer
+      minimum: 0
+    lost:
+      type: integer
+      minimum: 0
+      description: >-
+        Sessions whose CLI stayed quiet for 24 hours, or that the 500-session cap removed while they ran. A lost session
+        that ends later moves to its outcome.
+    successRate:
+      type:
+        - number
+        - "null"
+      description: succeeded / (succeeded + failed + interrupted + lost); null when none of these.
+    medianDurationMs:
+      type:
+        - integer
+        - "null"
+      description: Approximate (log2 buckets, within a factor of two) median duration of the ended sessions; null when none ended.
+    p90DurationMs:
+      type:
+        - integer
+        - "null"
+      description: Approximate p90 duration of the ended sessions, as medianDurationMs.
+  required:
+    - started
+    - succeeded
+    - failed
+    - interrupted
+    - lost
+    - successRate
+    - medianDurationMs
+    - p90DurationMs
+AgentSessionGroup:
+  type: object
+  properties:
+    key:
+      type: string
+      description: >-
+        The day (YYYY-MM-DD), the agent, the route (`nexus`, `subscription`, `ori`) or the person's userId (empty for a
+        key with no person).
+    started:
+      type: integer
+      minimum: 0
+    succeeded:
+      type: integer
+      minimum: 0
+    failed:
+      type: integer
+      minimum: 0
+    interrupted:
+      type: integer
+      minimum: 0
+    lost:
+      type: integer
+      minimum: 0
+      description: >-
+        Sessions whose CLI stayed quiet for 24 hours, or that the 500-session cap removed while they ran. A lost session
+        that ends later moves to its outcome.
+    successRate:
+      type:
+        - number
+        - "null"
+      description: succeeded / (succeeded + failed + interrupted + lost); null when none of these.
+    medianDurationMs:
+      type:
+        - integer
+        - "null"
+      description: Approximate (log2 buckets, within a factor of two) median duration of the ended sessions; null when none ended.
+    p90DurationMs:
+      type:
+        - integer
+        - "null"
+      description: Approximate p90 duration of the ended sessions, as medianDurationMs.
+  required:
+    - key
+    - started
+    - succeeded
+    - failed
+    - interrupted
+    - lost
+    - successRate
+    - medianDurationMs
+    - p90DurationMs
+AgentSessionStats:
+  type: object
+  properties:
+    from:
+      type: string
+      format: date
+    to:
+      type: string
+      format: date
+    scope:
+      type: string
+      enum:
+        - org
+        - member
+    approximate:
+      type: boolean
+      const: true
+      description: The durations are estimates from log2 buckets.
+    groupBy:
+      type: string
+      enum:
+        - day
+        - agent
+        - via
+        - person
+    totals:
+      $ref: "#/AgentSessionCounts"
+    groups:
+      type: array
+      description: "One group per key. By day: oldest first, days with sessions only. Otherwise: most sessions started first."
+      items:
+        $ref: "#/AgentSessionGroup"
+    series:
+      type: array
+      description: Every day from `from` to `to`, oldest first.
+      items:
+        type: object
+        properties:
+          day:
+            type: string
+            format: date
+          started:
+            type: integer
+            minimum: 0
+          succeeded:
+            type: integer
+            minimum: 0
+          failed:
+            type: integer
+            minimum: 0
+          interrupted:
+            type: integer
+            minimum: 0
+          lost:
+            type: integer
+            minimum: 0
+        required:
+          - day
+          - started
+          - succeeded
+          - failed
+          - interrupted
+          - lost
+  required:
+    - from
+    - to
+    - scope
+    - approximate
+    - groupBy
+    - totals
+    - groups
+    - series
 AgentSessionWithSpend:
   allOf:
     - $ref: "#/AgentSession"
@@ -908,6 +1076,204 @@ AgentSessionWithSpend:
             - calls
       required:
         - spend
+AgentSubscriptionUsage:
+  type: object
+  properties:
+    from:
+      type: string
+      format: date
+    to:
+      type: string
+      format: date
+    groupBy:
+      type: string
+      enum:
+        - day
+        - person
+        - agent
+        - model
+        - client
+    scope:
+      type: string
+      enum:
+        - org
+        - own
+      description: >-
+        `org`: the organization's usage (owners and admins), or one person's with `person`; `own`: only your own usage
+        (everyone else, an agent link, or `person=me`).
+    totals:
+      type: object
+      properties:
+        calls:
+          type:
+            - integer
+            - "null"
+          description: Model calls the agents reported. `null` with no row.
+        inputTokens:
+          type:
+            - integer
+            - "null"
+          description: Input tokens. `null` with no row.
+        outputTokens:
+          type:
+            - integer
+            - "null"
+          description: Output tokens. `null` with no row.
+        cacheReadTokens:
+          type:
+            - integer
+            - "null"
+          description: Tokens read from the prompt cache. `null` with no row.
+        cacheCreationTokens:
+          type:
+            - integer
+            - "null"
+          description: Tokens written to the prompt cache. `null` with no row.
+        estimatedCostUsdDecimal:
+          type:
+            - string
+            - "null"
+          description: >-
+            The list-price estimate of the priced calls, as an exact decimal string in US dollars with six decimals
+            (`"12.245000"`), from the micro-dollars (root rule 9). Never a charge: the person's plan paid. `null` with
+            no row, and when no call is priced.
+        unpricedCalls:
+          type:
+            - integer
+            - "null"
+          description: The calls with no list price, which `estimatedCostUsdDecimal` leaves out. `null` with no row.
+      required:
+        - calls
+        - inputTokens
+        - outputTokens
+        - cacheReadTokens
+        - cacheCreationTokens
+        - estimatedCostUsdDecimal
+        - unpricedCalls
+    groups:
+      type: array
+      description: One group per value with a row. By day, oldest first; else by the estimate, highest first.
+      items:
+        type: object
+        properties:
+          key:
+            type: string
+            description: The day, user id, agent, model or client. `unassigned` for the usage of a key with no person.
+          label:
+            type: string
+            description: The person's email (their id without one), else the key.
+          calls:
+            type:
+              - integer
+              - "null"
+            description: Model calls the agents reported. `null` with no row.
+          inputTokens:
+            type:
+              - integer
+              - "null"
+            description: Input tokens. `null` with no row.
+          outputTokens:
+            type:
+              - integer
+              - "null"
+            description: Output tokens. `null` with no row.
+          cacheReadTokens:
+            type:
+              - integer
+              - "null"
+            description: Tokens read from the prompt cache. `null` with no row.
+          cacheCreationTokens:
+            type:
+              - integer
+              - "null"
+            description: Tokens written to the prompt cache. `null` with no row.
+          estimatedCostUsdDecimal:
+            type:
+              - string
+              - "null"
+            description: >-
+              The list-price estimate of the priced calls, as an exact decimal string in US dollars with six decimals
+              (`"12.245000"`), from the micro-dollars (root rule 9). Never a charge: the person's plan paid. `null` with
+              no row, and when no call is priced.
+          unpricedCalls:
+            type:
+              - integer
+              - "null"
+            description: The calls with no list price, which `estimatedCostUsdDecimal` leaves out. `null` with no row.
+        required:
+          - key
+          - label
+          - calls
+          - inputTokens
+          - outputTokens
+          - cacheReadTokens
+          - cacheCreationTokens
+          - estimatedCostUsdDecimal
+          - unpricedCalls
+    series:
+      type: array
+      description: Every day from `from` to `to`, oldest first. A day with no reported call has `null` figures.
+      items:
+        type: object
+        properties:
+          day:
+            type: string
+            format: date
+          calls:
+            type:
+              - integer
+              - "null"
+            description: Model calls the agents reported. `null` with no row.
+          inputTokens:
+            type:
+              - integer
+              - "null"
+            description: Input tokens. `null` with no row.
+          outputTokens:
+            type:
+              - integer
+              - "null"
+            description: Output tokens. `null` with no row.
+          cacheReadTokens:
+            type:
+              - integer
+              - "null"
+            description: Tokens read from the prompt cache. `null` with no row.
+          cacheCreationTokens:
+            type:
+              - integer
+              - "null"
+            description: Tokens written to the prompt cache. `null` with no row.
+          estimatedCostUsdDecimal:
+            type:
+              - string
+              - "null"
+            description: >-
+              The list-price estimate of the priced calls, as an exact decimal string in US dollars with six decimals
+              (`"12.245000"`), from the micro-dollars (root rule 9). Never a charge: the person's plan paid. `null` with
+              no row, and when no call is priced.
+          unpricedCalls:
+            type:
+              - integer
+              - "null"
+            description: The calls with no list price, which `estimatedCostUsdDecimal` leaves out. `null` with no row.
+        required:
+          - day
+          - calls
+          - inputTokens
+          - outputTokens
+          - cacheReadTokens
+          - cacheCreationTokens
+          - estimatedCostUsdDecimal
+          - unpricedCalls
+  required:
+    - from
+    - to
+    - groupBy
+    - scope
+    - totals
+    - groups
+    - series
 AgentWriteSetting:
   type: object
   required:
@@ -1611,6 +1977,109 @@ ArtifactPage:
         $ref: "#/Artifact"
     nextCursor:
       type: string
+ArtifactUsage:
+  type: object
+  description: >-
+    What the organization shared in a range of days, counted. A share is one shared version of a page, a chat or a
+    coding session; it counts the shares active now.
+  required:
+    - from
+    - to
+    - published
+    - byAudience
+    - topAuthors
+    - series
+    - external
+  properties:
+    from:
+      type: string
+      format: date
+    to:
+      type: string
+      format: date
+    published:
+      type: object
+      description: Distinct pages, chats and coding sessions with a share in the range.
+      required:
+        - pages
+        - chats
+        - sessions
+      properties:
+        pages:
+          type: integer
+        chats:
+          type: integer
+        sessions:
+          type: integer
+    byAudience:
+      type: array
+      description: "Every audience, in this order: org, teams, people, external, public."
+      items:
+        type: object
+        required:
+          - audience
+          - count
+        properties:
+          audience:
+            type: string
+            enum:
+              - org
+              - teams
+              - people
+              - external
+              - public
+          count:
+            type: integer
+    topAuthors:
+      type: array
+      description: The members with the most shares, most first, by user id (join with the members list).
+      items:
+        type: object
+        required:
+          - userId
+          - count
+        properties:
+          userId:
+            type: string
+          count:
+            type: integer
+    series:
+      type: array
+      description: Every day of the range, oldest first, zero where nothing was shared.
+      items:
+        type: object
+        required:
+          - day
+          - published
+        properties:
+          day:
+            type: string
+            format: date
+          published:
+            type: integer
+    external:
+      type: object
+      description: >-
+        The range's shares outside the organization (external and public). Opens and reports count since each share was
+        made.
+      required:
+        - opens
+        - readers
+        - requests
+        - reports
+      properties:
+        opens:
+          type: integer
+          description: Public links' opens plus every named reader's
+        readers:
+          type: integer
+          description: Named people outside with access
+        requests:
+          type: integer
+          description: Requests for access waiting for an answer
+        reports:
+          type: integer
+          description: Reports of public links
 AskNexusOnPageBoardRequest:
   type: object
   description: Which board, and what to ask Nexus to do with it.
@@ -1835,6 +2304,9 @@ AuditEvent:
         - connector_grant.granted
         - connector_grant.revoked
         - connector_availability.changed
+        - connector_request.created
+        - connector_request.approved
+        - connector_request.declined
         - connector.write
         - connector.write_attempt
         - connector.read
@@ -1928,6 +2400,11 @@ AuditEvent:
         - schedule.paused
         - schedule.resumed
         - schedule.deleted
+        - cloud.provider_created
+        - cloud.runner_token_created
+        - cloud.runner_token_revoked
+        - cloud.bootstrap_token_reused
+        - cloud.placement_changed
       description: Stable and dotted
     target:
       type: object
@@ -2024,6 +2501,11 @@ Billing:
     - pricing
     - additionalPaymentMethod
   properties:
+    trial:
+      oneOf:
+        - $ref: "#/BillingTrial"
+        - type: "null"
+      description: A free period from a partner code while it runs; null otherwise. `planAllowance` then shows its meters.
     sharedPaymentTokens:
       type: boolean
       description: >-
@@ -2580,6 +3062,46 @@ BillingStatementSummary:
         - string
         - "null"
       description: Stripe's page for the invoice. Null for a `closed` month, and until Stripe has finalized the invoice.
+BillingTrial:
+  type: object
+  required:
+    - source
+    - plan
+    - seats
+    - startsAt
+    - endsAt
+    - hasCard
+    - choice
+  properties:
+    source:
+      type: string
+      enum:
+        - partner_code
+    plan:
+      type: string
+      description: The plan given free, such as `teams_plus`.
+    seats:
+      type: integer
+      minimum: 1
+    startsAt:
+      type: string
+      format: date-time
+    endsAt:
+      type: string
+      format: date-time
+    hasCard:
+      type: boolean
+      description: "A payment method is on file: it pays past the allowance, and a paid choice starts on it at `endsAt`."
+    choice:
+      type:
+        - string
+        - "null"
+      enum:
+        - teams_plus
+        - teams_pro
+        - free
+        - null
+      description: The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free.
 BindChatChannelRequest:
   type: object
   required:
@@ -4766,6 +5288,16 @@ CloudMachine:
         - string
         - "null"
       description: Why it failed; null otherwise.
+    errorCode:
+      type:
+        - string
+        - "null"
+      description: >-
+        The machine-readable reason behind `error`, for an app to branch on; `error` is the text for the person. A
+        failed first start keeps both while its clean-up runs (`stopping`, then `gone`). `runner_out_of_date` when the
+        company's runner or its script does not know the job, `runner_offline` when no runner took the start, or the
+        runner script's own reason (`out_of_capacity`, `quota_exceeded`, `rate_limited`, `image_not_found`,
+        `invalid_size`, `permission_denied`). Null without `error`, and when the provider names no reason. Rust only.
     createdAt:
       type: string
       format: date-time
@@ -4854,6 +5386,124 @@ CloudSetupTokenRequest:
       type: string
       maxLength: 4096
       description: The sealed grant from the machine's `cloud.json` (`setup.grant`). It holds no credential.
+CloudUsage:
+  type: object
+  properties:
+    from:
+      type: string
+      format: date
+    to:
+      type: string
+      format: date
+    groupBy:
+      type: string
+      enum:
+        - day
+        - person
+    totals:
+      type: object
+      properties:
+        sessionsStarted:
+          type: integer
+          minimum: 0
+          description: Nexus Cloud machines started (an own server is not counted).
+        machineHours:
+          type: number
+          minimum: 0
+          description: Hours the machines ran, each at its own size, as billed.
+        planHours:
+          type: number
+          minimum: 0
+          description: Default-size hours the plan's included cloud hours paid; 0 without a paid plan.
+      required:
+        - sessionsStarted
+        - machineHours
+        - planHours
+    groups:
+      type: array
+      description: >-
+        With `groupBy=day`, one entry per day with usage, oldest first, keyed by `day`. With `groupBy=person`, one per
+        person, keyed by `userId`, the most hours first.
+      items:
+        type: object
+        properties:
+          day:
+            type: string
+            format: date
+          userId:
+            type: string
+          sessionsStarted:
+            type: integer
+            minimum: 0
+            description: Nexus Cloud machines started (an own server is not counted).
+          machineHours:
+            type: number
+            minimum: 0
+            description: Hours the machines ran, each at its own size, as billed.
+          planHours:
+            type: number
+            minimum: 0
+            description: Default-size hours the plan's included cloud hours paid; 0 without a paid plan.
+        required:
+          - sessionsStarted
+          - machineHours
+          - planHours
+    series:
+      type: array
+      description: Every day from `from` to `to`, oldest first; a day without usage has 0.
+      items:
+        type: object
+        properties:
+          day:
+            type: string
+            format: date
+          sessionsStarted:
+            type: integer
+            minimum: 0
+            description: Nexus Cloud machines started (an own server is not counted).
+          machineHours:
+            type: number
+            minimum: 0
+            description: Hours the machines ran, each at its own size, as billed.
+          planHours:
+            type: number
+            minimum: 0
+            description: Default-size hours the plan's included cloud hours paid; 0 without a paid plan.
+        required:
+          - day
+          - sessionsStarted
+          - machineHours
+          - planHours
+    allowance:
+      type:
+        - object
+        - "null"
+      description: >-
+        The plan's included cloud hours this usage month, as `GET /v1/billing` shows them in `planAllowance.cloud`; null
+        without a plan that gives cloud hours.
+      properties:
+        resetAt:
+          type: string
+          format: date-time
+        includedHours:
+          type: number
+        usedHours:
+          type: number
+        leftHours:
+          type: number
+      required:
+        - resetAt
+        - includedHours
+        - usedHours
+        - leftHours
+  required:
+    - from
+    - to
+    - groupBy
+    - totals
+    - groups
+    - series
+    - allowance
 CodeCommand:
   type: object
   properties:
@@ -5719,6 +6369,25 @@ CreateSession:
         Who pays for the agent's model calls, as the person picked it with the model: `nexus` (the organization's
         credits through Gateway), `plan` (your own Claude or Codex plan) or `key` (your own API key). Absent: `nexus`. A
         payer this Gateway cannot run yet is refused with `payer_unsupported`.
+    location:
+      type: string
+      enum:
+        - cloud
+        - local
+      description: >-
+        Where the session runs: `cloud` (absent), a cloud machine that Gateway makes; or `local`, one of your own
+        computers that runs local sessions. A local session needs no GitHub proof and makes no machine.
+    device:
+      type: string
+      description: >-
+        With `location: local`: the computer, by its id or its name (any case). Absent: Gateway picks your default
+        computer, else the computer that started the tree, else the only one online. Without `location: local` it is
+        refused (`device_needs_local`).
+    originComputerId:
+      type: string
+      description: >-
+        Your own computer's id, when a session on it starts this one: Gateway keeps it as the tree's computer, so a
+        local child of this session can go back to it. Ignored when it is not one of your computers.
 CreateSkillRequest:
   type: object
   required:
@@ -6245,6 +6914,74 @@ DeviceList:
         `gateway`: Gateway trusts each device a signed-in person registers at once, with no approver. An older Gateway
         leaves it out: read that as `approvals`.
   description: "`listDevices`'s answer, oldest first."
+DevicePresence:
+  type: object
+  properties:
+    deviceId:
+      type: string
+    lastSeenAt:
+      type: integer
+      format: int64
+      description: Gateway's clock, in milliseconds since the epoch.
+    serverTime:
+      type: integer
+      format: int64
+      description: Gateway's clock now, in milliseconds since the epoch.
+  required:
+    - deviceId
+    - lastSeenAt
+    - serverTime
+DevicePresenceBeat:
+  type: object
+  properties:
+    version:
+      type: integer
+      enum:
+        - 1
+    scope:
+      $ref: "#/ComputerScope"
+    deviceId:
+      type: string
+    issuedAt:
+      type: integer
+      format: int64
+      description: The device's clock when it signed, in milliseconds since the epoch.
+    signature:
+      type: string
+      description: The device's Ed25519 signature, base64url without padding.
+  required:
+    - version
+    - scope
+    - deviceId
+    - issuedAt
+    - signature
+  additionalProperties: false
+DevicePresenceList:
+  type: object
+  properties:
+    devices:
+      type: array
+      items:
+        $ref: "#/DeviceSeen"
+    serverTime:
+      type: integer
+      format: int64
+      description: Gateway's clock now, in milliseconds since the epoch.
+  required:
+    - devices
+    - serverTime
+DeviceSeen:
+  type: object
+  properties:
+    deviceId:
+      type: string
+    lastSeenAt:
+      type: integer
+      format: int64
+      description: Gateway's clock at the device's last heartbeat, in milliseconds since the epoch.
+  required:
+    - deviceId
+    - lastSeenAt
 DeviceThreadKey:
   type: object
   required:
@@ -7616,6 +8353,21 @@ LimitManager:
   required:
     - userId
     - limitManager
+LocalSessionChanged:
+  type: object
+  description: >-
+    The data of a `session` event on `streamComputerEvents`: one of your local sessions has an input that waits for its
+    computer. Read the computer's queue (`listComputerSessions`).
+  required:
+    - computerId
+    - sessionId
+  properties:
+    computerId:
+      type: string
+      format: uuid
+    sessionId:
+      type: string
+  additionalProperties: false
 Member:
   type: object
   required:
@@ -8320,7 +9072,8 @@ NotificationSource:
         GitHub App installation that lost repositories, a closed month's usage report, a spend limit change's audit
         action, a referral by a hash of the referred person's id, a state of the organization's money, or a member's
         question to the owners about a billing block, or a Policy approval record that waits on the person, or a cloud
-        session whose state moved.
+        session whose state moved, or a message a colleague's Assistant delivered, or a connector request (`requestId`,
+        `cnr_…`).
       properties:
         type:
           type: string
@@ -8343,6 +9096,9 @@ NotificationSource:
             - owner_ask
             - approval
             - session
+            - colleague_message
+            - connector_request
+            - assistant_request
         spendId:
           type: string
         artifactId:
@@ -8418,6 +9174,11 @@ NotificationSource:
         approvalId:
           type: string
           description: The Policy approval record (`apr_…`) that waits on the person, for `approval`
+        messageId:
+          type: string
+          description: >-
+            The message a colleague's Assistant delivered (`msg_…`), for `colleague_message`. Only its sender and its
+            recipient open it
         machineId:
           type: string
           description: The cloud machine the session runs on, for `session`
@@ -8428,6 +9189,14 @@ NotificationSource:
           type: integer
           format: int64
           description: The session's event that moved its state, for `session`
+        sessionId:
+          type: string
+          description: The cloud session (`cs_…`), for `session`. Absent on older items
+        conversation:
+          type: string
+          description: >-
+            The Assistant conversation that started the session and speaks this item, for `session`. Absent when no
+            conversation started it
     - type: object
       required:
         - type
@@ -8756,6 +9525,8 @@ OrgSettings:
           type: boolean
         webSessionViewer:
           type: boolean
+        personalConnectors:
+          type: boolean
     updatedAt:
       type: string
       format: date-time
@@ -8893,6 +9664,12 @@ OrgSettings:
         Whether Nexus UI in a browser opens the organization's synced sessions. True by default. Off, Nexus UI's
         credential (its session token or its server's secret) gets 403 web_session_viewer_off for sealed events, key
         copies and a new device
+    personalConnectors:
+      type: boolean
+      description: >-
+        Whether members' personal accounts (their own Gmail, Drive, Figma…) serve them and their own agents in this
+        organization. True by default, and always true in a personal organization. Off, a member's own connection to a
+        personal account's connector does not serve here; it still serves in their other organizations
   description: >-
     The organization's settings (owners and admins change them; PUT takes any subset, null resets a setting to its
     default; audited as org.settings_changed). Web search is on until an owner or admin sets webSearch.engine to off.
@@ -9005,7 +9782,9 @@ OrgSummary:
       description: The organization this request is in
     imageUrl:
       type: string
-      description: Its logo, as the tenant's imageUrl (https://img.clerk.com/…); unset when it has none.
+      description: >-
+        Its logo: the identity provider's URL (https://img.clerk.com/…), or the Gateway's (GET /v1/orgs/{id}/logo),
+        never the bucket's; unset when it has none.
 OrgThreadKeyStored:
   type: object
   required:
@@ -10441,6 +11220,68 @@ PlanChoice:
   required:
     - plan
     - interval
+PlanInvoice:
+  type: object
+  description: "What only a plan invoice has: the change it bills, the period, the seats, the tax and the PDF."
+  required:
+    - plan
+    - change
+    - number
+    - periodStart
+    - periodEnd
+    - seats
+    - subtotalUsd
+    - taxUsd
+    - pdfUrl
+  properties:
+    plan:
+      type:
+        - string
+        - "null"
+      description: The plan the invoice bills (`teams_pro`), from its price; null for a price this Gateway does not sell.
+    change:
+      type: string
+      enum:
+        - renewal
+        - plan_start
+        - seat_change
+        - plan_change
+        - other
+      description: >-
+        Stripe's billing reason: a renewal, the first invoice, a change of seats (one price) or of plan (two prices or
+        more).
+    number:
+      type:
+        - string
+        - "null"
+      description: Stripe's invoice number.
+    periodStart:
+      type:
+        - string
+        - "null"
+      format: date-time
+      description: The start of the period the plan's line bills.
+    periodEnd:
+      type:
+        - string
+        - "null"
+      format: date-time
+    seats:
+      type:
+        - integer
+        - "null"
+      description: "The seats the plan's line bills: after the change, for a seat change."
+    subtotalUsd:
+      type: string
+      description: Before tax, as a decimal string.
+    taxUsd:
+      type: string
+      description: The tax, as a decimal string; `0.000000` when Stripe charged none.
+    pdfUrl:
+      type:
+        - string
+        - "null"
+      description: Stripe's PDF of the invoice.
 PolicyRuleRef:
   type: object
   properties:
@@ -10764,6 +11605,7 @@ Provider:
     - name
     - country
     - byok
+    - funding_policy
     - status
     - models
     - rates
@@ -10785,6 +11627,19 @@ Provider:
     byok:
       type: boolean
       description: Whether an organization may bring its own key for it (`addProviderKey`).
+    funding_policy:
+      type:
+        - string
+        - "null"
+      enum:
+        - own_key_or_nexus
+        - scoped_key_only
+        - organization_key_only
+        - null
+      description: >-
+        Model API funding policy. own_key_or_nexus permits Nexus funding on eligible calls. scoped_key_only accepts keys
+        from the caller, their team, parent teams, or their organization. organization_key_only requires the
+        organization's key. Null for decisions-only providers.
     status:
       type: string
       enum:
@@ -10815,8 +11670,20 @@ Provider:
         - valid
         - rejected
       description: >-
-        With a key, on a BYOK provider only: the organization's own key. `none`: none stored, or disabled. `rejected`:
-        the provider refused it. `valid`: a call uses it.
+        For authenticated requests on BYOK providers, the status of the organization's own key. none means missing,
+        disabled, or removed. rejected means the provider refused it. valid means routing can select it. See caller_key
+        for the selected key.
+    caller_key:
+      type: string
+      enum:
+        - usable
+        - rejected
+        - none
+      description: >-
+        The status of the stored key that routing selects for this caller and team. none means no key was selected.
+        rejected means the provider previously rejected the selected key. Check enabled and status as well before using
+        the provider. Omitted for anonymous requests, decisions providers, invalid team scopes, or when the lookup
+        fails.
     enabled:
       type: boolean
       description: "With a key: whether the organization's provider policy (`ModelRule.providers`) lets calls use it."
@@ -11087,7 +11954,7 @@ Receipt:
   properties:
     id:
       type: string
-      description: The payment (`pi_…`), or `month:<YYYY-MM>` for an invoiced month.
+      description: The payment (`pi_…`), `month:<YYYY-MM>` for an invoiced month, or the Stripe invoice (`in_…`) of a plan invoice.
     at:
       type: string
       format: date-time
@@ -11114,10 +11981,13 @@ Receipt:
       type:
         - string
         - "null"
-      description: Stripe's page of an invoiced month; null for a payment.
+      description: Stripe's page of an invoiced month or a plan invoice; null for a payment.
     receipt:
       type: boolean
       description: "Stripe has a receipt page for it: `GET /v1/billing/receipts/{id}` answers its link."
+    plan:
+      $ref: "#/PlanInvoice"
+      description: Only on a plan invoice (kind `invoice`, id `in_…`).
 ReceiptLink:
   type: object
   required:
@@ -11125,7 +11995,12 @@ ReceiptLink:
   properties:
     url:
       type: string
-      description: Stripe's receipt page of the payment.
+      description: Stripe's receipt page of the payment, or Stripe's page of a plan invoice.
+    pdfUrl:
+      type:
+        - string
+        - "null"
+      description: A plan invoice's PDF; absent for a payment.
 ReceiptList:
   type: object
   required:
@@ -11135,6 +12010,19 @@ ReceiptList:
       type: array
       items:
         $ref: "#/Receipt"
+    planInvoicesError:
+      type: object
+      description: >-
+        Present when Stripe did not answer the plan invoices' read: the other receipts are listed, the plan invoices are
+        missing. `code` is `stripe_unavailable`.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
 RecordSkillLoadsRequest:
   type: object
   required:
@@ -11250,11 +12138,6 @@ ReferralList:
       description: >-
         Your referral code: ten random characters of lowercase base 32, made on the first read. A code made earlier from
         your name gets one on its next read, and the old code still works.
-    handle:
-      type: string
-      description: >-
-        Your handle, while you have one: your invite link is `/r/<handle>` then. Absent for a person with no handle, and
-        on older Gateways: the link is `/r/<code>`.
     referred:
       type: array
       items:
@@ -12303,11 +13186,82 @@ Session:
       format: int64
       minimum: 0
       description: "The session's current fencing token: 0 until a runner first takes it, then raised by one on each take."
+    parentSessionId:
+      type:
+        - string
+        - "null"
+      description: >-
+        The session that started this one; null for a session that a person, an Assistant conversation or a room
+        started.
+    rootSessionId:
+      type:
+        - string
+        - "null"
+      description: The first session of its tree; null for a session with no parent.
+    depth:
+      type: integer
+      format: int32
+      minimum: 0
+      description: "Its distance from the first session of its tree: 0 for a session with no parent, else its parent's depth plus 1."
+    location:
+      type: string
+      enum:
+        - cloud
+        - local
+      description: "Where it runs: `cloud` (a cloud machine) or `local` (one of your computers). An older Gateway omits it: `cloud`."
+    computer:
+      oneOf:
+        - $ref: "#/SessionComputer"
+        - type: "null"
+      description: The computer that runs a local session; null for a cloud session.
+    lifecycle:
+      type:
+        - string
+        - "null"
+      enum:
+        - starting
+        - running
+        - needs-you
+        - idle
+        - asleep
+        - failed
+        - stopped
+        - null
+      description: >-
+        The session's lifecycle, the ids of the Assistant's child cards. A cloud session's comes from its row, its
+        thread's stored state and its machine: `needs-you` while it waits for a person, `idle` after a finished turn,
+        `asleep` when its machine sleeps, and `failed` when its machine failed or is gone. A local session's comes from
+        its computer: `asleep` while it is open, its computer is offline and no runner holds a live lease, `idle` once
+        its last turn answered every input. A stale presence with a live lease is `running` or `idle`. Null for a state
+        this Gateway does not know.
+    lastTurn:
+      oneOf:
+        - $ref: "#/SessionTurn"
+        - type: "null"
+      description: >-
+        A local session's last finished turn, as its computer reported it; null for a cloud session and before the first
+        turn.
     runner:
       oneOf:
         - $ref: "#/SessionRunner"
         - type: "null"
       description: The runner that took the session last, and its lease; null until one takes it.
+SessionComputer:
+  type: object
+  description: The computer that runs a local session.
+  required:
+    - id
+    - name
+    - online
+  properties:
+    id:
+      type: string
+      format: uuid
+    name:
+      type: string
+    online:
+      type: boolean
+      description: Its presence has not expired.
 SessionEvent:
   type: object
   required:
@@ -12437,6 +13391,11 @@ SessionList:
       type: array
       items:
         $ref: "#/Session"
+    nextCursor:
+      type:
+        - string
+        - "null"
+      description: Send it as `cursor` to read the next page. Null on the last page.
 SessionMessage:
   type: object
   required:
@@ -12546,6 +13505,33 @@ SessionStartedBy:
       type: string
       description: A user id (yours, for `person`), an assistant conversation's id, a room's id, or a session of yours (`cs_…`).
   description: "Who started a session. Absent on a start: you (`person`)."
+SessionTurn:
+  type: object
+  description: A local session's finished turn.
+  required:
+    - seq
+    - status
+    - text
+    - endedAt
+  properties:
+    seq:
+      type: integer
+      format: int64
+      minimum: 0
+      description: The turn end's event number on the computer.
+    status:
+      type: string
+      enum:
+        - completed
+        - interrupted
+        - error
+    text:
+      type: string
+      description: The agent's last text in the turn, else the turn's error.
+    endedAt:
+      type: string
+      format: date-time
+      description: When Gateway recorded it.
 SetAfterTheFact:
   type: object
   required:
@@ -14154,6 +15140,7 @@ SyncedThread:
     - lastSeq
     - keyVersion
     - private
+    - archived
     - followers
     - lastEventAt
     - createdAt
@@ -14200,6 +15187,9 @@ SyncedThread:
       description: >-
         Whether its owner keeps it from their teammates (setSyncedThreadPrivate). Otherwise it is team-visible: any
         member reads it while the organization's `multiplayerSessions` is on.
+    archived:
+      type: boolean
+      description: Whether its owner archived it (setSyncedThreadArchived). Lists leave it out unless asked.
     followers:
       type: array
       items:
