@@ -158,8 +158,7 @@ How each move ships:
 - Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
   Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
   A lower layer does not count. A folder at zero on all three is ready to move.
-- On 2026-12-09 it also shows `src/ui` importing `agents` and `model`, in the tests of `ui/assets.rs`.
-  Those tests stay in the app crate when `ui` moves.
+- Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
 
