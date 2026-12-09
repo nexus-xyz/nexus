@@ -5806,6 +5806,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-mcp",
  "nexus-desktop-record",
+ "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-host",
  "nexus-providers",
@@ -5830,13 +5831,11 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
- "rust-i18n",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "similar",
  "smallvec",
- "sys-locale",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -5882,6 +5881,32 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexus-desktop-ui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-linux",
+ "gtk",
+ "log",
+ "nexus-desktop-core",
+ "nexus-remote",
+ "nexus-workbench",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "raw-window-handle",
+ "regex",
+ "rust-i18n",
+ "serde_json",
+ "sha2 0.11.1",
+ "sys-locale",
+ "unicode-normalization",
+ "url",
 ]
 
 [[package]]

@@ -3,11 +3,11 @@
 use nexus_workbench::crew_fold::{AgentKind, Crew};
 
 /// How many route hues there are (Ice, Apricot, Mint, Iris, Orchid). A sixth route starts again at 1.
-pub(crate) const ROUTES: usize = 5;
+pub const ROUTES: usize = 5;
 
 /// A sub-agent's route, 1 to [`ROUTES`], by the order the session's sub-agents started, never by vendor or model.
 /// 0 for the lead, a shell, or an id not in the tree: they wear the lead's hue.
-pub(crate) fn route_of(crew: &Crew, id: &str) -> usize {
+pub fn route_of(crew: &Crew, id: &str) -> usize {
     let Some(target) = crew.resolve(id) else {
         return 0;
     };

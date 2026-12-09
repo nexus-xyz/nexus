@@ -72,7 +72,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/services/`: code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.
   `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
-- `src/ui/`: widgets, tokens, appearance and other view helpers. It never calls Gateway.
+- `crates/nexus-desktop-ui` (`crate::ui` in the app): widgets, tokens, appearance and other view helpers.
+  It never calls Gateway, and it cannot import the app.
   It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
   The app installs the store behind it (`services/ui_saved.rs`).
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
@@ -90,7 +91,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
 - Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
-- Search `src/ui/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
+- Search `crates/nexus-desktop-ui/src/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
 - Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
   Do not call `std::env::var("NEXUS_...")` anywhere else.
@@ -142,6 +143,12 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Any overflow clip (`overflow_hidden`, `overflow_y_scroll`) also cuts a child's shadow at the clip's edge, which
   draws a hard square around the child. A soft shadow reaches about 3 × blur past the box, plus its offset. Keep
   clipped and scrolling boxes away from a shadowed child, or make them scroll only when they must.
+- Every surface follows the Transparency setting (Opaque, Frost, Glass). On Frost and Glass, `palette.raised`,
+  `palette.background` and a raw color are see-through, and nothing blurs under them. A box over text with one of
+  these fills shows that text, sharp. A box that floats over the window (a modal, its bar, a popover, a toast) takes
+  `palette.menu` or `palette.pop` through `FloatingGround::floating_ground` (`floating_scroll_ground` when it
+  scrolls). A strip that covers scrolling content takes `frost::cover`. Never call `.bg(..)` on a floating box. Test
+  it on a frosted palette: `debug_bounds("floating-glass")` finds the glass, as in `workspace/glass.rs`.
 
 ## Check your work
 

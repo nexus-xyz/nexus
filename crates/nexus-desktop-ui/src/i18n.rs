@@ -5,7 +5,7 @@
 
 use gpui_kit::{App, SharedString};
 
-rust_i18n::i18n!("locales", fallback = "en");
+rust_i18n::i18n!("../../apps/desktop/locales", fallback = "en");
 
 /// The languages the interface ships in: its locale code, its name in itself, and its name in English.
 pub const LANGUAGES: [(&str, &str, &str); 3] = [
@@ -27,8 +27,8 @@ pub fn tr(english: &'static str) -> SharedString {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn has_translation(code: &str, text: &str) -> bool {
+/// Whether `text` has an entry in `code`'s table. The app's tests check their own labels with it.
+pub fn has_translation(code: &str, text: &str) -> bool {
     code == "en" || _rust_i18n_try_translate(code, text).is_some()
 }
 
@@ -129,12 +129,15 @@ pub fn set(code: Option<&'static str>, cx: &mut App) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Every literal passed to `tr` in `src/` has both translations: a string added in English only fails here, not on screen.
+    /// Every literal passed to `tr` in this crate's `src/` and the app's has both translations: a string added in
+    /// English only fails here, not on screen.
     #[test]
     fn every_text_in_tr_is_translated() {
         let mut missing = Vec::new();
         let mut seen = 0;
-        for (path, text) in tr_texts(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))) {
+        let ours = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let app = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/desktop/src"));
+        for (path, text) in tr_texts(ours).into_iter().chain(tr_texts(app)) {
             seen += 1;
             for (code, _, _) in &LANGUAGES[1..] {
                 if _rust_i18n_try_translate(code, &text).is_none() {
@@ -217,7 +220,8 @@ mod tests {
             let path = entry.expect("an entry reads").path();
             if path.is_dir() {
                 found.extend(tr_texts(&path));
-            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/ui/i18n.rs") {
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("nexus-desktop-ui/src/i18n.rs")
+            {
                 let source = std::fs::read_to_string(&path).expect("a source file reads");
                 let name = path.display().to_string();
                 found.extend(literals(&source).into_iter().map(|text| (name.clone(), text)));

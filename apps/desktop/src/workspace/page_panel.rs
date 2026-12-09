@@ -19,6 +19,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_core::sharing::Audience;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +32,7 @@ use super::page_comment_anchors::Anchor;
 use super::page_comment_card::{self as comment_card, CardAt, CardEvent, CardOn, PageCommentCard};
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
+use super::page_share::{PageShare, PageShareEvent, SharedPage, Sharer, Tab};
 use super::side_pane::Tool;
 use super::{Place, Workspace, transcript};
 use crate::gateway::{ChatText, PageFrame, Verb};
@@ -92,6 +94,10 @@ pub(super) struct PagePanel {
     comments_seen: Option<String>,
     /// The thread whose pin the pointer is over, and the pin's top right: its preview shows there.
     pin_preview: Option<(String, (f32, f32))>,
+    /// The Share popover (`page_share.rs`) once opened, kept while the page shows so Share's icon keeps the general
+    /// access it read; and whether it shows.
+    share: Option<(Entity<PageShare>, Subscription)>,
+    share_shown: bool,
     _title: Option<Subscription>,
 }
 
@@ -250,6 +256,8 @@ impl PagePanel {
             comment_mode: false,
             comments_seen: None,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: None,
         }
     }
@@ -663,8 +671,9 @@ impl Workspace {
             return;
         }
         panel.loading = None;
-        // A card is for the page on screen.
+        // A card and the Share popover are for the page on screen.
         panel.card = None;
+        panel.share_shown = false;
         self.kept_pages.retain(|kept| kept.key != key);
         self.kept_pages.push(KeptPage {
             key,
@@ -821,6 +830,8 @@ impl Workspace {
             comment_mode,
             comments_seen,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: Some(title),
         });
         self.note_session_page();
@@ -1152,6 +1163,8 @@ impl Workspace {
             comment_mode: false,
             comments_seen: None,
             pin_preview: None,
+            share: None,
+            share_shown: false,
             _title: None,
         });
         self.find_page_item(cx);
@@ -1499,6 +1512,154 @@ impl Workspace {
         self.page.as_ref().is_some_and(|panel| panel.shared)
     }
 
+    /// The open page's id when it is yours: Share and Export are for it.
+    pub(super) fn page_owned(&self) -> Option<&str> {
+        self.page_item()?.owned_page.as_deref()
+    }
+
+    /// The general access the Share popover read for the open page, for Share's icon; none until it read it.
+    pub(super) fn page_share_general(&self, cx: &App) -> Option<Option<Audience>> {
+        let (share, _) = self.page.as_ref()?.share.as_ref()?;
+        share.read(cx).general()
+    }
+
+    /// Open the Share popover under Share, on `tab`, for a page of yours. It reads who has access each time it opens.
+    pub(super) fn open_page_share(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(id) = self.page_owned().map(str::to_string) else {
+            return;
+        };
+        let Some(sharer) = self.org_scope.account(cx).map(|account| Sharer {
+            name: account.name.clone(),
+            email: account.email.clone(),
+            org: if account.org_name.is_empty() {
+                "your organization".into()
+            } else {
+                account.org_name.clone()
+            },
+            personal: account.personal,
+            role: account.role.clone(),
+        }) else {
+            return;
+        };
+        let version = self.page_shown_version();
+        let Some(panel) = &mut self.page else { return };
+        let open = panel.share.as_ref().map(|(share, _)| share.clone());
+        let share = match open {
+            Some(share) => {
+                share.update(cx, |share, cx| {
+                    share.show(tab, cx);
+                    if !share.busy {
+                        share.load(cx);
+                    }
+                });
+                share
+            }
+            None => {
+                let page = SharedPage {
+                    id,
+                    title: panel.title.clone(),
+                    version,
+                    link: panel.link.clone(),
+                };
+                let share = cx.new(|cx| PageShare::new(gateway, page, sharer, tab, window, cx));
+                let closed = cx.subscribe_in(
+                    &share,
+                    window,
+                    |this, _, event: &PageShareEvent, window, cx| match event {
+                        PageShareEvent::Close => this.close_page_share(window, cx),
+                    },
+                );
+                panel.share = Some((share.clone(), closed));
+                share
+            }
+        };
+        panel.share_shown = true;
+        let focus = share.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Close the Share popover: Esc, Close, or a click outside it.
+    pub(super) fn close_page_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        if !std::mem::take(&mut panel.share_shown) {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Where the open page's source is: your page's version on screen, or a share's text.
+    pub(super) fn page_source_path(&self) -> Option<String> {
+        if let Some(page) = self.page_owned() {
+            let version = self
+                .page_shown_version()
+                .map_or_else(|| "latest".to_string(), |version| version.to_string());
+            return Some(nexus_client::library::page_source(page, version));
+        }
+        self.page_item()?
+            .artifact_id()
+            .map(nexus_client::library::artifact_markdown)
+    }
+
+    /// The title menu's Copy source.
+    pub(super) fn copy_page_source(&mut self, cx: &mut Context<Self>) {
+        let (Some(gateway), Some(path)) = (self.account_gateway(), self.page_source_path()) else {
+            return;
+        };
+        let request = gateway.text(path);
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |this, cx| {
+                this.notice = Some(match answer {
+                    Ok(source) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(source));
+                        "Source copied.".into()
+                    }
+                    Err(error) => format!("Couldn't copy the source: {error}").into(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Remix, on a page shared with you: Gateway copies the version it shows into a page of yours and opens a chat on
+    /// the copy, and the app goes there. The bar under the header says it runs, or why it could not.
+    pub(super) fn remix_page(&mut self, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(id) = self.page_item().and_then(Row::artifact_id).map(str::to_string) else {
+            return;
+        };
+        let Some(panel) = &mut self.page else { return };
+        if panel.board_busy.is_some() {
+            return;
+        }
+        panel.board_error = None;
+        panel.board_busy = Some("Making your copy…".into());
+        let request = account_gateway.request(Verb::Post, nexus_client::library::artifact_remix(&id), None);
+        fetch(cx, request, move |this, answer, cx| {
+            let session = answer.and_then(|answer| {
+                SessionSummary::from_json(&answer["session"])
+                    .ok_or_else(|| "Gateway sent no chat for the copy.".to_string())
+            });
+            if let Some(panel) = this.page.as_mut().filter(|panel| panel.board_busy.is_some()) {
+                panel.board_busy = None;
+                panel.board_error = session.as_ref().err().cloned();
+            }
+            if let Ok(session) = session {
+                this.open_board_chat(session, None, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
     fn note_session_page(&mut self) {
         let Some(id) = self
@@ -1632,16 +1793,15 @@ impl Workspace {
                 panel.board_error = asked.as_ref().err().cloned();
             }
             if let Ok((session, instruction)) = asked {
-                this.open_board_chat(session, instruction, cx);
+                this.open_board_chat(session, Some(instruction), cx);
             }
         });
         cx.notify();
     }
 
-    /// Go to the chat Gateway opened for a board ask, and send its instruction as the first
-    /// message, as Nexus UI's hand-off does. The chat is new, so there is nothing to read first. The page stays beside
-    /// it, out of full view, so both show.
-    fn open_board_chat(&mut self, session: SessionSummary, instruction: String, cx: &mut Context<Self>) {
+    /// Open the new chat beside the page. A board ask sends its instruction as the first message.
+    /// A remix opens its chat without sending a message.
+    fn open_board_chat(&mut self, session: SessionSummary, instruction: Option<String>, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
@@ -1651,7 +1811,9 @@ impl Workspace {
         self.moving = None;
         self.open_chat
             .edit_head(cx, |head| head.show(Some(session.id), session.title.into()));
-        self.ask(instruction, Default::default(), cx);
+        if let Some(instruction) = instruction {
+            self.ask(instruction, Default::default(), cx);
+        }
         account_gateway.list_sessions();
     }
 
@@ -1791,20 +1953,64 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let panel = self.page.as_ref()?;
         let narrow = pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH;
+        let share = self.render_page_share_popover(panel, header, pane_width, cx);
         let header = self.render_page_header(panel.title.clone(), header, narrow, palette, cx);
         let board_bar = self.render_board_bar(panel, palette, cx);
         Some(
-            v_flex()
+            div()
+                .relative()
                 .size_full()
-                .child(header)
-                .children(board_bar)
-                .child(self.with_comments(
-                    panel,
-                    pane_width,
-                    self.render_page_content(panel, palette, cx),
-                    palette,
-                    cx,
-                ))
+                .child(
+                    v_flex()
+                        .size_full()
+                        .child(header)
+                        .children(board_bar)
+                        .child(self.with_comments(
+                            panel,
+                            pane_width,
+                            self.render_page_content(panel, palette, cx),
+                            palette,
+                            cx,
+                        )),
+                )
+                .children(share)
+                .into_any_element(),
+        )
+    }
+
+    /// The Share popover under the header, at its right, over a backdrop that closes it on a click anywhere else in
+    /// the tab. The backdrop only catches the click: the page under it does not get it.
+    fn render_page_share_popover(
+        &self,
+        panel: &PagePanel,
+        header: f32,
+        pane_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (share, _) = panel.share.as_ref().filter(|_| panel.share_shown)?;
+        let inset = 8.;
+        let width = super::page_share_view::WIDTH.min(pane_width - 2. * inset).max(0.);
+        Some(
+            div()
+                .id("page-share-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_page_share(window, cx)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(header + 4.))
+                        .bottom(px(inset))
+                        .right(px(inset))
+                        .w(px(width))
+                        .flex()
+                        .flex_col()
+                        .child(share.clone()),
+                )
                 .into_any_element(),
         )
     }

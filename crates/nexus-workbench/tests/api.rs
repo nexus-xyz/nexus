@@ -590,6 +590,10 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
     let s = setup("session");
+    // Word by word: the fake agent's one-line answer streams as it comes.
+    s.api
+        .workbench()
+        .set_reply_streaming(nexus_workbench::reply_stream::ReplyStreaming::Word);
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
     assert_eq!(keys(&project), ["id", "name", "path", "branch", "addedAt"]);
     let project_id = project["id"].as_str().unwrap_or_default().to_string();

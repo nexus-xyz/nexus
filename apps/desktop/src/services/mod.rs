@@ -19,7 +19,6 @@ pub(crate) mod docs;
 pub(crate) mod feedback;
 pub(crate) mod frame_prefetch;
 pub(crate) mod gateway_identity;
-pub(crate) mod github_cli;
 #[cfg(test)]
 pub(crate) mod guest;
 pub(crate) mod http;
@@ -46,7 +45,6 @@ pub(crate) mod paths;
 pub(crate) mod redact;
 pub(crate) mod resources;
 pub(crate) mod revoked;
-pub(crate) mod secret_request;
 pub(crate) mod server_notice;
 pub(crate) mod settings;
 pub(crate) mod single_instance;

@@ -20,7 +20,7 @@ use gpui_kit::SharedString;
 
 /// An icon's two variants, as indices into the icon list: the one a dark theme shows and the one a light theme shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Pair {
+pub struct Pair {
     dark: u16,
     light: u16,
 }

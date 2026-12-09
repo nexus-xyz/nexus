@@ -800,6 +800,8 @@ impl Workspace {
                 }))
                 .child(div().flex_1().truncate().child(label))
         };
+        // The top bar's own rows, made before `update` holds `cx`.
+        let title = (in_title && matches!(page, MenuPage::Main)).then(|| self.title_menu_items(session, palette, cx));
         let update = |args: UpdateArgs| {
             cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -847,256 +849,327 @@ impl Workspace {
         match page {
             MenuPage::Main => {
                 let snoozed = session.snoozed_until.is_some_and(|until| until > now);
-                // As designed: no icons, groups cut by a line. The designed items come first, then the
-                // ones this app has kept (Snooze, Settle, Send back, Move to a new worktree, Share, Export, Copy branch name
-                // and the top bar's own).
-                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
-                body = body
-                    // Select, first: select mode with this session picked, for the bar's bulk actions
-                    // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no
-                    // checks to pick more with.
-                    .when(!session.archived && !in_title, |body| {
-                        body.child(item("select", None, tr("Select")).on_click({
+                let chevron = || glyph(Lucide::ChevronRight, palette.faint).size(px(14.));
+                let (title_terminal, title_subsessions, title_stop, title_remove_worktree) = match title {
+                    Some(title) => (
+                        Some(title.terminal),
+                        title.subsessions,
+                        Some(title.stop),
+                        title.remove_worktree,
+                    ),
+                    None => (None, None, None, None),
+                };
+                // As designed: no icons, groups cut by a line. The groups follow what a person came to do, most used
+                // first, and Delete last (`with_separators`).
+                //
+                // Select, alone at the top: select mode with this session picked, for the bar's bulk actions
+                // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no checks
+                // to pick more with.
+                let mut select = Vec::new();
+                if !session.archived && !in_title {
+                    select.push(
+                        item("select", None, tr("Select"))
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.start_select(&id, cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+
+                // Open: go to the work.
+                let mut open = vec![
+                    item("open-editor", None, "Open in editor".into())
+                        .on_click({
                             let id = id.clone();
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.start_select(&id, cx);
+                                this.overlay.close_session_menu();
+                                this.open_session_editor(&id, None, None, cx);
                             })
-                        }))
-                        .child(sep())
-                    })
-                    .child(item("open-editor", None, "Open in editor".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            this.open_session_editor(&id, None, None, cx);
                         })
-                    }))
-                    // A subsession opens beside its parent, in the parent's Workbench (`subsession_view.rs`).
-                    .when(super::subsession_view::beside(session).is_some(), |body| {
-                        body.child(
-                            item("open-beside", None, super::subsession_view::OPEN_BESIDE.into()).on_click({
+                        .into_any_element(),
+                ];
+                // A subsession opens beside its parent, in the parent's Workbench (`subsession_view.rs`).
+                if super::subsession_view::beside(session).is_some() {
+                    open.push(
+                        item("open-beside", None, super::subsession_view::OPEN_BESIDE.into())
+                            .on_click({
                                 let id = id.clone();
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.overlay.close_session_menu();
                                     this.open_subsession_beside(&id, window, cx);
                                 })
-                            }),
-                        )
-                    })
-                    .child(sep())
-                    .when(!session.archived, |body| {
-                        body.child(
-                            item("pin", None, if session.pinned { "Unpin" } else { "Pin" }.into()).on_click(update(
-                                UpdateArgs {
-                                    pinned: Some(!session.pinned),
-                                    ..thread(&id)
-                                },
-                            )),
-                        )
-                    })
-                    .child(item("rename", None, "Rename".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_rename(&id, in_title, window, cx);
-                        })
-                    }))
-                    .child(item("fork", None, "Fork".into()).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_fork_points(id.clone(), window, cx);
-                            this.probe_plans(cx);
-                            if let Some(runner) = &this.runner {
-                                runner.load_access();
-                            }
-                        }
-                    })))
-                    // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
-                    // A detached one is a top one now (`session_tree::detach`).
-                    .when(
-                        !session.archived && super::session_tree::listed_parent(session).is_none(),
-                        |body| {
-                            body.child(
-                                item("move-section", None, tr("Move to section"))
-                                    .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_menu_page(MenuPage::MoveToSection, cx);
-                                    })),
-                            )
-                        },
-                    )
-                    // Canon `session_row` menu, order 7: "Detach to top level", only on a child session. Its row moves to
-                    // the top of its project; it stays its parent's subsession (`session_tree::detach`).
-                    .when(super::session_tree::detach_offered(session), |body| {
-                        body.child(item("detach", None, tr("Detach to top level")).on_click({
-                            let id = id.clone();
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.detach_session(&id, window, cx);
                             })
-                        }))
-                    })
-                    .child(sep())
-                    .child(
-                        item(
-                            "archive",
-                            None,
-                            if session.archived {
-                                "Restore from the archive"
-                            } else {
-                                "Archive"
-                            }
-                            .into(),
-                        )
-                        .on_click(update(UpdateArgs {
-                            archived: Some(!session.archived),
-                            ..thread(&id)
-                        })),
-                    )
-                    // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
-                    // Archive, as the spec's Settle step asks.
-                    .when(
-                        nexus_workbench::crew_chips::archive_with_subsessions(
-                            session.archived,
-                            self.open_subsessions(&id).len(),
-                        ),
-                        |body| {
-                            let id = id.clone();
-                            body.child(
-                                item("archive-tree", None, "Archive with subsessions".into())
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
-                                            .build(window, cx)
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.archive_with_subsessions(id.clone(), window, cx);
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        item("delete", None, "Delete".into())
-                            .text_color(palette.destructive)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Delete, cx);
-                            })),
-                    )
-                    .child(sep())
-                    .when(!session.archived, |body| {
-                        body.child(
-                            item(
-                                "snooze",
-                                None,
-                                if snoozed { "Snooze until another time" } else { "Snooze" }.into(),
-                            )
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Snooze, cx);
-                            })),
-                        )
-                    })
-                    .child(
-                        item("keep-awake", None, "Keep awake".into())
-                            .child(hint(super::sidebar_awake::choice_label(&id), palette))
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::KeepAwake, cx);
-                            })),
-                    )
-                    .when(snoozed, |body| {
-                        body.child(item("wake", None, "Unsnooze".into()).on_click(update(UpdateArgs {
-                            snoozed_until: Some(0),
-                            ..thread(&id)
-                        })))
-                    })
-                    // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
-                    .when(!session.archived && !session.settled, |body| {
-                        body.child(item("settle", None, "Settle".into()).on_click({
-                            let id = id.clone();
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.overlay.close_session_menu();
-                                this.settle_sessions(vec![id.clone()], cx);
-                            })
-                        }))
-                    })
-                    .when(session.settled, |body| {
-                        body.child(item("keep", None, "Keep in list".into()).on_click(update(UpdateArgs {
-                            keep_listed: Some(true),
-                            ..thread(&id)
-                        })))
-                    })
-                    .when_some(source, |body, (source_id, title)| {
-                        let fork = id.clone();
-                        body.child(
-                            item("send-back", None, "Send back to source".into())
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
-                                })),
-                        )
-                    })
-                    .when(move_offered, |body| {
-                        body.child(
-                            item("move-worktree", None, "Move to a new worktree".into())
-                                .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        move_blocked
-                                            .unwrap_or("Its own branch and folder, with the uncommitted changes"),
-                                    )
-                                    .build(window, cx)
-                                })
-                                .when(move_blocked.is_none(), |item| {
-                                    item.on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_menu_page(MenuPage::MoveWorktree, cx);
-                                    }))
-                                }),
-                        )
-                    })
-                    .child(item("share-artifact", None, "Share as artifact".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_session_share(&id, window, cx);
-                        })
-                    }))
-                    .child(
-                        item("export", None, "Export".into())
-                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_menu_page(MenuPage::Export, cx);
-                            })),
-                    )
-                    .when_some(session.branch.clone(), |body, branch| {
-                        body.child(item("branch", None, "Copy branch name".into()).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                            .into_any_element(),
+                    );
+                }
+                open.extend(title_terminal);
+                if let Some(branch) = session.branch.clone() {
+                    open.push(
+                        item("branch", None, "Copy branch name".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
                                 this.overlay.close_session_menu();
                                 this.restore_session_anchor(window, cx);
                                 cx.notify();
-                            },
-                        )))
-                    })
-                    .when(in_title, |body| {
-                        body.children(self.title_menu_items(session, palette, cx))
-                    });
+                            }))
+                            .into_any_element(),
+                    );
+                }
+
+                // Organize: where it sits in the list.
+                let mut organize = vec![
+                    item("rename", None, "Rename".into())
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_rename(&id, in_title, window, cx);
+                            })
+                        })
+                        .into_any_element(),
+                ];
+                if !session.archived {
+                    organize.push(
+                        item("pin", None, if session.pinned { "Unpin" } else { "Pin" }.into())
+                            .on_click(update(UpdateArgs {
+                                pinned: Some(!session.pinned),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
+                // A detached one is a top one now (`session_tree::detach`).
+                if !session.archived && super::session_tree::listed_parent(session).is_none() {
+                    organize.push(
+                        item("move-section", None, tr("Move to section"))
+                            .child(chevron())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::MoveToSection, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // Canon `session_row` menu: "Detach to top level", only on a child session. Its row moves to the top
+                // of its project; it stays its parent's subsession (`session_tree::detach`).
+                if super::session_tree::detach_offered(session) {
+                    organize.push(
+                        item("detach", None, tr("Detach to top level"))
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.detach_session(&id, window, cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if !session.archived {
+                    organize.push(
+                        item(
+                            "snooze",
+                            None,
+                            if snoozed { "Snooze until another time" } else { "Snooze" }.into(),
+                        )
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Snooze, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                }
+                if snoozed {
+                    organize.push(
+                        item("wake", None, "Unsnooze".into())
+                            .on_click(update(UpdateArgs {
+                                snoozed_until: Some(0),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                // Settled by hand, as a merge settles it: it leaves the list for the "Settled" group.
+                if !session.archived && !session.settled {
+                    organize.push(
+                        item("settle", None, "Settle".into())
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.overlay.close_session_menu();
+                                    this.settle_sessions(vec![id.clone()], cx);
+                                })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if session.settled {
+                    organize.push(
+                        item("keep", None, "Keep in list".into())
+                            .on_click(update(UpdateArgs {
+                                keep_listed: Some(true),
+                                ..thread(&id)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+
+                // Branch out: a copy of the session, or the session sent on. "…" marks a row that asks for more.
+                let mut branch_out = vec![
+                    item("fork", None, "Fork…".into())
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_fork_points(id.clone(), window, cx);
+                                this.probe_plans(cx);
+                                if let Some(runner) = &this.runner {
+                                    runner.load_access();
+                                }
+                            }
+                        }))
+                        .into_any_element(),
+                ];
+                if let Some((source_id, title)) = source {
+                    let fork = id.clone();
+                    branch_out.push(
+                        item("send-back", None, "Send back to source".into())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(nexus_workbench::send_back::hint(&title))
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.send_back_to_source(fork.clone(), source_id.clone(), window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                if move_offered {
+                    branch_out.push(
+                        item("move-worktree", None, "Move to a new worktree…".into())
+                            .opacity(if move_blocked.is_some() { 0.45 } else { 1.0 })
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    move_blocked.unwrap_or("Its own branch and folder, with the uncommitted changes"),
+                                )
+                                .build(window, cx)
+                            })
+                            .when(move_blocked.is_none(), |item| {
+                                item.on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_menu_page(MenuPage::MoveWorktree, cx);
+                                }))
+                            })
+                            .into_any_element(),
+                    );
+                }
+                branch_out.push(
+                    item("share-artifact", None, "Share as artifact…".into())
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_session_share(&id, window, cx);
+                            })
+                        })
+                        .into_any_element(),
+                );
+                branch_out.push(
+                    item("export", None, "Export".into())
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Export, cx);
+                        }))
+                        .into_any_element(),
+                );
+
+                // The agent: how it runs. The top bar adds Allow subsessions and Stop agent.
+                let mut agent: Vec<AnyElement> = title_subsessions.into_iter().collect();
+                agent.push(
+                    item("keep-awake", None, "Keep awake".into())
+                        .child(hint(super::sidebar_awake::choice_label(&id), palette))
+                        .child(chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::KeepAwake, cx);
+                        }))
+                        .into_any_element(),
+                );
+                agent.extend(title_stop);
+
+                // Remove, last: Archive, then Delete in red.
+                let mut remove = vec![
+                    item(
+                        "archive",
+                        None,
+                        if session.archived {
+                            "Restore from the archive"
+                        } else {
+                            "Archive"
+                        }
+                        .into(),
+                    )
+                    .on_click(update(UpdateArgs {
+                        archived: Some(!session.archived),
+                        ..thread(&id)
+                    }))
+                    .into_any_element(),
+                ];
+                // CANON GAP: the canon's session menu has no such item (nav.yaml session_row menu); it sits after
+                // Archive, as the spec's Settle step asks.
+                if nexus_workbench::crew_chips::archive_with_subsessions(
+                    session.archived,
+                    self.open_subsessions(&id).len(),
+                ) {
+                    let id = id.clone();
+                    remove.push(
+                        item("archive-tree", None, "Archive with subsessions".into())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(super::archive::ARCHIVE_TREE_TIP)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.archive_with_subsessions(id.clone(), window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                remove.extend(title_remove_worktree);
+                remove.push(
+                    item("delete", None, "Delete…".into())
+                        .text_color(palette.destructive)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Delete, cx);
+                        }))
+                        .into_any_element(),
+                );
+
+                let sep = || {
+                    div()
+                        .h(px(1.))
+                        .mx(px(4.))
+                        .my(px(3.))
+                        .bg(palette.menu_ring())
+                        .into_any_element()
+                };
+                body = body.children(with_separators(
+                    [select, open, organize, branch_out, agent, remove],
+                    sep,
+                ));
             }
             MenuPage::Fork => {
                 let busy = self.fork_in_progress(&id);
@@ -1820,9 +1893,38 @@ pub(crate) fn pull_color(badge: nexus_pull_requests::badge::Badge, palette: Pale
     rgb(if palette.dark { dark } else { light }).into()
 }
 
+/// A menu's groups in order, with one `sep` between two groups that have rows. A group with no rows leaves no line.
+fn with_separators<T>(groups: impl IntoIterator<Item = Vec<T>>, mut sep: impl FnMut() -> T) -> Vec<T> {
+    let mut rows = Vec::new();
+    for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(sep());
+        }
+        rows.extend(group);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_BODY, checks_failed, delete_title};
+    use super::{DELETE_BODY, checks_failed, delete_title, with_separators};
+
+    #[test]
+    fn a_line_parts_groups_with_rows_and_no_group_leaves_two_lines() {
+        let rows = with_separators(
+            [
+                vec![],
+                vec!["open"],
+                vec![],
+                vec!["rename", "pin"],
+                vec!["delete"],
+                vec![],
+            ],
+            || "|",
+        );
+        assert_eq!(rows, ["open", "|", "rename", "pin", "|", "delete"]);
+        assert!(with_separators(Vec::<Vec<&str>>::new(), || "|").is_empty());
+    }
     use nexus_pull_requests::pull_request::{Check, PullRequestStatus};
 
     fn pull(state: &str, mergeable: &str, checks: &[&str]) -> PullRequestStatus {

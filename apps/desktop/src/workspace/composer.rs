@@ -86,6 +86,51 @@ pub(super) fn composer_frame(box_: Div, focused: bool, palette: Palette) -> Div 
         .child(box_.border_color(composer_ring(focused, palette)))
 }
 
+/// The top corners of the tray over the box.
+const TRAY_RADIUS: f32 = 12.;
+
+/// The tray over the composer's box: what waits to go with the next message or after the turn (stacked replies, a
+/// chat's queue, a Code session's "On queue"), so the box keeps its one line. It sits 12px in from the box's sides on
+/// the box's own surface, a shade darker, and its foot meets the box's top edge: the box's ring closes it.
+pub(super) fn composer_tray(frosted: bool, palette: Palette) -> Div {
+    let fill = composer_fill(palette);
+    let surface = if frosted {
+        super::backdrop::frost(TRAY_RADIUS, fill, None).into_any_element()
+    } else {
+        super::glass::glass(TRAY_RADIUS, fill, None).into_any_element()
+    };
+    // The surface runs on under the tray's foot and is cut there, so its foot has square corners.
+    let ground = div()
+        .absolute()
+        .top(px(-1.))
+        .left(px(-1.))
+        .right(px(-1.))
+        .bottom_0()
+        .rounded_t(px(TRAY_RADIUS))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom(px(-TRAY_RADIUS))
+                .child(surface),
+        )
+        .child(div().absolute().inset_0().bg(palette.hover));
+    v_flex()
+        .relative()
+        .mx(px(12.))
+        .mb(px(-1.))
+        .pb(px(6.))
+        .rounded_t(px(TRAY_RADIUS))
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_color(composer_ring(false, palette))
+        .child(ground)
+}
+
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivityKind {
@@ -800,8 +845,6 @@ impl Workspace {
                             .or_else(|| self.render_machine_retry(palette, cx))
                             .or_else(|| self.render_limit_line(palette, cx)),
                     ))
-                    // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
-                    .child(section("composer-replies", self.render_reply_chips(palette, cx)))
                     .child({
                         // The note's words stay while it closes. Dictation's note may end with a link (`mic.rs`).
                         let shown = note.is_some();
@@ -812,10 +855,6 @@ impl Workspace {
                             .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
                         motion::reveal("composer-note", shown, note)
                     })
-                    // A chat's follow-ups queued behind its answer (`chat_queue.rs`), at the box's top as the Nexus app's.
-                    .child(section("composer-chat-queue", self.render_chat_queue(palette, cx)))
-                    // A Code session's messages the agent has not read yet, "On queue" (`code_dock.rs`), in the same place.
-                    .child(section("composer-on-queue", self.render_code_on_queue(palette, cx)))
                     // A cloud session's machine holds commits on no remote: "Archive anyway" or "Delete anyway".
                     .child(section(
                         "composer-cloud-question",
@@ -1053,10 +1092,34 @@ impl Workspace {
         // Under the box: where it runs and who runs it (`composer_strip.rs`). It travels with the box when a session
         // starts.
         let strip = self.render_composer_strip(strip_pill, palette, cx);
+        // Over the box: what waits to go (`composer_tray`). Its rows open and close in height as the box's do, under
+        // the conversation's own id.
+        let replies = self.render_reply_chips(palette, cx);
+        let chat_queue = self.render_chat_queue(palette, cx);
+        let on_queue = self.render_code_on_queue(palette, cx);
+        let tray_shown = replies.is_some() || chat_queue.is_some() || on_queue.is_some();
+        let tray = composer_tray(frosted, palette)
+            // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
+            .child(section("composer-replies", replies))
+            // A chat's follow-ups queued behind its answer (`chat_queue.rs`).
+            .child(section("composer-chat-queue", chat_queue))
+            // A Code session's messages the agent has not read yet, "On queue" (`code_dock.rs`).
+            .child(section("composer-on-queue", on_queue))
+            .into_any_element();
+        // Under an id that changes with the conversation, as the box's rows: a session opens with its tray at rest.
+        let tray = div()
+            .id(ElementId::NamedInteger(
+                "composer-tray".into(),
+                self.composer.state(cx).owner,
+            ))
+            .w_full()
+            .child(motion::reveal("composer-tray", tray_shown, Some(tray)));
         self.move_launch_composer(
             v_flex()
+                .debug_selector(|| "composer-stack".into())
                 .w_full()
                 .child(motion::reveal("composer-pay", pay.is_some(), pay))
+                .child(tray)
                 .child(composer)
                 .children(strip),
             cx,

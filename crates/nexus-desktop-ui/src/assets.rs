@@ -9,12 +9,12 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 /// A logo the app embeds: a third-party mark or Nexus's own. build.rs stages it in `$OUT_DIR/held/`, with a generic
 /// stand-in when the file is not in the tree (the open-source repo, while Legal reviews the marks).
+#[macro_export]
 macro_rules! held {
     ($path:literal) => {
         include_bytes!(concat!(env!("OUT_DIR"), "/held/", $path))
     };
 }
-pub(crate) use held;
 
 pub struct Assets;
 
@@ -84,7 +84,7 @@ const MARKS: &[(&str, &[u8])] = &[
 ];
 
 pub const MARK_STAND_IN: &str = "held/stand-in.svg";
-const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../assets/held/stand-in.svg");
+const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../../apps/desktop/assets/held/stand-in.svg");
 
 type MarkFile = (&'static str, &'static [u8]);
 
@@ -297,26 +297,28 @@ impl AssetSource for Assets {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if path == PANEL_GRIP {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/panel/grip.svg"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../apps/desktop/assets/panel/grip.svg"
+            ))));
         }
         if path == STOP_ARC {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../assets/composer/stop-arc.svg"
+                "../../../apps/desktop/assets/composer/stop-arc.svg"
             ))));
         }
         if path == ORBIT_RING {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../assets/sidebar/orbit-ring.svg"
+                "../../../apps/desktop/assets/sidebar/orbit-ring.svg"
             ))));
         }
         if path == ORBIT_DOT {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../assets/sidebar/orbit-dot.svg"
+                "../../../apps/desktop/assets/sidebar/orbit-dot.svg"
             ))));
         }
         if path == WAKE_HANDS {
             return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../assets/sidebar/wake-hands.svg"
+                "../../../apps/desktop/assets/sidebar/wake-hands.svg"
             ))));
         }
         if let Some(index) = path
@@ -361,7 +363,7 @@ mod tests {
     fn colored_mark_files_match_the_artwork() {
         use sha2::{Digest, Sha256};
 
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/assets");
         for &(maker, light, dark, _) in COLORED_MARKS {
             for (path, _) in [light, dark] {
                 let loaded = Assets.load(path).unwrap().unwrap();
