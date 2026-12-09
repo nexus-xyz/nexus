@@ -48,15 +48,32 @@ pub(super) async fn ask(
         .as_str()
         .filter(|value| value.len() <= 2000)
         .ok_or("A selector is required.")?;
+    // The tab's address as the browser holds it: the merchant, and where the page stood before the click.
+    let tab_url = read(this, cx, |browser| browser.tabs.find(tab).map(|page| page.url.clone()))?
+        .ok_or("The browser tab closed.")?;
     let expression = format!("window.__nxPreview.purchase({})", json!(selector));
-    let control = evaluate_guarded(this, cx, tab, &expression, Some(valid)).await?;
-    let Some(found) = purchase::detect(&control) else {
+    // A description the page could not give (no page script, a timeout, a script error) fails closed: `detect` reads
+    // `Null` as a purchase with no price shown. Only an ended credential or a closed browser stops the call here.
+    let control = match evaluate_guarded(this, cx, tab, &expression, Some(valid)).await {
+        Ok(control) => control,
+        Err(_) if !valid() => return Err(INVALID.into()),
+        Err(error) => {
+            log::warn!("purchase check: the page did not describe the control, so the person is asked: {error}");
+            Value::Null
+        }
+    };
+    let Some(found) = purchase::detect(&control, &tab_url) else {
         return Ok(None);
     };
-    let page = evaluate_guarded(this, cx, tab, "window.__nxPreview.read()", Some(valid)).await?;
+    // A page that cannot be read counts as already confirmed: then only a new address shows a receipt.
+    let confirmed = match evaluate_guarded(this, cx, tab, "window.__nxPreview.read()", Some(valid)).await {
+        Ok(page) => purchase::confirmed(&page),
+        Err(_) if !valid() => return Err(INVALID.into()),
+        Err(_) => true,
+    };
     let before = Before {
-        url: control["page"]["url"].as_str().unwrap_or_default().to_string(),
-        confirmed: purchase::confirmed(&page),
+        url: tab_url,
+        confirmed,
     };
     let (id, session, title) = this
         .update_in(cx, |browser, window, cx| {

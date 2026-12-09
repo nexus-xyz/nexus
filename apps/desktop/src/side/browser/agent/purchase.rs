@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 
 /// A purchase the agent is about to complete: where, and the price the page shows near the control.
@@ -101,34 +102,51 @@ static PRICE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the price pattern")
 });
 
-/// Whether a click on the control `purchase` described completes a purchase, and if so, its merchant and price.
-/// `None` for any other control.
-pub(crate) fn detect(control: &Value) -> Option<Purchase> {
-    let text = |key: &str| control[key].as_str().unwrap_or_default();
-    let words: Vec<String> = ["text", "label", "title"]
-        .iter()
-        .flat_map(|key| words(text(key)))
+/// The control as `window.__nxPreview.purchase` describes it. Every field is required: a description that lacks one
+/// does not parse, and [`detect`] then treats the click as a purchase.
+#[derive(Deserialize)]
+struct Control {
+    text: String,
+    label: String,
+    title: String,
+    submits: bool,
+    near: String,
+    totals: String,
+    page: ControlPage,
+}
+
+#[derive(Deserialize)]
+struct ControlPage {
+    url: String,
+    title: String,
+    card: bool,
+}
+
+/// Whether a click on the control `purchase` described completes a purchase, and if so, its merchant and price. `None`
+/// only for a control whose whole description parsed and names no purchase. It fails closed: a description that is
+/// missing, not an object, or lacks a field is a purchase whose price is not shown, so the person is asked. The
+/// merchant is the host of `tab_url`, the address the browser holds for the tab, not one the page reports.
+pub(crate) fn detect(control: &Value, tab_url: &str) -> Option<Purchase> {
+    let merchant = host(tab_url);
+    let Ok(control) = Control::deserialize(control) else {
+        return Some(Purchase { merchant, price: None });
+    };
+    let words: Vec<String> = [&control.text, &control.label, &control.title]
+        .into_iter()
+        .flat_map(|text| words(text))
         .collect();
     let says_purchase = PURCHASE_WORDS.iter().any(|run| has_run(&words, run))
         && !words.iter().any(|word| NOT_PURCHASE_WORDS.contains(&word.as_str()));
-    let page = &control["page"];
-    let submits_checkout = control["submits"].as_bool().unwrap_or(false)
-        && is_checkout_page(
-            page["url"].as_str().unwrap_or_default(),
-            page["title"].as_str().unwrap_or_default(),
-            page["card"].as_bool().unwrap_or(false),
-        );
+    let submits_checkout =
+        control.submits && is_checkout_page(&control.page.url, &control.page.title, control.page.card);
     if !says_purchase && !submits_checkout {
         return None;
     }
-    let price = price(text("text"))
-        .or_else(|| price(text("label")))
-        .or_else(|| total(text("totals")))
-        .or_else(|| total(text("near")));
-    Some(Purchase {
-        merchant: host(page["url"].as_str().unwrap_or_default()),
-        price,
-    })
+    let price = price(&control.text)
+        .or_else(|| price(&control.label))
+        .or_else(|| total(&control.totals))
+        .or_else(|| total(&control.near));
+    Some(Purchase { merchant, price })
 }
 
 /// Whether a page takes payment: its address or title says checkout, payment or billing, or it asks for a card.
