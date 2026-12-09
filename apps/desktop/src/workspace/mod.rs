@@ -1573,7 +1573,8 @@ impl Workspace {
                 {
                     self.reset_chat(cx);
                 }
-                let idle = matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
+                // The panel is Ask Nexus: it stays on its chat and never lands on New session.
+                let idle = !self.panel && matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none();
                 // The first account of the launch, which the dev hook below is for.
                 static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 let launch = !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -1581,7 +1582,7 @@ impl Workspace {
                     before.as_deref(),
                     &account.org,
                     idle,
-                    !self.panel && (launch || self.org_scope.had_account(cx)),
+                    launch || self.org_scope.had_account(cx),
                 );
                 self.load_groups(&account.org);
                 if before.as_deref() != Some(account.org.as_str()) {

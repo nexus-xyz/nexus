@@ -131,6 +131,24 @@ fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut Test
     assert!(workspace.read_with(cx, |workspace, _| workspace.tray_pending.is_none()));
 }
 
+/// The panel is Ask Nexus: its first account keeps it on the new chat, never on New session's Code screen.
+#[gpui_kit::test]
+fn the_panel_stays_on_its_new_chat_when_the_account_arrives(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (panel, cx) = fixture(cx, &probe);
+    let _data = hold_test_runner(&panel, cx);
+    panel.update(cx, |workspace, cx| {
+        workspace.panel = true;
+        workspace.org_scope.put_account(None, cx);
+    });
+    panel.update_in(cx, |workspace, window, cx| {
+        workspace.handle(Event::Account(account("org-a", "person-a")), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(on_chat(&panel, cx), "the panel lands on Ask Nexus");
+}
+
 #[test]
 fn the_window_rows_have_a_place_and_the_app_rows_do_not() {
     assert_eq!(TrayPlace::of(Command::NewChat), Some(TrayPlace::NewChat));
