@@ -103,19 +103,19 @@ mod tests {
     #[test]
     fn reads_the_release_scripts_manifest() {
         let body = r#"{
-          "version": "v0.2.0-internal.3",
-          "notes": "Nexus 0.2.0-internal.3 (internal)",
+          "version": "v0.2.0-beta.3",
+          "notes": "Nexus 0.2.0-beta.3 (beta)",
           "pub_date": "2026-11-06T00:00:00Z",
-          "channel": "internal",
+          "channel": "beta",
           "platforms": {
-            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop/internal/0.2.0-internal.3/a.tar.xz", "signature": "c2ln"}
+            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop-oss/beta/0.2.0-beta.3/a.tar.xz", "signature": "c2ln"}
           },
           "downloads": {
-            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop/internal/0.2.0-internal.3/a.tar.xz", "sha256": "00", "size": 1}
+            "linux-x86_64-tarball": {"url": "https://downloads.nexus.inc/desktop-oss/beta/0.2.0-beta.3/a.tar.xz", "sha256": "00", "size": 1}
           }
         }"#;
         let manifest = Manifest::parse(body).expect("manifest");
-        assert_eq!(manifest.version, "0.2.0-internal.3");
+        assert_eq!(manifest.version, "0.2.0-beta.3");
         assert_eq!(
             manifest.platform("linux-x86_64-tarball").expect("linux").signature,
             "c2ln"

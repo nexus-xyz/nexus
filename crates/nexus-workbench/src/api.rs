@@ -257,6 +257,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_send_back",
     "wb_side_chat",
     "wb_side_chat_close",
+    "wb_subsession_start",
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
@@ -1190,6 +1191,16 @@ impl Api {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.side_chat_close(&a.thread_id).await)
             }
+            "wb_subsession_start" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    text: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.subsession_start(&a.thread_id, &a.text).await)
+            }
             "wb_thread_stream" => {
                 let a: EventsArgs = args_of(name, args)?;
                 let wb = self.wb.clone();
@@ -1538,7 +1549,16 @@ impl Api {
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
-            if let Some(dest) = clone::warm(&source, &parent, &home, &path, None, &|_| {}, &progress) {
+            if let Some(dest) = clone::warm(
+                &source,
+                &clone::Checkout::default(),
+                &parent,
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress,
+            ) {
                 return Ok(dest);
             }
             let plan = clone::plan(&source, &path)?;
@@ -1589,6 +1609,12 @@ impl Api {
     /// nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_setup_script(&self, script: Option<String>) {
         self.setup.set_script(script);
+    }
+
+    /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
+    /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
+    pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
+        self.setup.set_checkout(checkout);
     }
 
     /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
@@ -2349,6 +2375,15 @@ impl Api {
     /// Closes a side chat, deleting it when the person never wrote in it (`Workbench::close_side_chat`).
     pub async fn side_chat_close(&self, thread_id: &str) -> Result<bool> {
         self.wb.close_side_chat(thread_id).await
+    }
+
+    /// Starts a subsession the person asked for under a session (`Workbench::start_person_child`). A refusal answers
+    /// with its message.
+    pub async fn subsession_start(&self, thread_id: &str, text: &str) -> Result<ThreadSummary> {
+        self.wb
+            .start_person_child(thread_id, text)
+            .await
+            .map_err(|refusal| refusal.message)
     }
 
     // The calls below run their store work off the async workers: reading a long session's log or rescanning it for an

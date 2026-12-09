@@ -374,6 +374,12 @@ pub trait Host: Send + Sync + 'static {
     fn opencode_allow_mcp_reads(&self) -> bool {
         false
     }
+    /// Whether the host receives changes to the OpenCode read-only MCP setting.
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        true
+    }
+    /// Records the workbench's tool credential for hosts that redact session output.
+    fn remember_app_tool_credential(&self, _agent: SessionAgent, _credential: &str) {}
     fn emit(&self, emit: Emit);
 }
 
@@ -1664,14 +1670,24 @@ pub fn child_repos(dir: &Path) -> Vec<Repo> {
 
 /// The repository a new worktree in `project` is made from: the project's own, or in a folder of repositories, the
 /// one `name` picks (the only one when there is one).
-fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
+pub(crate) fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
     if git::in_repo(project) {
         return Ok(project.to_path_buf());
     }
     if let Some(name) = name {
         return child_repo(project, name);
     }
-    let mut names: Vec<String> = std::fs::read_dir(project)
+    let names = repo_names(project);
+    match names.as_slice() {
+        [only] => Ok(project.join(only)),
+        [] => Err(format!("{} has no branch to start a worktree from.", project.display())),
+        _ => Err(several_repos(project, &names)),
+    }
+}
+
+/// The folder names of the repositories directly inside `dir`, sorted: the `repo` values `start_session` takes.
+pub(crate) fn repo_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -1679,14 +1695,39 @@ fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    match names.as_slice() {
-        [only] => Ok(project.join(only)),
-        [] => Err(format!("{} has no branch to start a worktree from.", project.display())),
-        _ => Err(format!(
-            "{} holds several repositories. Name the one to work in with repo: {}.",
-            project.display(),
-            names.join(", ")
-        )),
+    names
+}
+
+fn several_repos(project: &Path, names: &[String]) -> String {
+    format!(
+        "{} holds several repositories. Name the one to work in with repo: {}.",
+        project.display(),
+        names.join(", ")
+    )
+}
+
+/// The repository a new subsession's worktree in `project` is made from, by folder name, settled before the
+/// subsession is saved. None: the project is a repository itself, or holds none ([`worktree_source`] then fails the
+/// start). Else the one `asked` names, the one any of `near` (where its parent works) is in, or the only one; several
+/// and none of those settle it: refused, with their names.
+pub(crate) fn subsession_repo(project: &Path, asked: Option<&str>, near: &[PathBuf]) -> Result<Option<String>> {
+    if git::in_repo(project) {
+        return Ok(None);
+    }
+    if let Some(name) = asked.map(str::trim).filter(|name| !name.is_empty()) {
+        return child_repo(project, name).map(|_| Some(name.to_string()));
+    }
+    let names = repo_names(project);
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let near: Vec<PathBuf> = near.iter().map(|path| real(path)).collect();
+    let around = names.iter().find(|name| {
+        let repo = real(&project.join(name));
+        near.iter().any(|near| near.starts_with(&repo))
+    });
+    match (around, names.as_slice()) {
+        (Some(name), _) | (None, [name]) => Ok(Some(name.clone())),
+        (None, []) => Ok(None),
+        (None, _) => Err(several_repos(project, &names)),
     }
 }
 
@@ -5560,11 +5601,12 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
-            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
             let app_tools = launch.session_mcp.app_servers.session_tools;
-            live.state().opencode_mcp_reads =
-                (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()).then_some(allow_reads);
-            if !allow_reads
+            let reads_setting = (self.inner.host.opencode_mcp_reads_configurable()
+                && (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()))
+            .then(|| self.inner.host.opencode_allow_mcp_reads());
+            live.state().opencode_mcp_reads = reads_setting;
+            if reads_setting == Some(false)
                 && app_tools.is_some_and(|tools| tools.report)
                 && !record.summary.permission_mode.allows_unasked()
             {
@@ -5577,7 +5619,7 @@ impl Workbench {
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                allow_reads,
+                reads_setting.unwrap_or(false),
             );
             // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
             let dir = self
@@ -7884,6 +7926,11 @@ impl Workbench {
             return;
         };
         let prefix = checkpoint_prefix(&summary.id);
+        // A worktree session's refs live in the repository it came from: in a folder of repositories, not the folder.
+        let repo = match &summary.worktree {
+            Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+            None => PathBuf::from(&project.path),
+        };
         let pending = self.pending_checkpoint(&summary.id);
         // Nothing reads the entry once archived: `checkpoint_after` skips archived sessions, and an unarchived one
         // writes a fresh entry with its next turn's checkpoint.
@@ -7896,10 +7943,9 @@ impl Workbench {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
-            // Any repository will do, a detached HEAD too: a worktree session's refs live in the project's repo.
-            let repo = Path::new(&project.path);
-            if git::in_repo(repo)
-                && let Err(error) = git::drop_refs(repo, &prefix)
+            // Any repository will do, a detached HEAD too.
+            if git::in_repo(&repo)
+                && let Err(error) = git::drop_refs(&repo, &prefix)
             {
                 eprintln!("nexus-workbench: dropping {prefix}: {error}");
             }

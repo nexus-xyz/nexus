@@ -13,6 +13,8 @@ The copies omit upstream examples, benches, tests, and their manifest entries.
 Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui-pre/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
+  `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
   unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit

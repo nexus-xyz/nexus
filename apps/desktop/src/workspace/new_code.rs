@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
-use super::model_menu::{bottom_fade, maker_mark};
+use super::model_menu::{bottom_fade, harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
@@ -112,6 +112,7 @@ pub(super) struct LaunchList {
     missing: Vec<super::missing_agents::MissingRow>,
     missing_view: super::missing_agents::MissingView,
     blocked: Vec<crate::model::ModelChoice>,
+    blocked_harness: Option<SessionAgent>,
     /// The organization the blocked models' locks name.
     org: String,
     names: RowNames,
@@ -1010,8 +1011,9 @@ impl Workspace {
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
-    /// later click show the same row. Only while nothing was typed, attached or opened there yet.
-    pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
+    /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
         if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
@@ -1060,7 +1062,8 @@ impl Workspace {
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
         self.load_diff_comments(cx);
-        self.open_chat.set_title(SharedString::default());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(SharedString::default()));
         let org = self
             .org_scope
             .account(cx)
@@ -1209,6 +1212,14 @@ impl Workspace {
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// `probe_plans` on a Code session or the New session form, the views whose composer shows the plans. Not
+    /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
+    pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.probe_plans(cx);
+        }
     }
 
     /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
@@ -1819,7 +1830,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         menu_box(id, width, palette)
             // Over the art, the menu is frosted glass: the art blurred under a tint of the menu's color.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     crate::tokens::radius::CARD,
                     palette.solid().menu.opacity(0.8),
@@ -1861,7 +1872,7 @@ impl Workspace {
             })
             .flatten();
         let open = self.overlay.launch_menu();
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         self.menu_side.track(open);
         let side = self.menu_side.side();
         // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
@@ -2589,7 +2600,7 @@ impl Workspace {
             Payer::Plan => div()
                 .flex_none()
                 .when(!pinned, |mark| mark.opacity(0.55))
-                .child(maker_mark(agent_maker(form.agent), 14., palette))
+                .child(maker_mark(harness_mark(form.agent), 14., palette))
                 .into_any_element(),
             Payer::Checking => Icon::new(Lucide::LoaderCircle)
                 .size(px(14.))
@@ -3009,12 +3020,15 @@ impl Workspace {
         // The calm panel lists the pinned models and "More models"; the agents that can't run here wait for browsing.
         let missing = self.missing_panel_rows(cx);
         // Gateway's models the organization blocks stay listed, locked, wherever the panel lists Gateway's catalog.
-        let lists_gateway = plain
-            || self
-                .launch_picker_catalog()
-                .iter()
-                .any(|catalog| self.opencode_on_gateway(catalog.agent));
-        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && lists_gateway {
+        let blocked_harness = if plain {
+            None
+        } else {
+            self.launch_picker_catalog()
+                .into_iter()
+                .map(|catalog| catalog.agent)
+                .find(|&agent| self.opencode_on_gateway(agent))
+        };
+        let blocked: Vec<crate::model::ModelChoice> = if !panel.calm && (plain || blocked_harness.is_some()) {
             super::blocked_models::blocked_models(&self.models, query)
                 .into_iter()
                 .cloned()
@@ -3072,6 +3086,7 @@ impl Workspace {
             missing_view: self.missing_view(cx),
             missing,
             blocked,
+            blocked_harness,
             org,
             picked,
             session,
@@ -3107,6 +3122,8 @@ impl Workspace {
             return;
         }
         self.refresh_auto_route(cx);
+        // Another agent may read its plan on demand (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
         self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();
@@ -3307,6 +3324,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
+        // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
+        self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
             return v_flex()
                 .id("launch-model-status")
@@ -3377,10 +3397,8 @@ impl Workspace {
             })
             .child("esc close");
         let detail = match launch.panel.rows.get(self.composer.state(cx).picker.cursor) {
-            Some(row) if plain && row.agent == SessionAgent::Nexus => {
-                Some(self.render_gateway_detail(row.clone(), palette, cx))
-            }
-            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some() && !plain, palette, cx)),
+            Some(row) if plain => Some(self.render_gateway_detail(row.clone(), palette, cx)),
+            Some(row) => Some(self.render_model_detail(row.clone(), session.is_some(), palette, cx)),
             None => at_missing.map(|row| self.render_missing_detail(row, palette, cx)),
         };
 
@@ -3392,7 +3410,7 @@ impl Workspace {
             .rounded(px(12.))
             .bg(palette.menu)
             // Over the art, the panel is frosted glass, as the other menus.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     12.,
                     palette.solid().menu.opacity(0.8),
@@ -3523,7 +3541,14 @@ impl Workspace {
             PanelItem::Blocked(ix) => match launch.blocked.get(ix) {
                 Some(model) => {
                     let fixer = self.fixer(cx);
-                    super::blocked_models::render_blocked_model(model, &launch.org, &fixer, palette, cx)
+                    super::blocked_models::render_blocked_model(
+                        model,
+                        launch.blocked_harness,
+                        &launch.org,
+                        &fixer,
+                        palette,
+                        cx,
+                    )
                 }
                 None => div().into_any_element(),
             },
@@ -3604,6 +3629,15 @@ impl Workspace {
             .filter(|ix| *ix < PINNED_MAX)
             .map(|ix| (ix + 1).to_string());
         let pick_row = row.clone();
+        let maker = if launch.plain {
+            let model = row.model.as_deref();
+            let catalog_maker = model
+                .and_then(|id| self.models.iter().find(|choice| choice.id == id))
+                .map(|choice| choice.maker.as_str());
+            provider_model_maker(model, catalog_maker)
+        } else {
+            Some(harness_mark(row.agent).into())
+        };
         let name = launch
             .names
             .name(row)
@@ -3627,7 +3661,7 @@ impl Workspace {
                 }
             }))
             .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
-            .child(maker_mark(agent_maker(row.agent), 13., palette))
+            .when_some(maker, |item, maker| item.child(maker_mark(&maker, 13., palette)))
             .child(div().flex_1().min_w(px(0.)).truncate().child(name))
             .when_some(runs_by, |item, agent| {
                 item.child(
@@ -3712,7 +3746,7 @@ impl Workspace {
         };
         let track = || h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover);
 
-        // The head: the maker, the model's name and, for a new session, its pin.
+        // The head shows the agent's mark, the model's name and its pin.
         let head = h_flex()
             .gap(px(10.))
             .child(
@@ -3724,7 +3758,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .bg(palette.raised)
-                    .child(maker_mark(agent_maker(row.agent), 16., palette)),
+                    .child(maker_mark(harness_mark(row.agent), 16., palette)),
             )
             .child(
                 div()
@@ -4133,7 +4167,7 @@ impl Workspace {
                     .child("All sessions"),
             );
         // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         Some(
             v_flex()
                 .w_full()
@@ -4272,7 +4306,7 @@ pub(super) fn plan_only(agent: SessionAgent) -> bool {
             .is_some()
 }
 
-/// Which maker's mark stands for an agent.
+/// Which brand mark stands for an agent.
 pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
     crate::agents::ui(agent).brand_slug()
 }
@@ -5392,6 +5426,9 @@ mod tests {
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
 mod model_picker_tests;
+#[cfg(test)]
+#[path = "new_session_settle_tests.rs"]
+mod new_session_settle_tests;
 
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]

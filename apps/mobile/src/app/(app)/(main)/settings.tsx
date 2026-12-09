@@ -1,7 +1,6 @@
 import type { CurrentTenantResponse, SpendResponse } from "@nexus/kit";
 import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
@@ -21,6 +20,7 @@ import { font, keptAppearance, text, useTheme, type AppearanceChoice } from "@/t
 import { usePermissions } from "@/use-permissions";
 import { usePlan } from "@/use-plan";
 import { useSwitchOrg } from "@/use-switch-org";
+import { openWeb } from "@/web-links";
 
 // Each part's title, in small capitals over its card. "Account" for You: the profile header above already says whose.
 const TITLES: Record<PartKey, string> = { you: "Account", org: "Organization", app: "App" };
@@ -66,11 +66,8 @@ export default function Settings() {
   const [methodsProblem, setMethodsProblem] = useState<string>();
   const openSignInMethods = async (site: string) => {
     setMethodsProblem(undefined);
-    try {
-      await WebBrowser.openBrowserAsync(signInMethodsLink(site));
-    } catch {
-      setMethodsProblem("Your account page could not be opened. Try again.");
-    }
+    // In Safari, marked as from the app, as every Nexus page the app opens: the in-app browser would show Buy credits.
+    if (!(await openWeb(signInMethodsLink(site), { ui: site }))) setMethodsProblem("Your account page could not be opened. Try again.");
   };
   useFocusEffect(useCallback(() => {
     setLook(keptAppearance());
@@ -153,7 +150,7 @@ export default function Settings() {
                   chevron
                   onPress={() => void openSignInMethods(ui)}
                   accessibilityRole="link"
-                  accessibilityHint="Opens your account page in Nexus on the web"
+                  accessibilityHint="Opens your account page in Nexus on the web in Safari"
                 />
               ) : null}
             </Section>

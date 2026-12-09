@@ -41,10 +41,11 @@ pub(super) struct CiteState {
     button_pressed: bool,
     scroll_generation: u64,
     scrolling: bool,
-    window_size: Option<Size<Pixels>>,
+    /// The window's size as this view last saw it: a resize closes the toolbar (`cite_window_changed`).
+    window_size: Size<Pixels>,
 }
 impl CiteState {
-    pub fn new(focus: FocusHandle) -> Self {
+    pub fn new(focus: FocusHandle, window_size: Size<Pixels>) -> Self {
         Self {
             selected: None,
             dismissed: None,
@@ -59,7 +60,7 @@ impl CiteState {
             button_pressed: false,
             scroll_generation: 0,
             scrolling: false,
-            window_size: None,
+            window_size,
         }
     }
 }
@@ -141,13 +142,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn cite_window_changed(&mut self, window: &Window) {
+    /// The window moved or was resized (`observe_window_bounds` in `mod.rs`): a new size closes the toolbar, whose
+    /// place no longer matches the text.
+    pub(super) fn cite_window_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
             let size = window.viewport_size();
-            if view.cite.window_size.is_some_and(|before| before != size) {
+            if view.cite.window_size != size {
                 view.cite.dismissed = view.cite.selected.take();
+                view.cite.window_size = size;
+                cx.notify();
             }
-            view.cite.window_size = Some(size);
         }
     }
 
@@ -505,3 +509,7 @@ mod tests {
         cite_gesture(true, cx);
     }
 }
+
+#[cfg(test)]
+#[path = "cite_resize_tests.rs"]
+mod resize_tests;

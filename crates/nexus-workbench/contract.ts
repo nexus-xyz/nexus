@@ -259,6 +259,18 @@ export interface CloudSetup {
    * all are there. An older host leaves it out.
    */
   leftOut?: CloudSetupLeftOut[];
+  /**
+   * Every repository the setup checks out, primary first, each with its folder and base branch (null: the default
+   * branch). Empty when idle. An older host leaves it out.
+   */
+  repos?: CloudSetupRepo[];
+}
+
+/** One repository a cloud machine's setup checks out: `owner/name`, its folder's name and its base branch. */
+export interface CloudSetupRepo {
+  repo: string;
+  folder: string;
+  branch: string | null;
 }
 
 /** A repository of the machine's project that its setup left out. `repo` is `owner/name`. */
@@ -692,7 +704,10 @@ export interface ThreadSummary {
   sourceThreadId?: string | null;
   /** A side chat (side-chat.ts): a fork of its session (`sourceThreadId`) in that session's folder, shown in the session's side pane and never in the sidebar. Absent: not one. */
   sideChat?: boolean;
-  /** Who started it: "agent" (its parent's agent) or "crew" (the person, from the new-session screen). */
+  /**
+   * Who started it: "agent" (its parent's agent), "person" (the person, under the parent: `wb_subsession_start`) or
+   * "crew" (the person, from the new-session screen).
+   */
   spawnedBy?: string | null;
   /** The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise. */
   handoffFrom?: HandoffFrom | null;
@@ -1672,6 +1687,13 @@ export interface Commands {
   wb_side_chat: { args: { threadId: string }; result: ThreadSummary };
   /** Closes a side chat: deleted (true) when the person never wrote in it, kept (false) otherwise. */
   wb_side_chat_close: { args: { threadId: string }; result: boolean };
+  /**
+   * Starts a subsession of the session that the person asked for ("Run in a subsession" on their message), with `text`
+   * as its first message: `spawnedBy` "person", the session's agent, model, effort and mode, a worktree of its own,
+   * and the same limits and refusals as an agent's `start_session`, with no consent card. Its result comes back to the
+   * session like any subsession's. A proposal that revisits design decision D4 (only agents start subsessions).
+   */
+  wb_subsession_start: { args: { threadId: string; text: string }; result: ThreadSummary };
 }
 
 /** Events the core emits to every window, for the signed-in organization's sessions only. */
