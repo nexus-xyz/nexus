@@ -561,6 +561,20 @@ impl Host for HeadlessHost {
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
     }
+
+    fn opencode_mcp_reads_configurable(&self) -> bool {
+        self.cloud_tools.get().is_none()
+    }
+
+    fn remember_app_tool_credential(&self, agent: SessionAgent, credential: &str) {
+        if agent == SessionAgent::Opencode
+            && self.cloud_tools.get().is_some()
+            && let Some(secrets) = self.history_secrets()
+        {
+            secrets.remember([credential]);
+        }
+    }
+
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
@@ -877,6 +891,9 @@ impl Host for HeadlessHost {
                             &identity,
                             servers,
                         );
+                        if let Some(secrets) = &history_secrets {
+                            secrets.remember([credential.as_str()]);
+                        }
                         Some((launcher.address().to_string(), credential))
                     },
                 );

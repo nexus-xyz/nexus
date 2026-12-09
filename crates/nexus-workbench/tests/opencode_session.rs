@@ -157,6 +157,9 @@ async fn opencode_gets_the_app_server_with_each_hosts_tool_limits() {
             )
             .expect("untrusted project config");
         }
+        s.host
+            .opencode_mcp_reads_fixed
+            .store(cloud, std::sync::atomic::Ordering::SeqCst);
         *s.host.session_mcp.lock().expect("host MCP settings") = SessionMcp {
             servers: if cloud {
                 vec![json!({"name": "nexus", "command": "launcher", "args": [], "env": []})]
@@ -179,6 +182,7 @@ async fn opencode_gets_the_app_server_with_each_hosts_tool_limits() {
             },
         )
         .await;
+        assert_eq!(session.opencode_mcp_reads, (!cloud).then_some(false));
         let config = &opencode_configs(&s)[0];
         let events = s.workbench.events(&session.id, 0).expect("session events");
         assert!(

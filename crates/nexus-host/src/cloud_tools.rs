@@ -9,7 +9,7 @@
 //! holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its machine), and nothing that would need
 //! a device. OpenCode starts this same server through ACP with a one-time launch credential.
 //!
-//! A server named `nexus` in the machine's `mcp.json` wins, as a Settings server of that name does on the desktop. Inside
+//! For agents that read the machine's `mcp.json`, a server named `nexus` there wins. Inside
 //! a native session the server also gets the session's fence, so its connector writes are the lease's: Codex passes a
 //! stdio server only the variables it names.
 
@@ -59,6 +59,8 @@ pub fn launch(
             ..CloudTools::default()
         };
     }
+    // OpenCode receives its servers over ACP and does not read the machine's mcp.json.
+    let taken = if agent == SessionAgent::Opencode { &[] } else { taken };
     let named = taken
         .iter()
         .map(|name| McpServer {

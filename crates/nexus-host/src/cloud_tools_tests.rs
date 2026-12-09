@@ -62,6 +62,32 @@ fn a_nexus_server_in_mcp_json_wins() {
     assert_eq!(tools(SessionAgent::Claude, &["nexus"], &[]), CloudTools::default());
     assert_eq!(tools(SessionAgent::Codex, &["Nexus"], &[]), CloudTools::default());
     assert_eq!(tools(SessionAgent::Claude, &["github"], &[]).names, ["nexus"]);
+    assert_eq!(tools(SessionAgent::Opencode, &["nexus"], &[]).names, ["nexus"]);
+}
+
+#[test]
+fn an_unavailable_opencode_launcher_leaves_out_only_the_builtin() {
+    let tools = launch(
+        SessionAgent::Opencode,
+        Path::new(PROGRAM),
+        Path::new("/home/nexus/.nexus/host"),
+        "https://api.nexus.test",
+        "nx_machine",
+        &[],
+        &[],
+        |_| None,
+    );
+    assert!(tools.session.servers.is_empty());
+    assert_eq!(tools.session.left_out, ["nexus"]);
+    assert!(!tools.session.app_servers.nexus);
+    assert!(!tools.session.cloud_without_tools);
+}
+
+#[test]
+fn antigravity_keeps_the_cloud_tools_notice() {
+    let tools = tools(SessionAgent::Antigravity, &[], &[]);
+    assert!(tools.session.cloud_without_tools);
+    assert!(tools.session.servers.is_empty());
 }
 
 #[test]
