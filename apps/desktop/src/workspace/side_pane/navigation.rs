@@ -182,7 +182,13 @@ impl Workspace {
         self.show_workbench_target(Target::Terminal(execution), false, window, cx);
     }
 
-    fn show_workbench_target(&mut self, target: Target, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn show_workbench_target(
+        &mut self,
+        target: Target,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if automatic && !self.side.open {
             return;
         }

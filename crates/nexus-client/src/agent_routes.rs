@@ -25,14 +25,136 @@ pub fn agent_session_token(session: &str) -> String {
 /// The prefix of the key [`agent_session_token`] answers with.
 pub const AGENT_SESSION_TOKEN_PREFIX: &str = "nxa_";
 
-/// The key in an [`agent_session_token`] answer. `None` for any other answer, such as an older Gateway's 404: the
-/// launch then keeps the sign-in's own key.
+/// The key in an [`agent_session_token`] answer. `None` for any other answer.
 pub fn agent_session_key(answer: Option<&serde_json::Value>) -> Option<String> {
     answer
         .and_then(|answer| answer.get("token"))
         .and_then(serde_json::Value::as_str)
         .filter(|token| token.starts_with(AGENT_SESSION_TOKEN_PREFIX) && token.len() > AGENT_SESSION_TOKEN_PREFIX.len())
         .map(String::from)
+}
+
+/// The Nexus key an agent's launch puts in its environment ([`AgentKey::key`]). Its `Debug` names the kind only.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentKey {
+    /// The agent's own key for its session ([`agent_session_token`]).
+    Session(String),
+    /// The launch's own key (the sign-in's, or a cloud machine's): this Gateway mints no session key for it
+    /// ([`mint_result`]), or the agent calls routes a session key does not reach ([`key_without_session`]).
+    SignIn,
+    /// No key: the agent runs only on its own login and sends Nexus no usage.
+    None,
+}
+
+impl std::fmt::Debug for AgentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AgentKey::Session(_) => "AgentKey::Session(..)",
+            AgentKey::SignIn => "AgentKey::SignIn",
+            AgentKey::None => "AgentKey::None",
+        })
+    }
+}
+
+impl AgentKey {
+    /// The key for the launch: the session's, `sign_in`, or empty.
+    pub fn key<'a>(&'a self, sign_in: &'a str) -> &'a str {
+        match self {
+            AgentKey::Session(key) => key,
+            AgentKey::SignIn => sign_in,
+            AgentKey::None => "",
+        }
+    }
+
+    /// The session's own key, when the launch runs on one.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            AgentKey::Session(key) => Some(key),
+            AgentKey::SignIn | AgentKey::None => None,
+        }
+    }
+}
+
+/// The key `agent` on `route` runs on without a session key; `None` when it runs on one, which the launch asks
+/// Gateway for ([`mint_result`]).
+pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::agents::Route) -> Option<AgentKey> {
+    use crate::agent_entries::Agent;
+    use crate::agents::Route;
+    match (agent, route) {
+        // The key reaches their provider's API and the session's usage route, all they call with it.
+        (Agent::Claude | Agent::Codex, _) => None,
+        // OpenCode's provider calls Gateway's OpenAI-compatible chat route, which a session key does not reach.
+        (Agent::Opencode, Route::Gateway) => Some(AgentKey::SignIn),
+        // On their own login they take no Nexus key.
+        (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
+    }
+}
+
+/// The code of the 403 a cloud machine's own key gets on a route outside its machine's reach.
+pub const MACHINE_TOKEN_SCOPE: &str = "machine_token_scope";
+
+/// What Gateway's answer to [`agent_session_token`] means for the launch ([`mint_result`]). It holds no key, so a
+/// launch can log it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mint {
+    /// An `nxa_` key: the agent runs on it.
+    Minted,
+    /// A route Gateway does not offer (404 or 405, [`crate::Error::is_not_offered`]): session keys are off there. The
+    /// launch's own key, as before.
+    NotOffered,
+    /// 403 [`MACHINE_TOKEN_SCOPE`]: a cloud machine's key may not mint one. The launch's own key (the machine's).
+    MachineScope,
+    /// Any other 4xx: Gateway refused this key. The launch's own key.
+    Refused { status: u16, code: Option<String> },
+    /// A 5xx, a transport failure (unreachable, timeout, a body that is not JSON), or an answer without an `nxa_`
+    /// key: the launch stops, so the agent never starts on the launch's own key in place of a session key.
+    Failed(String),
+}
+
+impl Mint {
+    /// The warning a launch that keeps its own key logs; `None` when there is nothing to say.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            Mint::Minted | Mint::NotOffered | Mint::Failed(_) => None,
+            Mint::MachineScope => Some(format!(
+                "a cloud machine may not mint the agent's session key (403 {MACHINE_TOKEN_SCOPE}); the agent runs on the machine's own sign-in"
+            )),
+            Mint::Refused { status, code } => Some(format!(
+                "Nexus Gateway refused the agent's session key (HTTP {status}{}); the agent runs on the launch's own sign-in",
+                code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
+            )),
+        }
+    }
+}
+
+/// Gateway's answer to [`agent_session_token`] read ([`Mint`]), and the key the launch runs on. A [`Mint::Failed`]
+/// launch does not start, and its key is [`AgentKey::None`].
+pub fn mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, AgentKey) {
+    use crate::Error;
+    match answer {
+        Ok(answer) => match agent_session_key(Some(&answer)) {
+            Some(key) => (Mint::Minted, AgentKey::Session(key)),
+            None => (
+                Mint::Failed("Nexus Gateway answered without the agent's session key.".into()),
+                AgentKey::None,
+            ),
+        },
+        Err(error) if error.is_not_offered() => (Mint::NotOffered, AgentKey::SignIn),
+        Err(Error::Core(error)) if error.status == 403 && error.code.as_deref() == Some(MACHINE_TOKEN_SCOPE) => {
+            (Mint::MachineScope, AgentKey::SignIn)
+        }
+        Err(Error::Core(error)) if (400..500).contains(&error.status) => (
+            Mint::Refused {
+                status: error.status,
+                code: error.code,
+            },
+            AgentKey::SignIn,
+        ),
+        Err(error) => (
+            Mint::Failed(format!("Nexus Gateway did not issue the agent's session key: {error}")),
+            AgentKey::None,
+        ),
+    }
 }
 
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.

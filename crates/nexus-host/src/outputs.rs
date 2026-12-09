@@ -10,6 +10,9 @@
 //!   straight to Nexus's storage with the headers Gateway named. They never pass through Gateway.
 //! - Hidden files and folders, links, and files over [`MAX_BYTES`] are skipped. A failed call waits and retries, from
 //!   2 seconds up to 5 minutes. With agent files off on Gateway, the task asks again every 10 minutes.
+//!
+//! PDF, raster image, audio, video, archive, and Office formats upload with their original bytes. The same applies
+//! to non-UTF-8 files, files with NUL bytes (including UTF-16), and files over 8 MiB.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -19,9 +22,11 @@ use futures::future::BoxFuture;
 use nexus_client::{Client, Error};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::io::AsyncReadExt as _;
 
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
+use crate::secrets::{Redactor, UNAVAILABLE, UploadSecrets};
 
 /// The variable that names the folder to an agent.
 pub const ENV: &str = "NEXUS_OUTPUTS_DIR";
@@ -31,6 +36,8 @@ pub const FOLDER: &str = "outputs";
 pub const TICK: Duration = Duration::from_secs(5);
 /// Gateway's cap on one file.
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// Buffer at most this much to redact UTF-8 text. Larger files and binary formats stream unchanged.
+const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 /// The most files one listing reads, and how deep it goes.
 const MAX_FILES: usize = 1000;
 const MAX_DEPTH: usize = 8;
@@ -179,33 +186,108 @@ struct Link {
 }
 
 /// Gateway, with the machine's own token.
-pub struct Gateway {
-    pub client: Client,
-    pub machine_id: String,
+struct Gateway {
+    client: Client,
+    machine_id: String,
+    secrets: UploadSecrets,
+}
+
+async fn upload_body(
+    file: tokio::fs::File,
+    size: u64,
+    mime: &str,
+    redactor: &Redactor,
+) -> Result<(u64, reqwest::Body), Failure> {
+    let actual = file.metadata().await.map_err(file_error)?.len();
+    if actual != size {
+        return Err(Failure::Retry("The output file changed before upload.".into()));
+    }
+    let can_be_text = mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/octet-stream" | "application/json" | "application/x-tex" | "image/svg+xml"
+        );
+    if size > MAX_TEXT_BYTES || !can_be_text {
+        return Ok((size, reqwest::Body::from(file)));
+    }
+
+    let mut bytes = Vec::new();
+    file.take(size + 1).read_to_end(&mut bytes).await.map_err(file_error)?;
+    if bytes.len() as u64 != size {
+        return Err(Failure::Retry("The output file changed before upload.".into()));
+    }
+    if bytes.contains(&0) {
+        return Ok((size, bytes.into()));
+    }
+    match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            redactor
+                .content(&mut text)
+                .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?;
+            Ok((text.len() as u64, text.into()))
+        }
+        Err(error) => Ok((size, error.into_bytes().into())),
+    }
+}
+
+fn file_error(error: std::io::Error) -> Failure {
+    Failure::Retry(error.to_string())
 }
 
 impl Remote for Gateway {
     fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
         Box::pin(async move {
+            let file = tokio::fs::File::open(root.join(path)).await.map_err(file_error)?;
+            let redactor = self
+                .secrets
+                .snapshot()
+                .await
+                .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?;
+            redactor
+                .require_available()
+                .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?;
+            let mime = content_type(path);
+            let (size, body) = upload_body(file, size, mime, &redactor).await?;
+            if size > MAX_BYTES {
+                return Err(Failure::Retry("The redacted output exceeds the upload limit.".into()));
+            }
+            // Two names that differ only by a secret can map to the same Gateway path.
+            let upload_path = redactor.text(path);
+            if !redactor.same_snapshot(
+                &self
+                    .secrets
+                    .snapshot()
+                    .await
+                    .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?,
+            ) {
+                return Err(Failure::Retry("Known secret values changed before upload.".into()));
+            }
             // Inline, so scripts/api-requirement.mjs reads the operation.
             let answer = self
                 .client
                 .post(
                     &format!("/v1/cloud/machines/{}/files", self.machine_id),
-                    json!({ "path": path, "size": size, "contentType": content_type(path) }),
+                    json!({ "path": upload_path.as_deref().unwrap_or(path), "size": size, "contentType": mime }),
                 )
                 .await
                 .map_err(|error| failure(&error))?;
             let link: Link = serde_json::from_value(answer).map_err(|error| Failure::Retry(error.to_string()))?;
-            let file = tokio::fs::File::open(root.join(path))
-                .await
-                .map_err(|error| Failure::Retry(error.to_string()))?;
+            // A new secret can change the bytes and the size bound to the signed link.
+            if !redactor.same_snapshot(
+                &self
+                    .secrets
+                    .snapshot()
+                    .await
+                    .map_err(|_| Failure::Retry(UNAVAILABLE.into()))?,
+            ) {
+                return Err(Failure::Retry("Known secret values changed before upload.".into()));
+            }
             let mut request = self.client.http().put(&link.url).header("content-length", size);
             for (name, value) in &link.headers {
                 request = request.header(name.as_str(), value.as_str());
             }
             let sent = request
-                .body(reqwest::Body::from(file))
+                .body(body)
                 .send()
                 .await
                 .map_err(|error| Failure::Retry(error.to_string()))?;
@@ -284,7 +366,7 @@ impl<R: Remote> Copier<R> {
 }
 
 /// Starts once `cloud.json` is there, with the machine's own token, then runs until the host stops.
-pub async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf) {
+pub(crate) async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf, secrets: UploadSecrets) {
     let Some(root) = folder() else {
         return;
     };
@@ -298,6 +380,7 @@ pub async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf) {
         eprintln!("{NO_KEY}");
         return;
     };
+    secrets.values.remember([credentials.token.as_str()]);
     let _ = std::fs::create_dir_all(&root);
     let gateway = file
         .gateway_url
@@ -313,6 +396,7 @@ pub async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf) {
         Gateway {
             client,
             machine_id: file.machine_id,
+            secrets,
         },
     );
     let mut backoff = FIRST_BACKOFF;
@@ -402,6 +486,53 @@ mod tests {
             Some(&("paper/paper.pdf".to_string(), 11))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_redacts_the_gateway_path_and_text_bytes_before_sizing() {
+        const TOKEN: &str = "fake-output-upload-token";
+        let dir = tempfile::tempdir().expect("outputs folder");
+        let path = format!("{TOKEN}.txt");
+        let contents = format!("report: {TOKEN}");
+        std::fs::write(dir.path().join(&path), &contents).expect("write");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let (url, seen) = crate::test_http::gateway(2, |route, url| {
+            if route.starts_with("POST ") {
+                json!({ "url": format!("{url}/signed-upload") })
+            } else {
+                json!({})
+            }
+        })
+        .await;
+        let remote = Gateway {
+            client: Client::new(crate::gateway::client_options(&url, None)),
+            machine_id: "cm_1".into(),
+            secrets: secrets.clone(),
+        };
+        crate::files::save_private(
+            &dir.path().join(nexus_credentials::AGENT_ENV_FILE),
+            &format!("GH_TOKEN={TOKEN}\n"),
+        )
+        .expect("credential file");
+
+        remote
+            .send(dir.path(), &path, contents.len() as u64)
+            .await
+            .expect("upload");
+
+        let [(post, metadata), (put, body)] = seen.await.expect("requests").try_into().expect("two requests");
+        assert_eq!(post, "POST /v1/cloud/machines/cm_1/files");
+        assert_eq!(put, "PUT /signed-upload");
+        assert_eq!(body, b"report: [redacted]");
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata).expect("metadata");
+        assert_eq!(
+            metadata,
+            json!({ "path": "[redacted].txt", "size": body.len(), "contentType": "text/plain" })
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&path)).expect("local file"),
+            contents
+        );
     }
 
     #[tokio::test]

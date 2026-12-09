@@ -2771,6 +2771,143 @@
       ]
     },
     {
+      "name": "notices",
+      "usage": "nexus notices [list|dismiss|send|history|withdraw|switch] [<id>]",
+      "description": "Notices from Nexus to people who use the CLI and the desktop app: an update to install, a service that is degraded, an action needed. They show once after a command. Read and dismiss them; Nexus staff send, withdraw and switch them",
+      "flags": [],
+      "examples": [
+        "nexus notices",
+        "nexus notices dismiss ntc_…",
+        "nexus notices send --title \"Update now\" --message \"This version fixes sign-in.\" --ends 7d --reason \"Fix for sign-in\" --dry-run",
+        "nexus notices switch off --reason \"Wrong notice live\""
+      ],
+      "subcommands": [
+        {
+          "name": "notices list",
+          "usage": "nexus notices list",
+          "description": "The notices that apply to you now (also plain nexus notices): id, severity, title, message, link, dismissed",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices dismiss",
+          "usage": "nexus notices dismiss <id>",
+          "description": "Stop showing a notice. Signed in, it is dismissed for you on every device; signed out, on this computer only",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices send",
+          "usage": "nexus notices send --title T --message M --ends 7d --reason R [--severity info|warning|critical] [--url U] [--surface cli,desktop] [--channel stable,beta,internal] [--from V] [--below V] [--orgs ID,…] [--block] [--starts ISO] [--dry-run]",
+          "description": "Nexus staff: send a notice to the CLI, the desktop app or both; --ends is a time such as 7d or 12h, or an ISO time; --dry-run checks it and sends nothing",
+          "flags": [
+            {
+              "name": "--title",
+              "value": "<T>",
+              "description": "The notice's first line, at most 80 characters"
+            },
+            {
+              "name": "--message",
+              "value": "<M>",
+              "description": "What to do or know, at most 280 characters"
+            },
+            {
+              "name": "--ends",
+              "value": "<7d>",
+              "description": "When the notice stops: a time from now such as 7d or 12h, or an ISO time"
+            },
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            },
+            {
+              "name": "--severity",
+              "value": "<info|warning|critical>",
+              "description": "info, warning or critical (default: warning)"
+            },
+            {
+              "name": "--url",
+              "value": "<U>",
+              "description": "A link the notice opens: https, on nexus.inc or this project's GitHub repository"
+            },
+            {
+              "name": "--surface",
+              "value": "<cli,desktop>",
+              "description": "Who sees it: cli, desktop or both, comma-separated (default: cli)"
+            },
+            {
+              "name": "--channel",
+              "value": "<stable,beta,internal>",
+              "description": "Only these release channels, comma-separated (default: every channel)"
+            },
+            {
+              "name": "--from",
+              "value": "<V>",
+              "description": "Only from this version up"
+            },
+            {
+              "name": "--below",
+              "value": "<V>",
+              "description": "Only below this version; a block lets this version through"
+            },
+            {
+              "name": "--orgs",
+              "value": "<ID,…>",
+              "description": "Only these organizations, by id, comma-separated (default: everyone)"
+            },
+            {
+              "name": "--block",
+              "description": "Refuse the versions below --below until they update; critical and one surface only"
+            },
+            {
+              "name": "--starts",
+              "value": "<ISO>",
+              "description": "When the notice starts, as an ISO time (default: now)"
+            },
+            {
+              "name": "--dry-run",
+              "description": "Check the notice and show it, and send nothing"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "notices history",
+          "usage": "nexus notices history",
+          "description": "Nexus staff: the notices sent, newest first, who sent each, and whether notices are switched on",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "notices withdraw",
+          "usage": "nexus notices withdraw <id> --reason R",
+          "description": "Nexus staff: end a notice now; every client stops showing it at its next check",
+          "flags": [
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "notices switch",
+          "usage": "nexus notices switch [on|off --reason R]",
+          "description": "Nexus staff: show whether notices are on; switch every notice off or back on",
+          "flags": [
+            {
+              "name": "--reason",
+              "value": "<R>",
+              "description": "Why: kept with the notice, the withdrawal or the switch, for staff to read later"
+            }
+          ],
+          "examples": []
+        }
+      ]
+    },
+    {
       "name": "notifications",
       "usage": "nexus notifications [list|read|done|kinds] [<id>]",
       "description": "Your inbox in this organization, as Nexus UI's notifications page shows it: the items not yet done, newest first. Mark an item read, or done to clear it",

@@ -23,6 +23,7 @@ use crate::file_icons::FileIcon;
 use crate::motion;
 use crate::palette::Palette;
 use crate::side::Place;
+use crate::side::files::recent::recent_first;
 
 /// How long typing must pause before a search runs (`SEARCH_DELAY_MS`).
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -68,7 +69,9 @@ pub(super) struct FilePicker {
     case_sensitive: bool,
     /// The folder's files, and whether the list was cut; None while they are read.
     files: Option<Result<(Arc<FileIndex>, bool), String>>,
-    /// The picker's rows for `text`.
+    /// Files the open-files limit closed in this session, newest first (`side::files::recent`).
+    recent: Vec<String>,
+    /// The picker's rows for `text`: with nothing typed, the first [`FilePicker::recent_rows`] are recently closed.
     shown: Vec<String>,
     /// The last search's answer and the key (case and text) it is for.
     found: Option<(String, Result<SearchResult, String>)>,
@@ -86,6 +89,7 @@ impl FilePicker {
         mode: Mode,
         place: Place,
         (text, case_sensitive): (String, bool),
+        recent: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FilePicker {
@@ -114,6 +118,7 @@ impl FilePicker {
             text,
             case_sensitive,
             files: None,
+            recent,
             shown: Vec::new(),
             found: None,
             cursor: 0,
@@ -160,11 +165,31 @@ impl FilePicker {
 
     fn rank(&mut self) {
         self.shown = match &self.files {
+            Some(Ok((index, _))) if self.text.trim().is_empty() => {
+                // Closed files still in the folder come first.
+                let recent: Vec<String> = self
+                    .recent
+                    .iter()
+                    .filter(|path| index.paths.contains(path))
+                    .cloned()
+                    .collect();
+                self.recent = recent;
+                recent_first(&self.recent, pick_files(index, &self.text, PICKER_LIMIT))
+            }
             Some(Ok((index, _))) => pick_files(index, &self.text, PICKER_LIMIT),
             _ => Vec::new(),
         };
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
+    }
+
+    /// How many of the rows are recently closed files, under their heading: only while nothing is typed.
+    fn recent_rows(&self) -> usize {
+        if self.mode == Mode::Files && self.text.trim().is_empty() {
+            self.recent.len()
+        } else {
+            0
+        }
     }
 
     fn key(&self) -> String {
@@ -298,6 +323,32 @@ fn marked(text: String, ranges: &[Range<usize>], palette: Palette) -> StyledText
     StyledText::new(text).with_highlights(highlights)
 }
 
+/// The heading over the files the open-files limit closed.
+const RECENTLY_CLOSED: &str = "Recently closed";
+
+/// The list child of file row `cursor` when the first `recent` rows sit under a heading, and the rest under another.
+fn recent_child(cursor: usize, recent: usize) -> usize {
+    match recent {
+        0 => cursor,
+        _ if cursor < recent => cursor + 1,
+        _ => cursor + 2,
+    }
+}
+
+/// A group's heading in the list, as search's file headings.
+fn heading(text: impl Into<SharedString>, palette: Palette) -> AnyElement {
+    div()
+        .pt(px(10.))
+        .px(px(12.))
+        .pb(px(4.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.faint)
+        .truncate()
+        .child(text.into())
+        .into_any_element()
+}
+
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -358,7 +409,11 @@ impl FilePicker {
         if self.shown.is_empty() {
             rows.push(Self::empty("No file matches.", palette).into_any_element());
         }
+        let recent = self.recent_rows();
         for (ix, path) in self.shown.iter().enumerate() {
+            if recent > 0 && (ix == 0 || ix == recent) {
+                rows.push(heading(if ix == 0 { RECENTLY_CLOSED } else { "Files" }, palette));
+            }
             let selected = ix == self.cursor;
             let ranges = match_ranges(path, &self.text);
             let cut = path.rfind('/').map_or(0, |slash| slash + 1);
@@ -426,18 +481,7 @@ impl FilePicker {
         }
         let mut ix = 0;
         for (path, found) in groups {
-            rows.push(
-                div()
-                    .pt(px(10.))
-                    .px(px(12.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.faint)
-                    .truncate()
-                    .child(path)
-                    .into_any_element(),
-            );
+            rows.push(heading(path, palette));
             for hit in found {
                 rows.push(self.hit_row(ix, &hit, palette, cx).into_any_element());
                 ix += 1;
@@ -473,7 +517,7 @@ impl FilePicker {
     /// The child each row the cursor reaches is, in the list (search's file headings are children too).
     fn child_of(&self, cursor: usize) -> usize {
         if self.mode == Mode::Files {
-            return cursor;
+            return recent_child(cursor, self.recent_rows());
         }
         let Some(Ok(result)) = self.current() else {
             return cursor;
@@ -702,7 +746,8 @@ impl Workspace {
         }
         self.close_palette(window, cx);
         let last = self.file_picker.search.clone();
-        let picker = cx.new(|cx| FilePicker::new(mode, place, last, window, cx));
+        let recent = self.side.recently_closed_files(cx);
+        let picker = cx.new(|cx| FilePicker::new(mode, place, last, recent, window, cx));
         let events = cx.subscribe_in(&picker, window, |this, picker, event: &PickerEvent, window, cx| {
             if !this
                 .file_picker
@@ -753,5 +798,20 @@ impl Workspace {
         }
         let (_, picker, _) = self.file_picker.open.as_ref()?;
         Some(deferred(picker.clone()).with_priority(2).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn recently_closed_rows_sit_under_their_heading_and_the_rest_under_files() {
+        assert_eq!(recent_child(3, 0), 3, "no recently closed file: no heading");
+        assert_eq!(recent_child(0, 2), 1, "under Recently closed");
+        assert_eq!(recent_child(1, 2), 2);
+        assert_eq!(recent_child(2, 2), 4, "under Files");
     }
 }

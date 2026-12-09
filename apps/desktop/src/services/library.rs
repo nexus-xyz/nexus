@@ -25,6 +25,16 @@ impl Tab {
             Tab::Pages => "My drafts",
         }
     }
+
+    /// The label on the narrowest Artifacts page, where the full labels do not fit on one row.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Tab::All => "All",
+            Tab::With => "With me",
+            Tab::By => "By me",
+            Tab::Pages => "Drafts",
+        }
+    }
 }
 
 /// The Library's kind filter, shared by rows and tab counts (`LIBRARY_KINDS`).
