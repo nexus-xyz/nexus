@@ -114,7 +114,8 @@ fn keys_for(keystroke: &str, mac: bool) -> Vec<String> {
     };
     names
         .into_iter()
-        .filter_map(|(on, name)| on.then(|| name.to_string()))
+        .filter(|&(on, _)| on)
+        .map(|(_, name)| name.to_string())
         .chain(std::iter::once(key_name(key, mac)))
         .collect()
 }

@@ -189,8 +189,9 @@ pub fn chosen() -> Frost {
     if let Some(frost) = Frost::unpack(CHOSEN.load(Ordering::Relaxed)) {
         return frost;
     }
-    let (see_through, blur) = crate::paths::transparency_values();
-    let frost = Frost::from_stored(crate::paths::transparency().as_deref(), see_through, blur);
+    let saved = super::saved::saved();
+    let (see_through, blur) = saved.transparency_values();
+    let frost = Frost::from_stored(saved.transparency().as_deref(), see_through, blur);
     CHOSEN.store(frost.pack(), Ordering::Relaxed);
     frost
 }
@@ -204,7 +205,7 @@ pub fn try_on(frost: Frost) {
 /// (`sync_window`); the caller applies it.
 pub fn choose(frost: Frost) -> Result<(), String> {
     CHOSEN.store(frost.pack(), Ordering::Relaxed);
-    crate::paths::save_transparency(frost.key(), frost.see_through, frost.blur)
+    super::saved::saved().save_transparency(frost.key(), frost.see_through, frost.blur)
 }
 
 /// Whether the desktop blurs what is behind a see-through window. Known once the platform has started.
@@ -257,14 +258,14 @@ pub fn available() -> bool {
 }
 
 /// macOS's Accessibility › Display › Reduce transparency.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn os_reduces_transparency() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 /// Windows' Personalization › Colors › Transparency effects: `EnableTransparency` 0 under
 /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`. Missing means on.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(windows, not(any(test, feature = "test-support"))))]
 fn os_reduces_transparency() -> bool {
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const RRF_RT_REG_DWORD: u32 = 0x10;
@@ -301,16 +302,24 @@ fn os_reduces_transparency() -> bool {
 }
 
 /// Linux has no such setting. Tests never read the machine's: where it is on (the macOS CI runner), opening Settings
-/// read a change and applied it to every window, and the tests' windows are not the app's (`windows.rs`).
-#[cfg(any(test, not(any(target_os = "macos", windows))))]
+/// read a change and applied it to every window, and the tests' windows are not the app's (`windows.rs`). The app's
+/// tests build this crate without `cfg(test)`, so they turn on `test-support` instead.
+#[cfg(any(test, feature = "test-support", not(any(target_os = "macos", windows))))]
 fn os_reduces_transparency() -> bool {
     false
 }
 
-/// The sandbox's stand-in for a desktop that blurs (see the module's doc).
+static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Turn the sandbox's stand-in on or off for this launch (`services::config::frost_preview_is_on`). Before the first
+/// window opens; the first call wins.
+pub fn start_preview(on: bool) {
+    PREVIEW.get_or_init(|| on);
+}
+
+/// The sandbox's stand-in for a desktop that blurs (see the module's doc). Off until `start_preview` turns it on.
 pub fn preview() -> bool {
-    static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PREVIEW.get_or_init(|| crate::services::config::frost_preview_is_on())
+    PREVIEW.get().copied().unwrap_or(false)
 }
 
 /// The background a main window asks the platform for: blurred, or clear when the Blur is 0.
@@ -342,13 +351,9 @@ pub fn main_window(mut options: gpui_kit::WindowOptions) -> gpui_kit::WindowOpti
     options
 }
 
-/// Give every main window the chosen level's background now. The panel and the detached windows stay opaque.
-pub fn apply(cx: &mut gpui_kit::App) {
-    let panel = crate::windows::panel(cx).map(|(window, _)| window);
-    for (window, _) in crate::windows::windows(cx) {
-        if Some(window) == panel {
-            continue;
-        }
+/// Give these main windows the chosen level's background now (`windows::apply_frost` names them).
+pub fn apply(windows: impl IntoIterator<Item = gpui_kit::AnyWindowHandle>, cx: &mut gpui_kit::App) {
+    for window in windows {
         if let Err(error) = window.update(cx, |_, window, _| window.set_background_appearance(window_background())) {
             eprintln!("nexus-desktop-gpui: transparency: {error}");
         }
@@ -621,10 +626,13 @@ pub fn art_ground(palette: &Palette) -> [u8; 4] {
     [byte(rgba.r), byte(rgba.g), byte(rgba.b), alpha]
 }
 
+/// Paints the wash's fill, given the paint (`ground`).
+pub type Wash = fn(&mut Window, &dyn Fn(&mut Window));
+
 /// The window's ground: the stand-in wallpaper in preview, the wash, and the faint ring at the edge. Put it first in
 /// the window's root, and the pane's veil (`pane_ground`) over it. `wash` paints the wash's fill, given the paint: the
 /// workspace leaves out a strip that paints its own ground (`workspace/foot_fade.rs`).
-pub fn ground(look: Look, wash: fn(&mut Window, &dyn Fn(&mut Window))) -> impl IntoElement {
+pub fn ground(look: Look, wash: Wash) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

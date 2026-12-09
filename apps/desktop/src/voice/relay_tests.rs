@@ -1,57 +1,39 @@
 use nexus_workbench::event::{Decision, TurnStatus};
 
 use super::*;
+use crate::voice::fakes::{approval, tool, turn, user};
+use crate::voice::stream::{AnswerStream, BRIEF_CHARS, Said};
 
-fn user(seq: i64, text: &str) -> Block {
-    Block::User {
-        seq,
-        at: 0,
-        text: text.into(),
-        from: None,
-        rewound: false,
-        images: 0,
-        image_data: Vec::new(),
+/// A turn followed read after read, through the same cut the call uses.
+struct Follow {
+    relay: Relay,
+    stream: AnswerStream,
+}
+
+impl Follow {
+    fn new(relay: Relay) -> Follow {
+        let place = relay.place;
+        Follow {
+            relay,
+            stream: AnswerStream::brief(place),
+        }
+    }
+
+    fn read(&mut self, blocks: &[Block], streaming: Option<&str>) -> Option<Said> {
+        self.relay
+            .follow(blocks, streaming)
+            .map(|answer| self.stream.read(answer))
     }
 }
 
-fn turn(seq: i64, status: TurnStatus) -> Block {
-    Block::Turn {
-        seq,
-        at: 0,
-        status,
-        duration_ms: 0,
-        cost_usd: None,
-        tokens: 0,
-        model: None,
-        agent: None,
-        reverted: false,
-    }
-}
-
-fn approval(id: &str, summary: &str, answer: Option<Decision>) -> Block {
-    Block::Approval {
-        request_id: id.into(),
-        tool: "Bash".into(),
-        summary: summary.into(),
-        description: None,
-        input: serde_json::Value::Null,
-        suggestions: Vec::new(),
-        answer,
-        moved: false,
-        message: None,
-    }
-}
-
-fn said(relayed: Option<Relayed>) -> (String, bool, bool) {
-    let (finished, reply) = match relayed {
-        Some(Relayed::Finished(reply)) => (true, reply),
-        Some(Relayed::NeedsYou(reply)) => (false, reply),
-        None => panic!("nothing relayed"),
+/// What the turn says at its end, read once whole.
+fn ended(relay: Relay, blocks: &[Block]) -> (Vec<String>, String) {
+    let said = Follow::new(relay).read(blocks, None).expect("read");
+    let end = match said.end {
+        Some(VoiceReply::Said { say, .. }) => say,
+        other => panic!("an end, not {other:?}"),
     };
-    let VoiceReply::Said { say, needs_you, .. } = reply else {
-        panic!("a spoken reply")
-    };
-    (say, needs_you, finished)
+    (said.sentences, end)
 }
 
 #[test]
@@ -60,29 +42,73 @@ fn a_spoken_turn_goes_to_the_session_as_typed() {
 }
 
 #[test]
-fn a_finished_turn_says_its_last_answer_short_and_names_the_code() {
-    let mut relay = Relay::new(1, 10);
+fn the_first_sentence_is_said_while_the_agent_still_writes() {
+    let mut follow = Follow::new(Relay::new(1, 10));
     let blocks = vec![
-        // The turn before the call: never said.
         user(4, "earlier"),
         Block::Text("Old answer.".into()),
-        turn(9, TurnStatus::Completed),
         user(11, "run the tests"),
-        Block::Text("I'll run them now.".into()),
-        Block::Text("**All 42 tests pass.** Here is the command:\n\n```sh\ncargo test\n```".into()),
-        turn(14, TurnStatus::Completed),
     ];
-    let (say, needs_you, finished) = said(relay.follow(&blocks));
-    assert!(finished);
-    assert!(!needs_you);
+    let said = follow.read(&blocks, Some("I'll run them now. Then")).expect("read");
+    assert_eq!(said.sentences, ["I'll run them now."], "before the turn ends");
+    assert_eq!(said.end, None);
+    assert!(!said.paused);
+}
+
+#[test]
+fn only_the_agents_prose_is_said_never_its_tools_thinking_or_sub_agents() {
+    let mut follow = Follow::new(Relay::new(1, 10));
+    let mut blocks = vec![
+        user(11, "run the tests"),
+        Block::Thinking("I should run cargo test with --all".into(), None),
+        Block::Text("Running the tests.".into()),
+        tool("Bash"),
+        Block::Inside {
+            path: vec!["agent".into()],
+            block: Box::new(Block::Text("A sub-agent's notes.".into())),
+        },
+    ];
+    let said = follow.read(&blocks, None).expect("read");
+    assert_eq!(said.sentences, ["Running the tests."]);
+    assert!(said.paused, "a tool runs: the call thinks");
+    blocks.push(Block::Text(
+        "**All 42 tests pass.** Here is the command:\n\n```sh\ncargo test\n```".into(),
+    ));
+    blocks.push(turn(14, TurnStatus::Completed));
+    let said = follow.read(&blocks, None).expect("read");
     assert_eq!(
-        say,
-        "All 42 tests pass. Here is the command: The code is in the session."
+        said.sentences,
+        [
+            "All 42 tests pass.",
+            "Here is the command:",
+            "The code is in the session."
+        ]
+    );
+    assert_eq!(
+        said.end,
+        Some(VoiceReply::Said {
+            say: String::new(),
+            needs_you: false,
+            messages: Vec::new()
+        })
     );
 }
 
 #[test]
-fn nothing_is_said_until_the_message_is_read_and_the_turn_ends() {
+fn a_message_that_landed_while_its_stream_is_held_is_said_once() {
+    let mut follow = Follow::new(Relay::new(1, 10));
+    let mut blocks = vec![user(11, "go")];
+    let said = follow.read(&blocks, Some("First. Second")).expect("read");
+    assert_eq!(said.sentences, ["First."]);
+    blocks.push(Block::Text("First. Second.".into()));
+    let said = follow.read(&blocks, Some("First. Second.")).expect("read");
+    assert!(said.sentences.is_empty(), "{:?}", said.sentences);
+    let said = follow.read(&blocks, None).expect("read");
+    assert_eq!(said.sentences, ["Second."]);
+}
+
+#[test]
+fn nothing_is_followed_until_the_message_is_read() {
     let mut relay = Relay::new(1, 10);
     // Not read yet: a queued message is no `User` block.
     let queued = vec![
@@ -92,66 +118,81 @@ fn nothing_is_said_until_the_message_is_read_and_the_turn_ends() {
             text: "fix it".into(),
         },
     ];
-    assert_eq!(relay.follow(&queued), None);
-    let working = vec![user(11, "fix it"), Block::Text("Looking.".into())];
-    assert_eq!(relay.follow(&working), None);
+    assert_eq!(relay.follow(&queued, Some("An earlier turn's words.")), None);
 }
 
 #[test]
-fn a_long_answer_is_cut_to_its_first_sentences() {
+fn a_long_turn_is_said_within_the_budget_then_where_the_rest_is() {
+    let mut follow = Follow::new(Relay::new(1, 10));
     let long = "First point is short. ".repeat(30);
-    let spoken = brief(&long);
-    assert!(spoken.ends_with("The rest is in the session."), "{spoken}");
-    assert!(
-        spoken.chars().count() <= BRIEF_CHARS + "The rest is in the session.".len() + 1,
-        "{spoken}"
+    let mut blocks = vec![user(11, "go"), Block::Text(long.clone()), tool("Edit")];
+    let said = follow.read(&blocks, None).expect("read");
+    let spoken: usize = said.sentences.iter().map(|sentence| sentence.chars().count() + 1).sum();
+    assert!(spoken <= BRIEF_CHARS + 1);
+    blocks.push(Block::Text("More narration. And more.".into()));
+    assert!(follow.read(&blocks, None).expect("read").sentences.is_empty(), "spent");
+    blocks.push(turn(20, TurnStatus::Completed));
+    let said = follow.read(&blocks, None).expect("read");
+    assert_eq!(
+        said.end,
+        Some(VoiceReply::Said {
+            say: "The rest is in the session.".into(),
+            needs_you: false,
+            messages: Vec::new()
+        })
     );
-    assert_eq!(brief("Done."), "Done.");
-    let one = format!("{}.", "word ".repeat(100));
-    assert!(brief(&one).ends_with("… The rest is in the session."));
 }
 
 #[test]
 fn a_turn_without_words_an_interrupted_one_and_a_failed_one_are_said_plainly() {
-    let silent = vec![user(11, "go"), turn(12, TurnStatus::Completed)];
-    assert_eq!(said(Relay::new(1, 10).follow(&silent)).0, done(SESSION));
-    let stopped = vec![
+    let silent = vec![user(11, "go"), tool("Bash"), turn(12, TurnStatus::Completed)];
+    assert_eq!(ended(Relay::new(1, 10), &silent).1, done(SESSION));
+    let stopped = vec![user(11, "go"), turn(12, TurnStatus::Interrupted)];
+    assert_eq!(ended(Relay::new(1, 10), &stopped).1, STOPPED);
+    let half = vec![
         user(11, "go"),
-        Block::Text("Half".into()),
+        Block::Text("Half way.".into()),
         turn(12, TurnStatus::Interrupted),
     ];
-    assert_eq!(said(Relay::new(1, 10).follow(&stopped)).0, STOPPED);
+    assert_eq!(
+        ended(Relay::new(1, 10), &half),
+        (vec!["Half way.".to_string()], STOPPED.to_string()),
+        "what was written, then how it stopped"
+    );
     let failed = vec![
         user(11, "go"),
         Block::Error("\nRate limited by the provider\nmore".into(), None),
         turn(12, TurnStatus::Error),
     ];
     assert_eq!(
-        said(Relay::new(1, 10).follow(&failed)).0,
+        ended(Relay::new(1, 10), &failed).1,
         "The agent hit an error: Rate limited by the provider. It's in the session."
     );
 }
 
 #[test]
-fn an_approval_is_said_once_and_left_for_the_person_then_the_end_is_said() {
-    let mut relay = Relay::new(1, 10);
+fn an_approval_is_said_once_and_left_for_the_person_then_the_turn_goes_on() {
+    let mut follow = Follow::new(Relay::new(1, 10));
     let mut blocks = vec![
         user(11, "delete the build folder"),
+        Block::Text("I'll remove it.".into()),
         approval("r1", "rm -rf build", None),
     ];
-    let (say, needs_you, finished) = said(relay.follow(&blocks));
-    assert!(needs_you && !finished);
-    assert_eq!(say, "The agent needs you in the session: rm -rf build.");
+    let said = follow.read(&blocks, None).expect("read");
+    assert_eq!(said.sentences, ["I'll remove it."]);
+    assert_eq!(
+        said.waiting.as_deref(),
+        Some("The agent needs you in the session: rm -rf build.")
+    );
     // The next read says nothing new: the card waits in the session.
-    assert_eq!(relay.follow(&blocks), None);
-    // The person allowed it in the session; the turn ends and its answer is said.
-    blocks[1] = approval("r1", "rm -rf build", Some(Decision::Allow));
+    assert_eq!(follow.read(&blocks, None).expect("read").waiting, None);
+    // The person allowed it in the session; the turn goes on and ends.
+    blocks[2] = approval("r1", "rm -rf build", Some(Decision::Allow));
     blocks.push(Block::Text("Removed the build folder.".into()));
     blocks.push(turn(15, TurnStatus::Completed));
-    assert_eq!(
-        said(relay.follow(&blocks)),
-        ("Removed the build folder.".into(), false, true)
-    );
+    let said = follow.read(&blocks, None).expect("read");
+    assert_eq!(said.sentences, ["Removed the build folder."]);
+    assert_eq!(said.waiting, None);
 }
 
 #[test]
@@ -172,50 +213,20 @@ fn a_linked_sessions_message_is_not_the_persons() {
         },
         turn(12, TurnStatus::Completed),
     ];
-    assert_eq!(relay.follow(&blocks), None);
-}
-
-#[test]
-fn a_chat_answer_is_said_short_with_the_rest_in_the_chat() {
-    let long = "One sentence here. ".repeat(30);
-    let VoiceReply::Said { say, needs_you, .. } = chat_reply(&long, None, false) else {
-        panic!("said");
-    };
-    assert!(!needs_you);
-    assert!(say.ends_with("The rest is in the chat."), "{say}");
-    assert_eq!(
-        chat_reply("Paris.", None, false),
-        VoiceReply::Said {
-            say: "Paris.".into(),
-            needs_you: false,
-            messages: Vec::new()
-        }
-    );
-}
-
-#[test]
-fn a_stopped_failed_or_empty_chat_answer_says_how_it_ended() {
-    let said = |reply: VoiceReply| match reply {
-        VoiceReply::Said { say, .. } => say,
-        VoiceReply::Problem { text, .. } => text,
-    };
-    assert_eq!(said(chat_reply("Half an", None, true)), CHAT_STOPPED);
-    assert_eq!(said(chat_reply("", None, false)), CHAT_EMPTY);
-    assert!(matches!(
-        chat_reply("", Some("\nRate limited"), false),
-        VoiceReply::Problem { text, .. } if text.starts_with("The answer failed: Rate limited")
-    ));
+    assert_eq!(relay.follow(&blocks, None), None);
 }
 
 #[test]
 fn a_side_chats_turn_names_the_side_chat_as_its_place() {
-    let mut relay = Relay::in_place(1, 10, "side chat");
     let long = "First point is short. ".repeat(30);
     let blocks = vec![user(11, "go"), Block::Text(long), turn(12, TurnStatus::Completed)];
-    assert!(said(relay.follow(&blocks)).0.ends_with("The rest is in the side chat."));
+    assert_eq!(
+        ended(Relay::in_place(1, 10, "side chat"), &blocks).1,
+        "The rest is in the side chat."
+    );
     let silent = vec![user(11, "go"), turn(12, TurnStatus::Completed)];
     assert_eq!(
-        said(Relay::in_place(1, 10, "side chat").follow(&silent)).0,
+        ended(Relay::in_place(1, 10, "side chat"), &silent).1,
         "Done. The details are in the side chat."
     );
 }

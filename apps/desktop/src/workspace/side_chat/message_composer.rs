@@ -378,12 +378,13 @@ impl SideChat {
                             .pb(px(LINE_TOOL_LIFT))
                             .child(self.render_attach(p, cx)),
                     )
-                    .child(composer_line_input(
+                    .child(composer_line_input(crate::workspace::Workspace::pill_textarea(
                         Textarea::new(&self.input)
                             .appearance(false)
                             .bordered(false)
                             .on_paste(paste),
-                    ))
+                        self.workspace.clone().unwrap_or_else(WeakEntity::new_invalid),
+                    )))
                     .child(
                         composer_line_tools()
                             // The session composer's mic, before Stop (`dictation.rs`).

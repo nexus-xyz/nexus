@@ -132,11 +132,11 @@ Rust keeps every `impl` block of a type in the crate that defines it, and 233 fi
 
 The crates, from the bottom up. Each one uses only the crates listed before it.
 
-1. `nexus-desktop-ui`: `src/ui`. No app state.
-   It reads and writes its saved choices through the `Saved` trait (`ui/saved.rs`), which `main` installs.
-   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` moves into it (`file_icons` already did).
+1. `nexus-desktop-ui` (`crates/nexus-desktop-ui`): done. No app state.
+   It reads and writes its saved choices through the `Saved` trait (`saved.rs`), which `main` installs.
+   `main.rs` names it `crate::ui`, so the app's paths did not change.
 2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
-   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
+   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `notify`, `setup` and
    `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
    implements.
 3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
@@ -163,16 +163,14 @@ How each move ships:
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
 
-What the `ui` crate's PR also carries, beyond its imports:
+What the `ui` crate's move carried, beyond its imports. The next crates meet the same three points:
 
-- Translations. `rust_i18n::i18n!` builds one table per crate, and `t!` reads its own crate's table.
-  Ten `ui` files call `t!`, and `ui/i18n.rs` holds the app's `i18n!`. So each crate calls `i18n!` on the same
-  `locales/` folder. `set_locale` is global, so one call still sets both.
-- Stand-in marks. `build.rs` scans `src/ui/assets.rs` and `src/tray.rs` for `held!` files and sets
-  `cfg(nexus_marks_held)`. The `ui` crate gets that part of the build script for `assets.rs`. The app keeps it for
-  `tray.rs`.
-- Asset paths. `ui/assets.rs` and `ui/file_icons/table.rs` embed `apps/desktop/assets/` with relative paths. They
-  change with the crate's folder, and `scripts/file_icons.py` writes the table's paths.
+- Translations. `rust_i18n::i18n!` builds one table per crate. The table is in `nexus-desktop-ui` (`i18n.rs`, on
+  `apps/desktop/locales/`), and the app reads it through `i18n::tr`. Its test scans the app's `tr(` calls too.
+- Stand-in marks. `build/held.rs` stages the `held!` logos. Both build scripts include it: the `ui` crate's for its
+  `assets.rs`, the app's for `tray.rs` and the `ui` crate's `assets.rs`, so both crates see `cfg(nexus_marks_held)`.
+- Asset paths. The `ui` crate embeds `apps/desktop/assets/` with relative paths. `scripts/file_icons.py` writes the
+  table's paths.
 
 ## What render still does
 

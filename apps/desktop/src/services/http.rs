@@ -23,7 +23,7 @@ impl Http {
             .build()
             .ok()?;
         let client = reqwest::Client::builder()
-            .user_agent(crate::gateway::user_agent())
+            .user_agent(super::gateway_identity::user_agent())
             .build()
             .ok()?;
         Some(Arc::new(Http {

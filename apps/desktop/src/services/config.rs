@@ -14,6 +14,9 @@ const CANON_KEYS: &str = "NEXUS_DESKTOP_CANON_KEYS";
 const CANON_TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
 const CEF_OZONE: &str = "NEXUS_CEF_OZONE";
 const CEF_SANDBOX: &str = "NEXUS_CEF_SANDBOX";
+// Debug builds only, so a release binary does not even hold the name.
+#[cfg(debug_assertions)]
+const DEBUG_DRIVER: &str = "NEXUS_DEBUG_DRIVER";
 const DESKTOP_APP_ID: &str = "NEXUS_DESKTOP_APP_ID";
 const DESKTOP_GUEST: &str = "NEXUS_DESKTOP_GUEST";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
@@ -68,6 +71,8 @@ pub(crate) const NAMES: &[&str] = &[
     CANON_TRANSCRIPT_ACTIONS,
     CEF_OZONE,
     CEF_SANDBOX,
+    #[cfg(debug_assertions)]
+    DEBUG_DRIVER,
     DESKTOP_APP_ID,
     DESKTOP_GUEST,
     DESKTOP_GUEST_TURNSTILE_TOKEN,
@@ -253,6 +258,12 @@ pub(crate) fn frost_preview_is_on() -> bool {
 /// Where the layout dump is written; unset or empty means no dump.
 pub(crate) fn layout_dump_path() -> Option<OsString> {
     path(LAYOUT_DUMP)
+}
+
+/// `NEXUS_DEBUG_DRIVER=<port>`, in debug builds: the QA driver's loopback port (`services/debug_driver.rs`), as written.
+#[cfg(debug_assertions)]
+pub(crate) fn debug_driver_port() -> Option<String> {
+    std::env::var(DEBUG_DRIVER).ok()
 }
 
 /// `NEXUS_DESKTOP_RECORD=<seconds>`: record the screen that long after launch.

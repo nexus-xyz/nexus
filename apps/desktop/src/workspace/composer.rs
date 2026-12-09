@@ -888,15 +888,18 @@ impl Workspace {
                         )
                     })
                     .child(
-                        composer_line_input(Textarea::new(&self.composer.text).appearance(false).on_paste(paste))
-                            .id("composer-text")
-                            .when_some(
-                                match &self.view {
-                                    View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
-                                    _ => None,
-                                },
-                                |area, height| area.max_h(px(height)).overflow_y_scroll(),
-                            ),
+                        composer_line_input(Workspace::pill_textarea(
+                            Textarea::new(&self.composer.text).appearance(false).on_paste(paste),
+                            cx.weak_entity(),
+                        ))
+                        .id("composer-text")
+                        .when_some(
+                            match &self.view {
+                                View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(38., 240.)),
+                                _ => None,
+                            },
+                            |area, height| area.max_h(px(height)).overflow_y_scroll(),
+                        ),
                     )
                     .child(
                         composer_line_tools()
@@ -1012,7 +1015,7 @@ impl Workspace {
                     && !action.secondary
                     && (this.chat_skill_complete(window, cx)
                         || this.slash_complete_active(true, window, cx)
-                        || this.mention_pick_active(window, cx))
+                        || this.mention_pick_active(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -1021,7 +1024,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
-                    || this.mention_pick_active(window, cx)
+                    || this.mention_pick_active(true, window, cx)
                     || this.indent_list_item(false, window, cx)
                 {
                     cx.stop_propagation();
