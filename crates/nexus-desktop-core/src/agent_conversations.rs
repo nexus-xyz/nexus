@@ -502,7 +502,7 @@ mod tests {
         seen.observe(&first, Some("c1"));
         assert!(first.iter().all(|row| !seen.unread(row, Some("c1"))));
 
-        // A reply lands in c2 (an errand, or Slack) and in the open c1: only c2 has the dot.
+        // A reply lands in c2 (from Slack) and in the open c1: only c2 has the dot.
         let later = vec![
             row("c2", "Two", "2026-11-27T11:00:00Z"),
             row("c1", "One", "2026-11-27T10:30:00Z"),

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use futures::future::BoxFuture;
 
 use super::control_loop::Performer;
-use super::remote;
+use super::{FailureKind, remote};
 use crate::event::{Decision, WbEvent};
 use crate::{Result, Workbench};
 
@@ -573,8 +573,14 @@ impl Workbench {
             if !self.sync_current(backend.as_ref()) {
                 return;
             }
-            if remote(backend.control_lease(&target.sync_id, on)).await.is_err() {
-                continue;
+            match remote(backend.control_lease(&target.sync_id, on)).await {
+                Ok(()) => {}
+                // Deleted on another device: a lease for it is refused every time, so none is sent again.
+                Err(FailureKind::ThreadGone) => {
+                    let _ = self.store().control_gone(&target);
+                    continue;
+                }
+                Err(_) => continue,
             }
             let _ = self.store().control_leased(&target);
             renew = false;

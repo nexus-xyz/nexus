@@ -655,7 +655,7 @@ pub fn with_workspace(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, 
 
 /// The chat the app window focused last shows, for the panel's Move here; none on any other page.
 pub fn app_chat(cx: &App) -> Option<SessionSummary> {
-    front(cx)?.workspace.read(cx).shown_chat()
+    front(cx)?.workspace.read(cx).shown_chat(cx)
 }
 
 /// The app windows' workspaces: the panel watches them for Move here.
@@ -902,10 +902,10 @@ fn closed(cx: &mut App, id: WindowId) {
         || crate::workspace::commands_detach::keeps_app_alive(cx);
     let shell = cx.global_mut::<Shell>();
     if let Some(panel) = shell.panel.take_if(|panel| panel.window.window_id() == id) {
-        let chat = panel.workspace.read(cx).panel_chat();
+        let chat = panel.workspace.read(cx).panel_chat(cx);
         panel
             .workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         panel
             .workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
@@ -940,7 +940,7 @@ fn closed(cx: &mut App, id: WindowId) {
         };
         cx.global_mut::<Shell>().primary.closed(id, keep, saved);
         open.workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         open.workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
         open.workspace
@@ -1002,6 +1002,18 @@ pub fn runner(
     Ok(runner)
 }
 
+/// Give every main window the chosen transparency's background now (`frost::apply`). The panel and the detached
+/// windows stay opaque.
+pub(crate) fn apply_frost(cx: &mut App) {
+    let panel = panel(cx).map(|(window, _)| window);
+    let main: Vec<AnyWindowHandle> = windows(cx)
+        .into_iter()
+        .map(|(window, _)| window)
+        .filter(|window| Some(*window) != panel)
+        .collect();
+    crate::frost::apply(main, cx);
+}
+
 /// Every open window with its workspace, the panel's included.
 pub(crate) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
     let shell = cx.global::<Shell>();
@@ -1014,7 +1026,9 @@ pub(crate) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
 }
 
 /// Hand the runner's `batch` to the windows: each event to those [`reach`] names, [`CodeEvent::Changed`] to the rest.
-fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
+/// The panel is not in the routing order: it takes what goes to every window (the agents, who pays), and
+/// [`CodeEvent::Changed`] for the rest.
+pub(crate) fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
     crate::workspace::files_detach::revoke_stale(cx);
     crate::workspace::commands_detach::revoke_stale(cx);
     let shell = cx.global::<Shell>();
@@ -1024,7 +1038,9 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
         .iter()
         .map(|open| (open.window.window_id(), open.window, open.workspace.clone()))
         .collect();
+    let panel = shell.panel.as_ref().map(|open| (open.window, open.workspace.clone()));
     let mut each: Vec<Vec<CodeEvent>> = vec![Vec::new(); open.len()];
+    let mut to_panel = Vec::new();
     for event in batch {
         let to = order.recipients(reach(&event), |id| {
             open.iter()
@@ -1043,11 +1059,21 @@ fn dispatch(batch: Vec<CodeEvent>, cx: &mut App) {
                 CodeEvent::Changed
             });
         }
+        to_panel.push(panel_event(event));
     }
-    for ((_, window, workspace), events) in open.into_iter().zip(each) {
+    let targets = open.into_iter().map(|(_, window, workspace)| (window, workspace));
+    for ((window, workspace), events) in targets.zip(each).chain(panel.map(|panel| (panel, to_panel))) {
         let _ = window.update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| workspace.on_code_events(events, window, cx))
         });
+    }
+}
+
+/// What the panel takes of `event`: an event for every window as it is, [`CodeEvent::Changed`] for the others.
+fn panel_event(event: CodeEvent) -> CodeEvent {
+    match reach(&event) {
+        Reach::Every => event,
+        Reach::Origin | Reach::Waiting => CodeEvent::Changed,
     }
 }
 
@@ -1124,7 +1150,6 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::AccountGateway::clear_workspace_services();
                         let machines = crate::machines::get();
-                        machines.set_account_client(None);
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());
                         }

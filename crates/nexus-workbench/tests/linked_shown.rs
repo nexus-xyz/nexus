@@ -52,6 +52,13 @@ async fn a_message_that_changes_nothing_below_sends_nothing_below() {
     let s = setup("shown-quiet", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
+    // Saving what the child's branch changed sends its summary: that is the child's own news, before the message.
+    until("the child's changes are measured", || {
+        thread(&s.workbench, &c.id)
+            .worktree
+            .is_some_and(|worktree| worktree.changes.is_some())
+    })
+    .await;
     until("the lead settles", || {
         thread(&s.workbench, &lead.id).status == ThreadStatus::Idle
     })
@@ -180,7 +187,7 @@ async fn spend_at_former_default(explicit: bool) {
         );
         assert_eq!(
             chips[0].text,
-            "Spend cap of $20 reached ($20.40 spent) · write to the top session «Linear connector» to continue"
+            "Spend cap of $20 reached ($20.40 spent) · write to the session you started, «Linear connector», to continue"
         );
         s.workbench.set_orchestration_limits(bounded());
         assert!(

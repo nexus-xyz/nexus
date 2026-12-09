@@ -8,6 +8,7 @@ import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-na
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
 import { cloudRelayFiles } from "@/cloud-attachments";
+import { agreeToCloudSend } from "@/cloud-consent";
 import { CloudDesktopRow } from "@/cloud-desktop-row";
 import { cloudEnd } from "@/cloud-end";
 import { cloudError, cloudSleepDetail, cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "@/cloud-sessions";
@@ -23,6 +24,7 @@ import { TimelineItemView } from "@/code-timeline-view";
 import { ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { linesOf } from "@/composer-text";
 import { clientIdentity } from "@/connection-intent";
+import { keptConsent, useConsentQuestion } from "@/consent-sheet";
 import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
 import { haptic } from "@/haptics";
@@ -147,6 +149,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   useEffect(() => { if (queued && !stillWaking(hostMachine)) setQueued(false); }, [queued, hostMachine]);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const consent = useConsentQuestion(core);
+  const asking = useRef(false);
 
   const act = async (kind: NonNullable<typeof busy>, work: () => Promise<string | null | undefined>) => {
     if (acting.current || !mounted.current || !row) return;
@@ -166,11 +170,16 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       if (mounted.current) setBusy(undefined);
     }
   };
-  const send = () => {
+  const send = async () => {
     const message = draft.trim();
-    if ((!message && !hasFiles) || !row || sendBlockedReason || startPending || attachments.preparing || busy) return;
-    const files = cloudRelayFiles(attachments.items);
+    if ((!message && !hasFiles) || !row || sendBlockedReason || startPending || attachments.preparing || busy || asking.current) return;
     Keyboard.dismiss();
+    // App Review 5.1.2(i): the message and files go to the session model's provider. A decline keeps the draft.
+    asking.current = true;
+    const allowed = await agreeToCloudSend(view.session?.model, models, keptConsent, consent.ask).catch(() => false)
+      .finally(() => { asking.current = false; });
+    if (!allowed || !mounted.current) return;
+    const files = cloudRelayFiles(attachments.items);
     haptic("send");
     const waitsForHost = (row.asleep || !!row.starting) && steerRoute("send", row, hasFiles) === "gateway";
     void act("send", async () => {
@@ -347,7 +356,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
           <View style={composerControls.choices}>
             <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
           </View>
-          <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : send} stopping={stopping}
+          <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : () => void send()} stopping={stopping}
             disabled={!!busy || (!stopping && (!!sendBlockedReason || !hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}
             hint={sendBlockedReason}
             label={stopping ? "Stop this turn" : "Send to the session"} testID={stopping ? "cloud-session-stop" : "cloud-session-send"} />
@@ -382,6 +391,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
           }} />
       ))}
     </Sheet>
+    {consent.sheet}
   </ScreenKeyboardAvoidingView>;
 }
 

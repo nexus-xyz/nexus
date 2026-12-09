@@ -428,7 +428,11 @@ impl Workbench {
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
-        if let Some(server) = inject_tools(spawn, tools, &grant, port) {
+        let server = inject_tools(spawn, tools, &grant, port);
+        self.inner
+            .host
+            .remember_app_tool_credential(summary.agent, &grant.token);
+        if let Some(server) = server {
             mcp.servers.retain(|entry| entry["name"] != SERVER);
             mcp.servers.push(server);
             mcp.app_servers.session_tools = Some(grant.toolsets);
@@ -502,6 +506,8 @@ mod tests {
             | tools::HANDOFF
             | tools::ARCHIVE
             | tools::SUBSCRIBE
+            | tools::EDIT_MESSAGE
+            | tools::MESSAGE_STATUS
             | tools::SCHEDULES => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
@@ -556,7 +562,7 @@ mod tests {
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
-                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__list_schedules"
+                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,mcp__nexus_app__list_schedules"
                     .to_string(),
             ]
         );

@@ -273,6 +273,38 @@ fn favorites_removal_reconciles_the_actual_picker_cursor(cx: &mut TestAppContext
     });
 }
 
+/// The catalog landing while the model menu is open keeps the cursor on the picked row: the menu reconciles it as it
+/// draws, and the Workspace's own frame does not.
+#[gpui_kit::test]
+fn the_open_menu_restores_the_picked_row_when_the_catalog_lands(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let catalog = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.code_form.agent = SessionAgent::Claude;
+        workspace.code_form.model = Some("opus".into());
+        let catalog = std::mem::take(&mut workspace.code_agents);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        cx.notify();
+        catalog
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.composer.state(cx).picker.cursor, 0);
+        workspace.code_agents = catalog;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    workspace.update_in(cx, |workspace, _, cx| {
+        let cursor = workspace.composer.state(cx).picker.cursor;
+        assert_eq!(cursor, 3, "the drawn menu restores the saved model");
+        assert_eq!(workspace.launch_rows(cx)[cursor].model.as_deref(), Some("opus"));
+    });
+}
+
 #[gpui_kit::test]
 fn code_open_waits_for_the_catalog_before_restoring_the_picked_row(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -907,11 +939,11 @@ fn an_organization_switch_stops_the_open_chats_running_answer(cx: &mut TestAppCo
             crate::workspace::Entry::user(1, "question".into()),
             crate::workspace::Entry::answer(2, "half an", true, cx),
         ];
-        workspace.open_chat.set_entries(entries);
-        workspace.cancel_live_chats();
+        workspace.open_chat.set_entries(entries, cx);
+        workspace.cancel_live_chats(cx);
         let answer = workspace
             .open_chat
-            .entries()
+            .entries(cx)
             .last()
             .expect("the answer stays on screen");
         assert!(workspace.chat_turns.asking.is_none());
@@ -1184,9 +1216,12 @@ fn big_panel(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         workspace.models = (0..300)
             .map(|ix| chat_model(&format!("maker{}/model-{ix}", ix % 12), "openai", true, false))
             .collect();
+        // Codex runs on every system, so its long catalog keeps the list long where OpenCode's rows are hidden (Windows).
+        let codex_models: Vec<String> = (0..300).map(|ix| format!("gpt-{ix}")).collect();
+        let codex_models: Vec<&str> = codex_models.iter().map(String::as_str).collect();
         workspace.code_agents = vec![
             agent(SessionAgent::Claude, &["sonnet", "opus"]),
-            agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
+            agent(SessionAgent::Codex, &codex_models),
             agent(SessionAgent::Opencode, &["own-1", "own-2"]),
         ];
         workspace.code_form.access = Some(crate::code_run::AgentAccess {

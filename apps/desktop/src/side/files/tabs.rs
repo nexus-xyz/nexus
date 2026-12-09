@@ -59,6 +59,17 @@ struct Preview {
     pin_on_load: bool,
 }
 
+/// Who opened a file, and so where it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// The person, from a link, the picker, a definition or a double click: an editable file gets its own tab.
+    Pinned,
+    /// The person, with one click in the tree: the preview tab, until an edit or a double click.
+    Preview,
+    /// The agent's activity: the preview tab, and never over the person's unsaved work.
+    Followed,
+}
+
 #[derive(Default)]
 enum Selection {
     #[default]
@@ -92,6 +103,14 @@ impl Tabs {
 
     pub(super) fn has_documents(&self) -> bool {
         !self.documents.is_empty()
+    }
+
+    /// Whether a file shows in the preview tab.
+    pub(super) fn has_preview(&self) -> bool {
+        match &self.selection {
+            Selection::Preview(_) => true,
+            Selection::Tree | Selection::Document(_) => false,
+        }
     }
 
     pub(super) fn snapshot(&self, cx: &App) -> SavedTabs {
@@ -196,13 +215,18 @@ impl Files {
                     }
                 }
                 FileViewEvent::Editable if active => this.preview_loaded(window, cx),
+                // An edit pins the preview tab.
                 FileViewEvent::DirtyChanged => {
                     if active && matches!(this.tabs.selection, Selection::Preview(_)) && view.read(cx).dirty() {
                         this.pin_preview(cx);
                     }
                     cx.notify();
                 }
-                _ => {}
+                // A file that is not on screen asks nothing of the tool.
+                FileViewEvent::Browse
+                | FileViewEvent::Open(_)
+                | FileViewEvent::Definition(..)
+                | FileViewEvent::Editable => {}
             }
         });
         OpenFile { view, _events: events }
@@ -210,24 +234,37 @@ impl Files {
 
     /// Open a file chosen by the person. Editable files get a tab.
     pub(crate) fn open_at(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate_file(path, line, true, window, cx);
+        self.navigate_file(path, line, Opened::Pinned, window, cx);
+    }
+
+    /// A single click in the tree: the file shows in the preview tab (italic) until an edit or a double click pins it.
+    pub(super) fn preview_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_file(path, None, Opened::Preview, window, cx);
     }
 
     /// Agent activity uses the preview and leaves the person's unsaved work in view.
     pub(crate) fn follow_at(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate_file(path, line, false, window, cx);
+        self.navigate_file(path, line, Opened::Followed, window, cx);
     }
 
     fn navigate_file(
         &mut self,
         path: String,
         line: Option<u32>,
-        pin_on_load: bool,
+        opened: Opened,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pin_on_load = match opened {
+            Opened::Pinned => true,
+            Opened::Preview | Opened::Followed => false,
+        };
+        let follows = match opened {
+            Opened::Followed => true,
+            Opened::Pinned | Opened::Preview => false,
+        };
         if !self.is_current()
-            || (!pin_on_load
+            || (follows
                 && self
                     .tabs
                     .current()
@@ -320,6 +357,17 @@ impl Files {
         }
     }
 
+    /// A double click on the preview tab pins it, when its file has a buffer (other file types share the preview).
+    pub(super) fn pin_preview_tab(&mut self, cx: &mut Context<Self>) {
+        let editable = match &self.tabs.selection {
+            Selection::Preview(preview) => preview.file.view.read(cx).editable(),
+            Selection::Tree | Selection::Document(_) => false,
+        };
+        if editable {
+            self.pin_preview(cx);
+        }
+    }
+
     fn pin_preview(&mut self, cx: &mut Context<Self>) {
         let previous = std::mem::take(&mut self.tabs.selection);
         let Selection::Preview(preview) = previous else {
@@ -342,7 +390,7 @@ impl Files {
         loop {
             let selected = match &self.tabs.selection {
                 Selection::Document(id) => self.tabs.documents.iter().position(|file| file.view.entity_id() == *id),
-                _ => None,
+                Selection::Tree | Selection::Preview(_) => None,
             };
             let unsaved: Vec<bool> = self
                 .tabs
@@ -421,6 +469,60 @@ impl Files {
         cx.notify();
     }
 
+    /// The preview tab, after the pinned ones: its name in italic ("a preview tab italic until edited"). A double click
+    /// pins it; its close button goes back to the tree.
+    fn preview_tab(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let preview = match &self.tabs.selection {
+            Selection::Preview(preview) => preview,
+            Selection::Tree | Selection::Document(_) => return None,
+        };
+        let path: SharedString = preview.file.view.read(cx).path().to_owned().into();
+        let label = file_name(&path).to_owned();
+        let close = format!("Close {label}");
+        Some(
+            h_flex()
+                .id("file-preview-tab")
+                .debug_selector(|| "file-preview-tab".into())
+                .flex_none()
+                .max_w(px(180.))
+                .h(px(28.))
+                .pl(px(8.))
+                .pr(px(2.))
+                .gap(px(6.))
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .text_size(px(12.))
+                .italic()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    if event.click_count() >= 2 {
+                        this.pin_preview_tab(cx);
+                    }
+                }))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                .child(
+                    div()
+                        .id("close-file-preview-tab")
+                        .size(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(crate::tokens::radius::INLINE))
+                        .hover(|style| style.bg(palette.hover))
+                        .tooltip(move |window, cx| Tooltip::new(close.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.browse(window, cx);
+                        }))
+                        .child(Icon::new(Lucide::X).size(px(12.)).text_color(palette.icon)),
+                ),
+        )
+    }
+
     pub(super) fn render_tabs(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let tabs = h_flex()
             .id("file-tabs")
@@ -483,7 +585,8 @@ impl Files {
                             }))
                             .child(Icon::new(Lucide::X).size(px(12.)).text_color(palette.icon)),
                     )
-            }));
+            }))
+            .children(self.preview_tab(palette, cx));
         if self.ide_source(cx).is_none() {
             return tabs.into_any_element();
         }

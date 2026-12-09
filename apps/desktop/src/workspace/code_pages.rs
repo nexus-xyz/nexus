@@ -86,8 +86,7 @@ impl Workspace {
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
         self.code_state.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
-        self.page_opening = Some((id.to_string(), LATEST));
-        self.page_opening_auto = auto;
+        self.page_open.start(id.to_string(), LATEST, auto);
         let path = self.artifact_requested(path);
         account_gateway.frame_page(id.to_string(), path);
         cx.notify();
@@ -122,7 +121,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = (page_id.to_string(), LATEST);
         let open = self.code_page_loaded(page_id) && self.side.showing(super::side_pane::Tool::Artifacts);
-        let opening = self.page_opening.as_ref() == Some(&key);
+        let opening = self.page_open.block.as_ref() == Some(&key);
         let title = SharedString::from(title.unwrap_or("Nexus page").to_string());
         let id = page_id.to_string();
         let card = super::page_card::PageCard {
@@ -226,7 +225,7 @@ mod tests {
             // The person opens version 1, and its frame arrives.
             workspace.open_code_card("pag_1", window, cx);
             assert_eq!(
-                workspace.page_opening,
+                workspace.page_open.block,
                 Some(("pag_1".to_string(), LATEST)),
                 "version 1 loads"
             );
@@ -235,7 +234,7 @@ mod tests {
                 markdown: "# Page".into(),
                 path: "/pages/pag_1".into(),
             };
-            workspace.page_opening = None;
+            workspace.page_open.block = None;
             workspace.open_chat_text(chat, cx);
             workspace.page.as_mut().expect("the page").block = Some(("pag_1".to_string(), LATEST));
             workspace.pick_tool(Tool::Artifacts, window, cx);
@@ -243,7 +242,7 @@ mod tests {
 
             // Open again: the tab already holds it, so nothing loads.
             workspace.open_code_card("pag_1", window, cx);
-            assert_eq!(workspace.page_opening, None, "the same version does not load again");
+            assert_eq!(workspace.page_open.block, None, "the same version does not load again");
 
             // The agent writes version 2. The card now loads it.
             let View::Code(view) = &mut workspace.view else {
@@ -253,7 +252,7 @@ mod tests {
             assert!(!workspace.code_page_loaded("pag_1"), "the tab holds an older version");
             workspace.open_code_card("pag_1", window, cx);
             assert_eq!(
-                workspace.page_opening,
+                workspace.page_open.block,
                 Some(("pag_1".to_string(), LATEST)),
                 "version 2 loads"
             );
@@ -296,7 +295,7 @@ mod tests {
                 markdown: "# Page".into(),
                 path: "/pages/pag_1".into(),
             };
-            workspace.page_opening = None;
+            workspace.page_open.block = None;
             workspace.open_chat_text(chat, cx);
             workspace.page.as_mut().expect("the page").block = Some(("pag_1".to_string(), LATEST));
 
@@ -308,11 +307,11 @@ mod tests {
             view.last_seq = 9;
             assert!(workspace.auto_open_code_page(cx));
             assert_eq!(
-                workspace.page_opening,
+                workspace.page_open.block,
                 Some(("pag_1".to_string(), LATEST)),
                 "version 2 loads in place"
             );
-            assert!(workspace.page_opening_auto, "the app loads it, not the person");
+            assert!(workspace.page_open.auto, "the app loads it, not the person");
             assert!(workspace.navigation("session").manual, "the Workbench stays Manual");
             assert!(
                 workspace.accepts_automatic_page("/app/acme/pages/pag_1", false),
