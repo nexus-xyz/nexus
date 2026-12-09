@@ -152,27 +152,21 @@ pub(super) fn bottom_fade(color: Hsla) -> impl IntoElement {
 /// Draws the maker's artwork or a tinted mark.
 /// Shows a neutral initial chip for a model maker without a mark, such as `example-ai`.
 pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
-    // Nexus's mark is the app icon's spiral without its tile, in the theme's ink.
-    if maker == "nexus" {
-        return svg()
-            .path(crate::assets::APP_MARK)
-            .size(px(size))
-            .flex_none()
-            .text_color(palette.foreground)
-            .into_any_element();
-    }
     match crate::assets::mark(maker, palette.dark) {
-        Some(crate::assets::Mark::Colored(path)) => img(path)
-            .size(px(size))
-            .flex_none()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        Some(crate::assets::Mark::Tinted(path)) => svg()
-            .path(path)
-            .size(px(size))
-            .flex_none()
-            .text_color(crate::assets::mark_color(maker).unwrap_or(palette.strong))
-            .into_any_element(),
+        Some(crate::assets::Mark::Colored(path)) => super::logo::colored_mark(path, size).into_any_element(),
+        Some(crate::assets::Mark::Tinted(path)) => {
+            let ink = if maker == "nexus" {
+                palette.foreground
+            } else {
+                crate::assets::mark_color(maker).unwrap_or(palette.strong)
+            };
+            svg()
+                .path(path)
+                .size(px(size))
+                .flex_none()
+                .text_color(ink)
+                .into_any_element()
+        }
         None => div()
             .size(px(size))
             .flex_none()

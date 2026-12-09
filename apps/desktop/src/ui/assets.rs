@@ -85,8 +85,14 @@ const MARKS: &[(&str, &[u8])] = &[
     ("nexus", held!("marks/nexus.svg")),
 ];
 
-const OPENCODE_LIGHT: &str = "marks/opencode-light.svg";
-const OPENCODE_DARK: &str = "marks/opencode-dark.svg";
+type MarkFile = (&'static str, &'static [u8]);
+
+// Maker, light theme, dark theme.
+const COLORED_MARKS: &[(&str, MarkFile, MarkFile)] = &[(
+    "opencode",
+    ("marks/opencode-light.svg", held!("marks/opencode-light.svg")),
+    ("marks/opencode-dark.svg", held!("marks/opencode-dark.svg")),
+)];
 
 /// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
 /// colours of Nexus UI's `session-timeline/mcp-marks.tsx` (simple-icons 16.35, CC0). Slack uses the same existing
@@ -228,15 +234,21 @@ pub enum Mark {
 }
 
 pub fn has_mark(maker: &str) -> bool {
-    maker == "opencode" || MARKS.iter().any(|(name, _)| *name == maker)
+    COLORED_MARKS.iter().any(|(name, _, _)| *name == maker) || MARKS.iter().any(|(name, _)| *name == maker)
 }
 
 pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
-    match maker {
-        "opencode" => Some(Mark::Colored(if dark { OPENCODE_DARK } else { OPENCODE_LIGHT })),
-        _ if has_mark(maker) => Some(Mark::Tinted(format!("marks/{maker}.svg").into())),
-        _ => None,
+    if let Some((_, light, dark_file)) = COLORED_MARKS.iter().find(|(name, _, _)| *name == maker) {
+        let (path, _) = if dark { dark_file } else { light };
+        return Some(Mark::Colored(path));
     }
+    if maker == "nexus" {
+        return Some(Mark::Tinted(APP_MARK.into()));
+    }
+    MARKS
+        .iter()
+        .any(|(name, _)| *name == maker)
+        .then(|| Mark::Tinted(format!("marks/{maker}.svg").into()))
 }
 
 impl AssetSource for Assets {
@@ -250,11 +262,12 @@ impl AssetSource for Assets {
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
         }
-        if path == OPENCODE_LIGHT {
-            return Ok(Some(Cow::Borrowed(held!("marks/opencode-light.svg"))));
-        }
-        if path == OPENCODE_DARK {
-            return Ok(Some(Cow::Borrowed(held!("marks/opencode-dark.svg"))));
+        if let Some((_, bytes)) = COLORED_MARKS
+            .iter()
+            .flat_map(|(_, light, dark)| [light, dark])
+            .find(|(file, _)| *file == path)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if path == PANEL_GRIP {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/panel/grip.svg"))));
