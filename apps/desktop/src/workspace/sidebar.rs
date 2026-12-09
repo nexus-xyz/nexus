@@ -817,12 +817,11 @@ impl Workspace {
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
             // A search finds snoozed and settled sessions in place, and folds nothing. The sessions with no folder it
             // found go to the default section with the empty workspace's.
-            let kept = self.filter_kept(sb);
-            let mut listed = kept.projects;
+            let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = self.projects.iter().find(|project| project.empty_workspace)
-                && !kept.loose.is_empty()
+                && !loose.is_empty()
             {
-                listed.push((empty, kept.loose));
+                listed.push((empty, loose));
             }
             listed
         } else {
@@ -858,15 +857,15 @@ impl Workspace {
             listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
         }
         // The chats in no project are in the default section too, where Recents listed them.
+        let chat_rows = self.chat_sessions.rows(cx);
         let chats: Vec<&crate::model::SessionSummary> = if self.account_gateway().is_none() {
             Vec::new()
         } else if filtering && !self.project_filter_open(sb) {
-            self.filter_kept(sb).chats
+            self.filter_kept(sb, &chat_rows).chats
         } else if filtering {
             Vec::new()
         } else {
-            self.chat_sessions
-                .list()
+            chat_rows
                 .iter()
                 .filter(|session| self.chat_project(&session.id).is_none())
                 .collect()
@@ -914,6 +913,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let chat_rows = self.chat_sessions.rows(cx);
         let group = v_flex().child(
             h_flex()
                 .group("projects-head")
@@ -1101,7 +1101,7 @@ impl Workspace {
                 Vec::new()
             } else {
                 ids.iter()
-                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone())))
+                    .flat_map(|id| self.chats_in(&crate::project_groups::Home::Code(id.clone()), &chat_rows))
                     .collect()
             };
             // Cloud sessions on this repository whose machine was not read yet: their rows file here too.

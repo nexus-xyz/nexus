@@ -556,11 +556,13 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.chat_sessions.add_first(chat("old"));
+        workspace
+            .chat_sessions
+            .edit(cx, |sessions| sessions.add_first(chat("old")));
         *backend.marker.lock().unwrap() = None;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(matches!(workspace.auth, Auth::SignedOut { .. }));
-        assert!(workspace.chat_sessions.list().is_empty());
+        assert!(workspace.chat_sessions.state(cx).list().is_empty());
         workspace.local_mode.remembered = true;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(workspace.is_local());

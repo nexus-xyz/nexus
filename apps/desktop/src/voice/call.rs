@@ -11,7 +11,7 @@ use nexus_desktop_core::agent::Message;
 
 use crate::dictation::Problem;
 
-use super::spoken::is_echo;
+use super::spoken::{is_echo, repeats};
 
 /// The call's eight states, and the two that end or weaken it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,6 +56,13 @@ pub const SILENCE_FLOOR: f32 = 0.002;
 pub const CANT_HEAR_MS: i64 = 6_000;
 /// After a lost connection, it tries again this often while the call lasts.
 pub const RETRY_MS: u64 = 5_000;
+/// The microphone has no echo cancellation, so it hears the answer from the speakers. The speech service ends a turn
+/// on silence: the turn holding the end of the answer arrives up to a second or two after the voice stops. For this
+/// long after the voice stops, what repeats the answer is dropped.
+pub const ECHO_TAIL_MS: i64 = 2_500;
+/// The turn the ears had open while Nexus spoke keeps the answer as its echo until it ends, but never longer than this
+/// after the voice stops: a turn that never ends does not keep filtering the person's words.
+pub const ECHO_TURN_MS: i64 = 8_000;
 
 /// The pane adds its offer, "Switch to text?".
 pub const POOR_CONNECTION: &str = "Connection is weak.";
@@ -145,6 +152,27 @@ pub struct VoiceRecord {
     pub messages: Vec<Message>,
 }
 
+/// The answer the voice says or just said, as the microphone may hear it back.
+#[derive(Debug)]
+struct Echo {
+    said: String,
+    /// When the voice stopped; `None` while it speaks.
+    quiet_at: Option<i64>,
+    /// The ears heard words of a turn while the answer could be heard, and that turn has not ended.
+    turn_open: bool,
+}
+
+impl Echo {
+    /// Whether words heard at `now`, with the voice stopped, may still be the answer coming back.
+    fn lingers(&self, now: i64) -> bool {
+        let Some(quiet_at) = self.quiet_at else {
+            return false;
+        };
+        let since = now - quiet_at;
+        since < ECHO_TAIL_MS || (self.turn_open && since < ECHO_TURN_MS)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trouble {
     Lost,
@@ -165,7 +193,7 @@ pub struct Call {
     // opening or closing of the ears moves `opening` on.
     turn: u64,
     opening: u64,
-    saying: String,
+    echo: Option<Echo>,
     pending: Option<String>,
     /// The turn whose ask is in flight.
     asking: Option<u64>,
@@ -202,7 +230,7 @@ impl Call {
             trouble: None,
             turn: 0,
             opening: 0,
-            saying: String::new(),
+            echo: None,
             pending: None,
             asking: None,
             late: None,
@@ -366,6 +394,7 @@ impl Call {
 
     fn answer(&mut self, said: String, now: i64) {
         self.turn += 1;
+        self.echo = None;
         self.needs_you = false;
         self.turns.push(VoiceTurn {
             who: Who::You,
@@ -432,7 +461,11 @@ impl Call {
                 if say.is_empty() {
                     return self.set(self.rest());
                 }
-                self.saying = say.clone();
+                self.echo = Some(Echo {
+                    said: say.clone(),
+                    quiet_at: None,
+                    turn_open: false,
+                });
                 self.set(VoiceState::Speaking);
                 self.commands.push(Command::Speak { turn, text: say });
             }
@@ -446,13 +479,31 @@ impl Call {
         }
     }
 
-    /// The voice finished `turn`'s answer, or stopped, or failed.
-    pub fn spoken(&mut self, turn: u64) {
+    /// The voice finished `turn`'s answer, or stopped, or failed, at `now`. The answer stays the echo a while
+    /// ([`ECHO_TAIL_MS`]).
+    pub fn spoken(&mut self, turn: u64, now: i64) {
         if turn != self.turn || self.state != VoiceState::Speaking {
             return;
         }
-        self.saying.clear();
+        if let Some(echo) = &mut self.echo {
+            echo.quiet_at = Some(now);
+        }
         self.set(self.rest());
+    }
+
+    /// What Nexus is saying, while it speaks.
+    fn saying(&self) -> &str {
+        match &self.echo {
+            Some(echo) if self.state == VoiceState::Speaking => &echo.said,
+            _ => "",
+        }
+    }
+
+    /// Whether words heard with the voice stopped are the end of its answer coming back through the microphone.
+    fn lingering_echo(&self, words: &str, now: i64) -> bool {
+        self.echo
+            .as_ref()
+            .is_some_and(|echo| echo.lingers(now) && repeats(words, &echo.said))
     }
 
     /// Talks over Nexus: it stops at once, settles for 600 ms, and listens.
@@ -462,7 +513,8 @@ impl Call {
         }
         self.turn += 1;
         self.commands.push(Command::Hush);
-        self.saying.clear();
+        // The person talks: what they say is theirs, even when it repeats the answer.
+        self.echo = None;
         self.set(VoiceState::Interrupted);
         let id = self.timer();
         self.yield_timer = Some((id, self.turn));
@@ -509,9 +561,19 @@ impl Call {
         if words.is_empty() || self.ended {
             return;
         }
+        if !typed {
+            let echo = self.state != VoiceState::Speaking && self.lingering_echo(words, now);
+            // The ears' turn ended: the next one starts after the answer.
+            if let Some(open) = &mut self.echo {
+                open.turn_open = false;
+            }
+            if echo {
+                return;
+            }
+        }
         match self.state {
             VoiceState::Speaking => {
-                if !typed && is_echo(words, &self.saying) {
+                if !typed && is_echo(words, self.saying()) {
                     return;
                 }
                 self.pending = Some(words.to_string());
@@ -528,19 +590,25 @@ impl Call {
         self.take(words, true, now);
     }
 
-    /// The words of the turn being spoken, as they come.
-    pub fn heard_words(&mut self, live: &str) {
-        if self.ended || self.muted {
+    /// The words of the turn being spoken, as they come. Words that are Nexus's own voice never show as the person's.
+    pub fn heard_words(&mut self, live: &str, now: i64) {
+        if self.ended || self.muted || live.trim().is_empty() {
             return;
+        }
+        let speaking = self.state == VoiceState::Speaking;
+        if let Some(echo) = &mut self.echo
+            && (speaking || echo.lingers(now))
+        {
+            echo.turn_open = true;
         }
         match self.state {
             VoiceState::Speaking => {
-                if !is_echo(live, &self.saying) {
+                if !is_echo(live, self.saying()) {
                     self.interrupt();
                 }
             }
             VoiceState::Listening | VoiceState::NeedsYou | VoiceState::Interrupted => {
-                if live.trim().is_empty() {
+                if self.lingering_echo(live, now) {
                     return;
                 }
                 if self.state == VoiceState::NeedsYou {
