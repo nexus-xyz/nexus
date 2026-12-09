@@ -1010,8 +1010,9 @@ impl Workspace {
     }
 
     /// Once the projects are read, a New session opened before them picks its context row again, so the launch and a
-    /// later click show the same row. Only while nothing was typed, attached or opened there yet.
-    pub(super) fn settle_new_session(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
+    /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
+    pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
         if !self.new_session_unsettled || !self.code_list.loaded {
             return;
         }
@@ -1060,7 +1061,8 @@ impl Workspace {
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
         self.load_diff_comments(cx);
-        self.open_chat.set_title(SharedString::default());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(SharedString::default()));
         let org = self
             .org_scope
             .account(cx)
@@ -1209,6 +1211,14 @@ impl Workspace {
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// `probe_plans` on a Code session or the New session form, the views whose composer shows the plans. Not
+    /// drawing: the view changing, a model or project picked, the Code list landing and the working tick call it.
+    pub(super) fn probe_plans_in_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.probe_plans(cx);
+        }
     }
 
     /// Reads the selected execution host's plans at most once a minute (the Nexus app's 60s refetch).
@@ -1819,7 +1829,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         menu_box(id, width, palette)
             // Over the art, the menu is frosted glass: the art blurred under a tint of the menu's color.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     crate::tokens::radius::CARD,
                     palette.solid().menu.opacity(0.8),
@@ -1861,7 +1871,7 @@ impl Workspace {
             })
             .flatten();
         let open = self.overlay.launch_menu();
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         self.menu_side.track(open);
         let side = self.menu_side.side();
         // A chat started in a plain project names it; a cloud session names its repository (`RepoChip`).
@@ -3107,6 +3117,8 @@ impl Workspace {
             return;
         }
         self.refresh_auto_route(cx);
+        // Another agent may read its plan on demand (`plan_probe.rs`).
+        self.probe_plans_in_view(cx);
         self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();
@@ -3307,6 +3319,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
+        // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
+        self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
             return v_flex()
                 .id("launch-model-status")
@@ -3392,7 +3407,7 @@ impl Workspace {
             .rounded(px(12.))
             .bg(palette.menu)
             // Over the art, the panel is frosted glass, as the other menus.
-            .when(self.frosted(), |menu| {
+            .when(self.frosted(cx), |menu| {
                 menu.relative().bg(transparent_black()).child(super::backdrop::frost(
                     12.,
                     palette.solid().menu.opacity(0.8),
@@ -4133,7 +4148,7 @@ impl Workspace {
                     .child("All sessions"),
             );
         // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         Some(
             v_flex()
                 .w_full()
@@ -5392,6 +5407,9 @@ mod tests {
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
 mod model_picker_tests;
+#[cfg(test)]
+#[path = "new_session_settle_tests.rs"]
+mod new_session_settle_tests;
 
 #[cfg(test)]
 #[path = "project_picker_tests.rs"]

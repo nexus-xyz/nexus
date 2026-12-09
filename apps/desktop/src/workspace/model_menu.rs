@@ -99,8 +99,9 @@ impl Workspace {
         picker.list.scroll_to_reveal_item(item);
     }
 
-    /// Keep the active identity through asynchronous catalog changes and Favorites edits.
-    pub(super) fn sync_model_rows(&mut self, cx: &mut App) {
+    /// Keep the active identity through asynchronous catalog changes and Favorites edits. The open model menu calls it
+    /// as it draws, before it reads the rows (`render_launch_model_menu`), and the menu's keys before they move.
+    pub(super) fn sync_model_rows(&self, cx: &mut App) {
         let keys: Vec<String> = if self.overlay.launch_menu() == Some(super::new_code::LaunchMenu::Model)
             || self.dock_menu_is(super::code_dock::Menu::Model)
         {

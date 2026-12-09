@@ -11,9 +11,8 @@ The desktop host supplies time and a feed, then publishes snapshots to every win
 
 `verify` checks an update file's minisign signature and signed version. `manifest` reads a channel's `latest.json`.
 `ChannelChoice` is the person's Stable or Beta choice, and `Keys` picks the key that checks each feed.
-The choice alone decides which feeds a build reads. No account decides it, and no build reads the internal feed.
-The `net` feature adds the network side. `access` checks whether a session belongs to a Nexus employee: an internal
-build keeps only an employee's sign-in.
+The choice alone decides which feeds a build reads. No account decides it.
+The `net` feature adds the network side. `host_download` fetches a server's Nexus host from the public downloads.
 `http` reads a feed and downloads a file. The host's reqwest features supply TLS.
 Every request to a feed carries `User-Agent: nexus-desktop/<version> (<os>-<arch>; <channel>)`: the installed version,
 the platform as the feed names it, and the channel of the feed it goes to. Nothing else is in it.

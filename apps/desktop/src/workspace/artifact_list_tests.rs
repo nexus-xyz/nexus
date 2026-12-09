@@ -4,7 +4,7 @@
 // Not `super::*`: GPUI Kit's glob brings its own `test` attribute.
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-use super::{Line, session_count, session_lines};
+use super::{chips_shown, session_count, session_lines, Line, TypeChip};
 use crate::code::Block;
 use crate::gateway::ChatText;
 use crate::library::{Kind, Lists, Open, Row, Tab};
@@ -94,31 +94,228 @@ fn this_session_keeps_the_library_rows_of_its_pages_then_what_the_lists_lack_the
         media(".nexus/artifacts/login.png"),
     ];
     assert_eq!(
-        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::All, "")),
+        keys(&session_lines(
+            Some(&lists),
+            &made,
+            Tab::All,
+            Kind::All,
+            TypeChip::All,
+            ""
+        )),
         ["page:pag_a", "pag_new", ".nexus/artifacts/login.png"],
         "the Library's row for pag_a, not another session's; pag_new before the lists hold it; then the image"
     );
     assert_eq!(
-        keys(&session_lines(None, &made, Tab::All, Kind::All, "")),
+        keys(&session_lines(None, &made, Tab::All, Kind::All, TypeChip::All, "")),
         ["pag_a", "pag_new", ".nexus/artifacts/login.png"],
         "while the lists are read, the session's own lines"
     );
     assert!(
-        session_lines(Some(&lists), &made, Tab::With, Kind::All, "").is_empty(),
+        session_lines(Some(&lists), &made, Tab::With, Kind::All, TypeChip::All, "").is_empty(),
         "Shared with me holds none of the session's drafts, and no media"
     );
     assert_eq!(
-        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::Doc, "")),
+        keys(&session_lines(
+            Some(&lists),
+            &made,
+            Tab::All,
+            Kind::Doc,
+            TypeChip::All,
+            ""
+        )),
         ["page:pag_a"],
         "a kind leaves out the media"
     );
     assert_eq!(
-        keys(&session_lines(Some(&lists), &made, Tab::All, Kind::All, "LOGIN")),
+        keys(&session_lines(
+            Some(&lists),
+            &made,
+            Tab::All,
+            Kind::All,
+            TypeChip::All,
+            "LOGIN"
+        )),
         [".nexus/artifacts/login.png"],
         "the search finds a file by its name"
     );
-    assert_eq!(session_count(Some(&lists), &made, Tab::Pages, Kind::All), "3");
-    assert_eq!(session_count(Some(&lists), &made, Tab::By, Kind::All), "0");
+    assert_eq!(
+        session_count(Some(&lists), &made, Tab::Pages, Kind::All, TypeChip::All),
+        "3"
+    );
+    assert_eq!(
+        session_count(Some(&lists), &made, Tab::By, Kind::All, TypeChip::All),
+        "0"
+    );
+}
+
+#[test]
+fn type_chips_show_only_when_the_session_made_pages_and_media() {
+    assert!(!chips_shown(&[]), "an empty session");
+    assert!(!chips_shown(&[page("pag_a", "Plan", None)]), "pages only");
+    assert!(!chips_shown(&[media("a.png"), media("b.webm")]), "media only");
+    assert!(
+        chips_shown(&[page("pag_a", "Plan", None), media("a.png")]),
+        "both types"
+    );
+}
+
+#[test]
+fn a_type_chip_narrows_this_session_to_its_type() {
+    let lists = lists();
+    let made = vec![
+        page("pag_a", "Launch plan", Some("md")),
+        page("pag_new", "Pricing table", None),
+        media(".nexus/artifacts/login.png"),
+    ];
+    let shown = |chip| keys(&session_lines(Some(&lists), &made, Tab::All, Kind::All, chip, ""));
+    assert_eq!(
+        shown(TypeChip::All),
+        ["page:pag_a", "pag_new", ".nexus/artifacts/login.png"]
+    );
+    assert_eq!(
+        shown(TypeChip::Pages),
+        ["page:pag_a", "pag_new"],
+        "the Library's row and the page it lacks"
+    );
+    assert_eq!(shown(TypeChip::Media), [".nexus/artifacts/login.png"]);
+    assert_eq!(
+        session_count(Some(&lists), &made, Tab::All, Kind::All, TypeChip::Media),
+        "1"
+    );
+}
+
+#[test]
+fn a_chip_whose_type_is_gone_falls_back_to_all() {
+    let pages = vec![page("pag_a", "Plan", None)];
+    assert_eq!(TypeChip::Media.in_force(&pages), TypeChip::All);
+    assert_eq!(TypeChip::Pages.in_force(&pages), TypeChip::All);
+    assert_eq!(
+        keys(&session_lines(None, &pages, Tab::All, Kind::All, TypeChip::Media, "")),
+        ["pag_a"],
+        "not an empty list"
+    );
+    assert_eq!(TypeChip::Media.in_force(&[]), TypeChip::All, "nor in an empty session");
+}
+
+/// Two-type session `id`: a page, then an answer that saved an image.
+fn two_types(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
+    show_session(
+        workspace,
+        id,
+        vec![
+            page_block("pag_a", "Plan", 1),
+            Block::Text("Saved ![shot](.nexus/artifacts/shot.png).".into()),
+        ],
+        cx,
+    );
+}
+
+fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TypeChip {
+    workspace.read_with(cx, |workspace, cx| workspace.type_chip(cx))
+}
+
+fn pick(workspace: &Entity<Workspace>, chip: TypeChip, cx: &mut VisualTestContext) {
+    workspace.update(cx, |workspace, cx| workspace.set_type_chip(chip, cx));
+}
+
+#[gpui_kit::test]
+fn all_to_pages(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::All, "a session starts on All");
+    pick(&workspace, TypeChip::Pages, cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::Pages);
+}
+
+#[gpui_kit::test]
+fn all_to_media(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Media, cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::Media);
+}
+
+#[gpui_kit::test]
+fn pages_to_media(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Pages, cx);
+    pick(&workspace, TypeChip::Media, cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::Media);
+}
+
+#[gpui_kit::test]
+fn pages_to_all(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Pages, cx);
+    pick(&workspace, TypeChip::All, cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::All);
+}
+
+#[gpui_kit::test]
+fn media_to_all(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Media, cx);
+    pick(&workspace, TypeChip::All, cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::All);
+}
+
+#[gpui_kit::test]
+fn a_chip_goes_back_to_all_when_its_type_vanishes(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Media, cx);
+    show_session(&workspace, "a", vec![page_block("pag_a", "Plan", 1)], cx);
+    assert_eq!(
+        chip(&workspace, cx),
+        TypeChip::All,
+        "media gone: All, not an empty Media"
+    );
+}
+
+#[gpui_kit::test]
+fn the_pick_belongs_to_its_session(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    two_types(&workspace, "a", cx);
+    pick(&workspace, TypeChip::Media, cx);
+    two_types(&workspace, "b", cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::All, "another session starts on All");
+    two_types(&workspace, "a", cx);
+    assert_eq!(chip(&workspace, cx), TypeChip::Media, "A keeps its pick");
+}
+
+#[gpui_kit::test]
+fn the_chips_draw_only_for_a_two_type_session(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace(cx);
+    show_session(&workspace, "a", vec![page_block("pag_a", "Plan", 1)], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.pick_tool(Tool::Artifacts, window, cx)
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1920.), gpui_kit::px(1080.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-session").is_some());
+    assert!(cx.debug_bounds("library-type-chips").is_none(), "one type: no chips");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        if let View::Code(view) = &mut workspace.view {
+            view.blocks
+                .push(Block::Text("Saved ![shot](.nexus/artifacts/shot.png).".into()));
+        }
+        workspace.sync_side(window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-type-chips").is_some(), "two types: chips");
+    assert!(cx.debug_bounds("library-type-Media").is_some());
+
+    workspace.update(cx, |workspace, cx| workspace.set_session_filter(false, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("library-type-chips").is_none(),
+        "Show all: the whole Library, no chips"
+    );
 }
 
 fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -157,7 +354,7 @@ fn made(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String
 }
 
 fn filter_on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |workspace, _| workspace.session_filter_on())
+    workspace.read_with(cx, |workspace, cx| workspace.session_filter_on(cx))
 }
 
 #[gpui_kit::test]
@@ -204,10 +401,10 @@ fn the_session_read_grows_as_it_writes(cx: &mut TestAppContext) {
 
 /// The Artifacts tab on show, and whether it is on the Library page though the session made nothing.
 fn artifacts_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         (
             workspace.side.showing(Tool::Artifacts),
-            workspace.shows_artifacts_page(),
+            workspace.shows_artifacts_page(cx),
         )
     })
 }

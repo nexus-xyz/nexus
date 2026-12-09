@@ -77,8 +77,8 @@ pub(super) fn fresh_source_factory(
                         workspace.terminal_identity = None;
                         workspace.gateway_account_authority = None;
                         workspace.code = None;
-                        workspace.files_fixture_runs = None;
-                        workspace.browser_detach_runs = None;
+                        workspace.returns.files_runs = None;
+                        workspace.returns.browser_runs = None;
                     }
                     assert!(
                         workspace.journal.place_sink.is_some(),
@@ -223,14 +223,16 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
             let workspace = target.read(cx);
             assert!(
                 workspace
-                    .browser_return
+                    .returns
+                    .browser
                     .as_ref()
                     .is_some_and(|ticket| ticket.key == expected_browser),
                 "Browser has its own exact route ticket"
             );
             assert!(
                 workspace
-                    .files_return
+                    .returns
+                    .files
                     .as_ref()
                     .is_some_and(|ticket| ticket.key == expected_files),
                 "Files has its own exact route ticket"
@@ -245,7 +247,7 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     );
     draw(source_window, cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.browser_return.is_none() && workspace.files_return.is_none());
+        assert!(workspace.returns.browser.is_none() && workspace.returns.files.is_none());
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
         assert!(workspace.fixture_session_browser(THREAD).is_some());
     });
@@ -378,8 +380,8 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     let (window, fresh) = created.borrow()[0].clone();
     fresh.read_with(cx, |workspace, cx| {
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
-        assert_eq!(workspace.browser_return.is_some(), browser_first);
-        assert_eq!(workspace.files_return.is_some(), !browser_first);
+        assert_eq!(workspace.returns.browser.is_some(), browser_first);
+        assert_eq!(workspace.returns.files.is_some(), !browser_first);
     });
     cx.cx.update(|cx| {
         if browser_first {
@@ -397,7 +399,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     draw(window, cx);
     fresh.read_with(cx, |workspace, cx| {
         assert!(workspace.org_scope.account(cx).is_none() && workspace.code.is_none());
-        assert!(workspace.browser_return.is_some() && workspace.files_return.is_some());
+        assert!(workspace.returns.browser.is_some() && workspace.returns.files.is_some());
         assert!(workspace.fixture_session_browser(THREAD).is_none());
     });
     assert!(
@@ -415,14 +417,14 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
                 workspace.gateway_account_authority = Some(proof);
                 workspace.org_scope.put_account(Some(account), cx);
                 install_source(workspace, &source.source(), &rpc);
-                workspace.files_fixture_runs = None;
-                workspace.browser_detach_runs = None;
+                workspace.returns.files_runs = None;
+                workspace.returns.browser_runs = None;
                 assert!(
                     workspace.restore_primary_terminals(window, cx),
                     "actual retained primary is adopted"
                 );
                 assert!(
-                    workspace.browser_return.is_some() && workspace.files_return.is_some(),
+                    workspace.returns.browser.is_some() && workspace.returns.files.is_some(),
                     "internal first-Account adoption must preserve both queued tools"
                 );
             });
@@ -430,7 +432,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
         .expect("accepted source metadata arrives in the real fresh window");
     draw(window, cx);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.browser_return.is_none() && workspace.files_return.is_none());
+        assert!(workspace.returns.browser.is_none() && workspace.returns.files.is_none());
         assert!(matches!(&workspace.view, crate::workspace::View::Code(view) if view.id == THREAD));
     });
     assert!(attached(&fresh, cx).is_some());

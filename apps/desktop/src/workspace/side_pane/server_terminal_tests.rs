@@ -163,7 +163,7 @@ fn a_local_projects_new_session_screen_keeps_its_shell_here(cx: &mut TestAppCont
         assert_eq!(workspace.side.terminal_key(), workspace.side.dir);
         // The cloud screen keeps its own: no project's tools.
         workspace.cloud_ui.on = true;
-        assert!(matches!(workspace.side_scope(), Scope::Home));
+        assert!(matches!(workspace.side_scope(cx), Scope::Home));
     });
 }
 

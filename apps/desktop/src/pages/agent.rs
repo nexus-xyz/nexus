@@ -797,7 +797,7 @@ impl AgentPage {
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
             std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
-        self.start_voice_with(senses, crate::voice::speaker::system(), window, cx);
+        self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
     /// [`AgentPage::start_voice`] with its senses and voice given, for the tests.

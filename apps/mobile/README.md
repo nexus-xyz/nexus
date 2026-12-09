@@ -55,19 +55,10 @@ TestFlight ("TestFlight" below).
   button in the Assistant. Tap Talk to talk and tap again to send, or hold it while you talk. The words go as a normal
   ask, and Nexus says the answer. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs
   the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
-  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a solo
-  ambient session, so the silent switch mutes it. Android speaks at the media volume. A tone picks one of A17's
+  cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
+  playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
   module shows no voice button.
-- **Errands** (Assistant A12): a build with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on` shows the errands that
-  need you and those that run in a strip on top of the Assistant. When any errand waits on you, the chat says
-  "2 errands need you" with a row per errand. A tap opens the errand as its own thread (
-  `src/errand-thread.tsx`): its goal, steps and replies, with their approval cards. Reply about it in its composer.
-  A draft has Confirm and Cancel. Long-press an errand in the strip or the drawer, or tap More in its thread, for
-  Pin, Rename, Move to project, Mark done and Archive (`src/errand-menu.tsx`). Move to project (A14)
-  lists the projects your errands are filed in, takes a new name, and moves a filed errand out; a filed errand says
-  "in Fundraise". Errands in the Assistant's menu lists the open errands and the History, which a search narrows. An
-  agent API with errands off hides them (`src/agent-errands.ts`).
 - **Your accounts in Integrations** (Assistant A6): a build with `EXPO_PUBLIC_NEXUS_INTEGRATIONS=on`
   starts Integrations with your accounts. The title counts them and the ones that need you. Each service is one row,
   with its accounts inside, and says what Nexus can do with it, in Nexus UI's words. A connector's page says it too.
@@ -440,9 +431,8 @@ What the App Store build declares, and what it shows in each storefront:
   screen opens the app's start (`src/app/+not-found.tsx`), not Expo's "Unmatched Route" page.
 - A feature that a build switch turns off is not in the build at all (guideline 2.3.1(a), "hidden, dormant, or
   undocumented features"): `metro.config.js` leaves its routes out of the bundle (`scripts/route-blocklist.js`):
-  errands and projects (`ERRANDS_ON`, `src/agent-errands.ts`) and guest mode, and in a production bundle the `dev/`
-  and `diagnostics/` routes. No card, push, Inbox item, notification group, memory section or sentence names them, and
-  copy that lists what the phone has leaves them out. Check after a change with
+  guest mode, and in a production bundle the `dev/` and `diagnostics/` routes. No card, push, Inbox item,
+  notification group, memory section or sentence names them, and copy that lists what the phone has leaves them out. Check after a change with
   `NODE_ENV=production npx expo export --platform ios` and a search of the bundle for the screens' words.
 - Every screen opens from something the person can see. No route exists only for a link (Search's old route and
   the `code/<id>` redirect are gone; the Android share target redirects on iOS), and Organizations is a row in

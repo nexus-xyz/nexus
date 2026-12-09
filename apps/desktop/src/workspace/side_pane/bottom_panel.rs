@@ -188,7 +188,7 @@ impl Workspace {
         if self.workbench_hidden() {
             return None;
         }
-        let scope = self.side_scope();
+        let scope = self.side_scope(cx);
         let (key, set, fresh) = match self.bottom_shell_set(&scope, new, window, cx) {
             Ok(set) => set,
             Err(error) => {

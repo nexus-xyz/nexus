@@ -284,7 +284,7 @@ impl CodeView {
             setup_scrolls: Default::default(),
             queue: Default::default(),
             reads: Default::default(),
-            cite: super::cite_selection::CiteState::new(cx.focus_handle()),
+            cite: super::cite_selection::CiteState::new(cx.focus_handle(), window.viewport_size()),
             context_estimate: Default::default(),
             jump: None,
             last_seq: -1,
@@ -1106,7 +1106,7 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(title.into());
+        self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
         self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
     }
@@ -2936,7 +2936,8 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.open_chat.set_title(moved.title.clone().into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(moved.title.clone().into()));
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {

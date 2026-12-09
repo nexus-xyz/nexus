@@ -1,6 +1,6 @@
 //! The Code session list as the window last read it: the read in flight, whether another one is owed, the error the
 //! store gave, whether the first read landed, and the archived sessions and projects. `Workspace` holds one in
-//! `code_list` and starts and ends a read only through these methods (`refresh_code_overview` in `mod.rs`).
+//! `code_list` and starts and ends a read only through these methods (`refresh_code_overview` in `code_recovery.rs`).
 use crate::code::{ArchivedProject, CodeSession};
 use gpui_kit::{SharedString, Task};
 
