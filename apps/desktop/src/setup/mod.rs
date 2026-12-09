@@ -11,6 +11,7 @@
 
 pub mod access;
 pub mod fix;
+pub(crate) mod github_cli;
 pub mod line;
 pub mod locked;
 pub mod org_lock;

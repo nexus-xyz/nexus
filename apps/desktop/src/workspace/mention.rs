@@ -41,6 +41,9 @@ use crate::palette::Palette;
 mod files;
 use files::{Entry, MentionFiles, last_part, parent};
 
+#[path = "mention_pills.rs"]
+pub(in crate::workspace) mod pills;
+
 /// How many files the "@" menu lists (`MENU_LIMIT`).
 pub(in crate::workspace) const FILE_LIMIT: usize = 50;
 /// How many sessions it lists above the files, typed and with nothing typed yet (`SESSION_LIMIT`, `RECENT_SESSIONS`).
@@ -188,6 +191,27 @@ pub(in crate::workspace) fn put_token<T: 'static>(
     cx: &mut Context<T>,
 ) {
     let text = input.read(cx).value();
+    if let Some(pill) = pills::token_of(token) {
+        let following = text[at.end..].chars().next().filter(|c| c.is_whitespace());
+        let after = at.start + token.len();
+        let put = input.update(cx, |state, cx| {
+            if let Err(error) = state.replace_range_with_token(at.start..at.end, pill, window, cx) {
+                log::warn!("mention pill not inserted: {error}");
+                return false;
+            }
+            state.set_selected_range(after..after, cx);
+            if following.is_none() {
+                state.replace(" ".to_string(), window, cx);
+            }
+            let caret = after + following.map_or(1, char::len_utf8);
+            state.set_selected_range(caret..caret, cx);
+            state.focus(window, cx);
+            true
+        });
+        if put {
+            return;
+        }
+    }
     let (next, caret) = insert_token(&text, at, token);
     let inserted = next[at.start..next.len() - (text.len() - at.end)].to_string();
     input.update(cx, |state, cx| {
@@ -863,6 +887,51 @@ impl Workspace {
             .iter()
             .flat_map(|project| project.sessions.iter().map(|session| (session, project.name.as_str())))
             .collect()
+    }
+
+    /// A mentioned session's state and project, for its pill.
+    pub(in crate::workspace) fn mention_status(&self, id: &str) -> Option<(Status, String)> {
+        self.projects.iter().find_map(|project| {
+            let session = project.sessions.iter().find(|session| session.id == id)?;
+            Some((session.status, project.name.clone()))
+        })
+    }
+
+    /// Open what a clicked pill names: the session, the file in Files, or the Files tool for a folder.
+    pub(in crate::workspace) fn open_mention(
+        &mut self,
+        mentioned: &pills::Mentioned,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mentioned {
+            pills::Mentioned::Session(id) => self.open_code(id, window, cx),
+            pills::Mentioned::File(path) => self.open_in_files(path.clone(), None, window, cx),
+            pills::Mentioned::Folder(_) => self.pick_tool(super::super::side_pane::Tool::Files, window, cx),
+        }
+    }
+
+    /// A composer text box that draws its mentions as pills: hovered, a pill says what it names; clicked, it opens it.
+    pub(in crate::workspace) fn pill_textarea(
+        textarea: gpui_kit::component::input::Textarea,
+        workspace: WeakEntity<Workspace>,
+    ) -> gpui_kit::component::input::Textarea {
+        let read = workspace.clone();
+        textarea
+            .token(move |context, _, cx| {
+                let read = read.clone();
+                pills::pill(
+                    context,
+                    move |id, cx| read.upgrade().and_then(|this| this.read(cx).mention_status(id)),
+                    cx,
+                )
+            })
+            .on_token_click(move |event, window, cx| {
+                let Some(mentioned) = pills::Mentioned::of(event.token()) else {
+                    return;
+                };
+                let _ = workspace.update(cx, |this, cx| this.open_mention(&mentioned, window, cx));
+            })
     }
 
     /// The folder whose files and pull requests the composer on screen mentions: the open session's, or the new

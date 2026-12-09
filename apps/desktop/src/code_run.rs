@@ -394,6 +394,7 @@ where
 }
 
 mod projects;
+pub(crate) mod secret_request;
 mod service_handoff;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
@@ -816,6 +817,7 @@ impl CodeRunner {
                 notifier: Some(Arc::new(crate::notify::GpuiNotifier)),
             }));
         }
+        workbench.set_reply_streaming(settings.reply_streaming());
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
@@ -1236,6 +1238,7 @@ impl CodeRunner {
             reload_linked_limits(&self.runtime, remote);
         }
         apply_accounts(workbench, settings);
+        workbench.set_reply_streaming(settings.reply_streaming());
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
             log::warn!("branch prefix: {error}");
         }
@@ -2079,22 +2082,7 @@ async fn upload(
     .await
 }
 
-/// The runtime the workbench and its agents run on, for as long as the process: tasks hold the workbench, and a
-/// runtime dropped on its own worker thread would panic.
-pub(crate) fn runtime() -> tokio::runtime::Handle {
-    static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("nexus-code")
-                .enable_all()
-                .build()
-                .expect("the Code sessions runtime starts");
-            Box::leak(Box::new(runtime)).handle().clone()
-        })
-        .clone()
-}
+pub(crate) use crate::services::runtime::runtime;
 
 #[cfg(not(test))]
 #[cfg(not(test))]

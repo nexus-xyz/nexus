@@ -455,7 +455,7 @@ Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE
 - `src/service.rs` and `nexus_remote::engine`: the background service that keeps agents running, and the commands
   sent to it. The service is this binary, started with `service`.
 - `src/services/model.rs`: the sessions and messages, read from Gateway's JSON.
-- `src/ui/palette.rs`: the Brand v5 colors.
+- `crates/nexus-desktop-ui/src/palette.rs`: the Brand v5 colors.
 
 ## Decisions
 
