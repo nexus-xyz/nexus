@@ -707,8 +707,14 @@ impl Host for HeadlessHost {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
+                // The agent's tools key where Gateway offers one; the host's own key otherwise.
+                let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
+                let tools_token = tools.as_deref().unwrap_or(&token);
+                if let Some(secrets) = &history_secrets {
+                    secrets.remember(tools.as_deref());
+                }
                 // The `nexus` its own shell commands run, signed in as the agent is.
-                files.nexus_cli(&gateway, &token, &mut env);
+                files.nexus_cli(&gateway, tools_token, &mut env);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember_agent_env(&env);
                 }
@@ -724,7 +730,7 @@ impl Host for HeadlessHost {
                         &nexus_runtime::install_there(&gateway),
                     ));
                 };
-                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, &token);
+                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, tools_token);
             }
             let Some(client_agent) = request.agent.coding() else {
                 return Err(format!("{agent} cannot start here."));
@@ -827,7 +833,19 @@ impl Host for HeadlessHost {
                 &mut args,
                 &mut env,
             );
-            files.nexus_cli(&gateway, &token, &mut env);
+            // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
+            // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
+            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`).
+            let tools = if cloud_tools.is_some() && app_tools.is_none() {
+                nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?
+            } else {
+                None
+            };
+            let tools_token = tools.as_deref().unwrap_or(&token);
+            if let Some(secrets) = &history_secrets {
+                secrets.remember(tools.as_deref());
+            }
+            files.nexus_cli(&gateway, tools_token, &mut env);
             // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
             let mut app_names = Vec::new();
             let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
@@ -853,7 +871,7 @@ impl Host for HeadlessHost {
                     host,
                     &data,
                     &gateway,
-                    &token,
+                    tools_token,
                     &files.mcp_names(),
                     &fence_env,
                 );

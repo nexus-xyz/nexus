@@ -75,7 +75,14 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
         Some(folder) => format!("Nexus server session in {folder}"),
         None => "Nexus server session".to_string(),
     };
-    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label);
+    // On a cloud machine the link is made with the machine's own key, read from the host's folder, as `nexus mcp` there
+    // makes it: this server's own key may be the agent's tools key, which makes no link. Elsewhere, this server's key.
+    let env = |name: &str| std::env::var(name).ok();
+    let host_dir = redaction
+        .map(|paths| paths.dir.clone())
+        .unwrap_or_else(|| nexus_client::machine_key::host_dir(&nexus_client::config::home_dir(&env), &env));
+    let machine = nexus_client::machine_key::cloud_machine_key(&host_dir, &url);
+    let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label).made_with(machine);
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
             runtime.block_on(call_gateway(

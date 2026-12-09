@@ -19,7 +19,11 @@ The file mode applies on Unix.
 The shared model slot uses the session token when Gateway returns one.
 Otherwise the slot uses the machine key.
 Claude Code uses `ANTHROPIC_AUTH_TOKEN`. Codex uses `NEXUS_API_KEY`.
-Nexus's own cloud agent always uses the machine key in `NEXUS_API_KEY`.
+Nexus's own agent uses the agent tools token in `NEXUS_API_KEY` when Gateway mints one.
+Otherwise it uses the machine key on a cloud machine, and Desktop's sign-in on Desktop.
+On a cloud machine, `NEXUS_MCP_TOKEN` and `run/nexus-cli.json` hold the agent tools token when Gateway mints one.
+Otherwise they hold the machine key.
+The built-in `nexus` MCP server makes its connector link with the machine key in both cases.
 On a plan, `OTEL_EXPORTER_OTLP_LOGS_HEADERS` sends the session token or the machine fallback to the usage endpoint.
 OpenCode uses its own machine-key variable.
 
@@ -36,7 +40,7 @@ A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop wr
   - Agent: file `~/.nexus/host/credentials` (0600)
   - Agent: file `run/nexus-cli.json` (0600), pointed to by `NEXUS_CONFIG`
   - Agent: model slot `ANTHROPIC_AUTH_TOKEN` (machine fallback)
-  - Agent: model slot `NEXUS_API_KEY` (machine fallback for Codex, always the machine key for Nexus)
+  - Agent: model slot `NEXUS_API_KEY` (machine fallback for Codex and for Nexus)
   - Agent: plan usage header in `OTEL_EXPORTER_OTLP_LOGS_HEADERS` (machine fallback)
   - Agent: env `NEXUS_OPENCODE_API_KEY`
   - Agent: env `NEXUS_MCP_TOKEN`
@@ -47,6 +51,13 @@ A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop wr
   - Agent: model slot `ANTHROPIC_AUTH_TOKEN` (session token)
   - Agent: model slot `NEXUS_API_KEY` (session token)
   - Agent: plan usage header in `OTEL_EXPORTER_OTLP_LOGS_HEADERS` (session token)
+- `agent-tools`
+  - Custody: minted
+  - Lifetime: set by Gateway
+  - Terms: none
+  - Agent: env `NEXUS_API_KEY`
+  - Agent: env `NEXUS_MCP_TOKEN`
+  - Agent: file `run/nexus-cli.json` (0600), pointed to by `NEXUS_CONFIG`
 - `github-setup`
   - Custody: minted
   - Lifetime: at most 3600s

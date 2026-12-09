@@ -2622,7 +2622,10 @@ impl Host for GpuiHost {
                         &nexus_runtime::install_there(&gateway),
                     ));
                 };
-                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, &token);
+                // The agent's tools key where Gateway offers one; the sign-in's otherwise.
+                let tools = nexus_workbench::agent_launch::agent_tools_key(&client, request.agent).await?;
+                let key = tools.as_deref().unwrap_or(&token);
+                return nexus_workbench::nexus::launch(&request, program.to_path_buf(), env, &gateway, key);
             }
             let Some(client_agent) = request.agent.coding() else {
                 return Err(format!("{agent} cannot start here."));

@@ -767,6 +767,25 @@ pub async fn agent_session_key(
     Ok(key)
 }
 
+/// The tools key of one launch ([`agent_routes::AGENT_TOOLS_TOKEN`]): what Nexus's own agent, the built-in `nexus` MCP
+/// server and a cloud machine's `nexus` CLI run on in place of the launch's own key. `None` keeps the launch's own key:
+/// the Gateway does not offer the route (404 or 405), or refused this key with another 4xx (logged). A 5xx, a transport
+/// failure or a malformed answer stops the launch, as for the session key ([`agent_session_key`]), so a Gateway that
+/// offers the tools key never sees the tools run on the full key by accident.
+pub async fn agent_tools_key(client: &Client, agent: SessionAgent) -> Result<Option<String>, String> {
+    let answer = client.post(agent_routes::AGENT_TOOLS_TOKEN, json!({})).await;
+    let (mint, key) = agent_routes::tools_mint_result(answer);
+    let agent = label(agent);
+    if let Some(warning) = agent_routes::tools_warning(&mint) {
+        eprintln!("nexus-workbench: warning: {agent}: {warning}");
+    }
+    if let agent_routes::Mint::Failed(message) = mint {
+        eprintln!("nexus-workbench: error: {agent} does not start: {message}");
+        return Err(message);
+    }
+    Ok(key)
+}
+
 /// The extra plan account a launch starts on: its folder's name, the id `accounts::add` gave it. None: the agent's own
 /// login.
 pub(crate) fn account_of(request: &crate::LaunchRequest) -> Option<String> {
