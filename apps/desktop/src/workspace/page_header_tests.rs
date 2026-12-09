@@ -167,15 +167,11 @@ fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
         let full_view = cx.debug_bounds("page-full-view").expect("the header draws Full view");
         assert!(
             title.right() <= full_view.left(),
-            "at {width} px the title ends at {:?}, past Full view at {:?}",
-            title.right(),
-            full_view.left()
+            "at {width} px the title overlaps Full view"
         );
         assert!(
             full_view.right() <= share.left(),
-            "at {width} px Full view ends at {:?}, past Share at {:?}",
-            full_view.right(),
-            share.left()
+            "at {width} px Full view overlaps Share"
         );
     }
 }

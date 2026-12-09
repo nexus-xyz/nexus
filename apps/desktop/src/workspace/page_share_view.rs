@@ -15,7 +15,6 @@ use gpui_kit::*;
 use nexus_desktop_core::sharing::Audience;
 
 use super::glass::FloatingGround;
-use super::library_view::actions::dialog::share::expiry_choices;
 use super::page_share::{PageShare, Tab};
 use super::page_share_access::{self as rules, Role};
 use super::share_ui::{icon_button, ring, secondary};
@@ -425,12 +424,8 @@ impl PageShare {
                 self.access.pin.unwrap_or(1)
             )
         };
-        let mut choices = expiry_choices(&self.policy);
-        if let Some(at) = self.public_expiry() {
-            choices.insert(0, ("current".into(), format!("Until {}", at.get(..10).unwrap_or(at))));
-        }
         let mut tabs = ui::tabs(palette).flex_wrap();
-        for (value, label) in choices {
+        for (value, label) in self.expiry_choices() {
             let picked = self.expiry == value;
             tabs = tabs.child(
                 ui::tab(

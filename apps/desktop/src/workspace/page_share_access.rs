@@ -6,7 +6,7 @@
 use nexus_desktop_core::sharing::Audience;
 use serde_json::{Value, json};
 
-use super::library_view::actions::dialog::share::{link, strings, word};
+use super::library_view::actions::dialog::share::{expiry_choices, link, strings, word};
 
 /// Commenter stays off until Gateway serves the `comment` role. While it is off, the roles are Viewer and Editor.
 pub(super) const COMMENTER: bool = false;
@@ -89,6 +89,33 @@ pub(super) enum Expiry {
     At(String),
     In(String),
     Never,
+}
+
+impl Expiry {
+    pub(super) fn selected(value: &str, public: Option<&Value>) -> Self {
+        match value {
+            "current" => public
+                .and_then(|share| share["expiresAt"].as_str())
+                .map_or(Self::Never, |at| Self::At(at.into())),
+            "" => Self::Never,
+            duration => Self::In(duration.into()),
+        }
+    }
+}
+
+/// Offer the existing public link's expiry first so changes to other shares leave its URL intact.
+pub(super) fn public_expiry_choices(policy: &Value, public: Option<&Value>) -> Vec<(String, String)> {
+    let mut choices = expiry_choices(policy);
+    if let Some(share) = public {
+        if let Some(at) = share["expiresAt"].as_str() {
+            choices.insert(0, ("current".into(), format!("Until {}", at.get(..10).unwrap_or(at))));
+        } else if policy["artifacts.external.expiry"]["required"] != true
+            && !choices.iter().any(|(value, _)| value.is_empty())
+        {
+            choices.insert(0, ("current".into(), "Current link has no expiry".into()));
+        }
+    }
+    choices
 }
 
 impl Access {

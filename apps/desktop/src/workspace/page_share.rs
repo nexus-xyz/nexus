@@ -11,7 +11,7 @@ use nexus_desktop_core::sharing::Audience;
 use serde_json::{Value, json};
 
 use super::gateway_access::AccountGateway;
-use super::library_view::actions::dialog::share::{active, blocked, choices, expiry_choices, shares_path, word};
+use super::library_view::actions::dialog::share::{active, blocked, choices, shares_path, word};
 use super::page_share_access::{self as rules, Access, Expiry, Role};
 use crate::gateway::Verb;
 use crate::pages::download::{Saved, file_name, save_text};
@@ -191,31 +191,27 @@ impl PageShare {
     fn read_shares(&mut self, answer: &Value) {
         self.shares = active(answer);
         self.access = Access::read(&self.shares);
-        self.expiry = if self.public_expiry().is_some() {
-            "current".into()
-        } else {
-            // nosemgrep: rust-permissive-default -- a prefill; Gateway enforces the expiry the policy requires
-            expiry_choices(&self.policy)
-                .first()
-                .map(|(value, _)| value.clone())
-                .unwrap_or_default()
-        };
+        // nosemgrep: rust-permissive-default -- a prefill; Gateway enforces the expiry the policy requires
+        self.expiry = self
+            .expiry_choices()
+            .into_iter()
+            .next()
+            .map(|(value, _)| value)
+            .unwrap_or_default();
     }
 
-    /// When the public link stops opening, as Gateway wrote it.
-    pub(super) fn public_expiry(&self) -> Option<&str> {
+    fn public_share(&self) -> Option<&Value> {
         self.shares
             .iter()
             .find(|share| word(&share["audience"], "kind") == "public")
-            .and_then(|share| share["expiresAt"].as_str())
+    }
+
+    pub(super) fn expiry_choices(&self) -> Vec<(String, String)> {
+        rules::public_expiry_choices(&self.policy, self.public_share())
     }
 
     fn expiry(&self) -> Expiry {
-        match (self.expiry.as_str(), self.public_expiry()) {
-            ("current", Some(at)) => Expiry::At(at.into()),
-            ("" | "current", _) => Expiry::Never,
-            (duration, _) => Expiry::In(duration.into()),
-        }
+        Expiry::selected(&self.expiry, self.public_share())
     }
 
     /// Why general access `kind` is off for you, if it is.

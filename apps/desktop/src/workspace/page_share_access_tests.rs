@@ -81,6 +81,33 @@ fn a_change_creates_what_is_new_and_revokes_what_it_replaces() {
 }
 
 #[test]
+fn editing_people_keeps_an_existing_public_link_with_no_expiry() {
+    let policy = json!({"artifacts.external.expiry": {"required": false, "maxDays": 30}});
+    let shares = [share("public", json!({"kind": "public"}), "view", None)];
+    let choices = public_expiry_choices(&policy, shares.first());
+    let expiry = Expiry::selected(&choices[0].0, shares.first());
+    let mut access = Access::read(&shares);
+    access.set_member(Audience::People, "reader@example.org", Some(Role::View));
+    let (create, revoke) = plan(&shares, access.bodies(&expiry));
+    assert_eq!(
+        create,
+        [json!({"audience":"people", "role":"view", "people":["reader@example.org"]})]
+    );
+    assert!(revoke.is_empty());
+    assert_eq!(public_expiry_choices(&policy, None)[0].0, "1d");
+
+    let required = json!({"artifacts.external.expiry": {"required": true, "maxDays": 30}});
+    assert_eq!(public_expiry_choices(&required, shares.first())[0].0, "1d");
+    let mut dated = shares[0].clone();
+    dated["expiresAt"] = json!("2027-01-01T00:00:00Z");
+    let choices = public_expiry_choices(&policy, Some(&dated));
+    assert_eq!(
+        Expiry::selected(&choices[0].0, Some(&dated)),
+        Expiry::At("2027-01-01T00:00:00Z".into())
+    );
+}
+
+#[test]
 fn readers_shares_carry_the_pin_and_a_public_link_its_expiry() {
     let access = Access {
         general: Some((Audience::Public, Role::View)),
