@@ -883,6 +883,8 @@ impl Workspace {
                 if !window.is_window_active() {
                     this.dismiss_cite(cx);
                 }
+                // What the person looks at, so its session is not notified (`seen.rs`).
+                this.tell_viewing(window, cx);
                 crate::motion::caret_follows_focus(window, cx);
                 crate::web::app_focused(window.is_window_active() || cx.active_window().is_some());
                 cx.notify()
@@ -2636,6 +2638,8 @@ impl Workspace {
                     cx.notify();
                 });
                 this.note_seen(cx);
+                // The open session's machine is known now (`seen.rs`).
+                this.viewing_changed(cx);
                 this.note_inbox_completion_seen(cx);
                 if let View::Code(view) = &this.view
                     && !view.is_draft()
@@ -4356,22 +4360,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
-            // machine too, as a server's notifications name it.
-            let on_screen = match &self.view {
-                View::Code(view) => Some(view.id.as_str()),
-                View::Pull(page) => Some(page.read(cx).thread_id()),
-                _ => None,
-            };
-            let on_screen = on_screen.map(|id| {
-                let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
-                crate::notify::screen_key(machine, id)
-            });
-            crate::notify::viewing(
-                window.window_handle().window_id().as_u64(),
-                window.is_window_active(),
-                on_screen.as_deref(),
-            );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         }
         // A pending return waits on its source window and store, which change without notifying this one. Each
