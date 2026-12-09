@@ -106,10 +106,10 @@ impl Workspace {
             .iter()
             .map(|project| project.sessions.len())
             .sum::<usize>()
-            + self.archived_code.len();
+            + self.code_list.archived.len();
         if !setup_line::newcomer(
             self.chat_sessions.loaded(),
-            self.code_overview_loaded,
+            self.code_list.loaded,
             self.chat_sessions.list().len(),
             code_sessions,
         ) {
