@@ -231,7 +231,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        match resume(place, machine, self.code_overview_loaded, |id| {
+        match resume(place, machine, self.code_list.loaded, |id| {
             self.session_by_id(id).is_some()
         }) {
             Resume::Open(place) => {
@@ -252,7 +252,7 @@ impl Workspace {
     /// Once the store's first read is in, the waiting last place opens, or the home when its session is gone. Only
     /// while the window still shows the empty chat and its scope is the same: what the person opened meanwhile stays.
     pub(super) fn settle_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.last_place_waiting.is_none() || !self.code_overview_loaded {
+        if self.last_place_waiting.is_none() || !self.code_list.loaded {
             return;
         }
         let Some(waiting) = self.last_place_waiting.take() else {
@@ -457,9 +457,9 @@ mod tests {
             workspace.auth = super::super::Auth::SignedIn;
             workspace.view = super::super::View::Chat;
             workspace.code_scope = Some("gateway|acme".into());
-            workspace.code_overview_loaded = false;
+            workspace.code_list.loaded = false;
             workspace.projects.clear();
-            workspace.archived_code.clear();
+            workspace.code_list.archived.clear();
         });
         (workspace, cx)
     }
@@ -497,7 +497,7 @@ mod tests {
         cx.run_until_parked();
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
-            workspace.code_overview_loaded = true;
+            workspace.code_list.loaded = true;
             cx.notify();
         });
         cx.run_until_parked();
@@ -517,7 +517,7 @@ mod tests {
         });
         workspace.update(cx, |workspace, cx| {
             workspace.projects = vec![project_with("t_1")];
-            workspace.code_overview_loaded = true;
+            workspace.code_list.loaded = true;
             cx.notify();
         });
         cx.run_until_parked();

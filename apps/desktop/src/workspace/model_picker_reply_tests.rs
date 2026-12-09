@@ -224,13 +224,13 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
         open(workspace, window, cx, &updates, Some("high"), None);
         set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
-        workspace.archived_code[0].clone()
+        workspace.code_list.archived[0].clone()
     });
     updates.take().1.send(Err("Model refused.".into())).unwrap();
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.composer.state(cx).note.as_deref(), Some("Model refused."));
-        workspace.archived_code = vec![session.clone()];
+        workspace.code_list.archived = vec![session.clone()];
         assert!(matches!(&workspace.view, View::Code(view) if view.id == ID));
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
     });
@@ -238,7 +238,7 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, cx| {
         assert!(workspace.composer.state(cx).note.is_none());
-        workspace.archived_code = vec![session];
+        workspace.code_list.archived = vec![session];
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         workspace.view = View::NewCode;
     });

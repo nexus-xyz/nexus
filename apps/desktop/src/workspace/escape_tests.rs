@@ -225,7 +225,7 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
     use crate::workspace::{code_title::TopPanel, link_menu::LinkPopup};
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.archived_code = vec![crate::workspace::session_keys::tests::session("session")];
+        workspace.code_list.archived = vec![crate::workspace::session_keys::tests::session("session")];
         // The person opens the pull request form, types a description and sends the create.
         workspace.open_pr_form("session", window, cx);
         let form = workspace.pr_form.as_mut().expect("the form opens");
