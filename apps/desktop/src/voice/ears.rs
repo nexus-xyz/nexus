@@ -1,7 +1,8 @@
 //! The call's ears (the web kit's) on dictation's speech path (`dictation.rs`): Gateway trades its AssemblyAI
 //! key for a short-lived token (`POST /v1/chat/voice-token`), and the app streams 16 kHz PCM to AssemblyAI's socket
-//! directly. Gateway never carries audio. The microphone is dictation's, the one chosen in Settings, and it opens only
-//! when the call starts: macOS asks for it then, the first time.
+//! directly. Gateway never carries audio. The microphone (`microphone.rs`) is the Mac's voice-processing input, which
+//! cancels Nexus's own voice, or dictation's, the one chosen in Settings. It opens only when the call starts: macOS
+//! asks for it then, the first time.
 //!
 //! Unlike dictation, a call outlives one socket. A token's session lasts five minutes, so when AssemblyAI ends it
 //! (`Termination`) the ears open a new one with a new token, and the microphone stays open. A socket that drops is
@@ -197,7 +198,7 @@ pub fn hear(runtime: &tokio::runtime::Handle, token: Token) -> Hearing {
         });
         let thread = std::thread::Builder::new().name("nexus-voice".into()).spawn(move || {
             let choice = crate::paths::dictation_microphone();
-            crate::dictation::capture(choice, audio_tx, opened_tx, running, emit)
+            super::microphone::capture(choice, audio_tx, opened_tx, running, emit)
         });
         if thread.is_err() {
             return send(&out, Heard::Failed(Problem::Failed));
