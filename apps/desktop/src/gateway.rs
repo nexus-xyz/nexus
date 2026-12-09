@@ -1300,9 +1300,9 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
-    /// Voice mode's voice: one piece of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
-    pub fn say(&self, text: String) -> crate::voice::gateway_voice::Fetching {
-        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), text)
+    /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
+    pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)
     }
 
     /// Search Gateway for the palette (`GET /v1/search`): chats, artifacts, people, teams and models.
@@ -2786,8 +2786,8 @@ mod tests {
                 all
             })
         };
-        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then an
-        // errand's action, refused in Gateway's own shape.
+        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then a
+        // new note, refused in Gateway's own shape.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (read_first, first_read) = std::sync::mpsc::channel::<()>();
@@ -2847,9 +2847,8 @@ mod tests {
         );
         assert_eq!(streamed.last(), Some(&Chunk::End));
 
-        let act = Call::Act {
-            path: "/agent/errands/i1".into(),
-            body: r#"{"action":"done"}"#.into(),
+        let act = Call::AddNote {
+            body: r#"{"text":"Aisle seats"}"#.into(),
         };
         let refused = read(
             gateway.agent_via(true, Some("https://agents.test".into()), act),
@@ -2876,7 +2875,7 @@ mod tests {
             requests[0]
         );
         assert!(
-            requests[1].starts_with("post /v1/agent/errands/i1 http/1.1\r\n"),
+            requests[1].starts_with("post /v1/agent/memory/notes http/1.1\r\n"),
             "{}",
             requests[1]
         );

@@ -36,7 +36,7 @@ pub fn start(cx: &mut App) {
 
 /// The choice as saved; the default (Standard) when there is none.
 fn saved() -> ChatWidth {
-    crate::desktop_settings::load().chat_width.unwrap_or_default()
+    super::saved::saved().chat_width().unwrap_or_default()
 }
 
 /// The choice now.
@@ -57,17 +57,14 @@ pub fn preview(next: ChatWidth, cx: &mut App) {
 /// Save `next` in the shared settings and draw every window with it. Refused, with a reason, while the Nexus app owns
 /// the settings (`desktop_settings::READ_ONLY`); then every window goes back to the saved choice.
 pub fn set(next: ChatWidth, cx: &mut App) -> Result<(), String> {
-    let saved = crate::desktop_settings::update(|settings| {
-        settings.chat_width = Some(next);
-        Ok(())
-    });
+    let saved = super::saved::saved().save_chat_width(next);
     let file = match &saved {
         Ok(_) => next,
         Err(_) => cx.try_global::<Choice>().map(|choice| choice.file).unwrap_or_default(),
     };
     cx.set_global(Choice { now: file, file });
     cx.refresh_windows();
-    saved.map(|_| ())
+    saved
 }
 
 /// Read the file again every few seconds, off the UI thread: a choice made in the Nexus app applies to every window.

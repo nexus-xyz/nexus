@@ -128,7 +128,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
-                 the task in this session: no subsession exists. Otherwise the subsession works on its own. A \
+                 the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
+                 branch the answer names. A \
                  {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
@@ -151,7 +152,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
                     "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off. Call list_projects to see them."},
-                    "repo": {"type": "string", "description": "In a project that is a folder of repositories, the one to work in: its folder name. Needed when the folder holds more than one; a local subsession gets its worktree from it."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories, the one to work in: its folder name, as list_projects lists it in repos. A local subsession gets its worktree from it. Default: the one this session works in, else the only one."},
                     "location": {"type": "string", "enum": ["auto", "cloud", "local"], "default": "auto",
                         "description": LOCATION},
                     "device": {"type": "string", "description": "The computer for a local subsession, by its name or id. Leave it out for this computer. Only this computer runs one today."}
@@ -186,7 +187,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  than 60 seconds; otherwise end your turn, and each result arrives as a message. Waits until the \
                  subsessions this session started finish (mode all) or until one result comes (mode any), or until \
                  the timeout. Answers with each finished subsession's last message, or why it failed, \
-                 framed in <nexus-session-result> tags, and which ones still run or are blocked. The answer starts \
+                 framed in <nexus-session-result> tags with its branch, base, changed files and Tests line, and which \
+                 ones still run or are blocked. The answer starts \
                  and ends with the same receipt line; keep it whole. Results you got here are not sent again. \
                  {NOT_THE_PERSON}"
             ),
@@ -206,8 +208,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": LIST,
             "title": "List subsessions",
-            "description": "Lists the subsessions this session started, with their status, cost and whether a result \
-                            waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
+            "description": "Lists the subsessions this session started, with their status, branch, base, diff stats, \
+                            cost and whether a result waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
                             limit that is null has no cap. Set all to discover peers available for messages.",
             "inputSchema": {"type":"object", "properties":{"all":{"type":"boolean","default":false}}, "additionalProperties":false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}

@@ -383,6 +383,8 @@ impl SideChat {
                     .child(div().flex_1())
                     // The session composer's mic, before Stop (`dictation.rs`).
                     .children(self.render_dictation(p, cx))
+                    // Voice mode, before Stop and Send, as the session composer's (`voice.rs`).
+                    .children(self.render_voice_button(p, cx))
                     // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there is a
                     // message, Queue (after the turn) and Send (into it now) stand beside Stop.
                     .child(toolbar_slot("side-stop-slot", busy, stop))

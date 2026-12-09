@@ -58,7 +58,7 @@ fn split_filed<'a>(groups: &'a Groups, listed: Listed<'a>) -> (Vec<Filed<'a>>, L
     let parents: HashMap<&str, &str> = listed
         .iter()
         .flat_map(|(_, sessions)| sessions)
-        .filter_map(|session| Some((session.id.as_str(), session.parent.as_deref()?)))
+        .filter_map(|session| Some((session.id.as_str(), super::session_tree::listed_parent(session)?)))
         .filter(|(_, parent)| ids.contains(parent))
         .collect();
     let rest = listed

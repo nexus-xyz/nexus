@@ -460,7 +460,7 @@ impl Workspace {
                     }
                 },
                 pinned: session.pinned,
-                linked: session.parent.is_some(),
+                linked: super::session_tree::listed_parent(session).is_some(),
                 with: Vec::new(),
             })
             .collect()

@@ -225,6 +225,8 @@ impl SideChat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A spoken turn hears that it did not go (`voice.rs`).
+        self.voice_unsent(cx);
         self.draft = super::super::uploads::ahead(draft, std::mem::take(&mut self.draft));
         let typed = self.input.read(cx).value().to_string();
         if let Some(value) = super::super::uploads::restored(&text, &typed) {

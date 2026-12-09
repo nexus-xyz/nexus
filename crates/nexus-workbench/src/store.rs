@@ -2187,6 +2187,7 @@ mod tests {
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         });
         old.summary.parent_thread_id = Some("t_parent".into());
         old.summary.source_thread_id = Some("t_source".into());

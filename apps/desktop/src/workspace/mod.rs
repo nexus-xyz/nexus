@@ -16,7 +16,6 @@ mod archive;
 mod artifact_picker;
 mod assistant;
 mod assistant_conversations;
-mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
@@ -151,6 +150,7 @@ pub(crate) mod find_query;
 mod find_reveal;
 mod floating_dock;
 mod folder_motion;
+mod foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
@@ -228,6 +228,7 @@ mod pane;
 mod pane_motion;
 mod panel_view;
 mod pay_bar;
+mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
@@ -273,6 +274,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
 mod section_pick;
@@ -320,6 +322,7 @@ mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_more;
 mod sidebar_resize;
+mod sidebar_reveal;
 mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
@@ -333,6 +336,7 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_view;
 mod team_following;
 mod team_presence;
 mod team_sessions;
@@ -398,8 +402,8 @@ actions!(workspace, [GoBack, GoForward]);
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.
 actions!(workspace, [OpenAssistant, AskAboutNexus]);
-// A new errand from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J): Errands with its New errand box.
-actions!(workspace, [NewErrand]);
+// A new conversation with Nexus from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J).
+actions!(workspace, [NewConversation]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
@@ -1354,7 +1358,9 @@ impl Workspace {
         if self.handle_detached_chat(&event, cx) {
             return;
         }
-        if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
+        // The entries tell the transcript themselves, which draws it again (`transcript/view.rs`).
+        let entries_told = live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some();
+        if entries_told {
             self.open_chat
                 .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
@@ -1836,6 +1842,8 @@ impl Workspace {
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                     self.open_chat.set_entries(entries, cx);
+                    // The panel's voice calls in this chat: their cards, which Gateway does not keep.
+                    chat_voice::restore_cards(self, &chat.id, cx);
                 }
                 self.chat_open
                     .kept
@@ -1913,6 +1921,8 @@ impl Workspace {
                 }
                 self.measure_answered(turn, true, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Complete, cx);
+                // A spoken turn hears its answer (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
             }
             Event::AnswerFailed { turn, error } if self.chat_turns.asking == Some(turn) => {
                 self.chat_turns.asking = None;
@@ -1925,6 +1935,7 @@ impl Workspace {
                 self.edit_not_sent(turn, window, cx);
                 self.measure_answered(turn, false, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Failed, cx);
+                session_voice::follow_chat(self, cx);
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
@@ -2000,7 +2011,10 @@ impl Workspace {
             | Event::AnswerFailed { .. } => {}
         }
         if streamed {
-            self.notify_main(cx);
+            // A token the entries took draws the transcript already. Only one they did not take draws the main area.
+            if !entries_told {
+                self.notify_main(cx);
+            }
             return;
         }
         self.update_code_blocker();
@@ -2351,8 +2365,6 @@ impl Workspace {
         self.open_agent(None, window, cx);
     }
 
-    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text. Over the
-    /// Assistant's thread, a new conversation.
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
     fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
@@ -2362,22 +2374,23 @@ impl Workspace {
         self.toggle_org_menu(cx);
     }
 
-    fn on_new_errand(&mut self, _: &NewErrand, window: &mut Window, cx: &mut Context<Self>) {
+    /// Cmd+Shift+J (Ctrl+Shift+J): a new conversation with Nexus. Away from the Assistant's thread, the thread opens
+    /// first, and the palette closes.
+    fn on_new_conversation(&mut self, _: &NewConversation, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_available() {
             cx.propagate();
             return;
         }
-        // Over the thread, the key starts a new conversation. Over the palette or anywhere else, a new errand.
-        if matches!(self.view, View::Page(crate::pages::PageId::Agent)) && self.overlay.palette().is_none() {
-            self.new_assistant_conversation(window, cx);
-            return;
-        }
-        let mut text = String::new();
         if self.overlay.palette().is_some() {
-            text = self.hand_off_text(cx).unwrap_or_default();
             self.close_palette(window, cx);
         }
-        self.new_errand(text, window, cx);
+        if !matches!(self.view, View::Page(crate::pages::PageId::Agent)) {
+            if !self.navigation_allowed() {
+                return;
+            }
+            self.open_agent(None, window, cx);
+        }
+        self.new_assistant_conversation(window, cx);
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -2817,6 +2830,14 @@ impl Workspace {
             _ if plain && self.question_key(key, window, cx) => {
                 cx.stop_propagation();
             }
+            // Esc in the panel during a voice call ends the call, never the panel: the next Esc closes it. With the
+            // focus in the pane, the pane's own Esc does it (in its Type box, Esc closes the box) (`chat_voice.rs`).
+            "escape" if self.panel && plain && chat_voice::pane(self, cx).is_some() => {
+                if !chat_voice::pane_focused(self, window, cx) {
+                    chat_voice::end(self, window, cx);
+                    cx.stop_propagation();
+                }
+            }
             "escape" if self.esc_stops_turn() => {
                 self.stop(window, cx);
                 cx.stop_propagation();
@@ -3009,10 +3030,8 @@ impl Workspace {
         match &self.view {
             View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
             View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
-            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
-            View::Page(id) if self.assistant_titled(*id, cx) => {
-                self.render_assistant_title(palette, cx).into_any_element()
-            }
+            // The thread's empty title with ⋯ (`assistant_title.rs`).
+            View::Page(id) if self.assistant_titled(*id) => self.render_assistant_title(palette, cx).into_any_element(),
             _ => self.render_chat_title(palette, cx).into_any_element(),
         }
     }
@@ -3048,6 +3067,9 @@ impl Render for Workspace {
         }
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
+        // The window's wash and the pane's veil leave out the strip a Code session's transcript paints itself (`foot_fade.rs`); the dock
+        // marks it again as this frame lays out.
+        foot_fade::clear(window);
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
@@ -3210,7 +3232,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_assistant))
             .on_action(cx.listener(Self::on_ask_about_nexus))
             .on_action(cx.listener(Self::on_switch_account))
-            .on_action(cx.listener(Self::on_new_errand))
+            .on_action(cx.listener(Self::on_new_conversation))
             // The mouse's back and forward buttons (X11's buttons 8 and 9, Wayland's BTN_SIDE and BTN_EXTRA), as in a
             // browser. The session browser takes them first for its page (`side/browser`).
             .on_mouse_down(
@@ -3241,7 +3263,9 @@ impl Render for Workspace {
             .text_color(palette.foreground)
             // The window's wash (`frost.rs`). Off onboarding, the veil over all of it but the sidebar card, then the card.
             // First-run setup keeps its own layout: no card hole, no backdrop, no card.
-            .child(crate::frost::ground(look))
+            .child(crate::frost::ground(look, |window, paint| {
+                foot_fade::paint_ground(window, paint)
+            }))
             .when(!onboarding, |root| {
                 root.when(!ide, |root| root.children(self.render_pane_ground(look)))
                     .child(self.render_backdrop_layer(palette, cx))
@@ -3342,14 +3366,22 @@ impl Workspace {
             return blocker;
         }
         match &self.view {
-            View::Chat => self.render_chat(palette, cx).into_any_element(),
+            View::Chat => {
+                let chat = self.render_chat(palette, cx).into_any_element();
+                // A voice call's pane beside the chat (`session_voice.rs`).
+                session_voice::beside(self, chat, window, palette, cx)
+            }
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
             View::Code(view) => {
                 let session = self.render_code(view, palette, cx);
                 // A voice call's pane beside the session (`session_voice.rs`).
                 session_voice::beside(self, session, window, palette, cx)
             }
-            View::NewCode => self.render_new_code(palette, cx).into_any_element(),
+            View::NewCode => {
+                let home = self.render_new_code(palette, cx).into_any_element();
+                // A voice call opened here, before its session exists (`session_voice.rs`).
+                session_voice::beside(self, home, window, palette, cx)
+            }
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),
@@ -3374,9 +3406,7 @@ impl Workspace {
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
-                Some((id, view)) if self.assistant_strip(*id, cx) => {
-                    self.render_assistant(*id, view.clone(), palette, cx)
-                }
+                Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
                 Some((_, view)) => div().size_full().child(view.clone()).into_any_element(),
                 None => div().into_any_element(),
             },

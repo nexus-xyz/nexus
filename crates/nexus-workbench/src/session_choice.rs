@@ -451,6 +451,8 @@ impl Workbench {
             ChildAdmission::Preview,
         )?;
         let review = checkout.review_number();
+        // The card's "New worktree in …": the repository chosen in a folder of repositories.
+        let workspace = checkout.repository();
         let project = checkout.project;
         if let Some(model) = model? {
             preview.summary.model = Some(model);
@@ -492,7 +494,7 @@ impl Workbench {
                         via: Some(preview.summary.via),
                         model: preview.summary.model,
                         permission_mode: preview.summary.permission_mode,
-                        workspace: project.path,
+                        workspace,
                         can_remember: identity.is_some() && review.is_none(),
                         cross_project,
                         review,
@@ -534,9 +536,13 @@ impl Workbench {
             }
             return Ok(here());
         }
-        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|summary| {
-            let runs_as = self.runs_as(&summary);
-            json!({"choice":"new", "session_id":summary.id, "branch":summary.worktree.map(|w|w.branch), "status":"starting", "runsAs":runs_as})
+        // Its branch is named before its worktree is made: the reply gives it although the worktree comes after.
+        self.start_child_with_project(parent, child, Some(&project.id)).await.map(|started| {
+            let runs_as = self.runs_as(&started.summary);
+            let branch = started
+                .branch
+                .or_else(|| started.summary.worktree.map(|w| w.branch));
+            json!({"choice":"new", "session_id":started.summary.id, "branch":branch, "status":"starting", "runsAs":runs_as})
         })
     }
 }

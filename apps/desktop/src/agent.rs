@@ -69,40 +69,9 @@ pub enum Call {
         path: String,
         body: String,
     },
-    /// `GET /agent/memory`, `GET /agent/approvals/settings` or `GET /agent/errands`.
+    /// `GET /agent/memory` or `GET /agent/approvals/settings`.
     Memory,
     Approvals,
-    Errands,
-    /// `GET` one errand, or `POST` one of its actions: its path from [`Call::errand`] or [`Call::act`].
-    Errand {
-        path: String,
-    },
-    Act {
-        path: String,
-        body: String,
-    },
-    /// `POST /agent/errands` with `{"goal"}`: a new errand.
-    OpenErrand {
-        body: String,
-    },
-    /// `PATCH /agent/errands/{id}`: rename, pin, archive or mark done.
-    EditErrand {
-        path: String,
-        body: String,
-    },
-    /// `POST /agent/errands/{id}/messages` with `{"message"}`: a reply about one errand, in its thread.
-    ReplyErrand {
-        path: String,
-        body: String,
-    },
-    /// `GET /agent/errands/{id}/handoff`: the errand as a session's prompt.
-    ErrandHandoff {
-        path: String,
-    },
-    /// `POST /agent/errands/{id}/handoff` with `{}`: the errand records "Handed off to a session".
-    HandedOff {
-        path: String,
-    },
     /// `DELETE` every note, one note or one rule, or every rule: a path from the constructors below.
     Delete {
         path: String,
@@ -145,18 +114,6 @@ pub enum Call {
     Vault(nexus_desktop_core::agent_vault::Request),
     /// `GET /agent/brief/today`: today's morning brief.
     Brief,
-    /// `GET /agent/projects/view?…`: one project's page, its path from [`Call::project_view`].
-    ProjectView {
-        path: String,
-    },
-    /// `POST /agent/projects/link` with `{"name","projectId"}`: a name-only project binds to its Gateway project.
-    LinkProject {
-        body: String,
-    },
-    /// `POST /agent/memory/notes` with `{"text","project"}`: a note in "What Nexus knows here".
-    AddProjectNote {
-        body: String,
-    },
     /// `GET /agent/watches` (the list), or `GET /agent/watches/{id}` (one, with its history).
     Watches {
         path: String,
@@ -215,64 +172,6 @@ impl Call {
     /// Compact conversation `id` now.
     pub fn compact(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_conversations::compact_path(id).map(|path| Call::Compact { path })
-    }
-
-    pub fn errand(id: &str) -> Option<Call> {
-        rules::errand_one_path(id).map(|path| Call::Errand { path })
-    }
-
-    pub fn act(id: &str, action: nexus_desktop_core::agent_errands::Action) -> Option<Call> {
-        let body = action.body();
-        let path = rules::errand_one_path(id)?;
-        rules::errand_action(Some(&body)).then_some(Call::Act { path, body })
-    }
-
-    pub fn open_errand(goal: &str, project: Option<&str>) -> Option<Call> {
-        let body = nexus_desktop_core::agent_errands::goal_body(goal, project);
-        rules::errand_goal(Some(&body)).then_some(Call::OpenErrand { body })
-    }
-
-    /// A new errand in a Gateway project, by its id.
-    pub fn open_errand_in(goal: &str, project_id: &str) -> Option<Call> {
-        let body = nexus_desktop_core::agent_projects::goal_body_in(goal, project_id);
-        rules::errand_goal(Some(&body)).then_some(Call::OpenErrand { body })
-    }
-
-    /// One project's page: by its Gateway id when it has one, else by its name.
-    pub fn project_view(id: Option<&str>, name: &str) -> Option<Call> {
-        rules::project_view_path(id, name).map(|path| Call::ProjectView { path })
-    }
-
-    pub fn link_project(name: &str, project_id: &str) -> Option<Call> {
-        let body = nexus_desktop_core::agent_projects::link_body(name, project_id);
-        rules::project_link_body(Some(&body)).then_some(Call::LinkProject { body })
-    }
-
-    pub fn add_project_note(text: &str, view: &nexus_desktop_core::agent_projects::ProjectView) -> Option<Call> {
-        let body = nexus_desktop_core::agent_projects::project_note_body(text, view);
-        rules::project_note_body(Some(&body)).then_some(Call::AddProjectNote { body })
-    }
-
-    pub fn edit_errand(id: &str, edit: &nexus_desktop_core::agent_errands::Edit) -> Option<Call> {
-        let body = edit.body();
-        let path = rules::errand_one_path(id)?;
-        rules::errand_edit(Some(&body)).then_some(Call::EditErrand { path, body })
-    }
-
-    pub fn reply_errand(id: &str, message: &str) -> Option<Call> {
-        let body = nexus_desktop_core::agent_errands::message_body(message.trim());
-        let path = rules::errand_messages_path(id)?;
-        rules::errand_message(Some(&body)).then_some(Call::ReplyErrand { path, body })
-    }
-
-    /// Read the errand's hand-off prompt.
-    pub fn errand_handoff(id: &str) -> Option<Call> {
-        rules::errand_handoff_path(id).map(|path| Call::ErrandHandoff { path })
-    }
-
-    /// Record that the errand was handed off to a session. The desktop cannot know the session's link.
-    pub fn handed_off(id: &str) -> Option<Call> {
-        rules::errand_handoff_path(id).map(|path| Call::HandedOff { path })
     }
 
     /// Forget one note, or every note with None.
@@ -400,27 +299,9 @@ impl Call {
                 Some(body.clone()),
             ),
             Call::Approvals => (Method::GET, rules::APPROVALS_SETTINGS_PATH.into(), None),
-            Call::Errands => (Method::GET, rules::ERRANDS_PATH.into(), None),
-            Call::Errand { path } => (Method::GET, path.clone(), None),
-            Call::Act { path, body } | Call::EditNote { path, body } => {
-                let method = if matches!(self, Call::Act { .. }) {
-                    Method::POST
-                } else {
-                    Method::PATCH
-                };
-                (method, path.clone(), Some(body.clone()))
-            }
-            Call::OpenErrand { body } => (Method::POST, rules::ERRANDS_PATH.into(), Some(body.clone())),
-            Call::EditErrand { path, body } => (Method::PATCH, path.clone(), Some(body.clone())),
-            Call::ReplyErrand { path, body } => (Method::POST, path.clone(), Some(body.clone())),
-            Call::ErrandHandoff { path } => (Method::GET, path.clone(), None),
-            Call::HandedOff { path } => (Method::POST, path.clone(), Some("{}".into())),
+            Call::EditNote { path, body } => (Method::PATCH, path.clone(), Some(body.clone())),
             Call::Delete { path } => (Method::DELETE, path.clone(), None),
-            Call::AddNote { body } | Call::AddProjectNote { body } => {
-                (Method::POST, rules::MEMORY_ADD_PATH.into(), Some(body.clone()))
-            }
-            Call::ProjectView { path } => (Method::GET, path.clone(), None),
-            Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
+            Call::AddNote { body } => (Method::POST, rules::MEMORY_ADD_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
             Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
             Call::SaveLine { body } | Call::SaveTrust { body } => {
@@ -1317,16 +1198,16 @@ mod tests {
         let wire = Wire {
             message: "plan dinner".into(),
             context: vec![(ContextKind::Connector, "gmail".into())],
-            skill: Some("errand"),
+            skill: Some("watch"),
         };
-        let Some(Call::Ask { body }) = pane.ask_with("/errand @Gmail plan dinner", wire, now) else {
+        let Some(Call::Ask { body }) = pane.ask_with("/watch @Gmail plan dinner", wire, now) else {
             panic!("asks")
         };
         assert_eq!(
             body,
-            r#"{"message":"plan dinner","stream":true,"context":[{"kind":"connector","id":"gmail"}],"skill":"errand"}"#
+            r#"{"message":"plan dinner","stream":true,"context":[{"kind":"connector","id":"gmail"}],"skill":"watch"}"#
         );
-        assert_eq!(pane.entries, vec![Entry::User("/errand @Gmail plan dinner".into())]);
+        assert_eq!(pane.entries, vec![Entry::User("/watch @Gmail plan dinner".into())]);
         pane.ask_chunk(head(200, "text/event-stream"), now);
         pane.ask_chunk(Chunk::Broken, now);
         let Some(Call::Ask { body: again }) = pane.retry(now) else {

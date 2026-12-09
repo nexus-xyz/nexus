@@ -6,7 +6,7 @@ import { answerText } from "@/answer-text";
 import { useAnswerSpeech } from "@/answer-speech";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
-import { WHAT_IS_SENT, reportBody } from "@/report";
+import { WHAT_IS_SENT, reportBody, type SharedAnswerContext } from "@/report";
 import { ReportChoices, useReportSender } from "@/report-sheet";
 import { device } from "@/reporting";
 import { Sheet, SheetRow } from "@/sheet";
@@ -19,8 +19,10 @@ export type AnswerMenuTarget = Pick<ChatSessionMessage, "id" | "content" | "mode
  * says what goes with it, and sends it to Nexus's team (`report.ts`). One sheet changes its content step by step: iOS
  * drops a modal presented while another is closing. A failed send stays in the sheet with its reason, to try again.
  */
-export function AnswerSheet({ answer, onClose, onCopied, onReported, onQuote }: {
+export function AnswerSheet({ answer, shared, onClose, onCopied, onReported, onQuote }: {
   answer: AnswerMenuTarget | null;
+  /** The shared chat the answer is in, so a report names it and who shared it (`report.ts`). */
+  shared?: SharedAnswerContext;
   onClose: () => void;
   onCopied: () => void;
   onReported: () => void;
@@ -42,7 +44,7 @@ export function AnswerSheet({ answer, onClose, onCopied, onReported, onQuote }: 
 
   const send = (reason: AnswerReportReason) => {
     if (!answer) return;
-    sendReport(reportBody(answer, reason, device), () => {
+    sendReport(reportBody(answer, reason, device, shared), () => {
       onClose();
       onReported();
     });
