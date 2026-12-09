@@ -26,6 +26,9 @@ pub(crate) mod http;
 pub(crate) mod keychain;
 pub(crate) mod launch;
 pub(crate) mod layout_dump;
+// Debug builds only: a release build has no driver socket at all.
+#[cfg(debug_assertions)]
+pub(crate) mod debug_driver;
 pub(crate) mod library;
 pub(crate) mod links;
 pub(crate) mod live_fields;

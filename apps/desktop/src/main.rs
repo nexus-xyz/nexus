@@ -341,6 +341,9 @@ fn main() {
         let window_at_launch = !(menu_bar_only || prefs::autostarted());
         // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`services/layout_dump.rs`, `polish/`).
         layout_dump::start(cx);
+        // A QA runner's socket, with NEXUS_DEBUG_DRIVER=<port>, in debug builds (`services/debug_driver.rs`).
+        #[cfg(debug_assertions)]
+        services::debug_driver::start(cx);
         // The tray item: with it, closing the window keeps the app running there. Without one (no
         // StatusNotifierItem host or libappindicator), closing the window quits. With a window at launch, it goes up
         // once that window has drawn (`launch.rs`).

@@ -7552,6 +7552,15 @@ impl Window {
         self.a11y.debug_tree_json()
     }
 
+    /// Nexus: builds the accessibility tree from the next frame on, as if assistive technology had connected, so
+    /// [`Self::debug_a11y_tree_json`] has a tree with no screen reader running. The platform adapter still gets
+    /// updates only once it is active itself (`update_if_active`).
+    pub fn force_a11y_active(&mut self) {
+        if self.a11y.force_active() {
+            self.refresh();
+        }
+    }
+
     /// Register a listener for an accessibility action on a specific node.
     /// The listener will be called when a screen reader requests the given
     /// action on the node identified by `node_id`.
