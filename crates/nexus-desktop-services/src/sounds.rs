@@ -23,7 +23,7 @@ impl Cue {
 }
 
 /// How loud, from 0 to 1: under the system's alert volume, so it reads as a tap, not an alert.
-#[cfg_attr(any(test, not(target_os = "macos")), allow(dead_code))]
+#[cfg_attr(any(test, feature = "test-support", not(target_os = "macos")), allow(dead_code))]
 const VOLUME: f32 = 0.25;
 
 /// Whether a cue may play: the setting is on, motion is not reduced, and the window is in front.
@@ -59,7 +59,7 @@ mod platform {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
 mod platform {
     pub fn play(_cue: super::Cue) {}
 }
