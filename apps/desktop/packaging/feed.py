@@ -34,6 +34,7 @@ PACKAGES = [
     ("macos-arm64-dmg", "darwin-aarch64-dmg", "macos-arm64.dmg"),
     ("windows-x86_64-nsis", "windows-x86_64-exe", "windows-x86_64.exe"),
     ("linux-x86_64-tarball", "linux-x86_64-tarball", "linux-x86_64.tar.xz"),
+    ("macos-x86_64-dmg", "darwin-x86_64-dmg", "macos-x86_64.dmg"),
 ]
 HOST_ARCHES = ["x86_64", "aarch64"]
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$")

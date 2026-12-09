@@ -443,6 +443,16 @@ impl Runs {
         });
     }
 
+    /// A voice call in the session ended: its end-of-call card goes in the session's log, here or on its server.
+    pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
+        match self {
+            Runs::Here(runner) => runner.voice_call(thread_id, call),
+            Runs::There(relay) => relay.run("wb_voice_call", json!({ "threadId": thread_id, "call": call }), |_| {
+                None
+            }),
+        }
+    }
+
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         match self {
             Runs::Here(runner) => runner.queue_cancel(thread_id, seq),

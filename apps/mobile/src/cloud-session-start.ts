@@ -1,12 +1,63 @@
-import { agentConfiguredProvider, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
+import { agentConfiguredProvider, CoreError, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
 import { normalizeRepoInput, type CloudSessionAgent } from "@nexus/kit/cloud-session-helpers";
 import { agentSetupAvailable } from "./agent-steps";
 
+/** A session with no repository sends neither `repo` nor `projectId`: its machine starts with an empty workspace. */
 export type CloudStartTarget =
   | { kind: "repository"; repo: string; manual: boolean }
-  | { kind: "project"; projectId: string };
+  | { kind: "project"; projectId: string }
+  | { kind: "none" };
 
 export type CloudStartSource = CloudStartTarget["kind"];
+
+const SOURCES: readonly { id: CloudStartSource; label: string }[] = [
+  { id: "repository", label: "Repository" },
+  { id: "project", label: "Project" },
+  { id: "none", label: "No repository" },
+];
+
+/** The "Start from" choices. After Gateway refused a start with no repository, that choice is gone. */
+export function cloudStartSources(noRepoRefused: boolean): readonly { id: CloudStartSource; label: string }[] {
+  return noRepoRefused ? SOURCES.filter(({ id }) => id !== "none") : SOURCES;
+}
+
+/** The choice to show: `choice` while it is offered, else Repository. */
+export function shownCloudStartSource(choice: string | undefined, sources: readonly { id: CloudStartSource }[]): CloudStartSource {
+  return sources.find(({ id }) => id === choice)?.id ?? "repository";
+}
+
+/** What the form starts from, or undefined while the chosen source has nothing picked. */
+export function cloudStartTarget({ source, repo, manual, projectId }: {
+  source: CloudStartSource;
+  repo: string;
+  manual: boolean;
+  projectId: string | undefined;
+}): CloudStartTarget | undefined {
+  switch (source) {
+    case "repository": return repo.trim() ? { kind: source, repo, manual } : undefined;
+    case "project": return projectId ? { kind: source, projectId } : undefined;
+    case "none": return { kind: source };
+  }
+}
+
+export const NO_REPO_UNAVAILABLE = "Sessions without a repository aren't available here.";
+
+/** Codes of a 400 or 422 from `POST /v1/sessions` that name a field other than the repository. */
+const OTHER_FIELD_CODES: ReadonlySet<string> = new Set([
+  "invalid_agent", "invalid_model", "model_required", "unknown_model", "model_coming_soon", "unsupported_cloud_model",
+  "agent_model_mismatch", "invalid_prompt", "invalid_started_by", "idempotency_key_required", "idempotency_key_reused",
+  "project_id_unsupported", "payer_unsupported",
+]);
+
+/**
+ * Whether Gateway refused `body` for having no repository. The contract has no code for this refusal: a Gateway that
+ * needs a repository answers `invalid_repo` (or `repo_required`). A 400 or 422 that names no other field counts too.
+ */
+export function noRepoRefusal(error: unknown, body: CreateSession): boolean {
+  if (!(error instanceof CoreError) || body.repo !== undefined || body.projectId !== undefined) return false;
+  if (error.code === "invalid_repo" || error.code === "repo_required") return true;
+  return (error.status === 400 || error.status === 422) && !OTHER_FIELD_CODES.has(error.code ?? "");
+}
 
 export function cloudSessionBody({ target, agent, model, prompt, title, payer }: {
   target: CloudStartTarget;
@@ -21,6 +72,7 @@ export function cloudSessionBody({ target, agent, model, prompt, title, payer }:
   switch (target.kind) {
     case "repository": return { repo: target.manual ? normalizeRepoInput(target.repo) : target.repo, ...details };
     case "project": return { projectId: target.projectId, ...details };
+    case "none": return details;
   }
 }
 

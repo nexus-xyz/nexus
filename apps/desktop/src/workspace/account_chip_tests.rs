@@ -4,7 +4,7 @@ use nexus_workbench::event::{SessionAgent, Via};
 use nexus_workbench::plans::{PlanUsage, read_claude};
 use serde_json::json;
 
-use super::{account_choices, left};
+use super::{account_choices, left, next_account};
 use crate::code_run::AgentAccess;
 use crate::palette::{Palette, ThemeChoice};
 use crate::workspace::new_code::LaunchMenu;
@@ -51,6 +51,24 @@ fn choices_are_signed_in_logins_one_per_email_keeping_the_active_one() {
         [(Some("a_2".to_string()), true), (Some("a_1".to_string()), false)]
     );
     assert_eq!(account_choices(&plans, SessionAgent::Codex).len(), 1);
+}
+
+#[test]
+fn next_account_steps_after_the_active_one_and_wraps() {
+    let own = login(None, "own@acme.dev", 0., 0.);
+    let mut work = login(Some("a_1"), "work@acme.dev", 0., 0.);
+    let home = login(Some("a_2"), "home@acme.dev", 0., 0.);
+    // One account: nothing to step to.
+    assert_eq!(next_account(&[&own]), None);
+    // None active: the chip shows the first, so the second is next.
+    assert_eq!(next_account(&[&own, &work, &home]), Some(Some("a_1".into())));
+    work.active = true;
+    assert_eq!(next_account(&[&own, &work, &home]), Some(Some("a_2".into())));
+    // The last wraps round to the first, the agent's own login.
+    work.active = false;
+    let mut last = home.clone();
+    last.active = true;
+    assert_eq!(next_account(&[&own, &work, &last]), Some(None));
 }
 
 #[test]

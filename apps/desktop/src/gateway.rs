@@ -9,6 +9,8 @@
 //! all of them ([`Gateway::window`]).
 
 #[cfg(test)]
+mod busy_model_tests;
+#[cfg(test)]
 mod chat_authority_tests;
 #[cfg(test)]
 mod credential_tests;
@@ -400,6 +402,13 @@ pub struct Gateway {
 
 /// The Gateway the app uses now, for the usage signals' loop (`Gateway::start`): the newest one made.
 static SIGNALS_INNER: Mutex<std::sync::Weak<Inner>> = Mutex::new(std::sync::Weak::new());
+
+/// The signed-in or signed-out client of the Gateway in use now, for a reader that runs apart from the windows
+/// (`services/client_notices.rs`). None before the first Gateway starts.
+pub(crate) fn current_client() -> Option<Client> {
+    let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
+    inner.client.lock().ok().map(|client| client.clone())
+}
 
 /// What every window shares: the runtime, the address and the signed-in client.
 struct Inner {
@@ -2396,48 +2405,76 @@ impl Gateway {
                 let sent = nexus_desktop_core::metrics::now_ms();
                 let mut first = true;
                 let mut stored = false;
-                chat_authority(&auth, expected)?;
-                let outcome = client
-                    .stream_chat_message(&id, body, |chunk| {
-                        if !stored && let Some(question) = chunk.pointer("/nexus/question") {
-                            stored = true;
-                            gateway.send_read(
-                                &auth,
-                                expected,
-                                Event::Asked {
-                                    turn,
-                                    question: crate::model::Stored::from_message(question),
-                                },
-                            );
-                        }
-                        let tool = chunk.pointer("/nexus/tool");
-                        let writing = tool.and_then(|tool| tool.get("name")).and_then(Value::as_str);
-                        let running =
-                            tool.and_then(|tool| tool.get("status")).and_then(Value::as_str) == Some("running");
-                        if matches!(writing, Some("write_page" | "edit_page")) && running {
-                            gateway.send_read(&auth, expected, Event::WritingPage { turn });
-                        }
-                        if writing == Some("web_search") && running {
-                            gateway.send_read(&auth, expected, Event::SearchingWeb { turn });
-                        }
-                        if let Some(delta) = sse::delta(chunk) {
-                            if first {
-                                first = false;
-                                crate::measure::mark(nexus_desktop_core::metrics::FIRST_TOKEN_CORE);
-                                crate::measure::mark_at(nexus_desktop_core::metrics::SEND_CORE, sent);
+                // A busy model is asked again with the send's own key ([`nexus_remote::retry`]), and only before
+                // Gateway stored the question or streamed a word: then a resend cannot repeat anything.
+                let key = uuid::Uuid::new_v4().to_string();
+                let mut retry = nexus_remote::retry::BusyModel::default();
+                let outcome = loop {
+                    retry.send();
+                    chat_authority(&auth, expected)?;
+                    let sent = client
+                        .stream_chat_message(&id, body.clone(), Some(&key), |chunk| {
+                            if !stored && let Some(question) = chunk.pointer("/nexus/question") {
+                                stored = true;
+                                gateway.send_read(
+                                    &auth,
+                                    expected,
+                                    Event::Asked {
+                                        turn,
+                                        question: crate::model::Stored::from_message(question),
+                                    },
+                                );
                             }
-                            streamed.push_str(delta);
-                            gateway.send_read(
-                                &auth,
-                                expected,
-                                Event::Delta {
-                                    turn,
-                                    text: delta.to_string(),
-                                },
-                            );
+                            let tool = chunk.pointer("/nexus/tool");
+                            let writing = tool.and_then(|tool| tool.get("name")).and_then(Value::as_str);
+                            let running =
+                                tool.and_then(|tool| tool.get("status")).and_then(Value::as_str) == Some("running");
+                            if matches!(writing, Some("write_page" | "edit_page")) && running {
+                                gateway.send_read(&auth, expected, Event::WritingPage { turn });
+                            }
+                            if writing == Some("web_search") && running {
+                                gateway.send_read(&auth, expected, Event::SearchingWeb { turn });
+                            }
+                            if let Some(delta) = sse::delta(chunk) {
+                                if first {
+                                    first = false;
+                                    crate::measure::mark(nexus_desktop_core::metrics::FIRST_TOKEN_CORE);
+                                    crate::measure::mark_at(nexus_desktop_core::metrics::SEND_CORE, sent);
+                                }
+                                streamed.push_str(delta);
+                                gateway.send_read(
+                                    &auth,
+                                    expected,
+                                    Event::Delta {
+                                        turn,
+                                        text: delta.to_string(),
+                                    },
+                                );
+                            }
+                        })
+                        .await;
+                    match sent {
+                        Ok(outcome) => {
+                            retry.answered();
+                            break outcome;
                         }
-                    })
-                    .await?;
+                        Err(nexus_client::Error::Core(error))
+                            if !stored
+                                && streamed.is_empty()
+                                && nexus_remote::retry::busy_model(error.status, error.code.as_deref()) =>
+                        {
+                            let retry_after = error.interval.map(|seconds| seconds.ceil() as u64);
+                            match retry.busy(retry_after) {
+                                Some(wait) => tokio::time::sleep(wait).await,
+                                None => return Err(nexus_client::Error::Core(error)),
+                            }
+                        }
+                        Err(error) => {
+                            retry.failed();
+                            return Err(error);
+                        }
+                    }
+                };
                 let stored = crate::model::content(&outcome.message);
                 let page = PageBlock::from_message(&outcome.message);
                 let sources = nexus_desktop_core::chat::web_sources(&outcome.message);

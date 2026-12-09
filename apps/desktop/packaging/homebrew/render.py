@@ -23,9 +23,9 @@ CASK = """\
 # Source: {manifest_url}
 cask "nexus-desktop" do
   version "{version}"
-  sha256 "{sha256}"
 
-  url "https://downloads.nexus.inc/desktop/stable/#{{version}}/nexus-desktop-#{{version}}-macos-arm64.dmg"
+{arches}
+
   name "Nexus"
   desc "Open-source AI IDE that runs coding agents side by side"
   homepage "https://nexus.inc/"
@@ -39,7 +39,6 @@ cask "nexus-desktop" do
 
   # The app updates itself from the same signed feed. `brew upgrade --greedy` also works.
   auto_updates true
-  depends_on arch: :arm64
   depends_on :macos
 
   app "Nexus.app"
@@ -53,6 +52,13 @@ cask "nexus-desktop" do
   ]
 end
 """
+
+# Homebrew's CPU blocks, and the disk image each one downloads: (block, download kind, the file's name after the version).
+CASK_ARCHES = [
+    ("on_arm", "macos-arm64-dmg", "macos-arm64.dmg"),
+    ("on_intel", "macos-x86_64-dmg", "macos-x86_64.dmg"),
+]
+
 
 def fail(message):
     sys.exit(f"render.py: {message}")
@@ -76,10 +82,18 @@ def stable_version(doc):
 
 def cask(doc, manifest_url):
     version = stable_version(doc)
-    url, sha = checked(doc.get("downloads", {}).get("macos-arm64-dmg", {}), "downloads.macos-arm64-dmg")
-    if url != f"{HOST}desktop/stable/{version}/nexus-desktop-{version}-macos-arm64.dmg":
-        fail(f"unexpected dmg url: {url}")
-    return CASK.format(manifest_url=manifest_url, version=version, sha256=sha)
+    blocks = []
+    for block, kind, suffix in CASK_ARCHES:
+        url, sha = checked(doc.get("downloads", {}).get(kind, {}), f"downloads.{kind}")
+        if url != f"{HOST}desktop/stable/{version}/nexus-desktop-{version}-{suffix}":
+            fail(f"unexpected {kind} url: {url}")
+        blocks += [
+            f"  {block} do",
+            f'    url "https://downloads.nexus.inc/desktop/stable/#{{version}}/nexus-desktop-#{{version}}-{suffix}"',
+            f'    sha256 "{sha}"',
+            "  end",
+        ]
+    return CASK.format(manifest_url=manifest_url, version=version, arches="\n".join(blocks))
 
 
 def main():
