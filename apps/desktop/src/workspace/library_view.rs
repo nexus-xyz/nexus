@@ -166,11 +166,11 @@ impl Workspace {
     }
 
     /// The type chip in force under This session for the session on show: All unless it made both types.
-    pub(super) fn type_chip(&self) -> artifact_list::TypeChip {
+    pub(super) fn type_chip(&self, cx: &App) -> artifact_list::TypeChip {
         let picked = self
             .library
             .type_chips
-            .get(&self.artifact_scope_key())
+            .get(&self.artifact_scope_key(cx))
             .copied()
             .unwrap_or_default();
         picked.in_force(self.side.made())
@@ -178,7 +178,7 @@ impl Workspace {
 
     /// Pick a type chip for the session on show.
     pub(super) fn set_type_chip(&mut self, chip: artifact_list::TypeChip, cx: &mut Context<Self>) {
-        self.library.type_chips.insert(self.artifact_scope_key(), chip);
+        self.library.type_chips.insert(self.artifact_scope_key(cx), chip);
         self.library.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -445,7 +445,7 @@ impl Workspace {
         };
         let short = shape == PageToolbar::StackedShort;
         let made = self.side.made();
-        let chip = self.type_chip();
+        let chip = self.type_chip(cx);
         let lists = match &state.lists {
             Some(Ok(lists)) => Some(lists),
             _ => None,

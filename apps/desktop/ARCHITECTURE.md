@@ -107,8 +107,10 @@ Where step 3 stands for the chat:
 - The open chat's entries are an entity too (`ChatEntries`, in `open_chat.rs`), read with `entries(cx)` and changed
   with `edit_entries`. The transcript view holds that entity while it draws, so each row reads its entry there and
   builds its views with the same `cx`.
-- Next: the transcript view observes the entries, and a streamed token notifies them, not the main area.
-  Then a token redraws the transcript alone, not the column around it.
+- `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
+- The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
+- Next: a streamed token notifies the entries, not the main area.
+  GPUI still draws a notified view's parents, so the main area's own draw must get cheap first.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -173,6 +175,9 @@ These stay in render, because each reads this frame or follows something that ca
   It picks the bar's step from the last frame's measures.
 - `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
   An animation moves by frames, so its clock reads each frame.
+- `sync_chat_list` runs in the chat transcript's own draw, not in `Workspace::render`.
+  It measures the list again for the entries, the open editor, the loading line and the notice.
+  The notice alone has about 40 writers, so no event covers every input yet.
 - `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
   Those change without notifying this window.
 - `pages::Theme` is one global for all windows. Each window sets it before its pages draw.
