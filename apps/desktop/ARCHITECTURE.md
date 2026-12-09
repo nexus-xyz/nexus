@@ -104,11 +104,75 @@ Where step 3 stands for the chat:
   Each sends a typed change event.
 - The chat's transcript is a view of its own (`ChatTranscript`, `transcript/view.rs`), as a Code session's is.
   Its list's rows draw through it.
-- The open chat's entries are still a plain list on `OpenChat`.
-  Each entry owns its answer's text view (an entity), and the transcript's draw reads the entries
-  while it builds their views with `cx`. So the entries can't simply move behind an entity read.
-  The next step moves the entries into that view, so it owns them and its rows read them there.
-  Streamed tokens would then redraw that view, not the whole window.
+- The open chat's entries are an entity too (`ChatEntries`, in `open_chat.rs`), read with `entries(cx)` and changed
+  with `edit_entries`. The transcript view holds that entity while it draws, so each row reads its entry there and
+  builds its views with the same `cx`.
+- `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
+- The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
+- A streamed token notifies the entries, not the main area. GPUI still draws a notified view's parents, so the main
+  area draws with the transcript.
+- Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
+
+Where moving methods out of `workspace/mod.rs` stands:
+
+- The groups with a feature file to go to have moved (the terminal handoff, the Code store reads, the runner wiring
+  and its events).
+- What is left is the constructor (`with_machine_source`), the event handler (`handle`), `render`, the title bar and
+  the window's key router (`on_keystroke`).
+- The first three are where most open teammate PRs edit `mod.rs`, so they move once those land.
+- The key router has no feature file to join, and a new `impl Workspace` file would grow the guardrail's count.
+  It moves when the keys it routes have owners of their own (the composer, the model picker, the palette).
+
+## Plan for step 4: the crate split
+
+Today the whole app is one crate, `nexus-desktop-gpui`, about 450,000 lines with tests.
+A change anywhere rebuilds all of it.
+Rust keeps every `impl` block of a type in the crate that defines it, and 233 files under `workspace/` add
+`impl Workspace`. So a feature can leave for its own crate only once it no longer adds `impl Workspace`.
+
+The crates, from the bottom up. Each one uses only the crates listed before it.
+
+1. `nexus-desktop-ui`: `src/ui`. No app state.
+   It reads and writes its saved choices through the `Saved` trait (`ui/saved.rs`), which `main` installs.
+   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` moves into it (`file_icons` already did).
+2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
+   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
+   `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
+   implements.
+3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
+   `ChatEntries`, `PlanProbe`, ...).
+   Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.
+   A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so `Entry` moves out of
+   `workspace/transcript.rs` first.
+4. One crate per feature (chat, Code session, pages, side tools), each when its folder has no `impl Workspace` and no
+   `crate::workspace` path.
+   A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
+   (`code_view/transcript_view.rs`).
+   Today `pages` has 35 files that use `crate::workspace` and `side` has 12.
+5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
+
+How each move ships:
+
+- A moved module stays reachable at its old path with a `pub use` re-export, as in step 2, so open branches keep
+  compiling.
+- One crate per PR, move only.
+- Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
+  Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
+  A lower layer does not count. A folder at zero on all three is ready to move.
+- Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
+- The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
+  `main.rs` re-exports from the same layer.
+
+What the `ui` crate's PR also carries, beyond its imports:
+
+- Translations. `rust_i18n::i18n!` builds one table per crate, and `t!` reads its own crate's table.
+  Ten `ui` files call `t!`, and `ui/i18n.rs` holds the app's `i18n!`. So each crate calls `i18n!` on the same
+  `locales/` folder. `set_locale` is global, so one call still sets both.
+- Stand-in marks. `build.rs` scans `src/ui/assets.rs` and `src/tray.rs` for `held!` files and sets
+  `cfg(nexus_marks_held)`. The `ui` crate gets that part of the build script for `assets.rs`. The app keeps it for
+  `tray.rs`.
+- Asset paths. `ui/assets.rs` and `ui/file_icons/table.rs` embed `apps/desktop/assets/` with relative paths. They
+  change with the crate's folder, and `scripts/file_icons.py` writes the table's paths.
 
 ## What render still does
 
@@ -124,6 +188,9 @@ These stay in render, because each reads this frame or follows something that ca
   It picks the bar's step from the last frame's measures.
 - `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
   An animation moves by frames, so its clock reads each frame.
+- `sync_chat_list` runs in the chat transcript's own draw, not in `Workspace::render`.
+  It measures the list again for the entries, the open editor, the loading line and the notice.
+  The notice alone has about 40 writers, so no event covers every input yet.
 - `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
   Those change without notifying this window.
 - `pages::Theme` is one global for all windows. Each window sets it before its pages draw.

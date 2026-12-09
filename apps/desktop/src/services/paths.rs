@@ -49,11 +49,19 @@ pub(crate) fn person_dir(
 }
 
 /// A test process's stand-in for the person's folders: one folder per process under the build's `target/`.
+/// The folder is emptied on first use: Windows reuses process ids soon, so a later test process would read an
+/// earlier one's files, such as a saved bottom panel layout that opens a real shell.
 #[cfg(test)]
 pub(crate) fn test_root() -> PathBuf {
-    PathBuf::from(env!("OUT_DIR"))
-        .join("test-folders")
-        .join(std::process::id().to_string())
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = PathBuf::from(env!("OUT_DIR"))
+            .join("test-folders")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    })
+    .clone()
 }
 
 /// The app's data folder: the Code sessions' event log (`workbench.sqlite3`), plan accounts and attachments.
@@ -120,6 +128,8 @@ pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>)
 #[cfg(test)]
 impl IsolatedAppSettings {
     pub(crate) fn new() -> Self {
+        // The ui reads its choices from these files too, not from memory (`ui/saved.rs`).
+        crate::services::ui_saved::install();
         TEST_APP_SETTINGS.with_borrow_mut(|dir| {
             assert!(dir.is_none());
             *dir = Some(tempfile::tempdir().expect("test app settings directory"));
@@ -269,7 +279,7 @@ pub fn save_transparency(level: &str, see_through: u8, blur: u8) -> Result<(), S
     })
 }
 
-/// The Gateway picked at sign-in on an internal build (`gatewayUrl`); the Nexus app's own is read after it.
+/// The Gateway picked at sign-in on a development build (`gatewayUrl`); the Nexus app's own is read after it.
 pub fn app_gateway_url() -> Option<String> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
@@ -354,6 +364,50 @@ pub fn save_sidebar_width(width: f32) {
     update_app_settings(|stored| {
         stored.insert("sidebarWidth".into(), Value::from(width.round() as i64));
     });
+}
+
+/// The sidebar's folds as the person last left them (`sidebarFolds`, `workspace/sidebar_folds.rs`). A test keeps them
+/// only in settings it isolated (`IsolatedAppSettings`), so no test starts with another's folds.
+pub fn sidebar_folds() -> Option<Value> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarFolds")
+}
+
+pub fn save_sidebar_folds(folds: Value) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarFolds".into(), folds);
+    });
+}
+
+/// Whether the left sidebar was open at the last quit (`sidebarOpen`, Cmd+B). Kept as `sidebar_folds` is in a test.
+pub fn sidebar_open() -> Option<bool> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarOpen").and_then(|open| open.as_bool())
+}
+
+pub fn save_sidebar_open(open: bool) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarOpen".into(), Value::from(open));
+    });
+}
+
+#[cfg(test)]
+fn app_settings_isolated() -> bool {
+    TEST_APP_SETTINGS.with_borrow(Option::is_some)
 }
 
 /// The system's last light or dark the app saw (`lastAppearance`: `dark` or `light`), for `appearance.rs`.
@@ -444,6 +498,34 @@ pub fn save_comments_seen(page_id: &str, at: &str) {
             seen.remove(&oldest);
         }
         stored.insert("commentsSeen".into(), Value::Object(seen));
+    });
+}
+
+/// The most subsessions whose "Detach to top level" the settings keep; past that, the oldest are forgotten.
+const DETACHED_KEPT: usize = 500;
+
+/// The subsessions the person detached to the top level of the sidebar (`detachedSessions`), by session id.
+pub fn detached_sessions() -> std::collections::HashSet<String> {
+    stored_setting("detachedSessions")
+        .and_then(|ids| {
+            ids.as_array()
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_detached_session(id: &str) {
+    update_app_settings(|stored| {
+        let mut ids: Vec<Value> = stored
+            .get("detachedSessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        ids.retain(|one| one.as_str() != Some(id));
+        ids.push(Value::from(id));
+        let extra = ids.len().saturating_sub(DETACHED_KEPT);
+        ids.drain(..extra);
+        stored.insert("detachedSessions".into(), Value::Array(ids));
     });
 }
 

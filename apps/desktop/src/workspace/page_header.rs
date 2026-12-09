@@ -172,7 +172,7 @@ impl Workspace {
                     return menu;
                 };
                 workspace.update(cx, |this, cx| {
-                    let artifacts = this.session_artifacts();
+                    let artifacts = this.session_artifacts(cx);
                     this.artifact_switcher_menu(menu, artifacts, palette, cx)
                 })
             })

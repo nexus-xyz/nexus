@@ -429,6 +429,7 @@ impl SideChat {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 ..
             } => self.history_turn(
                 ix,
@@ -438,6 +439,7 @@ impl SideChat {
                 *cost_usd,
                 *tokens,
                 model.as_deref(),
+                agent.unwrap_or(self.summary.agent),
                 p,
                 cx,
             ),
@@ -758,7 +760,7 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// A turn's end, as the session's: the maker's mark and how it ended, then Copy on hover.
+    /// A turn's end, as the session's: the agent's mark and how it ended, then Copy on hover.
     #[allow(clippy::too_many_arguments)]
     fn history_turn(
         &self,
@@ -769,6 +771,7 @@ impl SideChat {
         cost_usd: Option<f64>,
         tokens: u64,
         model: Option<&str>,
+        agent: nexus_workbench::event::SessionAgent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -815,6 +818,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
+                Some(agent),
                 status == TurnStatus::Error,
                 frame,
                 p,

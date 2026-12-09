@@ -785,6 +785,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: None,
+            agent: None,
             reverted: false,
         });
         let mut with_turn_starts = new_starts.clone();
@@ -808,6 +809,7 @@ mod tests {
                 cost_usd: None,
                 tokens: 0,
                 model: None,
+                agent: None,
                 reverted: false,
             },
             user(10),
@@ -866,6 +868,7 @@ mod tests {
             cost_usd: None,
             tokens: 0,
             model: None,
+            agent: None,
             reverted: false,
         };
         let err = Block::Error("failed".into(), None);

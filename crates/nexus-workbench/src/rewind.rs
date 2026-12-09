@@ -49,6 +49,8 @@ impl Workbench {
     pub async fn rewind_message(&self, thread_id: &str, seq: i64) -> Result<()> {
         // Hold through validation, stopping the idle process, and the atomic write. Sends cannot race the cut.
         let _reverting = Reverting::hold(self, thread_id)?;
+        // A subsession whose turn just ended holds the rewind until what its branch changed is measured.
+        self.children_measured(thread_id).await;
         self.can_rewind_message(thread_id, seq)?;
         if let Some(live) = self.live(thread_id) {
             self.stop_live(&live, StopReason::Stop, None);

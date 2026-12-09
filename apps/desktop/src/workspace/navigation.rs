@@ -58,7 +58,7 @@ impl Workspace {
     }
 
     pub(crate) fn discard_private_terminals(&mut self, cx: &mut Context<Self>) {
-        self.revoke_gateway_chat();
+        self.revoke_gateway_chat(cx);
         self.gateway_account_authority = None;
         self.pending_account_authority = None;
         if self.terminal_identity.is_some() {

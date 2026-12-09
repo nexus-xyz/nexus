@@ -440,7 +440,7 @@ impl VaultPage {
     /// Revoke a login now.
     pub fn revoke(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.login_name(id);
-        // Nexus stops the errands that use it first, then this device keeps the revoke and sends the index.
+        // Nexus stops the tasks that use it first, then this device keeps the revoke and sends the index.
         let follow = if local::on_device(id) {
             Follow::Grant(id.to_string(), None)
         } else {

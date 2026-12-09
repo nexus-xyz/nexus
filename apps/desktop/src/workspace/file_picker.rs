@@ -3,6 +3,7 @@
 //! Without a folder, project search filters sessions in the sidebar.
 
 use crate::workspace::glass::FloatingGround;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use crate::file_icons::FileIcon;
 use crate::motion;
 use crate::palette::Palette;
 use crate::side::Place;
-use crate::side::files::recent::recent_first;
+use crate::side::files::recent::recent_then_changed;
 
 /// How long typing must pause before a search runs (`SEARCH_DELAY_MS`).
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -71,6 +72,10 @@ pub(super) struct FilePicker {
     files: Option<Result<(Arc<FileIndex>, bool), String>>,
     /// Files the open-files limit closed in this session, newest first (`side::files::recent`).
     recent: Vec<String>,
+    /// The folder's git-changed files that can open (not deleted), by path.
+    changed: Vec<String>,
+    /// How many of the rows show under Changed, after the recently closed ones: only while nothing is typed.
+    changed_rows: usize,
     /// The picker's rows for `text`: with nothing typed, the first [`FilePicker::recent_rows`] are recently closed.
     shown: Vec<String>,
     /// The last search's answer and the key (case and text) it is for.
@@ -119,6 +124,8 @@ impl FilePicker {
             case_sensitive,
             files: None,
             recent,
+            changed: Vec::new(),
+            changed_rows: 0,
             shown: Vec::new(),
             found: None,
             cursor: 0,
@@ -136,26 +143,28 @@ impl FilePicker {
 
     /// Read the folder's files, off the UI thread: each open lists them again, so files an agent just wrote show.
     fn list(&mut self, cx: &mut Context<Self>) {
-        let read: Task<Result<(Arc<Vec<String>>, bool), String>> = match &self.place {
-            Place::Here(Err(error)) => Task::ready(Err(error.clone())),
+        type Listed = (Result<(Arc<Vec<String>>, bool), String>, HashMap<String, char>);
+        let read: Task<Listed> = match &self.place {
+            Place::Here(Err(error)) => Task::ready((Err(error.clone()), HashMap::new())),
             Place::Here(Ok(folder)) => {
                 let dir = folder.path.clone();
-                cx.background_executor()
-                    .spawn(async move { nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated)) })
+                cx.background_executor().spawn(async move {
+                    let list = nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated));
+                    (list, crate::side::files::git_status(&dir))
+                })
             }
             Place::Server(server) => {
                 let server = server.clone();
                 cx.background_executor().spawn(async move {
-                    server
-                        .files()
-                        .await
-                        .map(|(files, truncated)| (Arc::new(files), truncated))
+                    let (list, status) = futures::join!(server.files(), server.status());
+                    (list.map(|(files, truncated)| (Arc::new(files), truncated)), status)
                 })
             }
         };
         self._work = Some(cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let (read, status) = read.await;
             let _ = this.update(cx, |this, cx| {
+                this.changed = changed_files(&status);
                 this.files = Some(read.map(|(files, truncated)| (Arc::new(FileIndex::new(files)), truncated)));
                 this.rank();
                 cx.notify();
@@ -164,9 +173,10 @@ impl FilePicker {
     }
 
     fn rank(&mut self) {
+        self.changed_rows = 0;
         self.shown = match &self.files {
             Some(Ok((index, _))) if self.text.trim().is_empty() => {
-                // Closed files still in the folder come first.
+                // Closed files still in the folder come first, then the changed ones.
                 let recent: Vec<String> = self
                     .recent
                     .iter()
@@ -174,7 +184,11 @@ impl FilePicker {
                     .cloned()
                     .collect();
                 self.recent = recent;
-                recent_first(&self.recent, pick_files(index, &self.text, PICKER_LIMIT))
+                self.changed.retain(|path| index.paths.contains(path));
+                let (rows, changed) =
+                    recent_then_changed(&self.recent, &self.changed, pick_files(index, &self.text, PICKER_LIMIT));
+                self.changed_rows = changed;
+                rows
             }
             Some(Ok((index, _))) => pick_files(index, &self.text, PICKER_LIMIT),
             _ => Vec::new(),
@@ -187,6 +201,15 @@ impl FilePicker {
     fn recent_rows(&self) -> usize {
         if self.mode == Mode::Files && self.text.trim().is_empty() {
             self.recent.len()
+        } else {
+            0
+        }
+    }
+
+    /// How many rows show under Changed: only while nothing is typed.
+    fn changed_rows(&self) -> usize {
+        if self.mode == Mode::Files && self.text.trim().is_empty() {
+            self.changed_rows
         } else {
             0
         }
@@ -325,14 +348,36 @@ fn marked(text: String, ranges: &[Range<usize>], palette: Palette) -> StyledText
 
 /// The heading over the files the open-files limit closed.
 const RECENTLY_CLOSED: &str = "Recently closed";
+/// The heading over the folder's git-changed files.
+const CHANGED: &str = "Changed";
 
-/// The list child of file row `cursor` when the first `recent` rows sit under a heading, and the rest under another.
-fn recent_child(cursor: usize, recent: usize) -> usize {
-    match recent {
-        0 => cursor,
-        _ if cursor < recent => cursor + 1,
-        _ => cursor + 2,
+/// The git-changed files a picker offers, by path: a deleted file has nothing to open.
+fn changed_files(status: &HashMap<String, char>) -> Vec<String> {
+    let mut changed: Vec<String> = status
+        .iter()
+        .filter(|(_, letter)| **letter != 'D')
+        .map(|(path, _)| path.clone())
+        .collect();
+    changed.sort();
+    changed
+}
+
+/// The list child of file row `cursor` when the rows sit in headed groups of `lead` sizes (Recently closed, Changed),
+/// and the rest under "Files". No heading when only the rest has rows; an empty group has none.
+fn grouped_child(cursor: usize, lead: &[usize]) -> usize {
+    if lead.iter().all(|rows| *rows == 0) {
+        return cursor;
     }
+    let mut headings = 0;
+    let mut start = 0;
+    for &rows in lead.iter().filter(|rows| **rows > 0) {
+        headings += 1;
+        if cursor < start + rows {
+            return cursor + headings;
+        }
+        start += rows;
+    }
+    cursor + headings + 1
 }
 
 /// A group's heading in the list, as search's file headings.
@@ -410,9 +455,17 @@ impl FilePicker {
             rows.push(Self::empty("No file matches.", palette).into_any_element());
         }
         let recent = self.recent_rows();
+        let changed = self.changed_rows();
+        let grouped = recent + changed > 0;
         for (ix, path) in self.shown.iter().enumerate() {
-            if recent > 0 && (ix == 0 || ix == recent) {
-                rows.push(heading(if ix == 0 { RECENTLY_CLOSED } else { "Files" }, palette));
+            if recent > 0 && ix == 0 {
+                rows.push(heading(RECENTLY_CLOSED, palette));
+            }
+            if changed > 0 && ix == recent {
+                rows.push(heading(CHANGED, palette));
+            }
+            if grouped && ix == recent + changed {
+                rows.push(heading("Files", palette));
             }
             let selected = ix == self.cursor;
             let ranges = match_ranges(path, &self.text);
@@ -517,7 +570,7 @@ impl FilePicker {
     /// The child each row the cursor reaches is, in the list (search's file headings are children too).
     fn child_of(&self, cursor: usize) -> usize {
         if self.mode == Mode::Files {
-            return recent_child(cursor, self.recent_rows());
+            return grouped_child(cursor, &[self.recent_rows(), self.changed_rows()]);
         }
         let Some(Ok(result)) = self.current() else {
             return cursor;
@@ -809,9 +862,48 @@ mod tests {
 
     #[test]
     fn recently_closed_rows_sit_under_their_heading_and_the_rest_under_files() {
-        assert_eq!(recent_child(3, 0), 3, "no recently closed file: no heading");
-        assert_eq!(recent_child(0, 2), 1, "under Recently closed");
-        assert_eq!(recent_child(1, 2), 2);
-        assert_eq!(recent_child(2, 2), 4, "under Files");
+        assert_eq!(grouped_child(3, &[0, 0]), 3, "no recently closed file: no heading");
+        assert_eq!(grouped_child(0, &[2, 0]), 1, "under Recently closed");
+        assert_eq!(grouped_child(1, &[2, 0]), 2);
+        assert_eq!(grouped_child(2, &[2, 0]), 4, "under Files");
+    }
+
+    /// "Go to file (⌘P, fuzzy, recent first)": Recent, then Changed, then Files, each under its heading.
+    #[test]
+    fn changed_rows_sit_between_recent_and_files() {
+        assert_eq!(grouped_child(0, &[1, 2]), 1, "under Recently closed");
+        assert_eq!(grouped_child(1, &[1, 2]), 3, "under Changed");
+        assert_eq!(grouped_child(2, &[1, 2]), 4);
+        assert_eq!(grouped_child(3, &[1, 2]), 6, "under Files");
+        assert_eq!(grouped_child(0, &[0, 1]), 1, "Changed alone");
+        assert_eq!(grouped_child(1, &[0, 1]), 3);
+        let status = HashMap::from([
+            ("b.rs".to_string(), 'M'),
+            ("gone.rs".to_string(), 'D'),
+            ("a.rs".to_string(), 'U'),
+        ]);
+        assert_eq!(
+            changed_files(&status),
+            ["a.rs", "b.rs"],
+            "a deleted file has nothing to open"
+        );
+    }
+
+    /// ⌘P matches on the path, fuzzily: letters in order across folders and the name.
+    #[test]
+    fn the_picker_matches_the_path_fuzzily() {
+        let index = FileIndex::new(Arc::new(vec![
+            "apps/desktop/src/side/file_view.rs".to_string(),
+            "apps/desktop/src/main.rs".into(),
+            "README.md".into(),
+        ]));
+        assert_eq!(
+            pick_files(&index, "sidfv", PICKER_LIMIT),
+            ["apps/desktop/src/side/file_view.rs"]
+        );
+        assert_eq!(
+            pick_files(&index, "dskmain", PICKER_LIMIT),
+            ["apps/desktop/src/main.rs"]
+        );
     }
 }

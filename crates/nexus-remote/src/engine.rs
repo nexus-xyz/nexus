@@ -604,6 +604,20 @@ impl Engine {
         }
     }
 
+    /// Records a purchase's receipt in the session's log (`wb_receipt`).
+    pub async fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay::<Value>(
+                remote,
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+            )
+            .await
+            .map(drop),
+            None => self.api.receipt(thread_id, receipt).await.map(drop),
+        }
+    }
+
     pub async fn queue_cancel(&self, thread_id: String, seq: i64) -> Result<(), String> {
         match &self.service {
             Some(remote) => {

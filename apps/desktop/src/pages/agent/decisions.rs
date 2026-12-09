@@ -205,8 +205,8 @@ impl Decisions {
         }
     }
 
-    /// `card`'s whole answer: its status and its JSON body, when it had one. A view that gathers its answers (an
-    /// errand's thread) ends the decision here.
+    /// `card`'s whole answer: its status and its JSON body, when it had one. A view that gathers its answers ends
+    /// the decision here.
     pub fn answered(&mut self, card: &str, status: u16, body: Option<&Value>) {
         self.reading.remove(card);
         let phase = if (200..300).contains(&status) {

@@ -14,9 +14,13 @@ use super::spoken::{clip, sentence, spoken_text_in};
 
 /// Where the voice says the rest of an answer is, in a Code session.
 pub const SESSION: &str = "session";
+/// Where the voice says the rest of an answer is, in the main chat.
+pub const CHAT: &str = "chat";
 /// A spoken answer stops after the sentence that passes this many characters.
 const BRIEF_CHARS: usize = 280;
 const STOPPED: &str = "The agent stopped before it finished.";
+/// What Nexus says for a chat answer stopped before it finished.
+pub const CHAT_STOPPED: &str = "The answer stopped before it finished.";
 
 /// What a spoken turn sends to the session: the words as the person said them, as if typed in the composer.
 pub fn session_message(words: &str) -> String {
@@ -146,6 +150,7 @@ pub fn brief(answer: &str) -> String {
 /// An answer's Markdown said short: its first sentences up to [`BRIEF_CHARS`], code and tables named, not read. The
 /// voice says the rest is in `place` ("session", "chat").
 pub fn brief_in(answer: &str, place: &str) -> String {
+    let rest_line = format!("The rest is in the {place}.");
     let spoken = spoken_text_in(answer, place);
     let mut said = String::new();
     let mut rest = spoken.as_str();
@@ -159,13 +164,13 @@ pub fn brief_in(answer: &str, place: &str) -> String {
     }
     if said.trim().is_empty() && !rest.trim().is_empty() {
         // The first sentence alone is too long: it is cut short.
-        return format!("{} The rest is in the {place}.", clip(rest.trim(), BRIEF_CHARS));
+        return format!("{} {rest_line}", clip(rest.trim(), BRIEF_CHARS));
     }
     let said = said.trim();
     if rest.trim().is_empty() {
         said.to_string()
     } else {
-        format!("{said} The rest is in the {place}.")
+        format!("{said} {rest_line}")
     }
 }
 

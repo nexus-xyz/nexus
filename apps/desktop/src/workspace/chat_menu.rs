@@ -124,7 +124,7 @@ impl Workspace {
             .text_size(px(13.))
             .child(title)
             .child(div().flex_1())
-            .when(saved && !self.open_chat.entries().is_empty(), |row| {
+            .when(saved && !self.open_chat.entries(cx).is_empty(), |row| {
                 row.child(
                     div()
                         .id("chat-share-button")
@@ -182,7 +182,7 @@ impl Workspace {
                 .child(glyph(icon, if danger { palette.destructive } else { palette.icon }).size(px(16.)))
                 .child(div().flex_1().child(label))
         };
-        let has_messages = !self.open_chat.entries().is_empty();
+        let has_messages = !self.open_chat.entries(cx).is_empty();
         let mut body = menu_box("chat-menu", 240., palette)
             .rounded(px(10.))
             .text_size(px(13.))

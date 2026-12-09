@@ -413,7 +413,7 @@ fn relay(
     let since = match &ws.view {
         View::Code(view) => view.last_seq,
         // The chat's messages are counted: the spoken one is the first person's message after them.
-        View::Chat => ws.open_chat.entries().len() as i64,
+        View::Chat => ws.open_chat.entries(cx).len() as i64,
         _ => i64::MIN,
     };
     ws.stash_for_voice(window, cx);
@@ -460,16 +460,29 @@ pub(super) fn follow_chat(ws: &mut Workspace, cx: &mut App) {
     {
         return;
     }
-    let lines: Vec<Line> = ws
+    // The entries borrow `cx`, which the call needs back: what voice reads of them is copied out first.
+    let owned: Vec<(bool, String, bool, bool, Option<String>)> = ws
         .open_chat
-        .entries()
+        .entries(cx)
         .iter()
-        .map(|entry| Line {
-            user: entry.role == crate::model::Role::User,
-            text: &entry.streamed,
-            streaming: entry.streaming,
-            stopped: entry.stopped,
-            error: entry.error.as_deref(),
+        .map(|entry| {
+            (
+                entry.role == crate::model::Role::User,
+                entry.streamed.to_string(),
+                entry.streaming,
+                entry.stopped,
+                entry.error.as_deref().map(String::from),
+            )
+        })
+        .collect();
+    let lines: Vec<Line> = owned
+        .iter()
+        .map(|(user, text, streaming, stopped, error)| Line {
+            user: *user,
+            text,
+            streaming: *streaming,
+            stopped: *stopped,
+            error: error.as_deref(),
         })
         .collect();
     ws.code_state.voice.follow_chat(&lines, cx);

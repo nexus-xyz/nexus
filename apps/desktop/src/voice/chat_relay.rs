@@ -3,12 +3,8 @@
 //! the relay watches them for the person's message sent after the call's send, then for the end of the answer to it.
 
 use super::call::VoiceReply;
-use super::relay::{brief_in, done};
+use super::relay::{CHAT as PLACE, CHAT_STOPPED as STOPPED, brief_in, done};
 use super::spoken::{clip, sentence};
-
-/// Where the voice says the rest of an answer is.
-const PLACE: &str = "chat";
-const STOPPED: &str = "The answer stopped before it finished.";
 
 /// One message of the open chat, as far as voice cares.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -52,7 +52,10 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   (`workspace/open_chat.rs`, field `open_chat`). Read it with `open_chat.head(cx)`, change it with
   `open_chat.edit_head(cx, ..)`, which sends `ChatHeadEvent::Changed` only when something changed (`ChatList::edit`
   sends on every call).
-  The open chat's entries stay a plain list on `OpenChat` (`entries()`, `entries_mut()`).
+  The open chat's entries are `ChatEntries`, an entity inside `OpenChat`. Read them with `open_chat.entries(cx)`, change
+  them in place with `open_chat.edit_entries(cx, ..)`; add or drop them with `push_new`, `extend`, `set_entries`,
+  `truncate`. While the chat's transcript draws it holds that entity: its rows get the entries as an argument, and
+  must not read `open_chat.entries(cx)` (that panics while the entity is held).
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
@@ -70,6 +73,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `services/config.rs` reads every `NEXUS_*` setting.
   `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
 - `src/ui/`: widgets, tokens, appearance and other view helpers. It never calls Gateway.
+  It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
+  The app installs the store behind it (`services/ui_saved.rs`).
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
 - `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.

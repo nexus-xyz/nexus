@@ -693,7 +693,7 @@ impl Workspace {
             None => element,
         };
         // On a new session's background the box is frosted glass over the art (`backdrop.rs`).
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         let layout = self.composer.state(cx).layout;
         let measured_workspace = cx.weak_entity();
         let box_ = composer_shell(frosted, palette)
