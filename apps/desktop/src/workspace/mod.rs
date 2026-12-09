@@ -878,6 +878,8 @@ impl Workspace {
                 if !window.is_window_active() {
                     this.dismiss_cite(cx);
                 }
+                // What the person looks at, so its session is not notified (`seen.rs`).
+                this.tell_viewing(window, cx);
                 crate::motion::caret_follows_focus(window, cx);
                 crate::web::app_focused(window.is_window_active() || cx.active_window().is_some());
                 cx.notify()
@@ -2315,8 +2317,10 @@ impl Workspace {
         };
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
+        // waiting on the card takes the keys (`approval_keys.rs`).
         self.probe_controlled_from(cx);
+        self.dock_request_changed(cx);
         // Cloud machines and organization notifications only run for an account.
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
@@ -2335,8 +2339,10 @@ impl Workspace {
         self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
         self.runner = Some(runner);
         self._take_over = None;
-        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`).
+        // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
+        // waiting on the card takes the keys (`approval_keys.rs`).
         self.probe_controlled_from(cx);
+        self.dock_request_changed(cx);
         if let Some(account) = self.account_gateway() {
             account.update_workspace_services(true);
         }
@@ -2636,6 +2642,8 @@ impl Workspace {
                     cx.notify();
                 });
                 this.note_seen(cx);
+                // The open session's machine is known now (`seen.rs`).
+                this.viewing_changed(cx);
                 this.note_inbox_completion_seen(cx);
                 if let View::Code(view) = &this.view
                     && !view.is_draft()
@@ -2755,6 +2763,10 @@ impl Workspace {
         }
         // A session key that waited on an older page finishes its move (`code_nav.rs`).
         self.move_code(code_view::CodeView::nav_landed, cx);
+        // A request may have arrived: its card takes the keys (`code_dock.rs`). The sub-agent shown may be in the
+        // transcript now (`agents_tool.rs`).
+        self.dock_request_changed(cx);
+        self.agent_focus_changed(cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -2907,6 +2919,7 @@ impl Workspace {
         self.refresh_code(cx);
         // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
         self.follow_secret_request(window, cx);
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -3726,16 +3739,8 @@ impl Render for Workspace {
         if due {
             crate::measure::renders::workspace_synced();
             self.sync_model_rows(cx);
-            // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
-            if self.sync_agent_focus() {
-                cx.notify();
-            }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        if due {
-            self.prepare_question_fields(window, cx);
-            self.focus_approval(window, cx);
-        }
         if self.panel {
             if due {
                 self.sync_chat_column(window, cx);
@@ -3754,22 +3759,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
-            // machine too, as a server's notifications name it.
-            let on_screen = match &self.view {
-                View::Code(view) => Some(view.id.as_str()),
-                View::Pull(page) => Some(page.read(cx).thread_id()),
-                _ => None,
-            };
-            let on_screen = on_screen.map(|id| {
-                let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
-                crate::notify::screen_key(machine, id)
-            });
-            crate::notify::viewing(
-                window.window_handle().window_id().as_u64(),
-                window.is_window_active(),
-                on_screen.as_deref(),
-            );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         }
         // A pending return waits on its source window and store, which change without notifying this one. Each

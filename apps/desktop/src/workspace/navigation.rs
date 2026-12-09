@@ -148,6 +148,10 @@ impl Workspace {
         self.team_presence_changed(cx);
         // The chat opened on a `/` already typed lists its skills (`chat_skills.rs`).
         self.read_chat_skills(cx);
+        // What the person looks at, so its session is not notified (`seen.rs`), and the sub-agent its transcript shows
+        // (`agents_tool.rs`).
+        self.viewing_changed(cx);
+        self.agent_focus_changed(cx);
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {

@@ -114,19 +114,16 @@ These stay in render, because each reads this frame or follows something that ca
 - `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
   Those change without notifying this window.
 - `pages::Theme` is one global for all windows. Each window sets it before its pages draw.
+  `apply_kit_theme` stays for the same reason: the kit's theme is one global too.
 - The composer's focus is read from the window, and the drag outline ends when no drag is active.
   Both are cheap reads of window state that has no event here.
 
 These still run in render on a due frame, and must move to the events that change their inputs:
 
 - `sync_model_rows`: the catalog read landing, Favorites edits and the model menu opening.
-- `sync_agent_focus`: the Agents tool's selection and the open session's sub-agents changing.
-- `prepare_question_fields` and `focus_approval`: a new pending request arriving.
 - `sync_draft` and `sync_placeholder`: the view, the open chat and the turn state changing.
   The draft owner key needs a call in about seven places.
 - `sync_workbench_navigation`: the open session's blocks arriving.
-- `notify::viewing` and `apply_kit_theme`: `set_view`, the window's activation and the theme choice.
-  Observers for activation and appearance already exist.
 
 Move one per PR, with a test whose Workspace never draws.
 Each move takes a `self.sync_*` call out of render, so the `sync_calls` count goes down.
