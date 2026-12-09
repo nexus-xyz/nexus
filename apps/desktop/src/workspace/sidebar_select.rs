@@ -308,7 +308,8 @@ impl Workspace {
         let empty = self.projects.iter().find(|project| project.empty_workspace);
         if self.filtering(sb) {
             // A search draws the same repository groups, and folds nothing.
-            let kept = self.filter_kept(sb);
+            // Only the sessions are read here, not the chats.
+            let kept = self.filter_kept(sb, &[]);
             let mut listed = kept.projects;
             if let Some(empty) = empty {
                 listed.push((empty, kept.loose));

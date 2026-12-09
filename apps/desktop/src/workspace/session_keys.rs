@@ -138,7 +138,8 @@ impl Workspace {
         let open = self.open_session();
         // The default section is drawn above the projects: the sessions with no project come first.
         let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
-            let kept = self.filter_kept(sb);
+            // Only the sessions are read here, not the chats.
+            let kept = self.filter_kept(sb, &[]);
             (kept.loose, kept.projects)
         } else {
             let listed = self

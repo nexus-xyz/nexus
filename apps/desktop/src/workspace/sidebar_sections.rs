@@ -526,8 +526,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut chats = Some(chats);
-        let chats_failed = self.chat_sessions.error().is_some()
-            && self.chat_sessions.list().is_empty()
+        let chats_failed = self.chat_sessions.state(cx).error().is_some()
+            && self.chat_sessions.state(cx).list().is_empty()
             && self.account_gateway().is_some();
         filed
             .into_iter()
@@ -640,9 +640,10 @@ impl Workspace {
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
                 self.chat_sessions
+                    .state(cx)
                     .error()
                     .cloned()
-                    .filter(|_| self.chat_sessions.list().is_empty())
+                    .filter(|_| self.chat_sessions.state(cx).list().is_empty())
             })
             .flatten()
             .map(|error| {
