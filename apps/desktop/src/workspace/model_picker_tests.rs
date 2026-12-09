@@ -1216,9 +1216,12 @@ fn big_panel(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         workspace.models = (0..300)
             .map(|ix| chat_model(&format!("maker{}/model-{ix}", ix % 12), "openai", true, false))
             .collect();
+        // Codex runs on every system, so its long catalog keeps the list long where OpenCode's rows are hidden (Windows).
+        let codex_models: Vec<String> = (0..300).map(|ix| format!("gpt-{ix}")).collect();
+        let codex_models: Vec<&str> = codex_models.iter().map(String::as_str).collect();
         workspace.code_agents = vec![
             agent(SessionAgent::Claude, &["sonnet", "opus"]),
-            agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
+            agent(SessionAgent::Codex, &codex_models),
             agent(SessionAgent::Opencode, &["own-1", "own-2"]),
         ];
         workspace.code_form.access = Some(crate::code_run::AgentAccess {
