@@ -295,7 +295,9 @@ async fn tell(client: &Client, id: &str) {
 }
 
 /// Read the notices now and then every poll interval, on a thread of its own, for the life of the process.
-pub fn start() {
+/// `current_client` gives the app's signed-in Gateway client (`gateway::current_client` in `main.rs`): services read it
+/// through this function and do not import the app.
+pub fn start(current_client: fn() -> Option<Client>) {
     let (send, receive) = mpsc::unbounded_channel();
     if DISMISSALS.set(send).is_err() {
         return;
@@ -306,21 +308,21 @@ pub fn start() {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
                 return;
             };
-            runtime.block_on(run(receive));
+            runtime.block_on(run(receive, current_client));
         });
     if let Err(error) = spawned {
         log::warn!("the notice reader did not start: {error}");
     }
 }
 
-async fn run(mut dismissals: mpsc::UnboundedReceiver<String>) {
+async fn run(mut dismissals: mpsc::UnboundedReceiver<String>, current_client: fn() -> Option<Client>) {
     let path = file();
     let mut local = path.as_deref().map(load).unwrap_or_default();
     let mut feed = Feed::default();
     let mut key: Option<Option<String>> = None;
     let mut due = tokio::time::Instant::now();
     loop {
-        let Some(client) = crate::gateway::current_client() else {
+        let Some(client) = current_client() else {
             // The Gateway client starts a moment after this reader.
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
