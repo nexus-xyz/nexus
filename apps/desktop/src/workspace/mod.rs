@@ -2177,8 +2177,9 @@ impl Workspace {
             self.settings.shell.views.clear();
             self.open_settings(section, window, cx);
         }
-        // Another Gateway: the team presence's scope names it.
+        // Another Gateway: the team presence's scope names it, and the chat's skills are its own (`chat_skills.rs`).
         self.team_presence_changed(cx);
+        self.read_chat_skills(cx);
         cx.notify();
     }
 
@@ -3727,7 +3728,6 @@ impl Render for Workspace {
         }
         let _span = crate::watchdog::span("Workspace::render");
         if due {
-            self.read_chat_skills(cx);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
         }
