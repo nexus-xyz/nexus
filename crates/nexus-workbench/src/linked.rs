@@ -62,8 +62,20 @@ impl ChildCheckout {
 /// `ThreadSummary::spawned_by` for a session its parent's agent started (`start_session`).
 pub const SPAWNED_BY_AGENT: &str = "agent";
 /// `ThreadSummary::spawned_by` for a session the person started in a crew. The desktop apps no longer start crews
-/// (design decision D4), but sessions saved before that still carry it.
+/// (design decision D4), but sessions saved before that still carry it. Proposed: the person starts a subsession under
+/// a session again, through the agent's admission this time ([`SPAWNED_BY_PERSON`]).
 pub const SPAWNED_BY_CREW: &str = "crew";
+/// `ThreadSummary::spawned_by` for a subsession the person started under a session from the app ("Run in a
+/// subsession", [`Workbench::start_person_child`]).
+///
+/// Design decision D4 said only agents start subsessions, and the person's own starts (`nexus sessions start`, New
+/// session) make an independent session with no parent. Proposal (it revisits D4): the person may also start one under
+/// a session they are in. It goes through the agent's admission ([`Workbench::admit_child`]: the limits, the halts, the
+/// worktree and its repository, the mode and effort ceilings), nests under the parent like the agent's children, and
+/// its result comes back to the parent like theirs. What differs: no consent card (the person asked), no group (it is
+/// no turn's fan-out), and its first prompt is the person's own message, not one from the parent. `nexus sessions
+/// start` still makes an independent session.
+pub const SPAWNED_BY_PERSON: &str = "person";
 
 /// Why a linked session with no worktree does not run: it would otherwise run in the project's own folder.
 pub(crate) const NO_WORKTREE: &str =
@@ -306,13 +318,21 @@ pub struct StartChild {
     pub repo: Option<String>,
 }
 
+/// Who starts a subsession: the parent's agent (`start_session`) or the person, from the app
+/// ([`Workbench::start_person_child`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starter {
+    Agent,
+    Person,
+}
+
 pub(crate) enum ChildAdmission<'a> {
     Preview,
     Start { approved_project: Option<&'a str> },
 }
 
-/// The session a new one is linked to: its parent, who started it (`agent` or `crew`), and its group: the crew's
-/// request, or the parent's turn that started it.
+/// The session a new one is linked to: its parent, who started it (`agent`, `person` or `crew`), and its group: the
+/// crew's request, or the parent's turn that started it (none for the person's own start).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub thread_id: String,
@@ -568,6 +588,74 @@ impl Workbench {
         child: StartChild,
         approved_project: Option<&str>,
     ) -> Result<ThreadSummary, OrchError> {
+        self.start_linked(parent_id, child, approved_project, Starter::Agent)
+            .await
+    }
+
+    /// Starts a subsession of `parent_id` that the person asked for from the app ("Run in a subsession" on their
+    /// message), with `prompt` as its first message ([`SPAWNED_BY_PERSON`], which says what changed from design
+    /// decision D4). It runs the parent's agent, model and effort, in the parent's mode (each brought under every
+    /// ancestor's), in a worktree of its own made from the repository the parent works in. It passes the same
+    /// admission as [`Workbench::start_child`] and is refused for the same reasons, with the same codes; it asks no
+    /// consent (the person asked), joins no group, and its first message is the person's.
+    pub async fn start_person_child(&self, parent_id: &str, prompt: &str) -> Result<ThreadSummary, OrchError> {
+        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+            return refuse(
+                OrchCode::OrgMismatch,
+                "That session is not in the organization Nexus is signed in to.",
+            );
+        };
+        let p = &parent.summary;
+        let repo = self.person_child_repo(p).await?;
+        let child = StartChild {
+            agent: p.agent,
+            prompt: prompt.to_string(),
+            title: None,
+            model: p.model.clone(),
+            effort: p.effort,
+            permission_mode: None,
+            key: None,
+            project: None,
+            repo,
+        };
+        self.start_linked(parent_id, child, None, Starter::Person).await
+    }
+
+    /// The repository a person's subsession of `parent` works in, in a project that is a folder of repositories: the
+    /// one the parent's worktree was made from ([`crate::worktree_repo`]). The person names none, so with no worktree
+    /// to tell by, the project's only repository is the child's ([`crate::worktree_source`]); with several, the start
+    /// is refused with that refusal's text (it lists them) before any row, instead of a child that fails at once.
+    async fn person_child_repo(&self, parent: &ThreadSummary) -> Result<Option<String>, OrchError> {
+        // A project gone is the admission's to refuse.
+        let Ok(project) = self.project(&parent.project_id) else {
+            return Ok(None);
+        };
+        let worktree = parent.worktree.as_ref().map(|worktree| worktree.path.clone());
+        tokio::task::spawn_blocking(move || {
+            let project = std::path::Path::new(&project.path);
+            if let Some(worktree) = worktree {
+                let repo = crate::worktree_repo(project, std::path::Path::new(&worktree));
+                if repo != project {
+                    return Ok(repo.file_name().map(|name| name.to_string_lossy().into_owned()));
+                }
+            }
+            crate::worktree_source(project, None)
+                .map(|_| None)
+                .or_else(|refusal| refuse(OrchCode::BadInput, refusal))
+        })
+        .await
+        .map_err(|e| OrchError::new(OrchCode::Failed, e.to_string()))?
+    }
+
+    /// [`Workbench::start_child`] for either starter: an agent's start is grouped by the parent's turn under way and
+    /// its first prompt comes from the parent; the person's is in no group and its first prompt is their own.
+    async fn start_linked(
+        &self,
+        parent_id: &str,
+        child: StartChild,
+        approved_project: Option<&str>,
+        starter: Starter,
+    ) -> Result<ThreadSummary, OrchError> {
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -606,15 +694,31 @@ impl Workbench {
             return Ok(existing.summary);
         }
         let prompt = child.prompt.clone();
-        let group_id = self.turn_under_way(parent_id);
         let admission = ChildAdmission::Start { approved_project };
-        let (record, checkout) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
-        let summary = record.summary.clone();
-        let from = Sender::Session {
-            thread_id: parent.summary.id.clone(),
-            title: parent.summary.title.clone(),
+        let (record, checkout, from) = match starter {
+            Starter::Agent => {
+                let group_id = self.turn_under_way(parent_id);
+                let (record, checkout) = self.admit_child(&parent, child, id, group_id, &limits, admission)?;
+                let from = Sender::Session {
+                    thread_id: parent.summary.id.clone(),
+                    title: parent.summary.title.clone(),
+                };
+                (record, checkout, Some(from))
+            }
+            // Not the turn's fan-out, even with a turn under way: the person started it, not the agent.
+            Starter::Person => {
+                let link = Link {
+                    thread_id: parent.summary.id.clone(),
+                    spawned_by: SPAWNED_BY_PERSON.into(),
+                    group_id: None,
+                };
+                let (record, checkout) =
+                    self.admit_in(&mut self.trees(), &parent, child, id, &limits, link, admission)?;
+                (record, checkout, None)
+            }
         };
-        self.launch_child(record, checkout, prompt, Some(from), vec![]);
+        let summary = record.summary.clone();
+        self.launch_child(record, checkout, prompt, from, vec![]);
         Ok(summary)
     }
 

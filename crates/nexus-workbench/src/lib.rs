@@ -1669,7 +1669,7 @@ pub fn child_repos(dir: &Path) -> Vec<Repo> {
 
 /// The repository a new worktree in `project` is made from: the project's own, or in a folder of repositories, the
 /// one `name` picks (the only one when there is one).
-fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
+pub(crate) fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
     if git::in_repo(project) {
         return Ok(project.to_path_buf());
     }
