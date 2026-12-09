@@ -140,9 +140,9 @@ fn entries(cx: &App) -> Vec<Entry> {
         fixed("New line", Area::MessageBox, "Shift Enter".into()),
         fixed("Take the suggested prompt", Area::MessageBox, "Tab".into()),
         fixed(
-            "New terminal",
+            "Maximize or restore the terminal",
             Area::Workbench,
-            crate::shortcut_label::label(crate::shortcut_label::NEW_TERMINAL),
+            crate::shortcut_label::label(crate::shortcut_label::MAXIMIZE_TERMINAL),
         ),
     ];
     let mut all: Vec<Entry> = changeable.chain(fixed).collect();

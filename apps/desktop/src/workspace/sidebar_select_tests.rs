@@ -211,6 +211,22 @@ fn the_bar_s_menus_lie_on_glass_only_on_a_see_through_window(cx: &mut TestAppCon
     }
 }
 
+/// The bar's buttons sit the same inset from each edge of the bar they near, so their corners stay concentric with
+/// the bar's.
+#[gpui_kit::test]
+fn the_bar_s_buttons_sit_concentric_in_its_corners(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    open_menu(cx, &workspace, "a");
+    click(cx, "session-select-a");
+    let bar = cx.debug_bounds("bulk-bar").expect("the bar is drawn");
+    let more = cx.debug_bounds("bulk-more").expect("More is drawn");
+    let inset = gpui_kit::px(super::BAR_INSET);
+    assert_eq!(more.top() - bar.top(), inset, "top inset");
+    assert_eq!(bar.bottom() - more.bottom(), inset, "bottom inset");
+    assert_eq!(bar.right() - more.right(), inset, "right inset");
+}
+
 #[gpui_kit::test]
 fn the_more_place_opens_find_a_session(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

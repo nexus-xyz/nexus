@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Refuse a beta or internal version that does not sort above the stable feed's version.
+"""Refuse a beta version that does not sort above the stable feed's version.
 
     above_stable.py <version> <stable latest.json>
 
 Installed builds compare versions as semver, and semver sorts a prerelease below its own release:
-`0.11.4-internal.15` and `0.11.4-beta.3` are both below `0.11.4`. A build with such a version would be called "up to
-date" next to the stable feed, and nobody would be offered it. release.yml's `plan` job runs this script for the
-channels beta and internal, with the stable feed it downloaded (https://downloads.nexus.inc/desktop/stable/latest.json).
+`0.11.4-beta.3` is below `0.11.4`. A build with such a version would be called "up to date" next to the stable feed,
+and nobody would be offered it. release.yml's `plan` job runs this script for the beta channel, with the stable feed
+it downloaded (https://downloads.nexus.inc/desktop/stable/latest.json).
 
 It prints nothing and exits 0 when <version> sorts above the feed's version. It prints one line and exits 1 when it does
 not, or when the feed has no readable version: a check that cannot run does not pass. Exit 2 is a bad command line.

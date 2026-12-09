@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
-use nexus_workbench::cloud_setup::{Sibling, TokenError, TokenSource};
+use nexus_workbench::cloud_setup::{Checkout, Sibling, TokenError, TokenSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -83,26 +83,45 @@ impl std::fmt::Debug for PushFile {
     }
 }
 
-/// `cloud.json`'s `setup`: the primary repository and its grant, and a project's repositories in order.
+/// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
+/// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
     #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
     pub repos: Vec<SetupRepo>,
 }
 
-/// GitHub's `owner/name`, and Gateway's grant for the repository's token.
+/// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
+/// branch) and its folder's name (missing: the repository's name). An older Gateway sends neither.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupRepo {
     pub repo: String,
     pub grant: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+impl SetupRepo {
+    /// Where its clone goes and which branch it checks out.
+    pub fn checkout(&self) -> Checkout {
+        Checkout {
+            folder: self.folder.clone(),
+            branch: self.branch.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for SetupFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SetupFile")
             .field("repo", &self.repo)
+            .field("branch", &self.branch)
             .field("repos", &self.repos)
             .finish_non_exhaustive()
     }
@@ -112,17 +131,21 @@ impl std::fmt::Debug for SetupRepo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SetupRepo")
             .field("repo", &self.repo)
+            .field("branch", &self.branch)
+            .field("folder", &self.folder)
             .finish_non_exhaustive()
     }
 }
 
 impl SetupFile {
-    /// The repositories to check out, primary first: `repos` when given, else `repo` alone. A repository that is not
-    /// GitHub's `owner/name`, or is named twice, is left out. None when the primary is not one.
+    /// The repositories to check out, primary first: `repos` when given, else `repo` alone at `branch`. A repository
+    /// that is not GitHub's `owner/name`, or is named twice, is left out. None when the primary is not one.
     pub fn repositories(&self) -> Option<Vec<SetupRepo>> {
         let primary = SetupRepo {
             repo: self.repo.clone(),
             grant: self.grant.clone(),
+            branch: self.branch.clone(),
+            folder: None,
         };
         let listed = if self.repos.is_empty() {
             vec![primary]
@@ -284,10 +307,12 @@ pub async fn begin_setup(
     let siblings = repos
         .into_iter()
         .map(|entry| Sibling {
+            checkout: entry.checkout(),
             repo: entry.repo,
             token: token(entry.grant),
         })
         .collect();
+    server.api.set_cloud_setup_checkout(primary.checkout());
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
@@ -643,5 +668,44 @@ mod tests {
             serde_json::from_str(r#"{"repo":"acme/web","grant":"g","repos":[{"repo":"..","grant":"g"}]}"#)
                 .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(bad_primary.repositories(), None);
+    }
+
+    /// Each repository's base branch and folder, and the primary's branch alone; an older Gateway's file gives the
+    /// default checkout (the repository's name, its default branch).
+    #[test]
+    fn each_repository_carries_its_base_branch_and_folder() {
+        let checkouts = |text: &str| -> Vec<(String, Checkout)> {
+            let setup: SetupFile = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"));
+            setup
+                .repositories()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| (entry.repo.clone(), entry.checkout()))
+                .collect()
+        };
+        let at = |folder: Option<&str>, branch: Option<&str>| Checkout {
+            folder: folder.map(String::from),
+            branch: branch.map(String::from),
+        };
+        assert_eq!(
+            checkouts(
+                r#"{"repo":"acme/web","grant":"g","branch":"develop","repos":[
+                    {"repo":"acme/web","grant":"g","branch":"develop","folder":"acme-web"},
+                    {"repo":"other/web","grant":"g","branch":null,"folder":"other-web"}
+                ]}"#
+            ),
+            [
+                ("acme/web".to_string(), at(Some("acme-web"), Some("develop"))),
+                ("other/web".to_string(), at(Some("other-web"), None)),
+            ]
+        );
+        assert_eq!(
+            checkouts(r#"{"repo":"acme/web","grant":"g","branch":"develop"}"#),
+            [("acme/web".to_string(), at(None, Some("develop")))]
+        );
+        assert_eq!(
+            checkouts(r#"{"repo":"acme/web","grant":"g","repos":[{"repo":"acme/web","grant":"g"}]}"#),
+            [("acme/web".to_string(), Checkout::default())]
+        );
     }
 }

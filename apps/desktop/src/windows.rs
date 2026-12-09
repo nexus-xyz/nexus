@@ -905,7 +905,7 @@ fn closed(cx: &mut App, id: WindowId) {
         let chat = panel.workspace.read(cx).panel_chat(cx);
         panel
             .workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         panel
             .workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
@@ -940,7 +940,7 @@ fn closed(cx: &mut App, id: WindowId) {
         };
         cx.global_mut::<Shell>().primary.closed(id, keep, saved);
         open.workspace
-            .update(cx, |workspace, _| workspace.retire_gateway_chat_view());
+            .update(cx, |workspace, cx| workspace.retire_gateway_chat_view(cx));
         open.workspace
             .update(cx, |workspace, cx| workspace.retire_files_view(cx));
         open.workspace
@@ -1124,7 +1124,6 @@ fn identity_reader(gateway: Arc<dyn Backend>, mut events: UnboundedReceiver<Even
                     if gateway.marker().is_none() {
                         crate::workspace::gateway_access::AccountGateway::clear_workspace_services();
                         let machines = crate::machines::get();
-                        machines.set_account_client(None);
                         if local_providers_opt_in.enabled() {
                             machines.sync(&Default::default());
                         }
