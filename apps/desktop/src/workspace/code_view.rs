@@ -1214,9 +1214,9 @@ impl Workspace {
         // New session's one draft, which `open_new_code_form` showed: the text goes back into it.
         self.draft = pending.new.attachments;
         let text = pending.new.text;
-        self.composer
-            .text
-            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&text), window, cx)
+        });
         self.composer
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
@@ -2226,9 +2226,9 @@ impl Workspace {
     pub(super) fn put_back(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.composer.text.read(cx).value().to_string();
         let text = restored_draft(&draft, prompt);
-        self.composer
-            .text
-            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.composer.text.update(cx, |state, cx| {
+            state.set_value(super::slash::mention::pills::content(&text), window, cx)
+        });
         self.composer
             .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
         self.focus_composer(window, cx);
@@ -4600,6 +4600,13 @@ pub(super) fn user_bubble(
                     div().min_w(px(0.)).child(part).into_any_element()
                 }
             }))
+            .into_any_element()
+    } else if marks.is_empty() {
+        // A sent message's mentions read as the composer drew them: pills with their labels.
+        let (shown, pills) = super::slash::mention::pills::display(&text);
+        div()
+            .min_w(px(0.))
+            .child(super::message_text::MessageText::new("user-text", shown).with_pills(pills, palette.selected))
             .into_any_element()
     } else {
         div()
