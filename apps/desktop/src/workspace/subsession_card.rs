@@ -13,26 +13,25 @@
 //! What a live child does now and what it asks are read from its own log while its card is on screen ([`poll`]), with
 //! the same fold the Agents tab reads a session with (`nexus_workbench::crew_fold`).
 
+mod block;
 pub(in crate::workspace) mod rules;
+mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
 use nexus_workbench::crew_fold::{AgentNode, AgentStatus, CrewFolder};
 use nexus_workbench::event::{Decision, Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
 
-use super::code_dock::{PLAN_TOOL, QUESTION_TOOL, action_button, answer_button};
+use super::code_dock::{PLAN_TOOL, QUESTION_TOOL};
 use super::{View, Workspace};
-use crate::code::{Block, Status};
-use crate::palette::Palette;
+use crate::code::{Block, Status, Todo};
 use rules::{CardState, Changes, Reach, SubsessionCardAction};
+pub(super) use view::render;
 
 /// How often a live child's log is read while its card shows and a window has the focus.
 const LIVE_READ: Duration = Duration::from_secs(2);
@@ -53,13 +52,33 @@ pub(in crate::workspace) struct Cards {
     reading: bool,
     /// When the next read of the live children is due.
     next: Option<Instant>,
+    /// The task each subsession was started with, from its `start_session` call: its block's task card quotes it.
+    prompts: HashMap<String, String>,
+    /// The blocks the person opened or folded, and when: the rest stay folded to their head row.
+    folds: HashMap<String, Fold>,
+    /// The blocks whose task card shows the whole prompt ("Show more").
+    prompts_open: HashSet<String>,
 }
 
-/// A child's log as read so far: folded, and the session rule each of its requests offers.
+/// A block the person opened or folded.
+#[derive(Clone, Copy)]
+struct Fold {
+    open: bool,
+    /// When: a block opened just now fades its body in (`view.rs`).
+    at: Instant,
+    /// Counts the person's toggles, so each opening plays its fade again.
+    turn: u64,
+}
+
+/// A child's log as read so far: folded, the session rule each of its requests offers, its plan and its last words.
 struct ChildLog {
     folder: CrewFolder,
     /// By request id: the suggestion "Allow for this session" keeps (`permission_queue::session_suggestion`).
     for_session: HashMap<String, usize>,
+    /// Its plan as it last wrote it (TodoWrite); a rewind clears it.
+    todos: Vec<Todo>,
+    /// The last line of its last message (`block::said_line`).
+    said: Option<String>,
 }
 
 impl ChildLog {
@@ -67,19 +86,36 @@ impl ChildLog {
         Self {
             folder: CrewFolder::new(agent),
             for_session: HashMap::new(),
+            todos: Vec::new(),
+            said: None,
         }
     }
 
     fn push(&mut self, events: &[StoredEvent]) {
         for stored in events {
-            if let WbEvent::Approval {
-                request_id,
-                suggestions,
-                ..
-            } = &stored.event
-                && let Some(index) = super::permission_queue::session_suggestion(suggestions)
-            {
-                self.for_session.insert(request_id.clone(), index);
+            match &stored.event {
+                WbEvent::Approval {
+                    request_id,
+                    suggestions,
+                    ..
+                } => {
+                    if let Some(index) = super::permission_queue::session_suggestion(suggestions) {
+                        self.for_session.insert(request_id.clone(), index);
+                    }
+                }
+                WbEvent::Tool {
+                    name,
+                    input,
+                    parent: None,
+                    ..
+                } if name == "TodoWrite" => self.todos = crate::code::parse_todos(input),
+                WbEvent::Text { text, parent: None, .. } => {
+                    if let Some(said) = block::said_line(text) {
+                        self.said = Some(said);
+                    }
+                }
+                WbEvent::Rewind { .. } => self.todos.clear(),
+                _ => {}
             }
         }
         self.folder.push(events);
@@ -93,6 +129,12 @@ struct Live {
     doing: Option<String>,
     /// Its oldest open approval.
     asks: Option<Ask>,
+    /// Its plan.
+    plan: Vec<Todo>,
+    /// How many tools it used.
+    tools: u64,
+    /// What it last said.
+    said: Option<String>,
 }
 
 #[derive(Clone)]
@@ -110,11 +152,19 @@ struct Ask {
 #[derive(Clone, PartialEq, Eq)]
 struct Look {
     state: CardState,
+    open: bool,
+    prompt_open: bool,
     step: bool,
+    said: bool,
+    tools: bool,
+    plan: usize,
     summary: bool,
     branch: bool,
     actions: usize,
 }
+
+/// How long after the person opens a block its body may still fade in: a frame that draws it late plays it whole.
+const OPENED_WINDOW: Duration = Duration::from_millis(600);
 
 impl Cards {
     /// Read where each subsession's card is, and the results each one sent, from the blocks just read.
@@ -126,6 +176,9 @@ impl Cards {
                 Block::Tool { call, .. } => {
                     if let Some(child) = call.output.as_ref().and_then(|output| output.subsession.as_ref()) {
                         self.starts.entry(child.clone()).or_insert(ix);
+                        if let Some(prompt) = block::prompt_of(&call.input) {
+                            self.prompts.entry(child.clone()).or_insert(prompt);
+                        }
                     }
                 }
                 Block::User {
@@ -148,9 +201,49 @@ impl Cards {
         self.starts.contains_key(child)
     }
 
+    /// The latest result each subsession sent back, by session id: the compare card reads its attempts' from here
+    /// (`compare_card.rs`).
+    pub(in crate::workspace) fn results(&self) -> &HashMap<String, ReadResult> {
+        &self.results
+    }
+
     /// The open approval of `child` its card answers.
     fn ask(&self, child: &str) -> Option<&Ask> {
         self.live.get(child)?.asks.as_ref()
+    }
+
+    /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
+    fn is_open(&self, child: &str) -> bool {
+        self.folds.get(child).is_some_and(|fold| fold.open)
+    }
+
+    /// Open `child`'s block if it is folded, or fold it.
+    fn toggle(&mut self, child: &str) {
+        let open = !self.is_open(child);
+        let turn = self.folds.get(child).map_or(0, |fold| fold.turn + 1);
+        self.folds.insert(
+            child.to_string(),
+            Fold {
+                open,
+                at: Instant::now(),
+                turn,
+            },
+        );
+    }
+
+    /// The turn of `child`'s block if the person opened it just now: its body fades in under that id.
+    fn opened_now(&self, child: &str) -> Option<u64> {
+        self.folds
+            .get(child)
+            .filter(|fold| fold.open && fold.at.elapsed() < OPENED_WINDOW)
+            .map(|fold| fold.turn)
+    }
+
+    /// Show the whole prompt on `child`'s task card, or one line again.
+    fn toggle_prompt(&mut self, child: &str) {
+        if !self.prompts_open.remove(child) {
+            self.prompts_open.insert(child.to_string());
+        }
     }
 }
 
@@ -169,6 +262,31 @@ struct Card {
     actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
     answering: bool,
+    /// Its block is open: the person opened it (every block begins folded).
+    open: bool,
+    /// The person opened it just now: its body fades in under this turn.
+    opened_now: Option<u64>,
+    /// It finished just now: its summary fades in.
+    finished_now: bool,
+    /// The task the parent started it with, and whether its card shows all of it.
+    prompt: Option<String>,
+    prompt_open: bool,
+    /// Its plan, how many tools it used ("Used 8 tools") and what it last said: while it runs.
+    plan: Vec<Todo>,
+    tools: Option<String>,
+    said: Option<String>,
+}
+
+/// How long after a child finished its summary may still fade in.
+const FINISHED_WINDOW: i64 = 600;
+
+/// Where subsession `child` stands now.
+fn state_of(ws: &Workspace, cards: &Cards, child: &str) -> CardState {
+    rules::card_state(
+        ws.session_by_id(child).map(|session| session.status),
+        cards.ask(child).is_some(),
+        cards.results.get(child).map(|result| result.status),
+    )
 }
 
 /// Card `child`'s content now (`now` in ms).
@@ -177,12 +295,9 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
     let result = cards.results.get(child);
     let live = cards.live.get(child);
     let ask = live.and_then(|live| live.asks.as_ref());
-    let state = rules::card_state(
-        session.map(|session| session.status),
-        ask.is_some(),
-        result.map(|result| result.status),
-    );
+    let state = state_of(ws, cards, child);
     let finished = !state.is_live();
+    let running = state == CardState::Running;
     let worktree = session
         .and_then(|session| session.linked.as_ref())
         .and_then(|linked| linked.worktree.as_ref());
@@ -210,6 +325,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
     let base = result
         .and_then(|result| result.base.clone())
         .or_else(|| worktree.map(|worktree| worktree.base.clone()));
+    let shown = rules::shown_changes(changes);
     let reach = Reach {
         controlled: session.is_some() && ws.runs(child).is_some(),
         inline_answer: ask.is_some_and(|ask| ask.inline),
@@ -237,202 +353,25 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
         ),
         time: rules::time_label(state, created, updated, now),
         branch: rules::branch_line(branch.as_deref(), base.as_deref(), finished),
-        changes: rules::shown_changes(changes),
+        changes: shown,
         summary: result
             .filter(|_| finished)
             .and_then(|result| rules::summary(&result.text, result.tests.as_deref())),
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
-        actions: rules::actions(state, reach, rules::merge_actions_ready()),
+        actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
+        open: cards.is_open(child),
+        opened_now: cards.opened_now(child),
+        finished_now: finished && updated > 0 && (0..FINISHED_WINDOW).contains(&(now - updated)),
+        prompt: cards.prompts.get(child).cloned().filter(|_| running),
+        prompt_open: cards.prompts_open.contains(child),
+        plan: live
+            .filter(|_| running)
+            .map(|live| live.plan.clone())
+            .unwrap_or_default(),
+        tools: live.filter(|_| running).and_then(|live| block::tools_line(live.tools)),
+        said: live.filter(|_| running).and_then(|live| live.said.clone()),
     }
-}
-
-/// The card for subsession `child`, at transcript row `ix`.
-pub(super) fn render(
-    ws: &Workspace,
-    ix: usize,
-    child: &str,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let View::Code(view) = &ws.view else {
-        return div().into_any_element();
-    };
-    let card = card(ws, &view.subsessions, child, crate::code::now_ms());
-    let faint = |text: String| {
-        div()
-            .flex_none()
-            .font_family("monospace")
-            .text_size(px(11.5))
-            .text_color(palette.text_3())
-            .child(text)
-    };
-    let open = child.to_string();
-    // The canon's sub-agent row: state, name, the agent's logo and model, then how it stands and its time.
-    let head = h_flex()
-        .id(("subsession-card-head", ix))
-        .w_full()
-        .min_w(px(0.))
-        .h(px(36.))
-        .gap(px(8.))
-        .px(px(8.))
-        .rounded(px(8.))
-        .text_size(px(12.5))
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .child(super::crew_line::mark_view(card.state.mark(), palette))
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.foreground)
-                .child(card.title.clone()),
-        )
-        .children(card.agent.map(|agent| {
-            let name = match &card.model {
-                Some(model) => format!("{} · {model}", super::code_dock::agent_name(agent)),
-                None => super::code_dock::agent_name(agent).to_string(),
-            };
-            h_flex()
-                .flex_none()
-                .gap(px(4.))
-                .text_color(palette.text_2())
-                .child(super::model_menu::maker_mark(
-                    super::new_code::agent_maker(agent),
-                    12.,
-                    palette,
-                ))
-                .child(name)
-        }))
-        .child(div().flex_1())
-        .children(card.state.word().map(|word| {
-            div()
-                .flex_none()
-                .text_color(if card.state == CardState::Needs {
-                    palette.foreground
-                } else {
-                    palette.text_2()
-                })
-                .child(word)
-        }))
-        .children(card.time.clone().map(faint))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.subsession_card_action(&open, SubsessionCardAction::Open, window, cx);
-        }));
-    // The lines under the head hang at the name's start, past the mark.
-    let line = || h_flex().w_full().min_w(px(0.)).pl(px(32.)).pr(px(8.)).gap(px(6.));
-    let branch = (card.branch.is_some() || card.changes.is_some()).then(|| {
-        line()
-            .text_size(px(11.5))
-            .children(
-                card.branch
-                    .clone()
-                    .map(|branch| faint(branch).flex_initial().min_w(px(0.)).truncate()),
-            )
-            .children(card.changes.map(|changes| {
-                h_flex()
-                    .flex_none()
-                    .gap(px(4.))
-                    .font_family("monospace")
-                    .child(
-                        div()
-                            .text_color(Palette::success())
-                            .child(format!("+{}", changes.added)),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.destructive)
-                            .child(format!("\u{2212}{}", changes.removed)),
-                    )
-                    .child(div().text_color(palette.text_3()).child(changes.files_label()))
-            }))
-    });
-    let step = card.step.clone().map(|step| {
-        line().child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(if card.state == CardState::Needs {
-                    palette.foreground
-                } else {
-                    palette.text_2()
-                })
-                .child(step),
-        )
-    });
-    let summary = card.summary.clone().map(|summary| {
-        line().child(
-            div()
-                .w_full()
-                .text_size(px(13.))
-                .line_height(px(20.))
-                .text_color(palette.foreground)
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(summary),
-        )
-    });
-    let tests = card
-        .tests
-        .clone()
-        .map(|tests| line().child(faint(tests).min_w(px(0.)).truncate()));
-    let buttons = (!card.actions.is_empty()).then(|| {
-        let child = child.to_string();
-        line()
-            .pt(px(4.))
-            .flex_wrap()
-            .children(card.actions.iter().map(|&action| {
-                let child = child.clone();
-                let id = SharedString::from(format!("subsession-{ix}-{action:?}"));
-                let button = if action.answers() {
-                    // The approval card's own buttons: Allow is its main answer.
-                    answer_button(
-                        id,
-                        action.label(),
-                        action == SubsessionCardAction::Allow,
-                        !card.answering,
-                        palette,
-                    )
-                } else {
-                    let icon = match action {
-                        SubsessionCardAction::Open => Some(Lucide::ArrowUpRight),
-                        SubsessionCardAction::Stop => Some(Lucide::Square),
-                        SubsessionCardAction::OpenPr => Some(Lucide::GitPullRequest),
-                        SubsessionCardAction::ReviewDiff => Some(Lucide::FileDiff),
-                        _ => None,
-                    };
-                    action_button(id, icon, action.label(), action == SubsessionCardAction::Merge, palette)
-                };
-                button.on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.subsession_card_action(&child, action, window, cx);
-                }))
-            }))
-    });
-    v_flex()
-        .id(("subsession-card", ix))
-        .debug_selector({
-            let child = child.to_string();
-            move || format!("subsession-card-{child}")
-        })
-        .my(px(4.))
-        .w_full()
-        .gap(px(2.))
-        .p(px(8.))
-        .pb(px(10.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.raised)
-        .child(head)
-        .children(branch)
-        .children(step)
-        .children(summary)
-        .children(tests)
-        .children(buttons)
-        .into_any_element()
 }
 
 /// Whether a batch of results from session `from` says nothing the cards don't: every child it reports on has its
@@ -555,8 +494,12 @@ pub(super) fn poll(ws: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 
 /// What a child's folded log says now: its latest action and its oldest open approval, with the session rule that
-/// approval offers.
+/// approval offers; its plan, how many tools it used and what it last said.
 fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usize>) -> Live {
+    let (plan, said) = match log.lock() {
+        Ok(read) => (read.todos.clone(), read.said.clone()),
+        Err(_) => (Vec::new(), None),
+    };
     let doing = lead
         .recent
         .last()
@@ -571,7 +514,14 @@ fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usiz
             inline: need.tool != QUESTION_TOOL && need.tool != PLAN_TOOL,
             for_session,
         });
-    Live { log, doing, asks }
+    Live {
+        log,
+        doing,
+        asks,
+        plan,
+        tools: lead.tool_count,
+        said,
+    }
 }
 
 /// Measure again the row of each card whose look changed since it was last drawn.
@@ -588,7 +538,12 @@ fn remeasure_changed(ws: &mut Workspace) {
             let card = card(ws, &view.subsessions, child, now);
             let look = Look {
                 state: card.state,
+                open: card.open,
+                prompt_open: card.prompt_open,
                 step: card.step.is_some(),
+                said: card.said.is_some(),
+                tools: card.tools.is_some(),
+                plan: card.plan.len(),
                 summary: card.summary.is_some() || card.tests.is_some(),
                 branch: card.branch.is_some() || card.changes.is_some(),
                 actions: card.actions.len(),

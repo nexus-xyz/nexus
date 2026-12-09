@@ -113,6 +113,7 @@ mod code_start_tests;
 mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
+mod compare_card;
 mod composer;
 mod composer_indent;
 #[cfg(test)]
@@ -336,6 +337,7 @@ mod started_from;
 mod startup;
 mod stash;
 mod subsession_card;
+mod subsession_merge;
 mod subsession_view;
 mod team_following;
 mod team_presence;
