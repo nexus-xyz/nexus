@@ -7,7 +7,11 @@
 //! to twice, when the connection drops after sending or Gateway answers 502, 503 (not `cutover_paused`), 504 or 409
 //! `idempotency_in_progress`: Gateway applies a write at most once. A read (GET, HEAD) is retried the same way, also
 //! when the connection is refused (a restarting Gateway), and waits a 503's `Retry-After` (up to 5 s) when it has one.
-//! A stream is sent once, never retried.
+//! A stream is sent once, never retried, except after a 429.
+//!
+//! Gateway's rate limit (`rate_limit.rs`): a 429, or an answer that leaves no call in the window, holds every call of
+//! the client and its clones until the window starts over. A call refused with 429 is sent again after the hold, up to
+//! twice, whatever its method, unless [`ClientOptions::retry`] is off.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +24,8 @@ pub use reqwest::{Method, StatusCode};
 
 use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
 use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
+use crate::rate_limit::{Hold, LIMITED_RETRIES};
+use crate::shared_read::SharedReads;
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
 /// Waits before the first and second retry of a write or a read.
@@ -184,6 +190,10 @@ pub struct Client {
     http: reqwest::Client,
     observer: Option<Observer>,
     etags: Etags,
+    /// Gateway's rate limit for this credential, shared by the clones (`rate_limit.rs`).
+    hold: Hold,
+    /// The reads every client of this credential shares (`shared_read.rs`).
+    shared: SharedReads,
 }
 
 /// The connection pool every async client shares unless given its own: idle connections are kept (and pinged over
@@ -220,9 +230,13 @@ impl Client {
             .strip_suffix('/')
             .unwrap_or(&options.base_url)
             .to_string();
+        let hold = Hold::of(&base, options.api_key.as_deref());
+        let shared = SharedReads::of(&base, options.api_key.as_deref(), &options.headers);
         Client {
             options,
             base,
+            hold,
+            shared,
             http,
             observer: None,
             etags: Etags::default(),
@@ -254,6 +268,8 @@ impl Client {
 
     /// The same Gateway and connection pool with another credential (`None`: signed out).
     pub fn with_api_key(&self, api_key: Option<String>) -> Client {
+        let hold = Hold::of(&self.base, api_key.as_deref());
+        let shared = SharedReads::of(&self.base, api_key.as_deref(), &self.options.headers);
         Client {
             options: ClientOptions {
                 api_key,
@@ -264,6 +280,8 @@ impl Client {
             observer: self.observer.clone(),
             // Another person's versions are not this one's.
             etags: Etags::default(),
+            hold,
+            shared,
         }
     }
 
@@ -324,8 +342,9 @@ impl Client {
     }
 
     /// One HTTP exchange, raw: `extra` headers on top of the client's, the body as given. With idempotency, a write
-    /// carries a key and is retried safely. An edit of an editable resource carries `If-Match` (`etag.rs`). Never
-    /// fails on Gateway's error statuses: they are in the answer.
+    /// carries a key and is retried safely. An edit of an editable resource carries `If-Match` (`etag.rs`). A plain
+    /// read of a shared path is shared with every client of this credential (`shared_read.rs`). Never fails on
+    /// Gateway's error statuses: they are in the answer.
     pub async fn exchange(
         &self,
         method: Method,
@@ -333,6 +352,14 @@ impl Client {
         extra: &[(String, String)],
         body: Option<Bytes>,
     ) -> Result<Exchange> {
+        if method == Method::GET
+            && extra.is_empty()
+            && let Some(answer) = self.shared.read(path, || self.send(Method::GET, path, &[], None)).await
+        {
+            let answer = answer?;
+            self.etags.learn(&method, path, answer.status, etag_of(&answer.headers));
+            return Ok(answer);
+        }
         let mut headers = extra.to_vec();
         if needs_if_match(&method, path) && !has_if_match(extra) {
             if self.etags.get(path).is_none()
@@ -348,6 +375,9 @@ impl Client {
         let exchange = self.send(method.clone(), path, &headers, body).await?;
         self.etags
             .learn(&method, path, exchange.status, etag_of(&exchange.headers));
+        if !is_read(&method) {
+            self.shared.wrote(path, exchange.status);
+        }
         Ok(exchange)
     }
 
@@ -375,7 +405,9 @@ impl Client {
             1
         };
         let mut attempt = 0;
+        let mut limited = 0;
         loop {
+            self.hold.wait().await;
             let result = async {
                 let response = self
                     .request(&method, path, extra, body.clone(), key.as_deref())
@@ -393,6 +425,12 @@ impl Client {
             .await;
             match result {
                 Ok(exchange) => {
+                    self.hold.learn(exchange.status, &exchange.headers);
+                    // Refused before Gateway did anything: sent again once the hold above has passed.
+                    if exchange.status == 429 && self.options.retry && limited < LIMITED_RETRIES {
+                        limited += 1;
+                        continue;
+                    }
                     if attempt + 1 < attempts
                         && retry_answer(read, exchange.status, &String::from_utf8_lossy(&exchange.body))
                     {
@@ -464,8 +502,8 @@ impl Client {
     }
 
     /// Send a request and hand back the answer's status, headers and body as it arrives (server-sent events, a
-    /// download). Sent once: a stream is never retried, though a write carries an `Idempotency-Key`. A key the caller
-    /// gives among `extra` is sent instead of a fresh one, so a caller that sends again repeats the same write.
+    /// download). A 429 means Gateway refused the stream before it started, so the client can retry.
+    /// Each attempt uses the same `Idempotency-Key`. A caller can pass one in `extra`.
     pub async fn stream(
         &self,
         method: Method,
@@ -480,14 +518,25 @@ impl Client {
         let write = method != Method::GET && method != Method::HEAD;
         let (given, extra) = take_key(extra);
         let key = given.or_else(|| (write && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string()));
-        let response = self
-            .request(&method, path, &extra, body, key.as_deref())
-            .timeout(self.options.stream_timeout)
-            .send()
-            .await
-            .map_err(|error| self.observe_failure(&error))?;
-        let status = response.status().as_u16();
-        let headers = header_pairs(response.headers());
+        let mut limited = 0;
+        let (response, status, headers) = loop {
+            self.hold.wait().await;
+            let response = self
+                .request(&method, path, &extra, body.clone(), key.as_deref())
+                .timeout(self.options.stream_timeout)
+                .send()
+                .await
+                .map_err(|error| self.observe_failure(&error))?;
+            let status = response.status().as_u16();
+            let headers = header_pairs(response.headers());
+            self.hold.learn(status, &headers);
+            // A refused stream never started: sent again once the hold has passed, as a call is.
+            if status == 429 && self.options.retry && limited < LIMITED_RETRIES {
+                limited += 1;
+                continue;
+            }
+            break (response, status, headers);
+        };
         self.observe(Answer {
             path,
             status,

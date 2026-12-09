@@ -411,6 +411,40 @@ impl Workspace {
         }
     }
 
+    /// Show subsession `child` in its parent's Workbench, in the Overview tab's detail for its node, beside the parent's
+    /// conversation (`subsession_view.rs`). A session with no parent the app lists opens full size instead.
+    pub(in crate::workspace) fn open_subsession_beside(
+        &mut self,
+        child: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .session_by_id(child)
+            .and_then(super::subsession_view::beside)
+            .filter(|target| self.session_by_id(&target.parent).is_some());
+        let Some(target) = target else {
+            self.open_code(child, window, cx);
+            return;
+        };
+        self.open_code(&target.parent, window, cx);
+        // Navigation can refuse to leave the open screen: then nothing is shown beside it.
+        if !matches!(&self.view, View::Code(view) if view.id == target.parent) {
+            return;
+        }
+        self.inspect_subagent(target.node, window, cx);
+    }
+
+    /// Stop subsession `child` and the ones it started (`wb_stop`, the halt only the person clears), from its head in
+    /// the Overview tab.
+    pub(in crate::workspace) fn stop_subsession(&mut self, child: &str, cx: &mut Context<Self>) {
+        match self.runs(child) {
+            Some(runs) => runs.stop(child.to_string()),
+            None => self.refuse_read_only(cx),
+        }
+        cx.notify();
+    }
+
     /// Open details within Agents, without replacing the conversation or resizing the pane.
     fn open_agent_detail(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.side.agents {
@@ -453,6 +487,15 @@ impl Workspace {
             state.pending_session = Some(session);
         }
         self.focus_composer(window, cx);
+    }
+
+    /// Whether the Overview tab shows node `id`'s detail, the conversation staying beside it.
+    #[cfg(test)]
+    pub(super) fn agent_panel_shows(&self, id: &str) -> bool {
+        self.side
+            .agents
+            .as_ref()
+            .is_some_and(|state| state.detail_in_pane && state.selected.as_deref() == Some(id))
     }
 
     pub(super) fn agent_panel_focused(&self, window: &Window, cx: &App) -> bool {

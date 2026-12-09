@@ -16,9 +16,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 /// What the speech-to-text service takes.
-const RATE: u32 = 16_000;
+pub(crate) const RATE: u32 = 16_000;
 /// About 100ms of audio per frame sent.
-const CHUNK: usize = 1_600;
+pub(crate) const CHUNK: usize = 1_600;
 /// How long a stop waits for the last words.
 const FINISH_WAIT: Duration = Duration::from_millis(2_500);
 
@@ -445,8 +445,9 @@ fn mix_with<T: Copy>(frame: &[T], to_f32: impl Fn(T) -> f32) -> f32 {
 }
 
 /// Brings a mono stream down to 16 kHz by averaging each output sample's span of input (`downsample()` in the Nexus
-/// app), and sends it in chunks with their loudness.
-struct Resampler<L> {
+/// app), and sends it in chunks with their loudness. Voice mode's voice-processing microphone uses it too
+/// (`voice/microphone.rs`).
+pub(crate) struct Resampler<L> {
     ratio: f64,
     /// Input samples still owed to the current output sample.
     position: f64,
@@ -458,7 +459,7 @@ struct Resampler<L> {
 }
 
 impl<L: Fn(f32)> Resampler<L> {
-    fn new(rate: u32, audio: mpsc::UnboundedSender<Vec<i16>>, level: L) -> Self {
+    pub(crate) fn new(rate: u32, audio: mpsc::UnboundedSender<Vec<i16>>, level: L) -> Self {
         Resampler {
             ratio: rate as f64 / RATE as f64,
             position: 0.,
@@ -470,7 +471,7 @@ impl<L: Fn(f32)> Resampler<L> {
         }
     }
 
-    fn push(&mut self, samples: impl Iterator<Item = f32>) {
+    pub(crate) fn push(&mut self, samples: impl Iterator<Item = f32>) {
         for sample in samples {
             self.sum += sample;
             self.count += 1;

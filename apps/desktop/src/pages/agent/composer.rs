@@ -662,7 +662,7 @@ mod tests {
         let items = vec![
             item(ContextKind::Connector, "gmail", "Gmail"),
             item(ContextKind::Connector, "linear", "Linear"),
-            item(ContextKind::Errand, "i6", "Vendor contracts"),
+            item(ContextKind::Note, "n6", "Vendor contracts"),
         ];
         let picked = vec![items[1].clone()];
         let at = rows(&trigger("@", 1).unwrap(), &items, &picked);
@@ -672,7 +672,7 @@ mod tests {
         );
         assert_eq!(
             at.iter().map(|row| row.group).collect::<Vec<_>>(),
-            vec![Some("Accounts"), Some("Errands")]
+            vec![Some("Accounts"), Some("Notes")]
         );
         assert_eq!(rows(&trigger("@ve", 3).unwrap(), &items, &[]).len(), 1);
     }
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(shown, "@Gmail plan it");
         assert_eq!(wire.message, "plan it");
         assert_eq!(wire.context, vec![(ContextKind::Connector, "gmail".to_string())]);
-        boxed.skill = Some(words::SKILLS[5]);
+        boxed.skill = Some(words::SKILLS[4]);
         assert!(boxed.wire("").is_none(), "web needs words");
         boxed.clear();
         assert!(boxed.wire("").is_none() && !boxed.has_chips());

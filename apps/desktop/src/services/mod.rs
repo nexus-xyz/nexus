@@ -53,6 +53,7 @@ pub(crate) mod sounds;
 pub(crate) mod stdio;
 pub(crate) mod stream;
 pub(crate) mod touch_id;
+pub(crate) mod ui_saved;
 pub(crate) mod ui_thread;
 pub(crate) mod update_recovery;
 pub(crate) mod updates;

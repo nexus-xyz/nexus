@@ -84,6 +84,8 @@ pub enum BrowserEvent {
     Activity(String),
     /// A permission request changed; the conversation can show it without selecting Browser.
     Permission,
+    /// An approved purchase reached its confirmation page: its receipt, for the session's log (`agent::checkout`).
+    Receipt(nexus_workbench::event::Receipt),
 }
 
 impl EventEmitter<BrowserEvent> for Browser {}
@@ -135,6 +137,11 @@ pub struct Browser {
     agent_paused: bool,
     /// A field no agent types, handed to the person to fill (`agent::hand_over`), until they give the browser back.
     hand_over: Option<agent::hand_over::HandOver>,
+    /// A purchase waiting for the person's answer (`agent::checkout`), how many were asked, and the watch for the
+    /// last approved one's confirmation page.
+    purchase: Option<agent::PurchaseAsk>,
+    purchases: u64,
+    receipt_watch: Option<Task<()>>,
     /// The tab the agent last acted on while it was on screen, and when, for the aura's linger (`aura_lit`), and the
     /// draw that ends it. Cleared when the person takes control back (`end_aura`).
     agent_seen: Option<(String, Instant)>,
@@ -253,6 +260,9 @@ impl Browser {
             agent_control: false,
             agent_paused: false,
             hand_over: None,
+            purchase: None,
+            purchases: 0,
+            receipt_watch: None,
             agent_seen: None,
             _aura_wake: None,
             pending_activity_runs: std::collections::BTreeMap::new(),
@@ -461,7 +471,10 @@ impl Browser {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_request(agent::Answer::Decline, cx))),
                 )
         });
-        let request = request.or_else(|| self.render_hand_over(palette, cx));
+        let request = self
+            .render_purchase(palette, cx)
+            .or(request)
+            .or_else(|| self.render_hand_over(palette, cx));
         let errors = self.logs.iter().filter(|(level, _)| level == "error").count();
         let warnings = self.logs.iter().filter(|(level, _)| level == "warn").count();
         let open = self.console_open;
@@ -535,6 +548,41 @@ impl Browser {
                     )
             });
         (request, console)
+    }
+
+    /// A purchase waiting for the person: who pays what, where, with Approve and Decline. It never offers "always":
+    /// the next purchase asks again.
+    fn render_purchase(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let ask = self.purchase_request()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(palette.border)
+                .text_size(px(12.))
+                .child(Icon::new(Lucide::CreditCard).size(px(14.)).text_color(palette.icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_color(palette.foreground)
+                        .child(ask.purchase.prompt(&self.agent_name)),
+                )
+                .child(
+                    action_button("browser-purchase-approve", "Approve", palette)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Allow this purchase only. The next one asks again.").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(true, cx))),
+                )
+                .child(
+                    action_button("browser-purchase-decline", "Decline", palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_purchase(false, cx))),
+                ),
+        )
     }
 
     /// A field no agent types, handed to the person: what to fill and how, with Give back and Dismiss. The agent's

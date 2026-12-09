@@ -145,7 +145,6 @@ pub fn model_body(model: &str) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextKind {
     Connector,
-    Errand,
     Project,
     Person,
     Note,
@@ -153,9 +152,8 @@ pub enum ContextKind {
 }
 
 impl ContextKind {
-    pub const ALL: [ContextKind; 6] = [
+    pub const ALL: [ContextKind; 5] = [
         ContextKind::Connector,
-        ContextKind::Errand,
         ContextKind::Project,
         ContextKind::Person,
         ContextKind::Note,
@@ -165,7 +163,6 @@ impl ContextKind {
     pub fn word(self) -> &'static str {
         match self {
             ContextKind::Connector => "connector",
-            ContextKind::Errand => "errand",
             ContextKind::Project => "project",
             ContextKind::Person => "person",
             ContextKind::Note => "note",
@@ -181,7 +178,6 @@ impl ContextKind {
     pub fn group(self) -> &'static str {
         match self {
             ContextKind::Connector => "Accounts",
-            ContextKind::Errand => "Errands",
             ContextKind::Project => "Projects",
             ContextKind::Person => "People",
             ContextKind::Note => "Notes",
@@ -268,16 +264,11 @@ pub struct Skill {
 }
 
 /// The Assistant's skills, each mapped to a command it already obeys (the agent API reads `skill`).
-pub const SKILLS: [Skill; 7] = [
+pub const SKILLS: [Skill; 6] = [
     Skill {
         id: "brief",
         hint: "Today's brief",
         takes_text: false,
-    },
-    Skill {
-        id: "errand",
-        hint: "Start an errand",
-        takes_text: true,
     },
     Skill {
         id: "watch",
@@ -556,23 +547,23 @@ mod tests {
 
     #[test]
     fn reads_the_context_list_and_its_errors() {
-        let body = json!({ "items": [{ "kind": "connector", "id": "gmail", "label": "Gmail", "detail": "maya@acme.com" }, { "kind": "x" }], "errors": { "errand": "down", "nope": "x" } });
+        let body = json!({ "items": [{ "kind": "connector", "id": "gmail", "label": "Gmail", "detail": "maya@acme.com" }, { "kind": "x" }], "errors": { "note": "down", "errand": "x" } });
         let Read::Ok(view) = context_read(200, Some(&body)) else {
             panic!("not read")
         };
         assert_eq!(view.items.len(), 1);
         assert_eq!(view.items[0].detail.as_deref(), Some("maya@acme.com"));
-        assert_eq!(view.errors, vec![(ContextKind::Errand, "down".to_string())]);
+        assert_eq!(view.errors, vec![(ContextKind::Note, "down".to_string())]);
     }
 
     #[test]
     fn filters_by_the_start_of_a_word() {
         let items = vec![
             item(ContextKind::Connector, "gmail", "Gmail"),
-            item(ContextKind::Errand, "i1", "Dinner with Ana"),
+            item(ContextKind::Note, "n1", "Dinner with Ana"),
         ];
         let ids = |rows: Vec<ContextItem>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
-        assert_eq!(ids(filter_context(&items, "an")), vec!["i1"]);
+        assert_eq!(ids(filter_context(&items, "an")), vec!["n1"]);
         assert_eq!(filter_context(&items, "").len(), 2);
         assert_eq!(
             filter_skills("re").iter().map(|skill| skill.id).collect::<Vec<_>>(),
@@ -630,7 +621,7 @@ mod tests {
     #[test]
     fn builds_the_wire_and_the_thread_line() {
         let gmail = item(ContextKind::Connector, "gmail", "Gmail");
-        let web = SKILLS[5];
+        let web = SKILLS[4];
         let brief = SKILLS[0];
         let wire = wire_of(" plan it ", std::slice::from_ref(&gmail), None).expect("a wire");
         assert_eq!(wire.message, "plan it");
@@ -659,11 +650,11 @@ mod tests {
             "plan it",
             Some("c1"),
             &[(ContextKind::Note, "n1".into())],
-            Some("errand"),
+            Some("watch"),
         );
         let value: Value = serde_json::from_str(&body).expect("json");
         assert_eq!(value["context"], json!([{ "kind": "note", "id": "n1" }]));
-        assert_eq!(value["skill"], "errand");
+        assert_eq!(value["skill"], "watch");
         assert_eq!(value["conversation"], "c1");
         let plain: Value = serde_json::from_str(&ask_body("hi", None, &[], None)).expect("json");
         assert!(plain.get("context").is_none() && plain.get("skill").is_none());

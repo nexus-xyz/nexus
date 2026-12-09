@@ -107,8 +107,11 @@ Where step 3 stands for the chat:
 - The open chat's entries are an entity too (`ChatEntries`, in `open_chat.rs`), read with `entries(cx)` and changed
   with `edit_entries`. The transcript view holds that entity while it draws, so each row reads its entry there and
   builds its views with the same `cx`.
-- Next: the transcript view observes the entries, and a streamed token notifies them, not the main area.
-  Then a token redraws the transcript alone, not the column around it.
+- `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
+- The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
+- A streamed token notifies the entries, not the main area. GPUI still draws a notified view's parents, so the main
+  area draws with the transcript.
+- Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -130,8 +133,8 @@ Rust keeps every `impl` block of a type in the crate that defines it, and 233 fi
 The crates, from the bottom up. Each one uses only the crates listed before it.
 
 1. `nexus-desktop-ui`: `src/ui`. No app state.
-   Before it moves, it must stop importing `desktop_settings` and `paths` (both in `services`, a layer above it),
-   and `frost` and `file_icons` move into it.
+   It reads and writes its saved choices through the `Saved` trait (`ui/saved.rs`), which `main` installs.
+   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` moves into it (`file_icons` already did).
 2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
    Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
    `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
@@ -153,11 +156,23 @@ How each move ships:
 - A moved module stays reachable at its old path with a `pub use` re-export, as in step 2, so open branches keep
   compiling.
 - One crate per PR, move only.
-- Before the first split, extend `scripts/architecture_check.py` to print, per folder, what it imports from the
-  app's top level, its `impl Workspace` files and its `crate::workspace` uses.
-  A folder at zero on all three is ready to move.
+- Run `python3 apps/desktop/scripts/architecture_check.py --split` to see what keeps each folder from its crate.
+  Per folder it prints the app modules it imports, its `impl Workspace` files and its `crate::workspace` uses.
+  A lower layer does not count. A folder at zero on all three is ready to move.
+- Tests that join a feature to `ui` live on the feature's side, as `agents/marks_tests.rs` does for the marks.
 - The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
   `main.rs` re-exports from the same layer.
+
+What the `ui` crate's PR also carries, beyond its imports:
+
+- Translations. `rust_i18n::i18n!` builds one table per crate, and `t!` reads its own crate's table.
+  Ten `ui` files call `t!`, and `ui/i18n.rs` holds the app's `i18n!`. So each crate calls `i18n!` on the same
+  `locales/` folder. `set_locale` is global, so one call still sets both.
+- Stand-in marks. `build.rs` scans `src/ui/assets.rs` and `src/tray.rs` for `held!` files and sets
+  `cfg(nexus_marks_held)`. The `ui` crate gets that part of the build script for `assets.rs`. The app keeps it for
+  `tray.rs`.
+- Asset paths. `ui/assets.rs` and `ui/file_icons/table.rs` embed `apps/desktop/assets/` with relative paths. They
+  change with the crate's folder, and `scripts/file_icons.py` writes the table's paths.
 
 ## What render still does
 
@@ -173,6 +188,9 @@ These stay in render, because each reads this frame or follows something that ca
   It picks the bar's step from the last frame's measures.
 - `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
   An animation moves by frames, so its clock reads each frame.
+- `sync_chat_list` runs in the chat transcript's own draw, not in `Workspace::render`.
+  It measures the list again for the entries, the open editor, the loading line and the notice.
+  The notice alone has about 40 writers, so no event covers every input yet.
 - `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
   Those change without notifying this window.
 - `pages::Theme` is one global for all windows. Each window sets it before its pages draw.

@@ -114,6 +114,7 @@ impl EventEmitter<TerminalSetEvent> for TerminalSet {}
 
 impl TerminalSet {
     /// A set in `dir`, with one terminal.
+    #[cfg(not(test))]
     pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> TerminalSet {
         Self::with_shell_factory(dir, Terminal::new, cx)
     }

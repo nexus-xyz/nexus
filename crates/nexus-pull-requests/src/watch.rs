@@ -1451,6 +1451,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         let (nine, ten) = (
             "https://github.com/example/repo/pull/9",
@@ -1549,6 +1550,7 @@ mod tests {
             pull_request: Some(pull(43, "OPEN", vec![]).url),
             pull_requests: vec![pull(41, "OPEN", vec![]).url, pull(43, "OPEN", vec![]).url],
             review: None,
+            changes: None,
         };
         let known = [pull(41, "MERGED", vec![]), pull(50, "OPEN", vec![])];
         let urls = other_pulls(Some(&worktree), &[], &known, Some(&pull(44, "OPEN", vec![]).url));
@@ -1644,6 +1646,7 @@ mod tests {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         assert_eq!(linked_target(Some(&worktree), &[], None), Ok(None));
         // A saved pull request is read on its own (`other_pulls`): the branch is read first, for a new one.
@@ -1669,6 +1672,7 @@ mod tests {
             pull_request: Some("https://github.com/example/repo/pull/9".into()),
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         };
         assert_eq!(page_target(Some(&worktree), &[], None, None), worktree.pull_request);
         assert_eq!(page_target(None, &[], Some("42"), None), Some("42".into()));

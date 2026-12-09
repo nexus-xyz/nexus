@@ -139,6 +139,7 @@ impl CloudEnv for TestEnv {
                 token: "secret".into(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
