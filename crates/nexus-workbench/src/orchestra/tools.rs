@@ -151,6 +151,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
                     "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off. Call list_projects to see them."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories, the one to work in: its folder name. Needed when the folder holds more than one; a local subsession gets its worktree from it."},
                     "location": {"type": "string", "enum": ["auto", "cloud", "local"], "default": "auto",
                         "description": LOCATION},
                     "device": {"type": "string", "description": "The computer for a local subsession, by its name or id. Leave it out for this computer. Only this computer runs one today."}
@@ -550,6 +551,7 @@ fn start_args(args: &Map<String, Value>) -> Result<StartChild, OrchError> {
         )?,
         key: optional(args, "key")?,
         project: optional(args, "project")?.filter(|project| !project.trim().is_empty()),
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 

@@ -1,7 +1,8 @@
 (function () {
   // A doc's comments (`page_comment_anchors.rs`), ported from the phone's `doc-comment-anchor.ts`, with Claude's
   // comment mode. It reports the selected passage with the text just before and after it, and draws the threads.
-  // Only the top document of a doc: a design or a deck pins with its own canvas.
+  // Only the top document of a doc: a design or a deck pins with its own canvas. On a design, comment mode picks the
+  // canvas's Comment tool (`canvasTool`).
   //
   // Comment mode (`__nexusCommentMode`) is off by default: then the page works as a page, with no pins and no targets.
   // On, the page gets no clicks: the word under the pointer is boxed, a control is outlined, a container is outlined
@@ -316,10 +317,26 @@
     });
   }
 
+  // A design has its own Comment tool. The canvas names its tool on the root (`data-nx-tool`) and picks Comment with C
+  // and Select with V, so the mode presses those keys: turning it on picks Comment, turning it off puts Select back
+  // while Comment is still the tool. Only on a change, so a tool the person picked in between stays. Before the
+  // canvas has started there is no tool yet; the app sends the mode again when the canvas says it is ready.
+  var canvasMode = false;
+  function canvasTool(on) {
+    var tool = document.documentElement.getAttribute("data-nx-tool");
+    if (!tool || on === canvasMode) return;
+    canvasMode = on;
+    if ((tool === "comment") === on) return;
+    var key = on ? "c" : "v";
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: on ? "KeyC" : "KeyV", bubbles: true }));
+  }
+
   // The app turns comment mode on or off.
   window.__nexusCommentMode = function (on) {
-    // A design or a deck has its own Comment tool: the mode is a doc's.
-    mode = (on === true || on === "true") && !!root();
+    on = on === true || on === "true";
+    canvasTool(on);
+    // A deck has its own Comment tool too; the rest of the mode is a doc's.
+    mode = on && !!root();
     down = null;
     if (!mode) hide();
     if (mode) { previous = ""; send({ type: "quote" }); }

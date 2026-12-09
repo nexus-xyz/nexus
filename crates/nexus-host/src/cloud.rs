@@ -302,10 +302,15 @@ pub async fn begin_setup(
         return;
     };
     let primary = repos.remove(0);
+    let history_secrets = host.history_secrets().cloned();
     let token = |grant: String| {
+        if let Some(secrets) = &history_secrets {
+            secrets.remember([grant.as_str()]);
+        }
         Arc::new(GatewayToken {
             sources: sources.clone(),
             grant,
+            history_secrets: history_secrets.clone(),
         })
     };
     let siblings = repos
@@ -316,6 +321,7 @@ pub async fn begin_setup(
         })
         .collect();
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
+    let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
     // A setup check, or a session started from a project, runs the project's saved script in place of the primary's
     // own `.agents/setup`, when the project has one. A check also reports how it went.
@@ -324,8 +330,10 @@ pub async fn begin_setup(
     server
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
-    if file.check.is_some() {
-        tokio::spawn(crate::setup_check::watch(server.clone(), sources.clone(), file, repo));
+    if file.check.is_some()
+        && let Some(secrets) = report_secrets
+    {
+        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
@@ -346,6 +354,7 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
 pub struct GatewayToken {
     sources: Sources,
     grant: String,
+    history_secrets: Option<crate::secrets::HistorySecrets>,
 }
 
 impl TokenSource for GatewayToken {
@@ -387,6 +396,7 @@ impl TokenSource for GatewayToken {
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
+        let history_secrets = self.history_secrets.clone();
         Box::pin(async move {
             let file =
                 CloudFile::load(&sources.cloud).ok_or_else(|| TokenError::Failed("cloud.json is gone".into()))?;
@@ -409,12 +419,15 @@ impl TokenSource for GatewayToken {
                 )
                 .await
                 .map_err(token_error)?;
-            answer
+            let token = answer
                 .get("token")
                 .and_then(Value::as_str)
                 .filter(|token| !token.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))
+                .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))?;
+            if let Some(secrets) = history_secrets {
+                secrets.remember([token]);
+            }
+            Ok(token.to_string())
         })
     }
 }

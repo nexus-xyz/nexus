@@ -544,6 +544,14 @@ impl SidePane {
         }
     }
 
+    /// The files the open-files limit closed in the folder on screen, newest first: the file picker offers them.
+    pub(super) fn recently_closed_files(&self, cx: &App) -> Vec<String> {
+        self.files
+            .as_ref()
+            .map(|files| files.read(cx).recently_closed().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The tab on screen, or last on screen while the pane hides.
     /// The terminals of the folder on screen.
     fn terminal(&self) -> Option<&Entity<TerminalSet>> {
@@ -1400,7 +1408,7 @@ impl Workspace {
             self.side.restoring_scope = None;
             return false;
         }
-        let resolved = self.code_overview_loaded
+        let resolved = self.code_list.loaded
             && self.side_scope() == scope
             && self
                 .scope_folder(&scope)
@@ -3400,6 +3408,9 @@ impl Workspace {
                     .when_some(Self::entry_keys(entry), |row, keys| row.child(key_hint(&keys, palette)))
                     .into_any_element(),
             );
+            if entry == entries::Entry::NewTerminal && refusal.is_some() {
+                rows.push(self.render_terminal_offer(palette, cx));
+            }
         }
         let menu = menu.children(rows);
         div()
@@ -3516,9 +3527,9 @@ mod pending_tests {
                 let saved = workspace.retain_private_terminals(cx);
                 workspace.side = SidePane::new();
                 workspace.restore_private_terminals(saved, window, cx);
-                workspace.code_overview_loaded = false;
+                workspace.code_list.loaded = false;
                 for loaded in [false, false, true] {
-                    workspace.code_overview_loaded = loaded;
+                    workspace.code_list.loaded = loaded;
                     workspace.repick_project_after_overview();
                     workspace.sync_side(window, cx);
                     assert_eq!(workspace.side.terminals.len(), 1);

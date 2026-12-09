@@ -358,7 +358,7 @@ impl Workspace {
                             .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
-                rows.extend(self.archived_code.iter().map(|session| {
+                rows.extend(self.code_list.archived.iter().map(|session| {
                     let row = self.render_session_row(sb, session, None, now, palette, window, cx);
                     self.drag_row(
                         sb,
@@ -372,23 +372,24 @@ impl Workspace {
                     )
                 }));
             });
-            rows.extend(self.archived_projects.iter().map(|project| {
+            rows.extend(self.code_list.archived_projects.iter().map(|project| {
                 let asking = sb.project_delete.as_deref() == Some(project.id.as_str());
                 self.render_archived_project(project, asking, palette, cx)
             }));
             if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
-                && self.archived_code.is_empty()
-                && self.archived_projects.is_empty()
+                && self.code_list.archived.is_empty()
+                && self.code_list.archived_projects.is_empty()
                 && !hidden_any
             {
                 rows.push(note("Nothing archived", palette));
             }
         }
         let height = if expansion.visible() {
-            let chat_height = rows.len().saturating_sub(self.archived_code.len()) as f32 * ROW;
+            let chat_height = rows.len().saturating_sub(self.code_list.archived.len()) as f32 * ROW;
             chat_height
                 + sb.row_exits.height(
-                    self.archived_code
+                    self.code_list
+                        .archived
                         .iter()
                         .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
                     std::time::Instant::now(),

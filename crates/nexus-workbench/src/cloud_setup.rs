@@ -115,6 +115,19 @@ pub struct View {
     pub left_out: Vec<LeftOut>,
 }
 
+/// A failure reason plus any complete, unshortened command output.
+#[derive(Clone)]
+pub struct FailureReport {
+    pub reason: String,
+    pub output: Option<Arc<ReportOutput>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReportOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
 /// Supplies the environment for `.agents/resume`. The hook waits while this returns `None`.
 pub type ResumeEnv = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 
@@ -130,6 +143,8 @@ struct Saved {
     project_id: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_reason: Option<String>,
     /// Whether the clone (or the saved copy) was done at `path`: a failure after it was `.agents/setup`'s, and Try
     /// again runs only that.
     #[serde(default)]
@@ -164,6 +179,7 @@ struct Inner {
     left_out: Vec<LeftOut>,
     /// The project's saved setup script, run instead of the primary's own `.agents/setup`.
     script: Option<String>,
+    failure_report: Option<FailureReport>,
 }
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -222,12 +238,14 @@ impl Setup {
             Some(Saved {
                 state,
                 reason,
+                report_reason,
                 path,
                 cloned,
                 ..
             }) if state == "failed" => {
                 inner.path = path;
                 inner.cloned = cloned;
+                inner.failure_report = report_reason.map(|reason| FailureReport { reason, output: None });
                 inner.phase = Some(Phase::Failed {
                     reason: reason.unwrap_or_else(|| "The setup failed.".into()),
                 });
@@ -376,6 +394,7 @@ impl Setup {
         if !matches!(inner.phase, Some(Phase::Failed { .. })) {
             return None;
         }
+        inner.failure_report = None;
         let start = match inner.path.clone() {
             Some(path) if inner.cloned && path.join(".git").is_dir() => {
                 inner.phase = Some(Phase::Setup);
@@ -423,6 +442,12 @@ impl Setup {
     pub fn fail(&self, reason: String) {
         let mut inner = self.inner();
         eprintln!("nexus-workbench: the machine's setup failed: {reason}");
+        if inner.failure_report.is_none() {
+            inner.failure_report = Some(FailureReport {
+                reason: reason.clone(),
+                output: None,
+            });
+        }
         inner.phase = Some(Phase::Failed { reason });
         save(&inner, "failed");
     }
@@ -449,6 +474,18 @@ impl Setup {
     pub fn kept_clone(&self) -> bool {
         let inner = self.inner();
         inner.cloned && inner.path.as_ref().is_some_and(|path| path.join(".git").is_dir())
+    }
+
+    /// Legacy saved failures only have a display summary that can contain clipped output.
+    pub fn failure_report(&self) -> Option<FailureReport> {
+        let inner = self.inner();
+        match inner.phase {
+            Some(Phase::Failed { .. }) => Some(inner.failure_report.clone().unwrap_or_else(|| FailureReport {
+                reason: "The setup failed".into(),
+                output: None,
+            })),
+            _ => None,
+        }
     }
 
     /// Why it failed, when it did.
@@ -544,6 +581,7 @@ fn save(inner: &Inner, state: &str) {
             Some(Phase::Failed { reason }) => Some(reason.clone()),
             _ => None,
         },
+        report_reason: inner.failure_report.as_ref().map(|report| report.reason.clone()),
         cloned: inner.cloned,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
@@ -641,7 +679,12 @@ pub fn run(
     let warm = |source: &clone::Source, chosen: &dyn Fn(&Path), progress: &dyn Fn(Progress)| {
         clone::warm(source, PARENT, home, path, auth, chosen, progress)
     };
-    let agents = |dest: &Path, others: &[PathBuf]| clone::agents_setup(dest, others, home, path, &|_| {});
+    let agents = |dest: &Path, others: &[PathBuf]| {
+        let mut output = None;
+        let result = clone::agents_setup(dest, others, home, path, &mut output);
+        setup.inner().failure_report = output;
+        result
+    };
     let steps = Steps {
         warm: &warm,
         fetch: &clone::clone_with,

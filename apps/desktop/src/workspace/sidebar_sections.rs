@@ -596,7 +596,6 @@ impl Workspace {
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
         let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-            let crews = super::session_tree::in_crew(&tree);
             let at: Vec<(&str, usize)> = tree
                 .iter()
                 .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -608,11 +607,10 @@ impl Workspace {
                 .collect();
             let rows: Vec<(AnyElement, usize)> = tree
                 .iter()
-                .zip(crews)
                 .zip(&families)
                 .filter(|_| expansion.visible())
-                .map(|(((session, depth), crew), (top, last))| {
-                    let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                .map(|((session, depth), (top, last))| {
+                    let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.

@@ -4,7 +4,8 @@
 //!
 //! A side chat runs its own model, effort and permission menus, and compacts or restarts its own agent. The session's
 //! tools (browser, terminal, status, MCP, help) open in the workspace (`SideEvent::Slash`). `/name` and `/btw` are
-//! not listed: a side chat has no unique name and no side chat of its own.
+//! not listed: a side chat has no unique name and no side chat of its own. `/context` and `/clear` are not listed
+//! either: they act on the session, and the side chat's own commands do not queue behind its turn.
 use super::super::slash::mention::{self, Choice, MentionQuery};
 use super::super::slash::{
     self, Action, SlashAt, SlashCommand, Submission, render_menu, rows_for, slash_commands, submission,
@@ -17,7 +18,10 @@ use std::sync::Arc;
 
 /// Whether the side chat offers the Nexus command `action`.
 fn offered(action: Action) -> bool {
-    !matches!(action, Action::Name | Action::SideChat)
+    !matches!(
+        action,
+        Action::Name | Action::SideChat | Action::Context | Action::Clear
+    )
 }
 
 impl SideChat {
@@ -208,6 +212,8 @@ impl SideChat {
                 }
             }
             (Action::Compact, _) => self.compact(None, window, cx),
+            // Not offered here (`offered`): typed anyway, they go to the agent as text before reaching this.
+            (Action::Context | Action::Clear, _) => {}
             (Action::Restart, _) => {
                 let args = json!({"threadId": self.summary.id, "restart": true});
                 self.command("wb_stop", args, false, None, window, cx);

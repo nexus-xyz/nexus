@@ -296,13 +296,13 @@ fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut
     // that show empty and then fill.
     workspace.update(cx, |workspace, cx| {
         workspace.code_scope = Some("scope".into());
-        workspace.code_overview_loaded = false;
+        workspace.code_list.loaded = false;
         cx.notify();
     });
     assert!(drawn(cx, "projects-loading"));
     assert!(!drawn(cx, "project-gw:pay"));
     workspace.update(cx, |workspace, cx| {
-        workspace.code_overview_loaded = true;
+        workspace.code_list.loaded = true;
         cx.notify();
     });
     assert!(!drawn(cx, "projects-loading"));
