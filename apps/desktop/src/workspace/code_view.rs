@@ -284,7 +284,7 @@ impl CodeView {
             setup_scrolls: Default::default(),
             queue: Default::default(),
             reads: Default::default(),
-            cite: super::cite_selection::CiteState::new(cx.focus_handle()),
+            cite: super::cite_selection::CiteState::new(cx.focus_handle(), window.viewport_size()),
             context_estimate: Default::default(),
             jump: None,
             last_seq: -1,
