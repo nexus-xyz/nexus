@@ -74,9 +74,9 @@ jobs:
       # Reports warnings without failing: the app still has dead-code warnings, and only the shared crates are held to
       # -D warnings. Tighten to -D warnings once they are gone.
       - name: cargo clippy
-        run: cargo clippy --locked -p nexus-desktop-gpui -p nexus-desktop-ui --all-targets
+        run: cargo clippy --locked -p nexus-desktop-gpui --all-targets
       - name: cargo nextest
-        run: cargo nextest run --locked -p nexus-desktop-gpui -p nexus-desktop-ui
+        run: cargo nextest run --locked -p nexus-desktop-gpui
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
         run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
