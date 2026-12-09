@@ -34,7 +34,7 @@ pub fn start() {
 /// The system's appearance now, as a window sees it: kept for the next launch when it changed.
 pub fn seen(appearance: WindowAppearance) {
     let dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
-    if KNOWN.swap(code(dark), Ordering::Relaxed) != code(dark) && !cfg!(test) {
+    if KNOWN.swap(code(dark), Ordering::Relaxed) != code(dark) && !cfg!(any(test, feature = "test-support")) {
         super::saved::saved().save_last_appearance_dark(dark);
     }
 }
