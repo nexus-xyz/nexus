@@ -569,6 +569,7 @@ field when you submit a build. This text is the only copy: change it here first,
 > To report an answer: under any answer, in a chat or in the Assistant, tap the More button (…), then Report, then a
 > reason. The report goes to the Nexus team with the answer, the model that wrote it, and the sender's name, email
 > and organization. Settings › Send feedback reaches the same team.
+> Shared Pages, chats and comments have Report and Hide content from this author in their menu.
 >
 > Contact: Settings › About › Support opens <https://nexus.inc/support> in Safari.
 >
