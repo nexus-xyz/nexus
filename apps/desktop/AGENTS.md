@@ -137,6 +137,11 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Use the closure's own `cx` inside an `update` closure. Updating an entity twice at once panics.
 - Do not write `let _ =` on a `Result`. Log the error.
 - In tests, use GPUI timers, not `smol::Timer`. `run_until_parked` cannot see other timers.
+- `overflow_hidden` clips children to a rectangle. It ignores the parent's `rounded` corners. Give each fill or tint
+  inside a rounded box its own `rounded` corners, or its square corners show past the box's curve.
+- Any overflow clip (`overflow_hidden`, `overflow_y_scroll`) also cuts a child's shadow at the clip's edge, which
+  draws a hard square around the child. A soft shadow reaches about 3 × blur past the box, plus its offset. Keep
+  clipped and scrolling boxes away from a shadowed child, or make them scroll only when they must.
 
 ## Check your work
 
