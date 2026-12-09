@@ -2607,6 +2607,8 @@ impl Workspace {
                 // (`plan_probe.rs`).
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
+                // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
+                this.settle_due_command(cx);
                 if let Ok(archived_projects) = archived_projects {
                     this.code_list.archived_projects = archived_projects;
                 }
@@ -4325,10 +4327,6 @@ impl Render for Workspace {
         if due {
             crate::measure::renders::workspace_synced();
             self.sync_model_rows(cx);
-            // A turn ended with Nexus commands queued behind it: the first runs after this frame.
-            if self.command_due() {
-                cx.defer_in(window, |this, window, cx| this.run_due_command(window, cx));
-            }
             // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
             if self.sync_agent_focus() {
                 cx.notify();
