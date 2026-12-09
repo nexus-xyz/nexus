@@ -1,8 +1,9 @@
 //! Live chat state outlives navigation. Only explicit Stop or a sign-in change cancels transport work.
-use super::{Entry, Workspace};
+use super::overlay::OverlaySlot;
+use super::{Auth, COPIED_FOR, Entry, Place, View, Workspace};
 use crate::attachments::Draft;
 use crate::gateway::{ChatChoices, Event};
-use crate::model::{ModelChoice, Role, SessionSummary};
+use crate::model::{Message, ModelChoice, Role, SessionSummary};
 use gpui_kit::*;
 use nexus_workbench::chat_queue::{Item, Outcome, Queues};
 use std::collections::HashMap;
@@ -443,5 +444,292 @@ mod tests {
             assert!(!entries[0].streaming);
             assert!(!entries[0].searching_web);
         });
+    }
+}
+
+impl Workspace {
+    pub(super) fn reset_chat(&mut self, cx: &mut Context<Self>) {
+        self.clear_chat(cx);
+        self.set_view(View::Chat, cx);
+    }
+
+    /// What `reset_chat` leaves behind, without choosing the next view.
+    pub(super) fn clear_chat(&mut self, cx: &mut App) {
+        // The composer passes to another conversation: its rows start at rest there.
+        self.composer
+            .edit(cx, |composer, _| composer.owner = composer.owner.wrapping_add(1));
+        let mut leaving = self.open_chat.take_entries();
+        self.chat_open.kept.leave(self.open_chat.id(), &mut leaving);
+        self.open_chat.set_entries(leaving);
+        self.chat_open.read.clear();
+        self.launch_motion = Default::default();
+        self.cancel_dictation();
+        self.composer.edit(cx, |composer, _| composer.note = None);
+        if !self.detach_live_chat(cx) {
+            self.chat_queue_leave();
+        }
+        self.open_chat.leave();
+        self.chat_share = None;
+        // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
+        self.chat_list.minimap = Default::default();
+        self.open_chat.clear_entries();
+        self.chat_edits.rewind = None;
+        self.chat_edits.rewind_edit = Default::default();
+        self.chat_edits.edit_sent = None;
+        self.chat_open.loading = false;
+        self.notice = None;
+        self.suggestion = None;
+        self.copied = None;
+        self.overlay.close_person_menu();
+        self.overlay.close_project_menu();
+        self.overlay.close_session_menu();
+        self.overlay.close_chat_menu();
+        if self.rename.as_ref().is_some_and(|open| open.chat_title().is_some()) {
+            self.rename = None;
+        }
+        self.open_chat.set_archived(false);
+        self.overlay.close_launch_menu();
+        self.reset_chat_choices();
+    }
+
+    /// Send what is in the composer.
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_now(false, window, cx);
+    }
+
+    /// Send what is in the composer. While a chat answers it queues (`chat_queue.rs`); `now` (Ctrl+Enter, Cmd+Enter)
+    /// sends it next at once, stopping the answer. In a running Code session, Enter queues the message for after the
+    /// turn, where it can still be taken back, and `now` (Cmd+Enter) sends it into the turn: the agent reads it at its
+    /// next step. Ctrl+Enter there does too ([`Workspace::submit_forced`]).
+    pub(super) fn submit_now(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        self.sync_gateway_chat(window, cx);
+        self.sync_draft(window, cx);
+        if matches!(self.view, View::Code(_) | View::NewCode) {
+            self.submit_code_as(!now, window, cx);
+            return;
+        }
+        let prompt = self.composer.text.read(cx).value().trim().to_string();
+        let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
+        let chat = matches!(self.view, View::Chat);
+        if (prompt.is_empty() && self.draft.is_empty())
+            || self.composer.state(cx).attaching > 0
+            || !chat
+            || !matches!(self.auth, Auth::SignedIn)
+        {
+            return;
+        }
+        if let Some(problem) = crate::attachments::chat_problem(&self.draft) {
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(problem.into()));
+            cx.notify();
+            return;
+        }
+        // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
+        if self.hold_for_limit(cx) {
+            cx.notify();
+            return;
+        }
+        if !self.ensure_gateway_execution(cx) {
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Wait for the current account to finish loading before sending.".into())
+            });
+            cx.notify();
+            return;
+        }
+        let submitted = self.gateway_draft_submission(cx);
+        let refused = submitted.clone();
+        self.cancel_dictation();
+        self.composer.edit(cx, |composer, _| composer.note = None);
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.edit(cx, |composer, _| composer.empty = true);
+        let attachments = std::mem::take(&mut self.draft);
+        self.draft_submitted(submitted, window, cx);
+        let accepted = if self.chat_busy() {
+            self.try_enqueue_chat(prompt, attachments, now, window, cx)
+        } else {
+            self.try_ask(prompt, attachments, cx)
+        };
+        if accepted {
+            self.replace_diff_comments(Vec::new(), cx);
+        } else {
+            self.draft_refused(refused, window, cx);
+        }
+    }
+
+    pub(super) fn ask(&mut self, prompt: String, attachments: crate::attachments::Draft, cx: &mut Context<Self>) {
+        let _ = self.try_ask(prompt, attachments, cx);
+    }
+
+    pub(super) fn try_ask(
+        &mut self,
+        prompt: String,
+        attachments: crate::attachments::Draft,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(turn) = self.next_gateway_turn(cx) else {
+            return false;
+        };
+        self.chat_open.read.mutated(self.open_chat.id());
+        self.chat_open.kept.mutated();
+        self.begin_launch_motion(cx);
+        self.chat_turns.turn = turn;
+        self.chat_turns.asking = Some(turn);
+        self.notice = None;
+        self.suggestion = None;
+        self.open_chat.push_new(|id| {
+            Entry::user(id, prompt.clone())
+                .with_attachments(attachments.clone())
+                .arriving()
+        });
+        self.open_chat.push_new(|id| Entry::answer(id, "", true, cx).arriving());
+        let accepted = self.launch_gateway_chat(prompt, attachments, cx);
+        if !accepted {
+            self.mark_gateway_revoked(cx);
+        }
+        // A question sent is always followed, wherever the reader was.
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+        accepted
+    }
+
+    /// Stop the answer where it is. What streamed stays, marked as stopped.
+    pub(super) fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() || (self.chat_run.binding.is_some() && !self.chat_binding_current(cx)) {
+            return;
+        }
+        // In a sub-agent's view, Stop is that agent's.
+        if self.stop_focused_agent(cx) {
+            return;
+        }
+        if let View::Code(view) = &self.view
+            && self.code_running()
+            && let Some(runs) = self.runs(&view.id)
+        {
+            runs.interrupt(view.id.clone());
+            return;
+        }
+        if self.stop_gateway_chat(window, cx) {
+            return;
+        }
+        let Some(turn) = self.chat_turns.asking.take() else {
+            return;
+        };
+        if let Some(account) = self.account_gateway() {
+            account.stop(turn);
+            // Gateway made the session, and maybe stored part of the answer.
+            account.list_sessions();
+        }
+        if let Some(entry) = self.open_chat.entries_mut().last_mut() {
+            entry.streaming = false;
+            entry.stopped = true;
+        }
+        // An edit stopped before Gateway stored it goes back to the composer, as the Nexus app's.
+        self.edit_not_sent(turn, window, cx);
+        // The queue holds, or sends the message asked for with Send now.
+        self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Stopped, cx);
+        cx.notify();
+    }
+
+    /// Entries for a chat's stored messages, each with a new id.
+    pub(super) fn entries_from(&mut self, messages: Vec<Message>, cx: &mut Context<Self>) -> Vec<Entry> {
+        messages
+            .into_iter()
+            .map(|message| {
+                let mut entry = Entry::from_message(self.open_chat.next_id(), message, cx);
+                self.restore_chat_attachments(&mut entry, cx);
+                entry
+            })
+            .collect()
+    }
+
+    /// Ask the question of a failed answer again, in place of both.
+    pub(super) fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.chat_turns.asking.is_some() || self.open_chat.entries().len() < 2 {
+            return;
+        }
+        if !self.ensure_gateway_execution(cx) {
+            return;
+        }
+        let asked = &self.open_chat.entries()[self.open_chat.entries().len() - 2];
+        if !asked.attachment_load.ready() {
+            self.notice = Some(
+                "Wait for this message's attachments to load, or use Retry attachments before asking again.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let (question, attachments) = (asked.text.to_string(), asked.attachments.clone());
+        self.open_chat.truncate(self.open_chat.entries().len() - 2);
+        self.ask(question, attachments, cx);
+    }
+
+    pub(super) fn copy(&mut self, entry_id: usize, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(entry_id);
+        self._copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied == Some(entry_id) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        self.returns.clear();
+        self.journal.explicit = true;
+        self.cancel_navigation_restore();
+        // A project's "+" sets where the chat goes after this (`sidebar_groups.rs`); any other start goes to Recent.
+        self.groups.pending = None;
+        if !matches!(self.view, View::Chat) || self.open_chat.id().is_some() {
+            self.visit(Place::Chat(None), cx);
+        }
+        self.reset_chat(cx);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Register the dispatch before the UI can consume any queued reply.
+    pub(super) fn read_chat(&mut self, id: String) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        let replace = self.chat_open.loading || self.chat_open.read.replacing(&id);
+        let Some(read) = account_gateway.open_session(id.clone()) else {
+            return;
+        };
+        self.chat_open.read.dispatched(id, read, replace);
+    }
+
+    pub(super) fn open(&mut self, session: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigation_allowed() {
+            return;
+        }
+        if matches!(self.view, View::Chat) && self.open_chat.is(&session.id) {
+            return;
+        }
+        self.visit(Place::Chat(Some(session.clone())), cx);
+        self.reset_chat(cx);
+        self.moving = None;
+        self.open_chat
+            .show(Some(session.id.clone()), session.title.clone().into());
+        self.chat_open.loading = true;
+        if self.resume_live_chat(Some(&session.id), window, cx) {
+            return;
+        }
+        self.read_chat(session.id.clone());
+        self.focus_composer(window, cx);
+        cx.notify();
     }
 }
