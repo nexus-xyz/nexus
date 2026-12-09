@@ -49,6 +49,17 @@ pub(super) const PINNED_MAX: usize = 9;
 /// The model panel's size; its list scrolls inside it.
 const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
+/// How far the model panel keeps from the window's edges (`snap_to_window_with_margin`).
+const PANEL_MARGIN: f32 = 8.;
+
+/// The model panel's width in a window `window` wide: its full width, or the window's less its margins, so its right
+/// pane never runs off a narrow window such as the Ask Nexus panel. Before the first frame (`0`), its full width.
+pub(super) fn model_panel_width(window: f32) -> f32 {
+    if window <= 0. {
+        return PANEL_WIDTH;
+    }
+    PANEL_WIDTH.min(window - 2. * PANEL_MARGIN)
+}
 
 /// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
 pub(super) const DROP: f32 = -4.;
@@ -2047,9 +2058,9 @@ impl Workspace {
                 palette,
             )
         });
+        // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do.
         h_flex()
-            .w_full()
-            .px(px(4.))
+            .min_w_0()
             .gap(px(2.))
             .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
@@ -3334,7 +3345,7 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.dismiss_code_model_menu(window, cx);
                 }))
-                .w(px(PANEL_WIDTH))
+                .w(px(model_panel_width(self.window_width())))
                 .p(px(16.))
                 .text_sm()
                 .text_color(palette.muted)
@@ -3405,7 +3416,7 @@ impl Workspace {
         v_flex()
             .id("launch-model-menu")
             .occlude()
-            .w(px(PANEL_WIDTH))
+            .w(px(model_panel_width(self.window_width())))
             .h(px(LAUNCH_BODY))
             .rounded(px(12.))
             .bg(palette.menu)
@@ -3642,9 +3653,14 @@ impl Workspace {
             .names
             .name(row)
             .map_or_else(|| row.model.clone().unwrap_or_default(), str::to_owned);
+        let tip = SharedString::from(match &runs_by {
+            Some(agent) => format!("{name} · {agent}"),
+            None => name.clone(),
+        });
         h_flex()
             .id(("launch-row", ix))
             .debug_selector(move || format!("launch-row-{ix}"))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .flex_none()
             .w_full()
             .h(px(28.))
@@ -3760,15 +3776,19 @@ impl Workspace {
                     .bg(palette.raised)
                     .child(maker_mark(harness_mark(row.agent), 16., palette)),
             )
-            .child(
+            .child({
+                let name = SharedString::from(self.row_name(&row));
+                let tip = name.clone();
                 div()
+                    .id("launch-detail-name")
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
                     .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.row_name(&row)),
-            )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(name)
+            })
             .when(!in_session, |head| {
                 head.child(self.pin_button(row.clone(), palette, cx))
             });
@@ -3872,6 +3892,8 @@ impl Workspace {
                         current == effort,
                         true,
                     )
+                    // Each level keeps its word whole: on a narrow pane the track wraps.
+                    .flex_none()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if in_session && this.session_pick().is_some_and(|(agent, _)| agent != row.agent) {
                             this.request_agent_switch(row.clone(), effort, cx);
@@ -4213,8 +4235,8 @@ impl Workspace {
                         .children(self.render_setup_line(palette, cx))
                         .children(link_note)
                         .children(self.render_home_read_only(palette, cx))
-                        .child(self.composer.element())
-                        .child(self.render_where_line(false, palette, cx)),
+                        // The where line is the composer's strip (`composer_strip.rs`).
+                        .child(self.composer.element()),
                 )
                 .into_any_element();
         }
@@ -4249,12 +4271,7 @@ impl Workspace {
                                     .into_any_element(),
                             }),
                     )
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .w_full()
-                            .child(self.render_where_line(self.code_form.plain, palette, cx)),
-                    )
+                    // The where line is the composer's strip, under its box (`composer_strip.rs`).
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -4582,8 +4599,8 @@ pub(super) fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
-/// bottom edge), left- or right-aligned to the control.
+/// A menu opened from a launch chip in the composer's strip, under the box (`composer_strip.rs`): 8px under the chip,
+/// left- or right-aligned to it.
 pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };
@@ -4591,7 +4608,7 @@ pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement 
         deferred(
             anchored()
                 .anchor(if right { Anchor::TopRight } else { Anchor::TopLeft })
-                .offset(point(px(0.), px(18.)))
+                .offset(point(px(0.), px(8.)))
                 .snap_to_window_with_margin(px(8.))
                 .child(menu),
         )
@@ -4664,6 +4681,13 @@ mod tests {
     }
 
     #[cfg(feature = "grok")]
+    #[test]
+    fn the_model_panel_fits_a_narrow_window() {
+        assert_eq!(model_panel_width(0.), PANEL_WIDTH, "before the first frame");
+        assert_eq!(model_panel_width(1280.), PANEL_WIDTH);
+        assert_eq!(model_panel_width(440.), 424., "the Ask Nexus panel");
+    }
+
     #[test]
     fn grok_can_start_on_its_own_local_plan() {
         use super::*;

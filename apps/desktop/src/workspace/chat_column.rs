@@ -182,6 +182,11 @@ impl Workspace {
         self.chat_column.widths.composer + GUTTERS
     }
 
+    /// The window's width at the last frame.
+    pub(super) fn window_width(&self) -> f32 {
+        self.chat_column.window
+    }
+
     /// The widths at the last frame, without the gutters.
     pub(super) fn chat_widths(&self) -> Widths {
         self.chat_column.widths

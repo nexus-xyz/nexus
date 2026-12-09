@@ -143,9 +143,10 @@ impl SideChat {
             self.slash_pick(&at, &command, window, cx);
             return true;
         }
-        if let Some((at, rows)) = self.mention_rows(window, cx) {
-            let token = rows[self.menus.mention.active_for(&at, rows.len())].token.clone();
-            self.mention_pick(&at, &token, window, cx);
+        if let Some((at, rows)) = self.mention_rows(window, cx)
+            && let Some(pick) = self.menus.mention.pick_active(&at, &rows, !enter)
+        {
+            self.mention_pick(&at, &pick, window, cx);
             return true;
         }
         false
@@ -162,8 +163,8 @@ impl SideChat {
         cx.notify();
     }
 
-    fn mention_pick(&mut self, at: &MentionQuery, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        mention::put_token(&self.input, at, token, window, cx);
+    fn mention_pick(&mut self, at: &MentionQuery, pick: &mention::Pick, window: &mut Window, cx: &mut Context<Self>) {
+        mention::put_pick(&self.input, at, pick, window, cx);
         self.menus.mention.picked();
         cx.notify();
     }
@@ -239,6 +240,7 @@ impl SideChat {
                 false,
                 phase,
                 p,
+                slash::MenuLook::SLASH,
                 |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, rows)) = this.slash_rows(window, cx)
                         && let Some(command) = rows.get(ix).cloned()
@@ -253,9 +255,12 @@ impl SideChat {
         self.menus
             .mention
             .load_wanted(cx, |this: &SideChat| &this.menus.mention);
-        let shown = open
-            .as_ref()
-            .map(|(at, rows)| (mention::menu_rows(rows), self.menus.mention.active_for(at, rows.len())));
+        let shown = open.as_ref().map(|(at, rows)| {
+            (
+                mention::menu_rows(rows, &at.query),
+                self.menus.mention.active_for(at, rows),
+            )
+        });
         if let Some((phase, (rows, active))) = crate::motion::presence_of("side-mention-menu", shown, cx) {
             menus.push(render_menu(
                 "side-mention-menu",
@@ -265,11 +270,12 @@ impl SideChat {
                 false,
                 phase,
                 p,
+                slash::MenuLook::MENTION,
                 move |this: &mut SideChat, ix, window, cx| {
                     if let Some((at, picks)) = &open
-                        && let Some(choice) = picks.get(ix)
+                        && let Some(pick) = picks.get(ix).and_then(|choice| mention::pick_of(choice, false))
                     {
-                        this.mention_pick(at, &choice.token, window, cx);
+                        this.mention_pick(at, &pick, window, cx);
                     }
                 },
                 cx,

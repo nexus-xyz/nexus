@@ -658,6 +658,21 @@ export interface DiffTargets {
   commits: Commit[];
 }
 
+/**
+ * What a merge of a subsession's branch into its parent did (`wb_subsession_merge`): merged (`commit` on `into`), nothing
+ * to merge, or a conflict in `paths` that was aborted, leaving the parent's folder as it was.
+ */
+export type MergeOutcome =
+  | { kind: "merged"; branch: string; into: string; commit: string }
+  | { kind: "upToDate"; branch: string; into: string }
+  | { kind: "conflict"; branch: string; into: string; paths: string[] };
+
+/** What "Keep this one" did (`wb_subsession_keep`): the kept attempt's merge, and the siblings it archived. */
+export interface Kept {
+  merge: MergeOutcome;
+  discarded: string[];
+}
+
 /** A session, as the sidebar and the header show it. ("Thread" in the code, "session" on screen.) */
 export interface ThreadSummary {
   id: string;
@@ -708,6 +723,9 @@ export interface ThreadSummary {
   settledBy?: number;
   /** "Keep in list": a merge never settles it. */
   keepListed?: boolean;
+  /** A subsession: the head of its branch whose merge into its parent's branch archived it. Kept after it is
+   * restored, so no merge archives it again. */
+  mergedHead?: string;
   /** null: the session works in its project's folder. */
   worktree: Worktree | null;
   /** Changes the running agent has not answered yet, shown over the values above. Absent when there are none. */
@@ -1417,6 +1435,16 @@ export interface Commands {
    * Offered when the core's features have "move-to-worktree".
    */
   wb_move_to_worktree: { args: { threadId: string }; result: ThreadSummary };
+  /**
+   * Merges subsession `threadId`'s branch into the branch checked out where its parent works (its worktree, else the
+   * repository the subsession's worktree came from). Fails, changing nothing, while either agent is in a turn, when the
+   * subsession left work uncommitted, or when the parent's folder has uncommitted changes. A conflict is aborted.
+   */
+  wb_subsession_merge: { args: { threadId: string }; result: MergeOutcome };
+  /** "Keep this one": merges subsession `threadId`, then archives its siblings of the same fan-out (none after a conflict). */
+  wb_subsession_keep: { args: { threadId: string }; result: Kept };
+  /** Stops subsession `threadId` (and the ones it started) if it runs, with no halt, then archives it. True when it ran. */
+  wb_subsession_discard: { args: { threadId: string }; result: boolean };
   /**
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.

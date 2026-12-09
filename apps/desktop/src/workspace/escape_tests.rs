@@ -89,6 +89,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::PanelMenu,
         Overlay::ProjectMenu("project".into()),
         Overlay::SectionMenu("section".into()),
+        Overlay::SubsessionMenu("child".into()),
         Overlay::SessionMenu(SessionMenu {
             id: "session".into(),
             page: MenuPage::Main,
@@ -134,7 +135,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 25;
+const KINDS: usize = 26;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -163,6 +164,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::CardMenu(_) => 22,
         Overlay::LocalHeadMenu => 23,
         Overlay::SectionMenu(_) => 24,
+        Overlay::SubsessionMenu(_) => 25,
     }
 }
 

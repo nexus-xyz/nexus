@@ -336,6 +336,8 @@ impl Workspace {
                         .flex_none()
                         .size(px(13.))
                         .into_any_element(),
+                    // Answer chips name files and links only.
+                    Glyph::None | Glyph::Status(_) => div().into_any_element(),
                 })
             })
             .child(div().min_w(px(0.)).truncate().child(label))
