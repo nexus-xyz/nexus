@@ -1008,11 +1008,11 @@ fn the_setup_the_repositories_and_the_endings_read_as_in_the_nexus_app() {
     );
     assert_eq!(
         words::refusal(403, "cloud_not_enabled"),
-        Some("Cloud machines aren't turned on for this organization yet.")
+        Some("Cloud machines aren't turned on for this organization yet. Ask an admin if you need one.")
     );
     assert_eq!(
         words::refusal(403, "forbidden"),
-        Some("Your role in this organization can't use cloud machines.")
+        Some("Your role in this organization can't use cloud machines. Ask an admin if you need one.")
     );
     assert_eq!(
         words::token_warning(Some(0), 340 * 86_400_000).as_deref(),

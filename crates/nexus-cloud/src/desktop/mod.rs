@@ -1825,7 +1825,9 @@ impl Inner {
     /// account while `owner` is the sign-in.
     fn refused(&self, owner: Owner, error: &CloudError) {
         match error {
-            CloudError::Unauthorized(_) => self.revoke(owner, Unavailable::SignedOut),
+            CloudError::Unauthorized(_) | CloudError::Api { status: 401, .. } => {
+                self.revoke(owner, Unavailable::SignedOut);
+            }
             _ => {
                 self.while_owner(owner, || self.note_unavailable(error));
             }

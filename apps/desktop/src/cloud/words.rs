@@ -299,46 +299,246 @@ const NOT_ENABLED: &str = "Cloud machines aren't turned on for this organization
 /// Why the person's role can't use cloud machines: any other 403.
 const ROLE: &str = "Your role in this organization can't use cloud machines. Ask an admin if you need one.";
 
-/// What a refused cloud call says: [`refusal`]'s words for Gateway's code, else the error's own words.
+include!(concat!(env!("OUT_DIR"), "/cloud_start_refusals.rs"));
+
+/// A start refusal keeps the remedy for the Gateway code. An unknown code uses the HTTP status.
 pub fn refused(error: &nexus_cloud::Error) -> String {
-    let status = match error {
-        nexus_cloud::Error::Api { status, .. } => *status,
-        _ => 0,
-    };
-    error
-        .code()
-        .and_then(|code| refusal(status, code))
-        .map_or_else(|| error.to_string(), String::from)
+    match error {
+        nexus_cloud::Error::Api { status, code, .. } => start_refusal(*status, Some(code)).into(),
+        other => other.to_string(),
+    }
 }
 
-/// What Gateway's refusal `code` (with HTTP `status`) says, for a start from a project or a repository and for a wake.
-/// None: a code with no words here, so the caller keeps Gateway's own text. No words about billing or plans: a member
-/// cannot change them.
+/// The words used for a start on this computer, including a cloud subsession.
+pub fn start_refusal(status: u16, code: Option<&str>) -> &'static str {
+    refusal(status, code.unwrap_or_default())
+        .unwrap_or("The cloud session could not start. Try again or contact Nexus support if it keeps failing.")
+}
+
+/// The refusal words used by starts and the wake progress line.
 pub fn refusal(status: u16, code: &str) -> Option<&'static str> {
-    Some(match (status, code) {
-        (_, "github_connection_required") => "Connect GitHub in Nexus first, so the cloud can clone the project.",
-        (_, "project_archived") => "This project is archived, so it can't start cloud sessions.",
-        (_, "project_has_no_repos") => "This project has no repositories yet. Add one on its page first.",
-        (_, "repo_setup_unavailable") => "This project's setup can't run in the cloud yet.",
-        (_, "payer_unsupported") => {
-            "This Nexus runs cloud sessions on Nexus credits only. Pick them in the model menu."
+    if let Some(code) = CloudStartRefusal::from_code(code) {
+        return Some(refusal_words(code));
+    }
+    match status {
+        401 => Some("Sign in to Nexus again to start a cloud session."),
+        403 => Some("Your role in this organization can't use cloud machines."),
+        429 => Some("Cloud starts are busy right now. Try again in a moment."),
+        500..=599 => Some("Cloud machines are having trouble right now. Try again later."),
+        _ => None,
+    }
+}
+
+fn refusal_words(code: CloudStartRefusal) -> &'static str {
+    use CloudStartRefusal::*;
+
+    match code {
+        AgentModelMismatch => "This model runs on a different agent. Pick that agent or choose another model.",
+        AgentRetired => "This agent has been retired. Pick another agent.",
+        AgentSessionToken => {
+            "This agent's session credential cannot start cloud sessions. Start the session from a signed-in Nexus app."
         }
-        (_, "project_id_unsupported") => "Projects are off on this Nexus, so the session can't start from one.",
-        (_, "invalid_agent" | "model_required" | "invalid_model") => {
-            "This agent or model can't run in the cloud. Pick another in the model menu."
+        AmbiguousLocalDevice => "Several of your computers can run this session. Pick one to continue.",
+        AssistantProofRefused => {
+            "This request could not use the Assistant's access. Start the session from a signed-in Nexus app."
         }
-        (_, "cloud_daily_starts") => "You reached today's limit of cloud starts.",
-        (_, "cloud_machine_limit") => "You have as many cloud machines as your plan allows. End one first.",
-        (_, "cloud_trial_limit") => "Your organization runs one cloud machine at a time. Put the other one to sleep.",
-        (_, "cloud_trial_busy") => "Every free cloud machine is in use. Try again in a few minutes.",
-        (_, "payment_past_due") => "Your organization's payment is past due, so cloud sessions are paused.",
-        (_, "budget_exceeded") => "Your organization is over its budget, so a cloud machine can't start or wake.",
-        (_, "cloud_unavailable") => "Cloud machines aren't available on this Nexus yet.",
-        (_, "cloud_not_enabled") => NOT_ENABLED,
-        (403, _) => "Your role in this organization can't use cloud machines.",
-        (503, _) => "Cloud machines are having trouble right now.",
-        _ => return None,
-    })
+        BrowserNotReady => "The cloud machine's browser is still starting. Try again in a moment.",
+        BudgetExceeded => {
+            "Your cloud budget or available hours cannot cover this start. Ask an organization admin for help."
+        }
+        CliTooOld => "Your Nexus CLI needs an update. Update it and try again.",
+        ClientConcurrencyLimit => "Too many requests from this app are still running. Wait a moment and try again.",
+        ClientRevoked => "This app's Nexus sign-in has been revoked. Sign in from a different Nexus app.",
+        ClientScope => "This app's sign-in cannot start cloud sessions. Sign in from the Nexus desktop app.",
+        CloudBusy => "The cloud provider is busy. Wait a few minutes and try again.",
+        CloudCapacity => "All cloud machines are in use. Try again in a few minutes.",
+        CloudDailyStarts => "You reached today's limit of cloud starts. Try again tomorrow.",
+        CloudFeatureUnsupported => {
+            "This cloud provider cannot run all the features this machine needs. Ask an organization admin for help."
+        }
+        CloudMachineLimit => "You have as many cloud machines as your plan allows. End one first.",
+        CloudNotEnabled => "Cloud machines aren't turned on for this organization yet. Ask an admin if you need one.",
+        CloudProviderError => "The cloud provider had trouble starting the machine. Try again in a moment.",
+        CloudRefused => {
+            "The cloud provider refused this start. Try again or contact Nexus support if it keeps failing."
+        }
+        CloudStopped => "New cloud machines are paused. Try again later.",
+        CloudTrialBusy => "Every free cloud machine is in use. Try again in a few minutes.",
+        CloudTrialLimit => "Your organization runs one cloud machine at a time. Put the other one to sleep.",
+        CloudUnavailable => "Cloud machines aren't available on this Nexus yet.",
+        Conflict => "The session or machine changed during the start. Refresh and try again.",
+        ConnectionExpired => "Your GitHub connection expired. Reconnect it in Nexus and try again.",
+        ConnectionRequired => {
+            "The selected GitHub account is not connected in Nexus. Connect it or choose a connected account."
+        }
+        ConnectorDisabled => "Your organization has disabled the GitHub connection. Ask an admin if you need access.",
+        ConnectorNotOffered => "The GitHub connection is unavailable on this Nexus. Ask an admin for help.",
+        CredentialConflict => "The request supplied conflicting sign-in credentials. Sign in again and retry.",
+        DatabaseBusy => "Nexus is busy saving session data. Try again in a moment.",
+        DepthLimit => {
+            "This session cannot start another subsession at its current depth. Continue here or ask the parent session to start one."
+        }
+        DesktopNotReady => "The cloud machine's desktop is not ready yet. Try again in a moment.",
+        DesktopRevoked => "This desktop version can no longer connect to Nexus. Install the latest version.",
+        DeviceNeedsLocal => {
+            "A computer can only run a local session. Choose a local session or clear the computer selection."
+        }
+        DeviceUnavailable => {
+            "This computer cannot run a local session for you. Pick another computer or start in the cloud."
+        }
+        FanOutLimit => "This session has reached its limit of running subsessions. Wait for one to finish or stop one.",
+        Forbidden => "Your role in this organization can't use cloud machines. Ask an admin if you need one.",
+        GatewayAccessDenied => {
+            "This Nexus does not serve your organization. Switch to an organization that can use it."
+        }
+        GithubConnectionRequired => "Connect GitHub in Nexus first, so the cloud can clone the project.",
+        IdempotencyInProgress => "This start is already in progress. Wait a moment and check your sessions.",
+        IdempotencyInterrupted => "The previous start was interrupted. Check your sessions before starting another.",
+        IdempotencyKeyRequired => "Nexus could not identify this start request. Start a new session.",
+        IdempotencyKeyReused => "Another request already used this start. Start a new session.",
+        IdempotencyResponseNotStored => {
+            "Nexus could not recover the first start's result. Check your sessions before trying again."
+        }
+        IdentityUnknown => {
+            "Nexus could not find your account. Sign in again with the account you use for this organization."
+        }
+        IncompleteIdentityHeaders => {
+            "Nexus could not identify your account from this request. Sign in again and retry."
+        }
+        InvalidAgent => "This agent can't run in the cloud. Pick another in the model menu.",
+        InvalidCredential => "Your Nexus sign-in is no longer valid. Sign in again to start the session.",
+        InvalidDevice => "Nexus could not identify the computer you picked. Pick it again from your computers.",
+        InvalidIdempotencyKey => "Nexus could not read this start's request key. Start a new session.",
+        InvalidLocation => "Nexus could not use the selected session location. Choose Cloud or one of your computers.",
+        InvalidModel => "This model can't run in the cloud. Pick another in the model menu.",
+        InvalidOperatorGrant => "Nexus could not read the operator grant. Start from your own Nexus account.",
+        InvalidPayer => "Nexus could not use the selected way to pay. Pick an available option in the model menu.",
+        InvalidPort => "The cloud provider refused a machine port. Ask an organization admin for help.",
+        InvalidProject => "Nexus could not identify the selected project. Pick the project again.",
+        InvalidPrompt => "The first message is empty or too long. Enter a shorter message and try again.",
+        InvalidProxySignature => "Nexus could not verify the request through the web app. Sign in again and retry.",
+        InvalidRepo => "Nexus could not identify this GitHub repository. Choose it again from your repositories.",
+        InvalidRequest => "Nexus could not read this start request. Choose your session settings again and retry.",
+        InvalidSessionId => "Nexus could not identify the session for this machine. Start a new session.",
+        InvalidSshKey => {
+            "The cloud provider refused the machine's SSH key. Try again or contact Nexus support if it keeps failing."
+        }
+        InvalidStartedBy => {
+            "Nexus could not find a parent session you own. Open the parent session again or start a new session."
+        }
+        InvalidUiSignature => "Nexus could not verify the request from the web app. Reload the app and sign in again.",
+        LocalHostAsleep => "The selected computer is asleep or offline. Wake it or choose another computer.",
+        MachineGone => "The cloud machine ended before it could start. Start a new session.",
+        MachineNotRunning => "The cloud machine is not running yet. Wait a moment and try again.",
+        MachineTokenScope => {
+            "This machine can start subsessions only from its own session. Open that session and try again."
+        }
+        MissingCredential => "Sign in to Nexus before starting a cloud session.",
+        MixedIdentityHeaders => "Nexus received two sets of sign-in details. Sign in again and retry.",
+        ModelComingSoon => "This model is not available yet. Pick another in the model menu.",
+        ModelRequired => "Pick a model or agent in the model menu before starting the session.",
+        ModuleKey => {
+            "This credential only has model and connector access. Sign in to the Nexus app to start the session."
+        }
+        NoLocalComputer => "No computer is set up to run your local sessions. Open Nexus on one or choose Cloud.",
+        NoRunnerProvider => "Your organization has no cloud runner configured. Ask an admin to set one up.",
+        NotAMember => {
+            "Your account is not a member of this organization. Switch organizations or ask for an invitation."
+        }
+        NotFound => {
+            "This session or cloud start is unavailable on this Nexus. Pick a different project or ask an admin for help."
+        }
+        NotInTeam => "You are not on the team selected for this session. Pick one of your teams.",
+        NulInString => "The start contains an unsupported character. Edit the first message and try again.",
+        OperatorGrantInvalid => "The operator grant is no longer valid. Ask the organization for a new grant.",
+        OperatorHeaderRefused => {
+            "This sign-in cannot use an operator grant. Sign in with the account that received the grant."
+        }
+        OperatorLogUnavailable => "Nexus could not record this operator action. Wait and try again.",
+        OperatorScope => "The operator grant does not allow cloud starts. Ask the organization for access.",
+        PayerMismatch => {
+            "A subsession uses the same payment option as its parent. Choose the parent's option or leave it unset."
+        }
+        PayerUnsupported => {
+            "This payment option cannot start a cloud session here. Pick Nexus credits in the model menu."
+        }
+        PaymentPastDue => {
+            "Your organization's payment is past due, so cloud sessions are paused. Ask an organization owner for help."
+        }
+        PaymentRequired => {
+            "Your organization must resolve a payment before this session can start. Ask an owner for help."
+        }
+        PersonOnly => "A cloud session needs your own Nexus sign-in. Sign in and try again.",
+        PersonalConnectorsBlocked => {
+            "Your organization blocks personal GitHub connections. Ask an admin for help accessing this repository."
+        }
+        PortReserved => {
+            "The cloud provider reserves a port this machine requested. Ask an organization admin for help."
+        }
+        ProjectArchived => "This project is archived. Pick an active project to start a cloud session.",
+        ProjectHasNoRepos => "This project has no repositories yet. Add one on its page first.",
+        ProjectIdUnsupported => "Projects are off on this Nexus. Start from a repository instead.",
+        ProjectNotFound => "This project is gone or you do not have access. Pick another project or ask for access.",
+        ProxySignatureRequired => {
+            "Nexus could not verify this request through the web app. Open Nexus again and retry."
+        }
+        RateLimited => "You have made too many requests. Wait a moment and try again.",
+        RepoAndProject => "Choose either a project or a repository to start this session.",
+        RepoSetupUnavailable => {
+            "This project's setup can't run in the cloud yet. Check that you and the Nexus GitHub App can read the repository."
+        }
+        RequestTimeout => "Nexus did not receive the whole request in time. Check your connection and try again.",
+        RequestTooLarge => "The start request is too large. Shorten the first message or remove attachments and retry.",
+        RoleRequired => "Your role does not allow you to start cloud sessions. Ask an organization admin for access.",
+        RunnerEgressUnsupported => {
+            "Your organization's runner cannot enforce the required network rules. Ask an admin for help."
+        }
+        SandboxDirectFailed => "The cloud provider could not connect to the machine. Wait a moment and retry.",
+        SandboxNotReady => "The cloud provider is still preparing the machine. Try again in a moment.",
+        SandboxRestoring => "The cloud provider is restoring the machine. Wait a moment and try again.",
+        SandboxSecuring => "The cloud provider is securing the machine's connection. Wait a moment and try again.",
+        SandboxStarting => "The cloud provider is starting the machine. Wait a moment and try again.",
+        SnapshotDataExpired => "This machine's saved disk is no longer available. Start a new cloud session.",
+        SshHostKeyUnavailable => "The cloud machine's secure connection is not ready. Try again in a moment.",
+        TreeSpendCap => {
+            "These sessions reached their shared spending limit. Continue in an open session or report back to the parent."
+        }
+        UiSignatureRequired => "Nexus could not verify the web app's request. Reload the app and retry.",
+        Unauthenticated => "Nexus could not verify your sign-in. Sign in again to start the session.",
+        UnknownModel => "Nexus does not recognize this model. Pick another in the model menu.",
+        UnknownTeam => "Nexus could not find the selected team. Pick a different team.",
+        Unprocessable => "Nexus could not use these session settings. Choose the settings again and retry.",
+        UnsupportedCloudModel => "No cloud agent runs this model. Pick a different model or start a local session.",
+        UpstreamError => "A service Nexus needs did not answer. Try again in a moment.",
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_start_refusals_show_specific_words_and_fall_back_for_new_codes() {
+        let refuse = |code: &str| {
+            refused(&nexus_cloud::Error::Api {
+                status: 409,
+                code: code.into(),
+                message: code.into(),
+            })
+        };
+        assert_eq!(
+            refuse("github_connection_required"),
+            "Connect GitHub in Nexus first, so the cloud can clone the project."
+        );
+        assert_eq!(
+            refuse("tree_spend_cap"),
+            "These sessions reached their shared spending limit. Continue in an open session or report back to the parent."
+        );
+        assert_eq!(
+            refuse("future_refusal"),
+            "The cloud session could not start. Try again or contact Nexus support if it keeps failing."
+        );
+    }
 }
 
 /// The one line Settings › Cloud shows instead of the checklist when cloud machines are unavailable.
