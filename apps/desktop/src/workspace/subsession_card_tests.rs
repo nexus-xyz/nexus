@@ -91,6 +91,24 @@ fn a_start_is_its_childs_card_and_the_latest_result_is_kept() {
 }
 
 #[test]
+fn every_block_begins_folded_until_the_person_opens_it() {
+    let mut events: Vec<WbEvent> = Vec::new();
+    events.extend(start("call-1", "t_tax"));
+    events.extend(start("call-2", "t_promo"));
+    events.push(results(&[frame("t_tax", "completed", "Added 8 tests.")]));
+    let mut cards = Cards::default();
+    cards.index_blocks(&blocks(events));
+    assert!(!cards.is_open("t_tax"), "a finished child begins folded");
+    assert!(!cards.is_open("t_promo"), "a running child begins folded");
+    cards.toggle("t_promo");
+    assert!(cards.is_open("t_promo"), "a click opens it");
+    assert!(cards.opened_now("t_promo").is_some(), "and its body fades in");
+    assert!(!cards.is_open("t_tax"), "the other stays folded");
+    cards.toggle("t_promo");
+    assert!(!cards.is_open("t_promo"), "a second click folds it");
+}
+
+#[test]
 fn a_start_that_made_no_session_keeps_its_row() {
     let events = vec![
         WbEvent::Tool {

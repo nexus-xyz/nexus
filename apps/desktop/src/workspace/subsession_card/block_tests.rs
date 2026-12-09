@@ -4,26 +4,6 @@ use super::super::rules::SubsessionCardAction::*;
 use super::*;
 
 #[test]
-fn live_children_and_the_newest_finished_one_open() {
-    assert!(opens_by_default(CardState::Running, false));
-    assert!(opens_by_default(CardState::Needs, false));
-    assert!(opens_by_default(CardState::Completed, true));
-    assert!(
-        !opens_by_default(CardState::Completed, false),
-        "an older finished child folds"
-    );
-    assert!(!opens_by_default(CardState::Failed, false));
-    assert!(!opens_by_default(CardState::Stopped, false));
-}
-
-#[test]
-fn the_newest_finished_block_is_the_last_one_in_the_transcript() {
-    assert_eq!(newest_finished([(3, true), (7, false), (5, true)]), Some(5));
-    assert_eq!(newest_finished([(3, false)]), None);
-    assert_eq!(newest_finished([]), None);
-}
-
-#[test]
 fn the_task_card_quotes_the_prompt_on_one_line() {
     let input = json!({"agent": "claude", "prompt": "  Summarize the repo.\n\nEnd with a Tests: line. ", "title": "x"});
     assert_eq!(

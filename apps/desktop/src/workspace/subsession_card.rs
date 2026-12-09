@@ -54,7 +54,7 @@ pub(in crate::workspace) struct Cards {
     next: Option<Instant>,
     /// The task each subsession was started with, from its `start_session` call: its block's task card quotes it.
     prompts: HashMap<String, String>,
-    /// The blocks the person opened or folded, and when: the rest open as `block::opens_by_default` says.
+    /// The blocks the person opened or folded, and when: the rest stay folded to their head row.
     folds: HashMap<String, Fold>,
     /// The blocks whose task card shows the whole prompt ("Show more").
     prompts_open: HashSet<String>,
@@ -212,14 +212,14 @@ impl Cards {
         self.live.get(child)?.asks.as_ref()
     }
 
-    /// Whether `child`'s block is open: as the person left it, else `default`.
-    fn is_open(&self, child: &str, default: bool) -> bool {
-        self.folds.get(child).map_or(default, |fold| fold.open)
+    /// Whether `child`'s block is open. Every block begins folded to its head row; only the person opens it.
+    fn is_open(&self, child: &str) -> bool {
+        self.folds.get(child).is_some_and(|fold| fold.open)
     }
 
-    /// Open `child`'s block if it is folded, or fold it; `default` is how it stands untouched.
-    fn toggle(&mut self, child: &str, default: bool) {
-        let open = !self.is_open(child, default);
+    /// Open `child`'s block if it is folded, or fold it.
+    fn toggle(&mut self, child: &str) {
+        let open = !self.is_open(child);
         let turn = self.folds.get(child).map_or(0, |fold| fold.turn + 1);
         self.folds.insert(
             child.to_string(),
@@ -262,9 +262,8 @@ struct Card {
     actions: Vec<SubsessionCardAction>,
     /// Its approval is being answered.
     answering: bool,
-    /// Its block is open, and how it stands untouched (what a toggle starts from).
+    /// Its block is open: the person opened it (every block begins folded).
     open: bool,
-    open_default: bool,
     /// The person opened it just now: its body fades in under this turn.
     opened_now: Option<u64>,
     /// It finished just now: its summary fades in.
@@ -290,25 +289,14 @@ fn state_of(ws: &Workspace, cards: &Cards, child: &str) -> CardState {
     )
 }
 
-/// The block of the newest finished child, by transcript row: it stays open (`block::opens_by_default`).
-fn newest_finished(ws: &Workspace, cards: &Cards) -> Option<usize> {
-    block::newest_finished(
-        cards
-            .starts
-            .iter()
-            .map(|(child, &ix)| (ix, !state_of(ws, cards, child).is_live())),
-    )
-}
-
-/// Card `child`'s content now (`now` in ms). `newest`: the row of the newest finished child's block.
-fn card(ws: &Workspace, cards: &Cards, child: &str, newest: Option<usize>, now: i64) -> Card {
+/// Card `child`'s content now (`now` in ms).
+fn card(ws: &Workspace, cards: &Cards, child: &str, now: i64) -> Card {
     let session = ws.session_by_id(child);
     let result = cards.results.get(child);
     let live = cards.live.get(child);
     let ask = live.and_then(|live| live.asks.as_ref());
     let state = state_of(ws, cards, child);
     let finished = !state.is_live();
-    let open_default = block::opens_by_default(state, newest.is_some() && cards.starts.get(child).copied() == newest);
     let running = state == CardState::Running;
     let worktree = session
         .and_then(|session| session.linked.as_ref())
@@ -372,8 +360,7 @@ fn card(ws: &Workspace, cards: &Cards, child: &str, newest: Option<usize>, now: 
         tests: result.filter(|_| finished).and_then(|result| result.tests.clone()),
         actions: rules::actions(state, reach, shown.is_some()),
         answering: ask.is_some_and(|ask| cards.answering.contains(&ask.request_id)),
-        open: cards.is_open(child, open_default),
-        open_default,
+        open: cards.is_open(child),
         opened_now: cards.opened_now(child),
         finished_now: finished && updated > 0 && (0..FINISHED_WINDOW).contains(&(now - updated)),
         prompt: cards.prompts.get(child).cloned().filter(|_| running),
@@ -543,13 +530,12 @@ fn remeasure_changed(ws: &mut Workspace) {
         return;
     };
     let now = crate::code::now_ms();
-    let newest = newest_finished(ws, &view.subsessions);
     let changed: Vec<(String, Look, usize)> = view
         .subsessions
         .starts
         .iter()
         .filter_map(|(child, &ix)| {
-            let card = card(ws, &view.subsessions, child, newest, now);
+            let card = card(ws, &view.subsessions, child, now);
             let look = Look {
                 state: card.state,
                 open: card.open,

@@ -1,25 +1,10 @@
-//! How a subsession's block lays out in its parent's transcript, as plain rules: whether it is open, what its task
-//! card quotes, the line that counts its tools, the sentence it last said, and which actions sit in its row and which
-//! in its ⋯ menu. The block (`subsession_card.rs`) only draws what these say. The tests are in `block_tests.rs`.
+//! How a subsession's block lays out in its parent's transcript, as plain rules: what its task card quotes, the line
+//! that counts its tools, the sentence it last said, and which actions sit in its row and which in its ⋯ menu. The
+//! block (`subsession_card.rs`) only draws what these say. The tests are in `block_tests.rs`.
 
 use serde_json::Value;
 
 use super::rules::{CardState, SubsessionCardAction};
-
-/// Whether a block is open when the person has not folded or opened it: a child that runs or needs the person is
-/// open, and so is the newest finished one. Older finished children fold to their head row.
-pub fn opens_by_default(state: CardState, newest_finished: bool) -> bool {
-    state.is_live() || newest_finished
-}
-
-/// Of the blocks in transcript order, `(row, finished)`, the row of the last finished one: it stays open.
-pub fn newest_finished(blocks: impl IntoIterator<Item = (usize, bool)>) -> Option<usize> {
-    blocks
-        .into_iter()
-        .filter(|&(_, finished)| finished)
-        .map(|(row, _)| row)
-        .max()
-}
 
 /// The task the parent wrote, from its `start_session` call's input, on one line. None when the call has no prompt.
 pub fn prompt_of(input: &Value) -> Option<String> {

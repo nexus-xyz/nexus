@@ -21,7 +21,7 @@ use super::super::overlay::{Overlay, OverlaySlot};
 use super::super::{View, Workspace};
 use super::block::{self, Placed};
 use super::rules::{CardState, SubsessionCardAction};
-use super::{Card, card, newest_finished};
+use super::{Card, card};
 use crate::palette::Palette;
 use crate::tokens;
 
@@ -40,7 +40,7 @@ pub(in crate::workspace) fn render(
         return div().into_any_element();
     };
     let cards = &view.subsessions;
-    let card = card(ws, cards, child, newest_finished(ws, cards), crate::code::now_ms());
+    let card = card(ws, cards, child, crate::code::now_ms());
     let menu_open = ws.overlay.subsession_menu().is_some_and(|open| open == child);
     let body = card.open.then(|| {
         let body = v_flex()
@@ -83,7 +83,6 @@ pub(in crate::workspace) fn render(
 /// the chevron. A click folds the block or opens it.
 fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let toggle = child.to_string();
-    let default = card.open_default;
     h_flex()
         .id(("subsession-card-head", ix))
         .w_full()
@@ -158,7 +157,7 @@ fn head(card: &Card, ix: usize, child: &str, palette: Palette, cx: &mut Context<
         ))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let View::Code(view) = &mut this.view {
-                view.subsessions.toggle(&toggle, default);
+                view.subsessions.toggle(&toggle);
                 view.list.remeasure_items(ix..ix + 1);
                 cx.notify();
             }
