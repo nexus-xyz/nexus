@@ -482,7 +482,11 @@ impl SidePane {
             files_blocked: false,
             project_editor: Default::default(),
             terminals: HashMap::new(),
+            #[cfg(not(test))]
             terminal_factory: TerminalSet::new,
+            // A real PTY reader can wake GPUI's test scheduler from another thread.
+            #[cfg(test)]
+            terminal_factory: TerminalSet::for_view_test,
             server_shells: server_terminal::machine_shells,
             server_set_factory: TerminalSet::on_server,
             shared: HashMap::new(),
