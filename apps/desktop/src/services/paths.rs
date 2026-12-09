@@ -356,6 +356,50 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
+/// The sidebar's folds as the person last left them (`sidebarFolds`, `workspace/sidebar_folds.rs`). A test keeps them
+/// only in settings it isolated (`IsolatedAppSettings`), so no test starts with another's folds.
+pub fn sidebar_folds() -> Option<Value> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarFolds")
+}
+
+pub fn save_sidebar_folds(folds: Value) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarFolds".into(), folds);
+    });
+}
+
+/// Whether the left sidebar was open at the last quit (`sidebarOpen`, Cmd+B). Kept as `sidebar_folds` is in a test.
+pub fn sidebar_open() -> Option<bool> {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("sidebarOpen").and_then(|open| open.as_bool())
+}
+
+pub fn save_sidebar_open(open: bool) {
+    #[cfg(test)]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        stored.insert("sidebarOpen".into(), Value::from(open));
+    });
+}
+
+#[cfg(test)]
+fn app_settings_isolated() -> bool {
+    TEST_APP_SETTINGS.with_borrow(Option::is_some)
+}
+
 /// The system's last light or dark the app saw (`lastAppearance`: `dark` or `light`), for `appearance.rs`.
 pub fn last_appearance_dark() -> Option<bool> {
     match stored_setting("lastAppearance")?.as_str()? {

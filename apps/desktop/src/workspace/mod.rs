@@ -311,6 +311,7 @@ mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
+mod sidebar_folds;
 mod sidebar_groups;
 mod sidebar_history;
 mod sidebar_hold;
@@ -1240,7 +1241,8 @@ impl Workspace {
             model: None,
             sidebar: sidebar::SidebarFrame {
                 view: sidebar,
-                open: !panel,
+                // Open or shut as the person left it at the last quit; a panel has none.
+                open: !panel && crate::paths::sidebar_open().unwrap_or(true),
                 size: sidebar_resize::SidebarSize::new(cx),
                 toggles: 0,
             },
@@ -1597,6 +1599,9 @@ impl Workspace {
                     && before.as_deref() != self.org_scope.account(cx).map(|account| account.org.as_str())
                 {
                     self.org_entered(cx);
+                } else if !self.org_scope.had_account(cx) && self.sidebar.state(cx).archived_open {
+                    // The "Archived" group was left open at the last quit (`sidebar_folds.rs`): read its rows.
+                    self.load_archived(cx);
                 }
                 self.org_scope.entity.update(cx, |scope, _| scope.mark_had_account());
                 match self.view {
@@ -2317,6 +2322,9 @@ impl Workspace {
         }
         self.sidebar.open = !self.sidebar.open;
         self.sidebar.toggles += 1;
+        if !self.panel {
+            crate::paths::save_sidebar_open(self.sidebar.open);
+        }
         cx.notify();
     }
 
