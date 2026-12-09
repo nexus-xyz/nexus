@@ -1,7 +1,7 @@
 //! The open chat's transcript as a view of its own, cached where the transcript sits (`transcript.rs`), as a Code
 //! session's is (`code_view/transcript_view.rs`).
 //!
-//! It draws again when the Workspace changes, and when the main area is told to draw again on its own
+//! It draws again when the Workspace changes, when the open chat's entries change, and when the main area is told to draw again on its own
 //! (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it be.
 //!
 //! The list's items draw through this view too (`render_item`). The chat's entries are an entity of their own
@@ -24,18 +24,22 @@ pub(in crate::workspace) struct ChatTranscript {
     _workspace_changed: Subscription,
     /// The main area told to draw again on its own, as for a streamed answer.
     _center_changed: Subscription,
+    /// An entry came, went or changed (`OpenChat`'s methods notify the entries).
+    _entries_changed: Subscription,
 }
 
 impl ChatTranscript {
     pub(in crate::workspace) fn new<T: 'static>(
         workspace: &Entity<Workspace>,
         center: &Entity<T>,
+        entries: &Entity<super::super::open_chat::ChatEntries>,
         cx: &mut Context<Self>,
     ) -> ChatTranscript {
         ChatTranscript {
             workspace: workspace.downgrade(),
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
             _center_changed: cx.observe(center, |_, _, cx| cx.notify()),
+            _entries_changed: cx.observe(entries, |_, _, cx| cx.notify()),
         }
     }
 }

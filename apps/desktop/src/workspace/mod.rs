@@ -1127,7 +1127,8 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
@@ -1214,7 +1215,7 @@ impl Workspace {
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
             chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
-            open_chat: open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify()),
+            open_chat,
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             chat_turns: live_chat::ChatTurns::default(),
