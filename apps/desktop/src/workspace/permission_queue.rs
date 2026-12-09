@@ -560,6 +560,7 @@ impl Workspace {
         view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
         let pending = view.dock.permissions.current(&view.blocks);
         view.dock.follow(pending, cx);
+        self.dock_request_changed(cx);
         cx.notify();
     }
 
@@ -660,6 +661,7 @@ impl Workspace {
                     view.dock.permissions.follow(&view.blocks);
                     let pending = view.dock.permissions.current(&view.blocks);
                     view.dock.follow(pending, cx);
+                    this.dock_request_changed(cx);
                     cx.notify();
                 }
             });

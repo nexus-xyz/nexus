@@ -122,7 +122,6 @@ These still run in render on a due frame, and must move to the events that chang
 
 - `sync_model_rows`: the catalog read landing, Favorites edits and the model menu opening.
 - `sync_agent_focus`: the Agents tool's selection and the open session's sub-agents changing.
-- `prepare_question_fields` and `focus_approval`: a new pending request arriving.
 - `sync_draft` and `sync_placeholder`: the view, the open chat and the turn state changing.
   The draft owner key needs a call in about seven places.
 - `sync_workbench_navigation`: the open session's blocks arriving.
