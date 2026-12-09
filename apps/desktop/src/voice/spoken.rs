@@ -143,6 +143,30 @@ pub fn is_echo(heard: &str, saying: &str) -> bool {
     ours as f32 / said.len() as f32 >= 0.6
 }
 
+/// Whether words heard just after Nexus stopped speaking repeat what it said: the microphone heard the end of the
+/// answer from the speakers. Stricter than [`is_echo`], since the person may answer at once: the words must come in the
+/// answer's order (half their neighbouring pairs are pairs of the answer), and a single word must be in it. A long
+/// answer shares many single words with a new question; it rarely shares their order.
+pub fn repeats(heard: &str, said: &str) -> bool {
+    let heard = tokens(heard);
+    let said = tokens(said);
+    match heard.as_slice() {
+        [] => false,
+        [word] => said.contains(word),
+        _ => {
+            let pairs: std::collections::HashSet<(&str, &str)> = said
+                .windows(2)
+                .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+                .collect();
+            let ours = heard
+                .windows(2)
+                .filter(|pair| pairs.contains(&(pair[0].as_str(), pair[1].as_str())))
+                .count();
+            ours as f32 / (heard.len() - 1) as f32 >= 0.5
+        }
+    }
+}
+
 /// The end-of-call card: how long, what Nexus did, and the transcript.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceSummary {
@@ -355,6 +379,23 @@ mod tests {
             "The Uber is about sixty four dollars"
         ));
         assert!(!is_echo("no make it Friday", "The Uber is about sixty four dollars"));
+    }
+
+    #[test]
+    fn the_tail_of_an_answer_repeats_it_and_a_new_question_does_not() {
+        let said =
+            "Perelman proved it in 2003. He used Richard Hamilton's Ricci flow, and turned down the Fields Medal.";
+        assert!(repeats(
+            "2003. He used Richard Hamilton's Ricci flow, and the Fields Medal.",
+            said
+        ));
+        // A misheard word or two still reads as the answer.
+        assert!(repeats("he used richard hamilton's richie flow", said));
+        assert!(repeats("Medal.", said));
+        assert!(!repeats("Who is Perelman?", said));
+        assert!(!repeats("What about dimension four?", said));
+        assert!(!repeats("Yes.", said));
+        assert!(!repeats("", said));
     }
 
     fn turn(who: Who, text: &str) -> VoiceTurn {
