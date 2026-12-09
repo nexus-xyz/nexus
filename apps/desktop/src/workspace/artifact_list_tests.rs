@@ -211,7 +211,7 @@ fn two_types(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext
 }
 
 fn chip(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> TypeChip {
-    workspace.read_with(cx, |workspace, _| workspace.type_chip())
+    workspace.read_with(cx, |workspace, cx| workspace.type_chip(cx))
 }
 
 fn pick(workspace: &Entity<Workspace>, chip: TypeChip, cx: &mut VisualTestContext) {
