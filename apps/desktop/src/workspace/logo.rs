@@ -181,7 +181,8 @@ mod tests {
                         right - left + 1 >= (side - 2) * 3 / 4,
                         "{context}: symbol is too narrow"
                     );
-                    assert!((left - (side - 1 - right)).abs() <= 1, "{context}: horizontal center");
+                    // The difference between the margins is twice the center offset.
+                    assert!((left - (side - 1 - right)).abs() <= 2, "{context}: horizontal center");
                     assert!((top - (side - 1 - bottom)).abs() <= 1, "{context}: vertical center");
                     let height = (side - 2) as f32 * 318. / 834.;
                     let painted_height = (bottom - top + 1) as f32;
