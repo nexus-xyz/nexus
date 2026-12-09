@@ -174,7 +174,7 @@ fn another_exact_reader_without_fresh_runs_can_focus_the_existing_detached_owner
     let (reader, cx) = fixture(cx, &probe);
     let handle = reader.update_in(cx, |reader, window, cx| {
         install_source(reader, &source.source(), &rpc);
-        reader.files_fixture_runs = None;
+        reader.returns.files_runs = None;
         select(reader, THREAD, window, cx);
         assert!(reader.runs(THREAD).is_none());
         window.window_handle()
@@ -202,7 +202,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
     let (workspace, cx) = fixture(cx, &probe);
     let (source_window, files, place, guard) = workspace.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &rpc);
-        workspace.files_fixture_runs = None;
+        workspace.returns.files_runs = None;
         select(workspace, THREAD, window, cx);
         assert!(workspace.runs(THREAD).is_none());
         let files = workspace
@@ -246,7 +246,7 @@ fn initial_unregistered_reader_only_files_and_held_preview_retire_on_real_source
     let (fresh, cx) = fixture(cx, &probe);
     let (fresh_window, fresh_files) = fresh.update_in(cx, |workspace, window, cx| {
         install_source(workspace, &source.source(), &rpc);
-        workspace.files_fixture_runs = None;
+        workspace.returns.files_runs = None;
         select(workspace, THREAD, window, cx);
         (
             window.window_handle(),

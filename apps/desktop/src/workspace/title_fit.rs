@@ -187,7 +187,7 @@ fn text_width(window: &mut Window, text: &str, size: f32, family: Option<&'stati
 
 impl Workspace {
     /// Pick this frame's step for the open Code session's bar, from the last frame's measures and this frame's texts.
-    pub(in crate::workspace) fn sync_title_fit(&mut self, window: &mut Window) {
+    pub(in crate::workspace) fn sync_title_fit(&mut self, window: &mut Window, cx: &App) {
         let super::View::Code(view) = &self.view else {
             return;
         };
@@ -198,7 +198,7 @@ impl Workspace {
         let (cost, turn) = self.meter_texts(session);
         let crew = self.crew_pill_words();
         let tags = self.title_has_tags(session);
-        let title = self.open_chat.title().clone();
+        let title = self.open_chat.head(cx).title().clone();
         let renaming = self
             .rename
             .as_ref()

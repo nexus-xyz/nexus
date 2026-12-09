@@ -887,8 +887,8 @@ impl Host for HeadlessHost {
                 &data,
                 LaunchOptions {
                     core_url: &gateway,
-                    // The agent's own session key; the sign-in's only from an older Gateway.
-                    api_key: agent_token.as_deref().unwrap_or(&token),
+                    // The agent's own session key; the sign-in's only where Gateway mints none.
+                    api_key: agent_token.key(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: launch_model(client_agent, request.model.as_deref(), model.as_deref()),
@@ -905,7 +905,7 @@ impl Host for HeadlessHost {
             )
             .await;
             if let Some(secrets) = &history_secrets {
-                secrets.remember(agent_token.as_deref());
+                secrets.remember(agent_token.session());
                 secrets.remember_agent_env(&env);
             }
             let catalog = load_catalog(&client).await;

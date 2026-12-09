@@ -3,6 +3,7 @@
 #[path = "agent_view.rs"]
 mod agent_view;
 mod detail;
+mod environment;
 mod facts;
 
 mod crew_status;
@@ -391,6 +392,8 @@ impl Workspace {
                     Err(error) => state.error = Some(error),
                 }
                 this.sync_crew_line(cx);
+                // The selected row may be a sub-agent now (`sync_agent_focus`).
+                this.agent_focus_changed(cx);
                 cx.notify();
             });
             cx.background_executor().timer(every).await;
@@ -520,6 +523,7 @@ impl Workspace {
             state.refresh_detail(cx);
             state.refresh_live(cx);
         }
+        self.agent_focus_changed(cx);
         if let Some((epoch, generation, selected)) = clock {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -663,7 +667,17 @@ impl Workspace {
             state.markdown.clear();
             state.generation += 1;
         }
+        self.agent_focus_changed(cx);
         cx.notify();
+    }
+
+    /// The transcript follows the sub-agent shown (`sync_agent_focus`). The Agents tool's selection, its crew landing,
+    /// the tool closing, the transcript landing and the view changing call it; drawing does not.
+    pub(super) fn agent_focus_changed(&mut self, cx: &mut Context<Self>) {
+        // The transcript's pane is cached: it draws again when its focus moved.
+        if self.sync_agent_focus() {
+            cx.notify();
+        }
     }
 
     /// The open session's transcript shows only the sub-agent whose view is open (`CodeView::focus_agent`), once its

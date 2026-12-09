@@ -170,19 +170,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(sb, session, 0, false, aside, now, palette, window, cx)
+        self.render_session_row_at(sb, session, 0, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
-    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). A row in a crew (`session_tree::in_crew`)
-    /// or handed off to names its agent; a handed-off one says under its title which agent it came from.
+    /// 16px further in (`sidebar::SESSION_INDENT`, `sidebar::CHILD_INDENT`). Every row shows its agent's mark unless
+    /// Settings › Appearance's "Agent logos" is off; a handed-off one says under its title which agent it came from.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
         sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
-        crew: bool,
         aside: Option<Aside>,
         now: i64,
         palette: Palette,
@@ -333,7 +332,7 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let agent_name = crew || session.handoff_from.is_some();
+        let agent_name = crate::paths::agent_logos();
         let pull = pull_icon_of(&session.id, palette);
         let ended = pull_ended(&session.id);
         let local = gateway_here == Some(true);
@@ -352,7 +351,7 @@ impl Workspace {
                         .flex_none()
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                         .child(super::model_menu::maker_mark(
-                            super::new_code::agent_maker(session.agent),
+                            super::model_menu::harness_mark(session.agent),
                             12.,
                             palette,
                         )),
@@ -699,7 +698,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .filter(|candidate| candidate.machine == session.machine)
             .map(|candidate| candidate.id.as_str());
         let source = nexus_workbench::send_back::source_id(&session.id, session.source.as_deref(), available)
@@ -1585,8 +1584,8 @@ impl Workspace {
         match (event, open.target) {
             (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
                 if !title.is_empty()
-                    && title != self.open_chat.title().as_ref()
-                    && let Some(id) = self.open_chat.id().map(String::from)
+                    && title != self.open_chat.head(cx).title().as_ref()
+                    && let Some(id) = self.open_chat.head(cx).id().map(String::from)
                 {
                     self.rename_chat(id, title, cx);
                 }

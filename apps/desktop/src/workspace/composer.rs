@@ -1186,7 +1186,7 @@ impl Workspace {
                 }
             } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
-            } else if self.open_chat.id().is_some() {
+            } else if self.open_chat.head(cx).id().is_some() {
                 tr("Reply")
             } else if self.panel {
                 tr("Ask Nexus")
@@ -1945,3 +1945,7 @@ mod context_paste_tests {
         assert_eq!(input.read_with(cx, |input, _| input.value()), "paste fixture");
     }
 }
+
+#[cfg(test)]
+#[path = "placeholder_tests.rs"]
+mod placeholder_tests;

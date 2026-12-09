@@ -284,7 +284,7 @@ impl CodeView {
             setup_scrolls: Default::default(),
             queue: Default::default(),
             reads: Default::default(),
-            cite: super::cite_selection::CiteState::new(cx.focus_handle()),
+            cite: super::cite_selection::CiteState::new(cx.focus_handle(), window.viewport_size()),
             context_estimate: Default::default(),
             jump: None,
             last_seq: -1,
@@ -1106,7 +1106,7 @@ impl Workspace {
         let launch_motion = self.launch_motion.clone();
         self.reset_chat(cx);
         self.launch_motion = launch_motion;
-        self.open_chat.set_title(title.into());
+        self.open_chat.edit_head(cx, |head| head.set_title(title.into()));
         self.set_view(View::Code(view), cx);
         self.scroll.scroll_to_bottom();
     }
@@ -1334,7 +1334,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.code_error.is_some()
+        if self.code_list.error.is_some()
             && self.code.is_none()
             && !view.is_draft()
             && crate::machines::get().machine_of(&view.id).is_none()
@@ -1348,7 +1348,7 @@ impl Workspace {
             )
         });
         if missing_session(
-            self.code_overview_loaded && self.code_error.is_none(),
+            self.code_list.loaded && self.code_list.error.is_none(),
             self.session_by_id(&view.id).is_some(),
             view.is_draft(),
             // A cloud session is known by its machine even before its log is read (its machine may sleep).
@@ -2940,7 +2940,8 @@ impl Workspace {
         };
         let (new, moved) = implement_elsewhere(session, request_id, plan_of(input));
         self.start_pending(new, None, window, cx);
-        self.open_chat.set_title(moved.title.clone().into());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(moved.title.clone().into()));
         if let View::Code(view) = &mut self.view
             && let Some(pending) = &mut view.pending
         {

@@ -19,6 +19,10 @@ fn harness_model_slots_use_the_agent_mark() {
         ("launch qualified unknown model row", Opencode, "opencode"),
         ("launch model row", Opencode, "opencode"),
         ("blocked OpenCode row", Opencode, "opencode"),
+        ("missing agents fold", Opencode, "opencode"),
+        ("missing agent row", Claude, "anthropic"),
+        ("missing agent detail", Codex, "openai"),
+        ("sidebar session row", Opencode, "opencode"),
         #[cfg(feature = "grok")]
         ("Grok Default detail head", SessionAgent::Grok, "grok"),
         #[cfg(feature = "grok")]

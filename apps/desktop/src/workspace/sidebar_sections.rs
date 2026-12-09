@@ -526,9 +526,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut chats = Some(chats);
-        let chats_failed = self.chat_sessions.error().is_some()
-            && self.chat_sessions.list().is_empty()
-            && self.account_gateway().is_some();
+        let sessions = self.chat_sessions.state(cx);
+        let chats_failed = sessions.error().is_some() && sessions.list().is_empty() && self.account_gateway().is_some();
         filed
             .into_iter()
             .filter_map(|filed| {
@@ -596,7 +595,6 @@ impl Workspace {
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
         let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-            let crews = super::session_tree::in_crew(&tree);
             let at: Vec<(&str, usize)> = tree
                 .iter()
                 .map(|(session, depth)| (session.id.as_str(), *depth))
@@ -608,11 +606,10 @@ impl Workspace {
                 .collect();
             let rows: Vec<(AnyElement, usize)> = tree
                 .iter()
-                .zip(crews)
                 .zip(&families)
                 .filter(|_| expansion.visible())
-                .map(|(((session, depth), crew), (top, last))| {
-                    let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
+                .map(|((session, depth), (top, last))| {
+                    let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
@@ -641,10 +638,8 @@ impl Workspace {
         // The chats that didn't read say so, with the retry, where Recents said it.
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
             .then(|| {
-                self.chat_sessions
-                    .error()
-                    .cloned()
-                    .filter(|_| self.chat_sessions.list().is_empty())
+                let sessions = self.chat_sessions.state(cx);
+                sessions.error().cloned().filter(|_| sessions.list().is_empty())
             })
             .flatten()
             .map(|error| {
@@ -928,7 +923,9 @@ impl Workspace {
     ) -> (Vec<AnyElement>, usize) {
         // Stable: chats keep their own order among equal times.
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = |chat: &crate::model::SessionSummary| matches!(self.view, View::Chat) && self.open_chat.is(&chat.id);
+        let open = |chat: &crate::model::SessionSummary| {
+            matches!(self.view, View::Chat) && self.open_chat.head(cx).is(&chat.id)
+        };
         let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
         let (shown, hidden) = super::sessions_list::limited(&keep, all);
         let rows = chats

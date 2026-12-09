@@ -117,7 +117,9 @@ impl Workspace {
         if entry.role != Role::User || entry.stored.attachments.is_empty() {
             return;
         }
-        let Some(session) = self.open_chat.id() else { return };
+        let Some(session) = self.open_chat.head(cx).id() else {
+            return;
+        };
         let queries = entry
             .stored
             .attachments
@@ -131,7 +133,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(session) = self.open_chat.id().map(String::from) else {
+        let Some(session) = self.open_chat.head(cx).id().map(String::from) else {
             return;
         };
         let Some(entry) = self.open_chat.entries_mut().iter_mut().find(|entry| entry.id == id) else {

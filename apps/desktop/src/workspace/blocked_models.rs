@@ -27,45 +27,39 @@ pub(super) fn blocked_models<'a>(models: &'a [ModelChoice], query: &str) -> Vec<
     rows
 }
 
-/// The blocked models' rows, after the panel's models: the mark, the name and the lock on a second line. `org` names
-/// the organization in the request; `fixer` runs Request access, or the admin's link to the rule.
-pub(super) fn render_blocked_models(
-    models: &[ModelChoice],
+/// A blocked model's row shows its mark and name with the lock on the next line. `org` names the organization in the
+/// request; `fixer` runs Request access, or the admin's link to the rule.
+pub(super) fn render_blocked_model(
+    model: &ModelChoice,
     harness: Option<SessionAgent>,
-    query: &str,
     org: &str,
     fixer: &Fixer,
     palette: Palette,
     cx: &App,
-) -> Vec<AnyElement> {
-    blocked_models(models, query)
-        .into_iter()
-        .map(|model| {
-            let maker = match harness {
-                Some(agent) => Some(harness_mark(agent).into()),
-                None => provider_model_maker(Some(&model.id), Some(&model.maker)),
-            };
-            let lock = org_lock(Item::Model, &model.id, &model.name, org);
-            v_flex()
-                .id(SharedString::from(format!("blocked-model-{}", model.id)))
-                .flex_none()
-                .px(px(8.))
-                .py(px(4.))
-                .gap(px(2.))
-                .text_size(px(13.))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .text_color(palette.muted)
-                        .when_some(maker, |row, maker| {
-                            row.child(div().opacity(0.6).child(maker_mark(&maker, 13., palette)))
-                        })
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
-                )
-                .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))
-                .into_any_element()
-        })
-        .collect()
+) -> AnyElement {
+    let maker = match harness {
+        Some(agent) => Some(harness_mark(agent).into()),
+        None => provider_model_maker(Some(&model.id), Some(&model.maker)),
+    };
+    let lock = org_lock(Item::Model, &model.id, &model.name, org);
+    v_flex()
+        .id(SharedString::from(format!("blocked-model-{}", model.id)))
+        .flex_none()
+        .px(px(8.))
+        .py(px(4.))
+        .gap(px(2.))
+        .text_size(px(13.))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .text_color(palette.muted)
+                .when_some(maker, |row, maker| {
+                    row.child(div().flex_none().opacity(0.6).child(maker_mark(&maker, 13., palette)))
+                })
+                .child(div().flex_1().min_w(px(0.)).truncate().child(model.name.clone())),
+        )
+        .child(div().pl(px(21.)).child(lock.render(fixer, palette, cx)))
+        .into_any_element()
 }
 
 #[cfg(test)]

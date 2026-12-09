@@ -85,12 +85,13 @@ impl Workspace {
         self.projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .chain(&self.archived_code)
+            .chain(&self.code_list.archived)
             .find(|session| session.id == id)
     }
 
     /// Asks this computer's workbench who controlled the open session, when it changed or the last answer is old
-    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked.
+    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked. Not drawing:
+    /// the view changing, the Code list landing, a runner starting and this state's own timers call it.
     pub(super) fn probe_controlled_from(&mut self, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
@@ -156,7 +157,12 @@ impl Workspace {
                     .when_some(self.session_anchor_handle(&id, true), |title, focus| {
                         title.track_focus(focus).tab_index(0)
                     })
-                    .child(div().min_w(px(0.)).truncate().child(self.open_chat.title().clone()))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(self.open_chat.head(cx).title().clone()),
+                    )
                     .child(glyph(Lucide::ChevronDown, palette.faint))
                     .menu_trigger(
                         menu_open,

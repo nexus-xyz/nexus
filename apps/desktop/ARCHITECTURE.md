@@ -98,6 +98,52 @@ Each step ships on its own. The app builds and passes tests after every step.
    Rust keeps all `impl` blocks of a type in the crate that defines it.
    So the split waits until no feature adds `impl Workspace`.
 
+Where step 3 stands for the chat:
+
+- The chat list (`ChatList`) and the open chat's head (`ChatHead`: which chat, its title, archived) are entities.
+  Each sends a typed change event.
+- The chat's transcript is a view of its own (`ChatTranscript`, `transcript/view.rs`), as a Code session's is.
+  Its list's rows draw through it.
+- The open chat's entries are still a plain list on `OpenChat`.
+  Each entry owns its answer's text view (an entity), and the transcript's draw reads the entries
+  while it builds their views with `cx`. So the entries can't simply move behind an entity read.
+  The next step moves the entries into that view, so it owns them and its rows read them there.
+  Streamed tokens would then redraw that view, not the whole window.
+
+## What render still does
+
+This list closes the render part of the plan, and that part is done.
+It names the work `Workspace::render` keeps, and where each sync that left it runs now.
+No state sync is left in render: what stays reads the frame, the window, or state that cannot notify it.
+
+These stay in render, because each reads this frame or follows something that cannot notify the window:
+
+- `sync_chat_column` reads the room beside the sidebar and the Workbench.
+  That room changes on each frame of the Workbench's motion, and a resize changes it too.
+- `sync_title_fit` shapes the Code session bar's texts with the window's text system.
+  It picks the bar's step from the last frame's measures.
+- `sync_side_motion` and `sync_backdrop_motion` run animation clocks.
+  An animation moves by frames, so its clock reads each frame.
+- `follow_side` and the pending returns (`returns.pending()`) follow registries in other windows and stores.
+  Those change without notifying this window.
+- `pages::Theme` is one global for all windows. Each window sets it before its pages draw.
+  `apply_kit_theme` stays for the same reason: the kit's theme is one global too.
+- The composer's focus is read from the window, and the drag outline ends when no drag is active.
+  Both are cheap reads of window state that has no event here.
+- `sync_model_rows` moved from `Workspace::render` into the model menu's own draw (`render_launch_model_menu`).
+  The menu's rows follow catalogs, machines, Favorites, the search and the organization's policy.
+  Those change in too many places to list, so the menu keeps its cursor on its row just before it draws them.
+  It runs only while the menu is on screen, and its keys run it before they move the cursor.
+
+These moved out, and say where they run now:
+
+- `sync_workbench_navigation` runs when the open session's blocks land, when the shared terminals' list changes,
+  and when an offer's quiet interval ends (its wake timer).
+- `sync_draft` and `sync_placeholder` run when the Workspace is notified, in its observation of itself
+  (`render_sync.rs`). Their inputs (the view, the open chat, the turn, a suggestion, the session running) are the
+  Workspace's own, and about 20 places write them. Each already notifies, and so does the drafts store, so one
+  observer follows them all, with or without a frame. Typing keeps the draft as it types.
+
 ## Guardrail
 
 `scripts/architecture_check.py` counts the numbers in "Today" and compares them with a baseline file.
