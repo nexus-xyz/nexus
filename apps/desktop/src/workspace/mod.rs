@@ -4342,7 +4342,6 @@ impl Render for Workspace {
         let due = self.render_sync.due(window.is_refreshing());
         if due {
             crate::measure::renders::workspace_synced();
-            self.sync_model_rows(cx);
         }
         let _span = crate::watchdog::span("Workspace::render");
         if self.panel {
