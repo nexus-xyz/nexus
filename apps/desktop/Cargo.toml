@@ -148,6 +148,8 @@ tempfile = "=3.27.0"
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
+# The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
