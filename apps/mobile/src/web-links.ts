@@ -138,13 +138,13 @@ export function markedLink(url: string, os: string = Platform.OS): string {
 /**
  * Opens a web page where `webLinkKind` says: Nexus's in Safari, someone else's in the in-app browser, a purchase page
  * nowhere. `ui`: the signed-in Nexus UI's origin, which counts as Nexus's. Resolves `false` when it opened nothing, so
- * a caller can say so. Never rejects.
+ * a caller can say so. `inApp` keeps signed file URLs intact and opens them in the in-app browser. Never rejects.
  */
-export async function openWeb(url: string, options: { ui?: string } = {}): Promise<boolean> {
+export async function openWeb(url: string, options: { ui?: string; inApp?: boolean } = {}): Promise<boolean> {
   const kind = webLinkKind(url, undefined, options.ui ? [options.ui] : []);
   if (!kind || kind === "purchase") return false;
   try {
-    if (kind === "nexus") await Linking.openURL(markedLink(url));
+    if (kind === "nexus" && !options.inApp) await Linking.openURL(markedLink(url));
     else await WebBrowser.openBrowserAsync(url);
     return true;
   } catch {

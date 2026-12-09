@@ -9,6 +9,7 @@ mod caller_trust;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
+pub(crate) use halts::is_refusal as is_halt_refusal;
 pub mod handoff;
 mod list_projects;
 pub mod local_child;
@@ -289,6 +290,8 @@ pub struct StartChild {
     /// Another project open here, as [`crate::project_lookup::find_project`] reads it; None: the parent's
     /// ([`cross_project`]).
     pub project: Option<String>,
+    /// In a project that is a folder of repositories, the repository its worktree is made from, by folder name.
+    pub repo: Option<String>,
 }
 
 pub(crate) enum ChildAdmission<'a> {
@@ -782,7 +785,10 @@ impl Workbench {
         let (place, worktree) = match trust {
             CallerTrust::Free => (
                 self.child_project(p, child.project.as_deref(), approved_project, root_project)?,
-                NewWorktree::default(),
+                NewWorktree {
+                    repo: child.repo.clone(),
+                    ..Default::default()
+                },
             ),
             // A review child stays in its parent's project: no other project, approved or not.
             CallerTrust::ReviewContained { review, .. } => (
@@ -952,7 +958,10 @@ impl Workbench {
                 Ok(summary) if ours => summary,
                 // The session went meanwhile: its worktree goes too.
                 gone => {
-                    let repo = std::path::PathBuf::from(&project.path);
+                    let repo = crate::worktree_repo(
+                        std::path::Path::new(&project.path),
+                        std::path::Path::new(&worktree.path),
+                    );
                     let _ = tokio::task::spawn_blocking(move || {
                         git::discard_worktree(&repo, std::path::Path::new(&worktree.path), &worktree.branch)
                     })
@@ -1627,21 +1636,6 @@ mod tests {
     fn a_subsession_never_runs_in_a_mode_its_agent_does_not_offer() {
         use PermissionMode::*;
         let every = [Plan, Default, AcceptEdits, Auto, BypassPermissions];
-        #[cfg(feature = "cursor")]
-        {
-            assert_eq!(modes_within(SessionAgent::Cursor, Auto), [Plan, AcceptEdits]);
-            assert_eq!(modes_within(SessionAgent::Cursor, Default), [Plan]);
-            assert_eq!(
-                mode_refusal(SessionAgent::Cursor, Auto, Auto).as_deref(),
-                Some(
-                    "Cursor has no Auto mode: use Agent or Plan. The modes it offers here: permission_mode plan or acceptEdits."
-                )
-            );
-            assert_eq!(
-                mode_refusal(SessionAgent::Cursor, Default, Auto).as_deref(),
-                Some("Cursor can't run in Ask first. The modes it offers here: permission_mode plan or acceptEdits.")
-            );
-        }
         #[cfg(feature = "opencode")]
         {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);

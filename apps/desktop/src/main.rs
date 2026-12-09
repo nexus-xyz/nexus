@@ -125,6 +125,13 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("s"), StashPrompt, Some("Workspace")),
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
+        KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
+        KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
+        KeyBinding::new(
+            "ctrl-space",
+            gpui_kit::component::input::ShowCompletions,
+            Some("FileView"),
+        ),
         // Shift+` is ~ on most layouts, and some platforms report the shifted key.
         KeyBinding::new(shortcut_label::NEW_TERMINAL, NewTerminal, Some("Workspace")),
         KeyBinding::new("ctrl-~", NewTerminal, Some("Workspace")),
@@ -253,6 +260,8 @@ fn main() {
     updates::start();
     // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
     services::server_notice::start();
+    // The Gateway's notices for this build, read through the app's Gateway client (`services/client_notices.rs`).
+    services::client_notices::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
@@ -278,6 +287,7 @@ fn main() {
         gpui_kit::init(cx);
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
+        side::file_view::init_highlighting();
         // Grayscale text, as browsers draw it on Linux and macOS draws it today: GPUI's subpixel (ClearType-style) text
         // fringes every glyph with red and blue, which reads as cheap next to the web, and is wrong over a frosted
         // window anyway.
@@ -337,6 +347,8 @@ fn main() {
         // The global shortcuts and the login item (`prefs.rs`).
         prefs::start(cx);
         keep_awake::start(cx);
+        // The OS will-sleep notice: the device link says goodbye to its phones.
+        services::will_sleep::start();
         #[cfg(target_os = "macos")]
         if menu_bar_only {
             // No Dock icon and no app menu, as `LSUIElement` gives an app.

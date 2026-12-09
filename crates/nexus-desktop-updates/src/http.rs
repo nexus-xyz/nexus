@@ -5,12 +5,12 @@
 //! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use semver::Version;
 
 use crate::cache::{Artifact, Cache};
 use crate::manifest::{Manifest, Platform};
-use crate::{App, Failure, Release};
+use crate::{App, Channel, Failure, Release};
 
 /// A manifest check's deadline (README, "Distribution").
 pub const CHECK_DEADLINE: Duration = Duration::from_secs(35);
@@ -62,8 +62,30 @@ fn not_found(status: reqwest::StatusCode) -> Failure {
     )
 }
 
-fn get(client: &reqwest::Client, url: &str, authorization: Option<&HeaderValue>) -> reqwest::RequestBuilder {
+/// The `User-Agent` of a request to a feed: `nexus-desktop/<version> (<os>-<arch>; <channel>)`, such as
+/// `nexus-desktop/0.12.0-beta.1 (darwin-aarch64; beta)`. It names the installed version, the platform as the feed
+/// names it (`manifest::target`) and the channel of the feed the request goes to, so the feeds' logs show how many
+/// installs check each feed and which versions they run. Nothing else goes in it: no account, device or path.
+pub fn user_agent(installed: &str, platform: &str, channel: Channel) -> String {
+    let channel = match channel {
+        Channel::Stable => "stable",
+        Channel::Beta => "beta",
+        Channel::Internal => "internal",
+    };
+    format!("nexus-desktop/{installed} ({platform}; {channel})")
+}
+
+fn get(
+    client: &reqwest::Client,
+    url: &str,
+    authorization: Option<&HeaderValue>,
+    agent: Option<&HeaderValue>,
+) -> reqwest::RequestBuilder {
     let request = client.get(url);
+    let request = match agent {
+        Some(agent) => request.header(USER_AGENT, agent.clone()),
+        None => request,
+    };
     match authorization {
         Some(authorization) => request.header(AUTHORIZATION, authorization.clone()),
         None => request,
@@ -76,9 +98,10 @@ pub async fn manifest(
     client: &reqwest::Client,
     url: &str,
     authorization: Option<&HeaderValue>,
+    agent: Option<&HeaderValue>,
 ) -> Result<Manifest, Failure> {
     let read = async {
-        let response = get(client, url, authorization)
+        let response = get(client, url, authorization, agent)
             .send()
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
@@ -102,11 +125,12 @@ pub async fn download(
     client: &reqwest::Client,
     url: &str,
     authorization: Option<&HeaderValue>,
+    agent: Option<&HeaderValue>,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, Failure> {
     let too_large = || Failure::new("update_failed", "The update is too large. Contact support.", false);
     let read = async {
-        let mut response = get(client, url, authorization)
+        let mut response = get(client, url, authorization, agent)
             .send()
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
@@ -162,6 +186,8 @@ pub type Progress = Box<dyn Fn(&str, u64, Option<u64>, bool) + Send + Sync>;
 pub struct Feed {
     pub client: reqwest::Client,
     pub app: App,
+    /// The channel this feed belongs to: it names the feed in the requests' `User-Agent` ([`user_agent`]).
+    pub channel: Channel,
     /// The channel's `latest.json`: `Channel::feed(app)`, or a local server in tests.
     pub endpoint: String,
     /// This computer's platform (`manifest::target`).
@@ -170,7 +196,7 @@ pub struct Feed {
     pub installed: String,
     /// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
     pub pubkey: String,
-    /// The download service's credential for the internal channel (`access::update_channel`).
+    /// The download service's credential, for a file in the internal folder only (`access::authorization`).
     pub authorization: Option<HeaderValue>,
     pub mode: Mode,
     /// Where a completed download is kept across launches.
@@ -199,6 +225,13 @@ impl Feed {
                 .starts_with(&format!("{}/", feed.path().trim_end_matches('/')))
     }
 
+    /// The `User-Agent` of every request of this feed, a manifest or a file. A value a header cannot carry is left out,
+    /// and the request goes without it.
+    fn agent(&self) -> Option<HeaderValue> {
+        let platform = crate::manifest::target().unwrap_or("unknown");
+        HeaderValue::from_str(&user_agent(&self.installed, platform, self.channel)).ok()
+    }
+
     /// The credential, only for `url` on the download service's folder for this app.
     fn credential(&self, url: &str) -> Option<&HeaderValue> {
         let parsed = reqwest::Url::parse(url).ok()?;
@@ -213,7 +246,13 @@ impl crate::Feed for Feed {
     type Prepared = Prepared;
 
     async fn check(&self) -> Result<Option<Release<Platform>>, Failure> {
-        let manifest = manifest(&self.client, &self.endpoint, self.credential(&self.endpoint)).await?;
+        let manifest = manifest(
+            &self.client,
+            &self.endpoint,
+            self.credential(&self.endpoint),
+            self.agent().as_ref(),
+        )
+        .await?;
         let newer = matches!(
             (Version::parse(&manifest.version), Version::parse(&self.installed)),
             (Ok(remote), Ok(installed)) if remote > installed
@@ -259,9 +298,13 @@ impl crate::Feed for Feed {
             return Ok(Prepared::Verified { bytes, url });
         }
         (self.progress)(&release.version, 0, None, false);
-        let bytes = download(&self.client, &url, self.credential(&url), |received, total| {
-            (self.progress)(&release.version, received, total, false)
-        })
+        let bytes = download(
+            &self.client,
+            &url,
+            self.credential(&url),
+            self.agent().as_ref(),
+            |received, total| (self.progress)(&release.version, received, total, false),
+        )
         .await?;
         (self.progress)(&release.version, bytes.len() as u64, Some(bytes.len() as u64), true);
         crate::verify::verify(&bytes, &artifact.signature, &self.pubkey, &release.version)?;

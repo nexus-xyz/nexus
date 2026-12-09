@@ -11,6 +11,9 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod view;
+pub(super) use view::ChatTranscript;
+
 use super::code_block;
 pub(crate) use super::code_block::RunCommand;
 use super::side_pane::Tool;
@@ -424,24 +427,20 @@ impl Workspace {
     }
 
     /// The chat's transcript: the list of messages, the fade under the title, the minimap, the find bar and the jump
-    /// to the latest. Drawn in its own pane (`pane.rs`).
-    pub(super) fn render_chat_scroll(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// to the latest. Drawn in its own view (`transcript/view.rs`), which draws each of the list's items (`item`).
+    pub(super) fn render_chat_scroll(
+        &self,
+        item: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let away = !self.chat_list.list.is_following_tail() && !self.chat_open.loading;
         let state = self.chat_list.list.clone();
         div()
             .relative()
             .flex_1()
             .min_h(px(0.))
-            .child(
-                list(
-                    self.chat_list.list.clone(),
-                    cx.processor(|this: &mut Self, ix: usize, window, cx| {
-                        let palette = Palette::for_choice(this.theme, window.appearance());
-                        this.render_chat_item(ix, palette, cx)
-                    }),
-                )
-                .size_full(),
-            )
+            .child(list(self.chat_list.list.clone(), item).size_full())
             .child(top_fade(palette))
             .child(self.render_chat_minimap(palette, cx))
             .when(self.find.open, |area| area.child(self.render_find_bar(palette, cx)))
@@ -452,7 +451,7 @@ impl Workspace {
     }
 
     /// One item of the chat's list, in the centered column: a message, or the tail after the last one.
-    fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
         let item = match self.open_chat.entries().get(ix) {
@@ -550,14 +549,15 @@ impl Workspace {
         };
         let id = page.page_id.clone();
         let path = self.page_path(&id, cx);
-        self.page_opening = Some((id.clone(), page.version));
+        self.page_open.block = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
             return;
         }
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.page_opening_auto = auto;
+        self.page_open.auto = auto;
+        let path = self.artifact_requested(path);
         account_gateway.frame_page_version(id, page.version, path);
         cx.notify();
     }
@@ -601,7 +601,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = (page.page_id.clone(), page.version);
         let open = self.page_card_open(&key);
-        let opening = self.page_opening.as_ref() == Some(&key);
+        let opening = self.page_open.block.as_ref() == Some(&key);
         let icon = if page.format == "md" {
             Lucide::FileText
         } else {
@@ -679,7 +679,7 @@ impl Workspace {
                     None,
                     None,
                     Some(open),
-                    Some(self.artifact_opener(cx)),
+                    Some(self.artifact_actions(cx)),
                 ))
             })
             .when(!entry.text.is_empty(), |column| {
@@ -1081,6 +1081,28 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
             180.,
             linear_color_stop(ground, 0.),
             linear_color_stop(ground.opacity(0.), 1.),
+        ))
+}
+
+/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
+/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
+/// than 24px of room under its last line, so the newest text is never dimmed at rest.
+///
+/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
+/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
+/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
+pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
+    let ground = crate::frost::cover(&palette);
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(24.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(ground.opacity(0.), 0.),
+            linear_color_stop(ground, 1.),
         ))
 }
 

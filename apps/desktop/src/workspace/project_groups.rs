@@ -206,21 +206,24 @@ impl Groups {
         self.sections.iter().find(|section| section.id == DEFAULT_SECTION)
     }
 
-    /// Adds a section named `name` at the top, and returns its id.
+    /// Adds a section named `name` at the bottom, and returns its id.
     pub fn add_section(&mut self, name: &str, now_ms: i64) -> String {
         let mut stamp = now_ms;
         while self.sections.iter().any(|section| section.id == format!("s{stamp:x}")) {
             stamp += 1;
         }
         let id = format!("s{stamp:x}");
-        self.sections.insert(
-            0,
-            Section {
-                id: id.clone(),
-                name: name.trim().to_string(),
-            },
-        );
+        self.sections.push(Section {
+            id: id.clone(),
+            name: name.trim().to_string(),
+        });
         id
+    }
+
+    /// Keeps the dragged sections' order. Unknown ids are ignored; unlisted sections keep their relative order.
+    pub fn set_section_order(&mut self, order: &[String]) {
+        self.sections
+            .sort_by_key(|section| order.iter().position(|id| *id == section.id).unwrap_or(usize::MAX));
     }
 
     /// Names section `id` `name`. False when the name is empty or the section is gone.
@@ -248,6 +251,26 @@ impl Groups {
             }
             _ => false,
         }
+    }
+
+    /// Moves section `id` to just under section `above`. False when either is gone, or when it is there already.
+    pub fn move_section_below(&mut self, id: &str, above: &str) -> bool {
+        if id == above {
+            return false;
+        }
+        let Some(at) = self.sections.iter().position(|section| section.id == id) else {
+            return false;
+        };
+        let Some(over) = self.sections.iter().position(|section| section.id == above) else {
+            return false;
+        };
+        if at == over + 1 {
+            return false;
+        }
+        let section = self.sections.remove(at);
+        let over = if at < over { over - 1 } else { over };
+        self.sections.insert(over + 1, section);
+        true
     }
 
     /// Puts session `session` in section `section`, or back in its project with None.
@@ -512,7 +535,7 @@ mod tests {
         let week = groups.add_section(" Release week ", 1);
         let later = groups.add_section("Later", 1);
         assert_ne!(week, later, "two sections made at once get two ids");
-        assert_eq!(groups.sections()[0].name, "Later", "a new section shows on top");
+        assert_eq!(groups.sections()[1].name, "Later", "a new section shows at the bottom");
         groups.file_in_section("t_1", Some(&week));
         groups.file_in_section("t_1", Some(&later));
         assert_eq!(groups.section_of("t_1").map(|s| s.id.as_str()), Some(later.as_str()));
@@ -538,17 +561,55 @@ mod tests {
         assert_eq!(ids, [mine.as_str(), DEFAULT_SECTION], "under the person's own");
         assert_eq!(groups.default_section().map(|s| s.name.as_str()), Some("General"));
         let later = groups.add_section("Later", 2);
-        assert_eq!(groups.sections()[0].id, later, "a new section still shows on top");
+        assert_eq!(
+            groups.sections()[2].id,
+            later,
+            "a new section goes below the default section"
+        );
         assert!(groups.rename_section(DEFAULT_SECTION, "Inbox"), "it renames");
         assert!(groups.remove_section(DEFAULT_SECTION).is_none(), "it stays");
         assert!(groups.default_section().is_some());
     }
 
     #[test]
+    fn dragged_sections_keep_their_sessions_and_save_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project-groups.json");
+        let mut groups = Groups::default();
+        let a = groups.add_section("A", 1);
+        let b = groups.add_section("B", 2);
+        groups.ensure_default_section("General");
+        groups.file_in_section("one", Some(&a));
+        groups.set_session_order(&section_key(&a), vec!["one".into()]);
+        groups.set_section_order(&[DEFAULT_SECTION.into(), a.clone(), b.clone()]);
+        save_at(&file, "org", &groups).unwrap();
+        let read = load_at(&file, "org").unwrap();
+        assert_eq!(read, groups);
+        assert_eq!(
+            read.sections()
+                .iter()
+                .map(|section| section.id.as_str())
+                .collect::<Vec<_>>(),
+            [DEFAULT_SECTION, a.as_str(), b.as_str()]
+        );
+        assert_eq!(read.section_of("one").unwrap().id, a);
+        assert_eq!(read.session_order(&section_key(&a)), ["one"]);
+        groups.set_section_order(&["missing".into(), b.clone(), b.clone()]);
+        assert_eq!(
+            groups
+                .sections()
+                .iter()
+                .map(|section| section.id.as_str())
+                .collect::<Vec<_>>(),
+            [b.as_str(), DEFAULT_SECTION, a.as_str()]
+        );
+    }
+
+    #[test]
     fn sections_rename_and_move_up_and_down() {
         let mut groups = Groups::default();
-        let b = groups.add_section("B", 1);
-        let a = groups.add_section("A", 2);
+        let a = groups.add_section("A", 1);
+        let b = groups.add_section("B", 2);
         assert!(!groups.rename_section(&a, "  "), "an empty name keeps the old one");
         assert!(groups.rename_section(&a, "First"));
         let names = |groups: &Groups| groups.sections().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
@@ -559,6 +620,32 @@ mod tests {
         assert!(!groups.move_section(&a, false), "the last one goes no lower");
         assert!(groups.move_section(&b, false));
         assert_eq!(names(&groups), ["First", "B"]);
+    }
+
+    #[test]
+    fn a_section_moves_to_just_under_another() {
+        let mut groups = Groups::default();
+        let a = groups.add_section("A", 1);
+        let b = groups.add_section("B", 2);
+        let c = groups.add_section("C", 3);
+        let names = |groups: &Groups| groups.sections().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        // From under: the last one goes up to under A.
+        assert!(groups.move_section_below(&c, &a));
+        assert_eq!(names(&groups), ["A", "C", "B"]);
+        assert!(!groups.move_section_below(&c, &a), "it is there already");
+        // From over: A goes down to under B.
+        assert!(groups.move_section_below(&a, &b));
+        assert_eq!(names(&groups), ["C", "B", "A"]);
+        assert!(!groups.move_section_below(&a, &a), "not under itself");
+        assert!(
+            !groups.move_section_below(&a, "gone"),
+            "not under a section that is gone"
+        );
+        assert!(
+            !groups.move_section_below("gone", &a),
+            "a section that is gone stays gone"
+        );
+        assert_eq!(names(&groups), ["C", "B", "A"]);
     }
 
     #[test]

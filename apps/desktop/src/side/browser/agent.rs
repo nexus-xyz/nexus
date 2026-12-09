@@ -8,6 +8,8 @@
 //! - A page tool names a tab (from `browser_tabs`), else the tab on screen. One action runs on a tab at a time; it
 //!   waits for the page to load first, unless it moves the page, which it waits for after.
 //! - "Take over" and "Stop" start a new control epoch: the action in progress loses its result.
+//! - No agent types a password, card number or ID: `browser_type` on such a field is refused, and the tab goes to the
+//!   person to fill it themselves (`hand_over`).
 //! - The actions run on the page through its DevTools Protocol: the page script's read, click, type and console
 //!   (`nexus_browser::PAGE_SCRIPT`), and `Page.captureScreenshot`. No debugging port is open to the computer.
 
@@ -21,6 +23,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_browser::access;
+pub(crate) mod hand_over;
 mod permissions;
 pub(crate) use permissions::{Owner as PermissionOwner, Requests};
 pub(crate) type Guard = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -392,6 +395,10 @@ impl Browser {
             Answer::Always => self.tabs.control_all(true),
             Answer::Decline => REQUESTS.remove(&request.id),
         }
+        // Giving the browser back ends a hand-over: the person filled the field.
+        if !matches!(answer, Answer::Decline) {
+            self.hand_over = None;
+        }
         cx.emit(super::BrowserEvent::Permission);
         cx.notify();
     }
@@ -484,6 +491,9 @@ async fn act(
     };
     if !moves(action) {
         wait_ready(this, cx, &tab, valid).await?;
+    }
+    if action == "type" {
+        refuse_secret(this, cx, &tab, &args, valid).await?;
     }
     let epoch = this
         .update(cx, |browser, cx| {
@@ -865,6 +875,35 @@ async fn run_action(
     }
 }
 
+/// Before `browser_type`: a password, card or ID field is never typed. The tab goes to the person, with a notification,
+/// and the agent hears why (`hand_over`). The page script refuses a password input on its own too.
+async fn refuse_secret(
+    this: &Weak,
+    cx: &mut AsyncWindowContext,
+    tab: &str,
+    args: &Value,
+    valid: &Guard,
+) -> Result<(), String> {
+    let selector = args["selector"]
+        .as_str()
+        .filter(|value| value.len() <= 2000)
+        .ok_or("A selector is required.")?;
+    let expression = format!("window.__nxPreview.describe({})", json!(selector));
+    let field = evaluate_guarded(this, cx, tab, &expression, Some(valid)).await?;
+    let Some(kind) = hand_over::classify(&field) else {
+        return Ok(());
+    };
+    let (session, title) = this
+        .update_in(cx, |browser, window, cx| {
+            browser.hand_over(tab, kind, window, cx);
+            (browser.session.clone(), browser.title.clone())
+        })
+        .map_err(|_| "The person closed the browser.".to_string())?;
+    use nexus_desktop_core::notify::Notifier;
+    crate::notify::GpuiNotifier.show(None, &session, &title, hand_over::NOTICE);
+    Err(hand_over::refusal(kind))
+}
+
 fn page_of(this: &Weak, cx: &mut AsyncWindowContext, tab: &str) -> Result<Entity<crate::web::WebView>, String> {
     read(this, cx, |browser| browser.page(tab))?.ok_or_else(|| "This browser tab is not open yet.".into())
 }
@@ -934,6 +973,38 @@ async fn evaluate_guarded(
 }
 
 impl Browser {
+    /// Hand tab `tab` to the person for a field no agent types: show it, take control back from the agent, and say
+    /// what to fill until the person gives the browser back.
+    fn hand_over(&mut self, tab: &str, kind: hand_over::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self
+            .tabs
+            .find(tab)
+            .and_then(|page| url::Url::parse(&page.url).ok())
+            .and_then(|url| url.host_str().map(str::to_string))
+            .unwrap_or_else(|| "this site".into());
+        if let Some(index) = self.tabs.tabs.iter().position(|page| page.id == tab) {
+            self.tabs.select(index);
+            self.show_current(window, cx);
+        }
+        self.take_over_agent(cx);
+        self.hand_over = Some(hand_over::HandOver {
+            kind,
+            tab: tab.into(),
+            host,
+        });
+        cx.emit(super::BrowserEvent::Permission);
+    }
+
+    /// Give back: the person filled the field, and the agent may drive every tab again, as the toolbar's agent button
+    /// does.
+    pub(super) fn give_back(&mut self, cx: &mut Context<Self>) {
+        self.hand_over = None;
+        self.agent_paused = false;
+        self.tabs.control_all(true);
+        cx.emit(super::BrowserEvent::Permission);
+        cx.notify();
+    }
+
     /// The agent's `browser_open` on tab `tab`: the address it shows already stays, with its page state, as in the
     /// Nexus app; any other loads.
     fn agent_navigate(&mut self, tab: &str, url: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,6 +1169,47 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(60));
         cx.run_until_parked();
         assert!(matches!(result.borrow_mut().take(), Some(Err(_))));
+    }
+
+    #[gpui_kit::test]
+    fn a_secret_field_hands_the_tab_to_the_person_until_they_hand_it_back(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Dark,
+                WindowAppearance::Dark,
+            )));
+        });
+        let (browser, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::new(
+                "hand-over".into(),
+                None,
+                nexus_browser::profile::Profile::new("activity-test", "hand-over", false),
+                None,
+                window,
+                cx,
+            );
+            browser.allow_agent();
+            browser
+        });
+        browser.update_in(cx, |browser, window, cx| {
+            browser.tabs.add("https://docs.example.com/").unwrap();
+            let index = browser.tabs.add("https://shop.example.com/checkout").unwrap();
+            let tab = browser.tabs.tabs[index].id.clone();
+            browser.tabs.select(0);
+            browser.hand_over(&tab, hand_over::Kind::Card, window, cx);
+            // The person sees the tab, and the agent no longer drives any.
+            assert_eq!(browser.tabs.current().map(|page| page.id.clone()), Some(tab.clone()));
+            assert!(!browser.tabs.trust_all && browser.tabs.tabs.iter().all(|page| !page.agent_allowed));
+            let shown = browser.hand_over.clone().expect("the pane says what to fill");
+            assert_eq!(
+                (shown.kind, shown.host.as_str()),
+                (hand_over::Kind::Card, "shop.example.com")
+            );
+            browser.give_back(cx);
+            assert!(browser.hand_over.is_none());
+            assert!(browser.tabs.trust_all && browser.tabs.tabs.iter().all(|page| page.agent_allowed));
+        });
     }
 
     #[test]

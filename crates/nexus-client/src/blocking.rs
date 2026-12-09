@@ -113,7 +113,10 @@ impl Client {
             request = request.header(crate::CLIENT_HEADER, client);
         }
         if path == "/v1/agents/access" {
-            request = request.header(nexus_agents::AGENT_LAUNCHERS_HEADER, nexus_agents::Agent::commands(","));
+            request = request.header(
+                nexus_agents::AGENT_LAUNCHERS_HEADER,
+                nexus_agents::Agent::setup_commands(","),
+            );
         }
         if let Some(body) = body {
             request = request

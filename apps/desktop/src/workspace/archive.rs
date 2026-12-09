@@ -1,6 +1,10 @@
-//! Archiving Code sessions with a way back, as the Nexus app's (`archive.ts`): the notice at the foot of the window
-//! says what was archived and offers Undo for `notice::UNDO`, which restores them. Every place that archives comes
-//! here: the row's and the top bar's menu and the palette (through `change_session`), and the multi-select bar.
+//! Archiving and settling Code sessions. Archive has a way back, as the Nexus app's (`archive.ts`): the notice at the
+//! foot of the window says what was archived and offers Undo for `notice::UNDO`, which restores them. Every place
+//! that archives comes here: the row's and the top bar's menu and the palette (through `change_session`), the
+//! multi-select bar and a drop on "Archived". The row's menu and the multi-select bar settle here too.
+//!
+//! The row leaves its place first (`row_exit.rs`), and the call goes once it has folded. A row whose call fails comes
+//! back.
 //!
 //! A cloud session archives by deleting its machine, so it has no Undo; it goes through `end_cloud`, which
 //! asks first when the machine holds commits on no remote.
@@ -15,9 +19,22 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::notice_host::NoticeDo;
+use super::row_exit::{self, Leave};
+use super::runs::Runs;
 use crate::cloud::words::End;
 
 type Answer = oneshot::Receiver<Result<Value, String>>;
+
+/// What `after` hands back: the ids and titles that changed, and the first failure.
+type Then = Box<dyn FnOnce(&mut Workspace, Vec<String>, Vec<String>, Option<String>, &mut Context<Workspace>)>;
+
+/// A session whose row leaves before its `wb_thread_update` call goes.
+struct Leaving {
+    id: String,
+    title: String,
+    runs: Runs,
+    args: UpdateArgs,
+}
 
 impl Workspace {
     /// Archive sessions `ids`: a cloud one with its machine, the others with Undo.
@@ -35,9 +52,84 @@ impl Workspace {
     /// Archive the sessions among `ids` not archived yet, then offer Undo for the ones that were (`archiveSessions`).
     /// The first failure shows over the composer; the others still archive.
     pub(super) fn archive_with_undo(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let mut asked = Vec::new();
+        let leaving = self.leaving(ids, |session| !session.archived, |id| archived(id, true), cx);
+        self.leave_then_update(
+            Leave::Archive,
+            leaving,
+            cx,
+            Box::new(|this, done, titles, failed, cx| {
+                if !done.is_empty() {
+                    this.show_notice(
+                        archived_text(&titles),
+                        Some(("Undo", NoticeDo::Restore(done))),
+                        notice::UNDO,
+                        cx,
+                    );
+                }
+                this.note_failure(failed, cx);
+            }),
+        );
+    }
+
+    /// Settle the sessions among `ids` not settled or archived yet, as a merge settles them: each goes to the
+    /// "Settled" group. The first failure shows over the composer.
+    pub(super) fn settle_sessions(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let leaving = self.leaving(
+            ids,
+            |session| !session.settled && !session.archived,
+            |id| UpdateArgs {
+                thread_id: id.to_string(),
+                settled: Some(true),
+                ..UpdateArgs::default()
+            },
+            cx,
+        );
+        self.leave_then_update(
+            Leave::Settle,
+            leaving,
+            cx,
+            Box::new(|this, _, _, failed, cx| this.note_failure(failed, cx)),
+        );
+    }
+
+    /// Undo: back from the archive. A failure shows in the notice, since the button that asked is gone.
+    pub(super) fn restore_sessions(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        // A row still folded in its old place shows again at once.
+        self.sidebar.edit(cx, |sidebar, cx| {
+            for id in &ids {
+                sidebar.row_exits.clear(id);
+            }
+            cx.notify();
+        });
+        let asked: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let answer = self.runs(&id)?.call("wb_thread_update", json!(archived(&id, false)));
+                Some(((id, String::new()), answer))
+            })
+            .collect();
+        self.after(
+            asked,
+            cx,
+            Box::new(|this, _, _, failed, cx| {
+                if let Some(error) = failed {
+                    this.show_notice(restore_failed_text(&error), None, notice::NOTICE, cx);
+                }
+            }),
+        );
+    }
+
+    /// The sessions among `ids` that `wanted` keeps, each with its call's `args`. A read-only one is refused.
+    fn leaving(
+        &mut self,
+        ids: Vec<String>,
+        wanted: impl Fn(&crate::code::CodeSession) -> bool,
+        args: impl Fn(&str) -> UpdateArgs,
+        cx: &mut Context<Self>,
+    ) -> Vec<Leaving> {
+        let mut leaving = Vec::new();
         for id in ids {
-            let Some(session) = self.session_by_id(&id).filter(|session| !session.archived) else {
+            let Some(session) = self.session_by_id(&id).filter(|session| wanted(session)) else {
                 continue;
             };
             let title = session.title.clone();
@@ -45,52 +137,74 @@ impl Workspace {
                 self.refuse_read_only(cx);
                 continue;
             };
-            let answer = runs.call("wb_thread_update", archived(&id, true));
-            asked.push(((id, title), answer));
+            let args = args(&id);
+            leaving.push(Leaving { id, title, runs, args });
         }
         cx.notify();
-        if asked.is_empty() {
-            return;
-        }
-        self.after(asked, cx, |this, done, titles, failed, cx| {
-            if !done.is_empty() {
-                this.show_notice(
-                    archived_text(&titles),
-                    Some(("Undo", NoticeDo::Restore(done))),
-                    notice::UNDO,
-                    cx,
-                );
-            }
-            if let Some(error) = failed {
-                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
-            }
-        });
+        leaving
     }
 
-    /// Undo: back from the archive. A failure shows in the notice, since the button that asked is gone.
-    pub(super) fn restore_sessions(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let asked: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| {
-                let answer = self.runs(&id)?.call("wb_thread_update", archived(&id, false));
-                Some(((id, String::new()), answer))
-            })
-            .collect();
-        self.after(asked, cx, |this, _, _, failed, cx| {
-            if let Some(error) = failed {
-                this.show_notice(restore_failed_text(&error), None, notice::NOTICE, cx);
+    /// Each row in `leaving` leaves its place, then its call goes once the row has folded, so the list's refresh
+    /// finds the slot closed already. A row whose call fails comes back.
+    fn leave_then_update(&mut self, leave: Leave, leaving: Vec<Leaving>, cx: &mut Context<Self>, then: Then) {
+        if leaving.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            for row in &leaving {
+                sidebar.row_exits.start(&row.id, leave, now);
             }
+            cx.notify();
         });
+        let wait = row_exit::leave_length(cx.reduce_motion());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let sent = this.update(cx, |this, cx| {
+                let ids: Vec<String> = leaving.iter().map(|row| row.id.clone()).collect();
+                let asked = leaving
+                    .into_iter()
+                    .map(|row| {
+                        let answer = row.runs.call("wb_thread_update", json!(row.args));
+                        ((row.id, row.title), answer)
+                    })
+                    .collect();
+                this.after(
+                    asked,
+                    cx,
+                    Box::new(move |this, done, titles, failed, cx| {
+                        let reduced = cx.reduce_motion();
+                        let now = std::time::Instant::now();
+                        this.sidebar.edit(cx, |sidebar, cx| {
+                            for id in ids.iter().filter(|id| !done.contains(id)) {
+                                sidebar.row_exits.bring_back(id, now, reduced);
+                            }
+                            cx.notify();
+                        });
+                        then(this, done, titles, failed, cx);
+                    }),
+                );
+            });
+            if let Err(error) = sent {
+                eprintln!("nexus-desktop-gpui: the sessions' change had no window: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// The first failure, over the composer.
+    fn note_failure(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
+        if let Some(error) = failed {
+            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
+        }
     }
 
     /// Once every call in `asked` answers: the ids and titles that changed, and the first failure. The sessions are
     /// read again either way.
-    fn after(
-        &mut self,
-        asked: Vec<((String, String), Answer)>,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<String>, Vec<String>, Option<String>, &mut Context<Self>) + 'static,
-    ) {
+    fn after(&mut self, asked: Vec<((String, String), Answer)>, cx: &mut Context<Self>, then: Then) {
+        if asked.is_empty() {
+            return;
+        }
         let (sessions, answers): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
         cx.spawn(async move |this, cx| {
             let answers = join_all(answers).await;
@@ -120,10 +234,14 @@ impl Workspace {
 }
 
 /// `wb_thread_update`'s arguments that archive session `id`, or bring it back.
-fn archived(id: &str, archived: bool) -> Value {
-    json!(UpdateArgs {
+fn archived(id: &str, archived: bool) -> UpdateArgs {
+    UpdateArgs {
         thread_id: id.to_string(),
         archived: Some(archived),
         ..UpdateArgs::default()
-    })
+    }
 }
+
+#[cfg(test)]
+#[path = "archive_tests.rs"]
+mod tests;

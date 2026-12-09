@@ -3,6 +3,7 @@
 //! `services/desktop_settings.rs`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde_json::Value;
 
@@ -159,6 +160,18 @@ pub fn automatic_updates() -> bool {
 pub fn save_automatic_updates(enabled: bool) -> Result<(), String> {
     try_update_app_settings(|stored| {
         stored.insert("automaticUpdates".into(), Value::Bool(enabled));
+    })
+}
+
+/// The update channel the person chose in Settings › App (`updates.rs`), None when they never chose one.
+pub fn update_channel() -> Option<nexus_desktop_updates::ChannelChoice> {
+    stored_setting("updateChannel")
+        .and_then(|value| value.as_str().and_then(nexus_desktop_updates::ChannelChoice::parse))
+}
+
+pub fn save_update_channel(choice: nexus_desktop_updates::ChannelChoice) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        stored.insert("updateChannel".into(), Value::String(choice.name().into()));
     })
 }
 
@@ -618,6 +631,41 @@ pub fn save_assistant_sounds(on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings › Appearance's "Agent logos" (`agentLogos`): each session row shows its agent's mark. On by default; off
+/// keeps `false`. Every session row reads it while it draws, so the file is read once and the value is kept in
+/// memory; `save_agent_logos` keeps the two the same.
+pub fn agent_logos() -> bool {
+    match AGENT_LOGOS.load(Ordering::Relaxed) {
+        LOGOS_ON => true,
+        LOGOS_OFF => false,
+        _ => {
+            let on = stored_setting("agentLogos")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true);
+            AGENT_LOGOS.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+pub fn save_agent_logos(on: bool) -> Result<(), String> {
+    try_update_app_settings(|stored| {
+        if on {
+            stored.remove("agentLogos");
+        } else {
+            stored.insert("agentLogos".into(), Value::Bool(false));
+        }
+    })?;
+    AGENT_LOGOS.store(if on { LOGOS_ON } else { LOGOS_OFF }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// `agent_logos`'s value in memory: not read yet, off or on.
+static AGENT_LOGOS: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
+const LOGOS_UNREAD: u8 = 0;
+const LOGOS_OFF: u8 = 1;
+const LOGOS_ON: u8 = 2;
+
 /// Where the clones of each machine go: `cloneParent.<machine>`, `""` for this computer. The Nexus app keeps the
 /// same map in its window's local storage (`clone.ts`, `nexus.wb.cloneParent`), which no other process reads.
 const CLONE_PARENT: &str = "cloneParent";
@@ -834,6 +882,24 @@ mod tests {
         })
         .unwrap();
         assert!(read().get("signedOutGateway").is_none());
+    }
+
+    /// The update channel is kept by name beside the other settings. Text this version does not know is no choice.
+    #[test]
+    fn the_update_channel_is_kept_by_name() {
+        use nexus_desktop_updates::ChannelChoice;
+        let _settings = super::IsolatedAppSettings::new();
+        assert_eq!(super::update_channel(), None);
+        for choice in [ChannelChoice::Beta, ChannelChoice::Stable] {
+            super::save_update_channel(choice).expect("saved");
+            assert_eq!(super::update_channel(), Some(choice));
+        }
+        let file = super::app_settings_file().expect("settings file");
+        update_settings_at(&file, |settings| {
+            settings.insert("updateChannel".into(), json!("nightly"));
+        })
+        .unwrap();
+        assert_eq!(super::update_channel(), None);
     }
 
     /// A test never reaches the person's own folders: each of them resolves under the test root.

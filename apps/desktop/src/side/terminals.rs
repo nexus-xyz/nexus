@@ -1,12 +1,18 @@
-//! The Workbench's terminals, as the Nexus app's (`terminal-set.ts`): a strip of terminals,
-//! each with up to four shells side by side (a split), "+" for a new one, double click to rename, and a close on
-//! each. Hiding the Workbench keeps shells running; a primary close can retain them outside these views. With one terminal the
-//! strip hides (the Workbench's own "Terminal" tab names it, and its header has "+" and split); it shows from two up.
+//! The Workbench's terminals, as the Nexus app's (`terminal-set.ts`): a strip of up to [`layout::MAX_TERMINALS`] terminals,
+//! each with up to four shells side by side or stacked (a split), "+" for a new one, double click to rename, and a
+//! close on each. Hiding the Workbench keeps shells running; a primary close can retain them outside these views. With one terminal the
+//! strip hides (the Workbench's own "Terminal" tab names it, and its "+" adds one); it shows from two up. Each shell
+//! offers Split right and Split down under the pointer.
 //! Before a session starts, the set is drawn as the Commands tab the session gets once it starts (`commands.rs`).
 
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod layout;
+
+#[cfg(test)]
+use layout::MAX_TERMINALS;
+pub use layout::{FULL, NONE_IDLE, SplitAxis, close_offer};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,13 +41,26 @@ struct OnServer {
     factory: ServerShellFactory,
 }
 
-/// One terminal in the strip: its name and its shells, side by side.
+/// One terminal in the strip: its name and its shells, side by side or stacked.
 struct Group {
     id: usize,
     name: SharedString,
     shells: Vec<Entity<Terminal>>,
     /// The shell that had the keys last, which a new split goes after and the strip focuses.
     focused: usize,
+    axis: SplitAxis,
+}
+
+impl Group {
+    fn new(id: usize, name: SharedString, shell: Entity<Terminal>) -> Group {
+        Group {
+            id,
+            name,
+            shells: vec![shell],
+            focused: 0,
+            axis: SplitAxis::default(),
+        }
+    }
 }
 
 /// Terminal layout and processes retained without any window-bound view state.
@@ -59,6 +78,7 @@ struct RetainedGroup {
     name: SharedString,
     shells: Vec<RetainedTerminal>,
     focused: usize,
+    axis: SplitAxis,
 }
 
 /// The last terminal closed: the Workbench drops its Terminal tab.
@@ -121,7 +141,7 @@ impl TerminalSet {
     ) -> TerminalSet {
         let mut set = Self::empty(key, Terminal::new);
         set.server = Some(OnServer { target, factory });
-        set.add(cx);
+        set.push(cx);
         set
     }
 
@@ -165,7 +185,7 @@ impl TerminalSet {
 
     fn with_shell_factory(dir: PathBuf, shell_factory: ShellFactory, cx: &mut Context<Self>) -> TerminalSet {
         let mut set = Self::empty(dir, shell_factory);
-        set.add(cx);
+        set.push(cx);
         set
     }
 
@@ -185,6 +205,7 @@ impl TerminalSet {
                         .map(|shell| shell.update(cx, |shell, _| shell.retain()))
                         .collect(),
                     focused: group.focused,
+                    axis: group.axis,
                 })
                 .collect(),
             shell_factory: self.shell_factory,
@@ -209,6 +230,7 @@ impl TerminalSet {
                         .map(|shell| cx.new(|cx| Terminal::restore(shell, cx)))
                         .collect(),
                     focused: group.focused,
+                    axis: group.axis,
                 })
                 .collect(),
             shell_factory: saved.shell_factory,
@@ -260,17 +282,58 @@ impl TerminalSet {
             .is_some_and(|group| group.shells.len() < MAX_SPLIT)
     }
 
-    /// A new terminal at the end of the strip, chosen.
-    pub fn add(&mut self, cx: &mut Context<Self>) {
+    /// Whether New terminal may add one: the set holds fewer than [`layout::MAX_TERMINALS`].
+    pub fn can_add(&self) -> bool {
+        layout::has_room(self.groups.len())
+    }
+
+    /// At the limit, what New terminal offers to close: the oldest idle terminal's id and name. None while there is
+    /// room, and when every terminal runs something.
+    pub fn idle_offer(&self, cx: &App) -> Option<(usize, SharedString)> {
+        if self.can_add() {
+            return None;
+        }
+        let idle = self
+            .groups
+            .iter()
+            .map(|group| group.shells.iter().all(|shell| shell.read(cx).idle()));
+        let group = &self.groups[layout::oldest_idle(idle)?];
+        Some((group.id, group.name.clone()))
+    }
+
+    /// Take the offer: close terminal `id` if it is still idle, since something may have started in it since it was
+    /// offered. Whether it closed.
+    pub fn close_idle(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.groups.iter().position(|group| group.id == id) else {
+            return false;
+        };
+        if !self.groups[ix].shells.iter().all(|shell| shell.read(cx).idle()) {
+            cx.notify();
+            return false;
+        }
+        self.close_group(ix, window, cx);
+        true
+    }
+
+    /// New terminal: one more at the end of the strip, chosen, while [`TerminalSet::can_add`]. False when full.
+    pub fn add(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_add() {
+            return false;
+        }
+        self.push(cx);
+        true
+    }
+
+    /// A new terminal at the end of the strip, chosen, past the limit too: a command the person runs gets its own.
+    fn push(&mut self, cx: &mut Context<Self>) {
         let id = self.next;
         self.next += 1;
         let shell = self.new_shell(cx);
-        self.groups.push(Group {
-            id,
-            name: format!("Terminal {id}").into(),
-            shells: vec![shell],
-            focused: 0,
-        });
+        self.push_group(Group::new(id, format!("Terminal {id}").into(), shell), cx);
+    }
+
+    fn push_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.groups.push(group);
         self.active = self.groups.len() - 1;
         cx.notify();
     }
@@ -283,7 +346,7 @@ impl TerminalSet {
             return;
         }
         if add || self.groups.is_empty() {
-            self.add(cx);
+            self.push(cx);
         }
         let Some(group) = self.groups.get_mut(self.active) else {
             return;
@@ -324,14 +387,8 @@ impl TerminalSet {
         });
         let id = self.next;
         self.next += 1;
-        self.groups.push(Group {
-            id,
-            name: name.map_or_else(|| command_name(command), str::to_string).into(),
-            shells: vec![shell.clone()],
-            focused: 0,
-        });
-        self.active = self.groups.len() - 1;
-        cx.notify();
+        let name = name.map_or_else(|| command_name(command), str::to_string).into();
+        self.push_group(Group::new(id, name, shell.clone()), cx);
         shell
     }
 
@@ -357,23 +414,18 @@ impl TerminalSet {
             group.name = name;
             group.shells = vec![shell];
             group.focused = 0;
+            group.axis = SplitAxis::default();
             self.active = 0;
+            cx.notify();
         } else {
             let id = self.next;
             self.next += 1;
-            self.groups.push(Group {
-                id,
-                name,
-                shells: vec![shell],
-                focused: 0,
-            });
-            self.active = self.groups.len() - 1;
+            self.push_group(Group::new(id, name, shell), cx);
         }
-        cx.notify();
     }
 
-    /// Another shell beside the chosen terminal's, up to [`MAX_SPLIT`].
-    pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Another shell after the chosen terminal's focused one, up to [`MAX_SPLIT`], its shells laid along `axis`.
+    pub fn split_along(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_split() {
             return;
         }
@@ -385,6 +437,7 @@ impl TerminalSet {
         let at = (group.focused + 1).min(group.shells.len());
         group.shells.insert(at, shell);
         group.focused = at;
+        group.axis = axis;
         // A new shell shares the well equally with the others.
         self.shares.remove(&group.id);
         self.arrived = Some(arrived);
@@ -392,22 +445,33 @@ impl TerminalSet {
         cx.notify();
     }
 
-    /// The Commands row's Split: another shell in terminal `ix`'s well.
-    fn split_group(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix < self.groups.len() {
-            self.active = ix;
-            self.split(window, cx);
+    /// Split terminal `ix` after its shell `shell` along `axis`: a split button on a row or on a shell.
+    fn split_group(
+        &mut self,
+        ix: usize,
+        shell: Option<usize>,
+        axis: SplitAxis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.get_mut(ix) else {
+            return;
+        };
+        if let Some(shell) = shell.filter(|shell| *shell < group.shells.len()) {
+            group.focused = shell;
         }
+        self.active = ix;
+        self.split_along(axis, window, cx);
     }
 
-    /// Move the divider after shell `divider` of terminal `id` to `x` px from the left of its `width` px well, in
-    /// whole columns of `cell` px.
-    fn drag_divider(&mut self, id: usize, divider: usize, x: f32, width: f32, cell: f32, cx: &mut Context<Self>) {
+    /// Move the divider after shell `divider` of terminal `id` to `at` px from the start of its `length` px well
+    /// (left side by side, top stacked), in whole cells of `cell` px.
+    fn drag_divider(&mut self, id: usize, divider: usize, at: f32, length: f32, cell: f32, cx: &mut Context<Self>) {
         let Some(group) = self.groups.iter().find(|group| group.id == id) else {
             return;
         };
         let shares = self.shares_of(group);
-        if let Some(moved) = move_divider(&shares, divider, x, width, cell)
+        if let Some(moved) = move_divider(&shares, divider, at, length, cell, group.axis.least_cells())
             && moved != shares
         {
             self.shares.insert(id, moved);
@@ -445,6 +509,22 @@ impl TerminalSet {
                 .iter()
                 .any(|shell| shell.read(cx).focus_handle().contains_focused(window, cx))
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_active_shell(&self) -> Entity<Terminal> {
+        let group = &self.groups[self.active];
+        group.shells[group.focused].clone()
+    }
+
+    pub(crate) fn selected_output(&self, window: &Window, cx: &App) -> Option<(SharedString, String)> {
+        let group = self.groups.get(self.active)?;
+        let shell = group
+            .shells
+            .iter()
+            .map(|shell| shell.read(cx))
+            .find(|shell| shell.focus_handle().contains_focused(window, cx))?;
+        Some((group.name.clone(), shell.selected_text()?))
     }
 
     fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -607,6 +687,42 @@ impl TerminalSet {
             .gap(px(4.))
             .overflow_x_scroll()
             .children(tabs.collect::<Vec<_>>())
+            .children((!self.can_add()).then(|| self.render_full(palette, cx)))
+    }
+
+    /// At the limit, after the tabs: why New terminal is off, and the offer to close the oldest idle terminal, or that
+    /// every one runs something.
+    fn render_full(&self, palette: crate::palette::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let offer = self.idle_offer(cx).map(|(id, name)| {
+            div()
+                .id("terminal-close-idle")
+                .debug_selector(|| "terminal-close-idle".into())
+                .flex_none()
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(palette.border)
+                .text_color(palette.foreground)
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_idle(id, window, cx);
+                }))
+                .child(close_offer(&name))
+        });
+        let none_idle = offer.is_none();
+        h_flex()
+            .flex_none()
+            .ml(px(8.))
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .child(div().whitespace_nowrap().child(FULL))
+            .when(none_idle, |full| full.child(div().whitespace_nowrap().child(NONE_IDLE)))
+            .children(offer)
     }
 }
 
@@ -628,45 +744,54 @@ impl Render for TerminalSet {
         }
         let body = self.groups.get(active).map(|group| {
             let many = group.shells.len() > 1;
-            h_flex()
+            let stacked = group.axis == SplitAxis::Stacked;
+            let room = group.shells.len() < MAX_SPLIT;
+            let surface = if stacked { v_flex() } else { h_flex() };
+            surface
+                .id("terminal-surface")
+                .debug_selector(|| "terminal-surface".into())
                 .flex_1()
                 .min_h(px(0.))
                 .children(group.shells.iter().enumerate().map(|(ix, shell)| {
+                    let controls = h_flex()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .gap(px(2.))
+                        .invisible()
+                        .group_hover("terminal-shell", |style| style.visible())
+                        .when(room, |controls| {
+                            controls
+                                .child(shell_button(ix, SplitAxis::Side, palette, cx))
+                                .child(shell_button(ix, SplitAxis::Stacked, palette, cx))
+                        })
+                        .when(many, |controls| {
+                            controls.child(
+                                shell_control(("terminal-shell-close", ix), Lucide::X, "Close this shell", palette)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_shell(active, ix, window, cx);
+                                    })),
+                            )
+                        });
                     div()
                         .id(("terminal-shell", ix))
                         .group("terminal-shell")
                         .relative()
                         .flex_1()
                         .min_w(px(0.))
-                        .h_full()
-                        // Shells side by side part on a 6px gutter of the transcript's fill: a gap, not a hairline.
-                        .when(ix > 0, |cell| cell.border_l(px(6.)).border_color(palette.background))
-                        .child(shell.clone())
-                        .when(many, |cell| {
-                            cell.child(
-                                div()
-                                    .id(("terminal-shell-close", ix))
-                                    .absolute()
-                                    .top(px(4.))
-                                    .right(px(4.))
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .bg(palette.sidebar)
-                                    .invisible()
-                                    .group_hover("terminal-shell", |style| style.visible())
-                                    .hover(|style| style.bg(palette.hover))
-                                    .cursor_pointer()
-                                    .tooltip(|window, cx| Tooltip::new("Close this shell").build(window, cx))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_shell(active, ix, window, cx);
-                                    }))
-                                    .child(Icon::new(Lucide::X).size(px(11.)).text_color(palette.faint)),
-                            )
+                        .min_h(px(0.))
+                        .when(stacked, |cell| cell.w_full())
+                        .when(!stacked, |cell| cell.h_full())
+                        // Shells part on a 6px gutter of the transcript's fill: a gap, not a hairline.
+                        .when(ix > 0 && !stacked, |cell| {
+                            cell.border_l(px(6.)).border_color(palette.background)
                         })
+                        .when(ix > 0 && stacked, |cell| {
+                            cell.border_t(px(6.)).border_color(palette.background)
+                        })
+                        .child(shell.clone())
+                        .child(controls)
                 }))
         });
         let strip = (self.groups.len() > 1).then(|| self.render_strip(palette, cx));
@@ -674,19 +799,55 @@ impl Render for TerminalSet {
     }
 }
 
-/// The fewest columns a shell in a split keeps when its divider is dragged.
-const MIN_COLUMNS: f32 = 20.;
+/// A small button over a shell's top right corner, shown under the pointer.
+fn shell_control(
+    id: impl Into<ElementId>,
+    icon: Lucide,
+    tip: &'static str,
+    palette: crate::palette::Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(palette.sidebar)
+        .hover(|style| style.bg(palette.hover))
+        .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(Icon::new(icon).size(px(11.)).text_color(palette.faint))
+}
+
+/// Split right or Split down on shell `ix` of the chosen terminal.
+fn shell_button(
+    ix: usize,
+    axis: SplitAxis,
+    palette: crate::palette::Palette,
+    cx: &mut Context<TerminalSet>,
+) -> Stateful<Div> {
+    let (id, icon) = match axis {
+        SplitAxis::Side => ("terminal-shell-split-right", Lucide::Columns2),
+        SplitAxis::Stacked => ("terminal-shell-split-down", Lucide::Rows2),
+    };
+    shell_control((id, ix), icon, axis.label(), palette).on_click(cx.listener(move |this, _, window, cx| {
+        cx.stop_propagation();
+        let active = this.active;
+        this.split_group(active, Some(ix), axis, window, cx);
+    }))
+}
 
 /// `shares` (each shell's part of a `width` px well, summing to 1) with the divider after shell `divider` moved to
-/// `x` px from the well's left edge. The shell before it takes whole columns of `cell` px, and both shells beside it
-/// keep at least `MIN_COLUMNS`. None when there is no such divider, or no room to move it.
-fn move_divider(shares: &[f32], divider: usize, x: f32, width: f32, cell: f32) -> Option<Vec<f32>> {
+/// `x` px from the well's start. The shell before it takes whole cells of `cell` px, and both shells beside it
+/// keep at least `least` cells ([`SplitAxis::least_cells`]). None when there is no such divider, or no room to move it.
+fn move_divider(shares: &[f32], divider: usize, x: f32, width: f32, cell: f32, least: f32) -> Option<Vec<f32>> {
     if divider + 1 >= shares.len() || width <= 0. || cell <= 0. {
         return None;
     }
     let before: f32 = shares[..divider].iter().sum::<f32>() * width;
     let pair = (shares[divider] + shares[divider + 1]) * width;
-    let least = MIN_COLUMNS * cell;
+    let least = least * cell;
     if pair < 2. * least {
         return None;
     }
@@ -792,23 +953,112 @@ mod tests {
     #[test]
     fn a_divider_moves_in_whole_columns_and_leaves_each_shell_twenty() {
         let even = [0.5, 0.5];
+        let side = SplitAxis::Side.least_cells();
         // A 400px well of 8px columns: the divider at 203px lands on column 25, 200px.
-        let moved = move_divider(&even, 0, 203., 400., 8.).unwrap();
+        let moved = move_divider(&even, 0, 203., 400., 8., side).unwrap();
         assert_eq!(moved, vec![0.5, 0.5]);
-        let moved = move_divider(&even, 0, 229., 400., 8.).unwrap();
+        let moved = move_divider(&even, 0, 229., 400., 8., side).unwrap();
         assert_eq!(moved, vec![232. / 400., 168. / 400.]);
         // Past either end, each shell keeps 20 columns, 160px.
-        assert_eq!(move_divider(&even, 0, 10., 400., 8.).unwrap(), vec![0.4, 0.6]);
-        assert_eq!(move_divider(&even, 0, 390., 400., 8.).unwrap(), vec![0.6, 0.4]);
+        assert_eq!(move_divider(&even, 0, 10., 400., 8., side).unwrap(), vec![0.4, 0.6]);
+        assert_eq!(move_divider(&even, 0, 390., 400., 8., side).unwrap(), vec![0.6, 0.4]);
         // Three shells: the middle divider moves only the two beside it.
         let third = 1. / 3.;
-        let moved = move_divider(&[third, third, third], 1, 424., 600., 8.).unwrap();
+        let moved = move_divider(&[third, third, third], 1, 424., 600., 8., side).unwrap();
         assert!((moved[0] - third).abs() < 1e-6);
         assert!((moved[1] - 224. / 600.).abs() < 1e-6, "{moved:?}");
         assert!((moved.iter().sum::<f32>() - 1.).abs() < 1e-6);
         // No divider after the last shell, and no room for two shells of 20 columns.
-        assert_eq!(move_divider(&even, 1, 200., 400., 8.), None);
-        assert_eq!(move_divider(&even, 0, 100., 200., 8.), None);
+        assert_eq!(move_divider(&even, 1, 200., 400., 8., side), None);
+        assert_eq!(move_divider(&even, 0, 100., 200., 8., side), None);
+    }
+
+    #[test]
+    fn a_stacked_divider_moves_in_whole_lines_and_leaves_each_shell_four() {
+        let even = [0.5, 0.5];
+        let stacked = SplitAxis::Stacked.least_cells();
+        // A 360px well of 18px lines: the divider at 100px lands on line 6, 108px.
+        assert_eq!(
+            move_divider(&even, 0, 100., 360., 18., stacked).unwrap(),
+            vec![108. / 360., 252. / 360.]
+        );
+        // Past the top, the upper shell keeps 4 lines, 72px.
+        assert_eq!(
+            move_divider(&even, 0, 0., 360., 18., stacked).unwrap(),
+            vec![72. / 360., 288. / 360.]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn new_terminal_stops_at_the_limit_but_a_run_command_still_opens(cx: &mut TestAppContext) {
+        let set = cx.new(|cx| TerminalSet::for_view_test(std::env::temp_dir(), cx));
+        set.update(cx, |set, cx| {
+            while set.can_add() {
+                assert!(set.add(cx));
+            }
+            assert_eq!(set.groups.len(), MAX_TERMINALS);
+            assert!(!set.add(cx), "New terminal is disabled at the limit");
+            assert_eq!(set.groups.len(), MAX_TERMINALS);
+            set.run("npm test", None, true, cx);
+            assert_eq!(set.groups.len(), MAX_TERMINALS + 1, "the person asked for this one");
+            assert!(!set.can_add());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_full_set_offers_its_oldest_idle_terminal_and_closes_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                WindowAppearance::Light,
+            )))
+        });
+        let (set, cx) = cx.add_window_view(|_, cx| TerminalSet::for_view_test(std::env::temp_dir(), cx));
+        set.update_in(cx, |set, window, cx| {
+            assert_eq!(set.idle_offer(cx), None, "room left: nothing to offer");
+            while set.add(cx) {}
+            // A session's shared terminal can't say what runs in it: it stands in for a busy one.
+            let busy = cx.new(|cx| Terminal::attached(std::rc::Rc::new(|_, _| {}), cx));
+            set.groups[0].shells = vec![busy];
+            assert_eq!(set.idle_offer(cx), Some((2, "Terminal 2".into())));
+            assert!(!set.close_idle(1, window, cx), "a busy terminal stays");
+            assert!(set.close_idle(2, window, cx));
+            assert_eq!(set.groups.len(), MAX_TERMINALS - 1);
+            assert!(set.can_add(), "New terminal works again");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_split_lays_shells_side_by_side_or_stacked_and_survives_retaining(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                WindowAppearance::Light,
+            )))
+        });
+        let (set, cx) = cx.add_window_view(|_, cx| TerminalSet::for_view_test(std::env::temp_dir(), cx));
+        set.update_in(cx, |set, window, cx| {
+            set.split_group(0, Some(0), SplitAxis::Stacked, window, cx);
+            assert_eq!(set.groups[0].shells.len(), 2);
+            assert_eq!(set.groups[0].axis, SplitAxis::Stacked);
+            assert_eq!(set.groups[0].focused, 1, "the new shell comes after the one split");
+            set.split_along(SplitAxis::Side, window, cx);
+            assert_eq!(
+                set.groups[0].axis,
+                SplitAxis::Side,
+                "a terminal lays its shells one way"
+            );
+            set.split_along(SplitAxis::Stacked, window, cx);
+            set.split_along(SplitAxis::Stacked, window, cx);
+            assert_eq!(set.groups[0].shells.len(), MAX_SPLIT, "no fifth shell");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("terminal-surface").is_some(), "the stacked split draws");
+        let saved = set.update(cx, |set, cx| set.retain(cx));
+        let restored = cx.new(|cx| TerminalSet::restore(saved, cx));
+        restored.read_with(cx, |set, _| assert_eq!(set.groups[0].axis, SplitAxis::Stacked));
     }
 
     #[test]

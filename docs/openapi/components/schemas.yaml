@@ -11250,6 +11250,11 @@ ReferralList:
       description: >-
         Your referral code: ten random characters of lowercase base 32, made on the first read. A code made earlier from
         your name gets one on its next read, and the old code still works.
+    handle:
+      type: string
+      description: >-
+        Your handle, while you have one: your invite link is `/r/<handle>` then. Absent for a person with no handle, and
+        on older Gateways: the link is `/r/<code>`.
     referred:
       type: array
       items:

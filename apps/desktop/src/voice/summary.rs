@@ -46,6 +46,7 @@ pub fn card(ix: usize, summary: &VoiceSummary, palette: Palette, window: &mut Wi
     });
     v_flex()
         .id(("voice-summary", ix))
+        .debug_selector(|| "voice-summary".into())
         .w_full()
         .max_w(px(440.))
         .px(px(14.))

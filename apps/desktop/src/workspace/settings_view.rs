@@ -16,6 +16,7 @@ use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
 };
+use nexus_desktop_core::org_locks::LockedSetting;
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -343,6 +344,12 @@ impl Workspace {
                 None,
                 cx,
             ))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("agent-logos", self.render_agent_logos(palette, cx), None, cx),
+            )
             .child(self.render_chat_width(palette, cx))
             .child(self.render_privacy(account, palette, cx))
     }
@@ -535,6 +542,39 @@ impl Workspace {
         )
     }
 
+    /// Agent logos: each session row in the sidebar shows its agent's mark (`session_menu.rs`). Kept on this computer.
+    fn render_agent_logos(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = crate::paths::agent_logos();
+        let row = h_flex()
+            .pt(px(14.))
+            .gap(px(16.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(tr("Agent logos")))
+                    .child(note(
+                        tr("Show which agent runs each session, as Claude's or Codex's mark."),
+                        palette,
+                    )),
+            )
+            .children(self.row_status_tag("agent-logos", palette))
+            .child(
+                ui::switch("settings-agent-logos", on, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    let status = match crate::paths::save_agent_logos(!on) {
+                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                    };
+                    this.set_row_status("agent-logos", status, cx);
+                })),
+            );
+        v_flex().child(row).children(
+            self.row_failure("agent-logos")
+                .map(|why| error_line(why, palette).mt(px(6.))),
+        )
+    }
+
     /// Privacy: "Send usage data" (off until chosen, PRIVACY.md) and "Send crash and error reports", as
     /// Nexus UI's Appearance page has it. Both kept on this computer.
     fn render_privacy(
@@ -543,7 +583,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let on = crate::paths::error_reports();
+        let crash_lock = crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx);
+        let on = crate::setup::setting_locks::error_reports(cx);
         let usage = crate::paths::usage_data() == Some(true);
         v_flex()
             .child(ui::section_head("Privacy", palette))
@@ -600,10 +641,19 @@ impl Workspace {
                     palette,
                 )
                 .children(self.row_status_tag("error-reports", palette))
+                .children(
+                    crash_lock
+                        .as_ref()
+                        .map(|lock| crate::setup::setting_locks::reason(lock, palette)),
+                )
                 .child(
-                    ui::switch("settings-error-reports", on, false, palette).on_click(cx.listener(
+                    ui::switch("settings-error-reports", on, crash_lock.is_some(), palette).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            let status = match crate::paths::save_error_reports(!on) {
+                            // The organization locked it: the person cannot change it.
+                            if crate::setup::setting_locks::lock(LockedSetting::CrashReports, cx).is_some() {
+                                return;
+                            }
+                            let status = match crate::setup::setting_locks::save_error_reports(!on, cx) {
                                 Ok(()) => RowStatus::Saved(std::time::Instant::now()),
                                 Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
                             };
@@ -924,6 +974,28 @@ impl Workspace {
                     .text_color(palette.strong)
                     .child(ctx.map_or_else(|| "–".into(), |ctx| gateway_label(ctx.gateway.url()))),
             );
+        // Google, Apple and the email code connect on the web's account page: this app signs in through the web.
+        let manage = if ctx.is_none() {
+            ui::disabled_button("settings-sign-in-methods", "Manage sign-in methods", palette)
+        } else {
+            ui::button("settings-sign-in-methods", "Manage sign-in methods", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.open_sign_in_methods(cx)))
+        };
+        let methods = h_flex()
+            .min_h(px(48.))
+            .px(px(16.))
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                ui::setting_lines(
+                    "Sign-in methods",
+                    "Google, Apple and email code. Opens in your browser.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .child(manage);
         v_flex()
             .child(
                 v_flex()
@@ -938,7 +1010,8 @@ impl Workspace {
                             .child(who)
                             .child(sign_out),
                     )
-                    .child(gateway),
+                    .child(gateway)
+                    .child(methods),
             )
             .child(
                 ui::setting_detail("Signing out also signs out the Nexus app on this computer.", palette)

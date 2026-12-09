@@ -10,8 +10,14 @@ use super::overlay::OverlaySlot;
 use crate::model::maker_name;
 use crate::palette::Palette;
 
+/// How far past the screen the model list lays its rows out, so a fast scroll shows no gap.
+const OVERDRAW: f32 = 400.;
+/// The height a row is taken to have until the list measures it: a row and the 1px under it. Without it an unmeasured
+/// row counts as 0px, and the list cannot scroll the cursor's row into view.
+const ROW_HINT: f32 = 29.;
+
 /// The model panel's search, whether it browses every model (More models), the row under the cursor and the list's
-/// scroll. The composer holds it (`ComposerState::picker`).
+/// places. The composer holds it (`ComposerState::picker`).
 pub(super) struct ModelPicker {
     pub(super) search: Entity<gpui_kit::component::input::InputState>,
     pub(super) query: String,
@@ -21,7 +27,10 @@ pub(super) struct ModelPicker {
     /// The row whose Who pays select is open; `None` when it is closed.
     pub(super) who_pays_open: Option<super::new_code::LaunchRow>,
     pub(super) visible_rows: Vec<String>,
-    pub(super) scroll: ScrollHandle,
+    /// The list lays out and builds only the rows near the screen.
+    pub(super) list: ListState,
+    /// The width the list last gave its unmeasured rows the hint's height for.
+    hinted: std::cell::Cell<Option<Pixels>>,
 }
 
 impl ModelPicker {
@@ -34,7 +43,29 @@ impl ModelPicker {
             cursor_on_open: false,
             who_pays_open: None,
             visible_rows: Vec::new(),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            hinted: std::cell::Cell::new(None),
+        }
+    }
+
+    /// Show the list from its first row, as a new search does.
+    pub(super) fn to_top(&self) {
+        self.list.scroll_to(ListOffset::default());
+    }
+
+    /// Keep the list's places in step with the items it draws: its count, and the height its unmeasured rows are taken
+    /// to have. The list drops every height hint on its first layout and whenever its width changes, so the hint is
+    /// given again then. Without it an unmeasured row counts as 0px, and a row far below the screen cannot be
+    /// scrolled into view.
+    pub(super) fn sync(&self, items: usize) {
+        if self.list.item_count() != items {
+            self.list.reset(items);
+            self.hinted.set(None);
+        }
+        let width = self.list.viewport_bounds().size.width;
+        if width > px(0.) && self.hinted.get() != Some(width) {
+            self.list.clone().with_uniform_item_height(px(ROW_HINT));
+            self.hinted.set(Some(width));
         }
     }
 }
@@ -52,18 +83,25 @@ impl Workspace {
             composer.picker.cursor = 0;
             composer.picker.cursor_on_open = false;
             composer.picker.visible_rows.clear();
-            composer.picker.scroll.set_offset(point(px(0.), px(0.)));
+            composer.picker.to_top();
         });
         self.reveal_model_cursor(cx);
     }
 
+    /// Scroll the list to the item that shows the cursor's row.
     pub(super) fn reveal_model_cursor(&self, cx: &App) {
+        let launch = self.launch_list(cx);
         let picker = &self.composer.state(cx).picker;
-        picker.scroll.scroll_to_item(picker.cursor);
+        picker.sync(launch.items_len());
+        let Some(item) = launch.item_of_cursor(picker.cursor) else {
+            return;
+        };
+        picker.list.scroll_to_reveal_item(item);
     }
 
-    /// Keep the active identity through asynchronous catalog changes and Favorites edits.
-    pub(super) fn sync_model_rows(&mut self, cx: &mut App) {
+    /// Keep the active identity through asynchronous catalog changes and Favorites edits. The open model menu calls it
+    /// as it draws, before it reads the rows (`render_launch_model_menu`), and the menu's keys before they move.
+    pub(super) fn sync_model_rows(&self, cx: &mut App) {
         let keys: Vec<String> = if self.overlay.launch_menu() == Some(super::new_code::LaunchMenu::Model)
             || self.dock_menu_is(super::code_dock::Menu::Model)
         {

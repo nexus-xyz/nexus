@@ -35,6 +35,9 @@
 #      (apps/desktop/packaging/release_notes.py); every file has build provenance (`gh attestation verify`).
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
+#   4. On stable, after the feed: the Homebrew tap's `nexus-desktop` cask, when the environment holds the tap App's
+#      secrets, and the AUR's `nexus-desktop-bin`, when it holds AUR_SSH_PRIVATE_KEY. Without them, each is skipped
+#      with a notice, and a failure there never fails the release.
 #
 # A rehearsal runs every step but those three, and keeps the files as a workflow artifact for three days. It runs in
 # `release`: with every secret set, the files are signed and notarized as a beta's would be, and it reads the beta
@@ -47,14 +50,14 @@
 # version: people who updated already stay until a newer release, and the others stay on the version it names.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
-# The schedule is the daily internal build. It builds only when main has a green commit newer than the last internal
-# build, and it does nothing while DESKTOP_INTERNAL_RELEASES is not `true`.
+# Nothing runs on a schedule: every run is a person's request.
 #
 # Each beta or stable publishing run and move back posts one Slack notice at its end, from a Slack app that can only
 # post: the secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `release`. Without either it posts
 # nothing, and a Slack failure is only a warning. An internal build posts none: `release-internal` holds no secret.
 #
-# Cost: three desktop builds with thin LTO and two host builds, with no cache (a release does not trust one).
+# Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
+# builds, with no cache (a release does not trust one). The `release` job signs and notarizes two Mac disk images.
 # Configuration: apps/desktop/packaging/RELEASE.md lists the environment's secrets and variables.
 name: release
 
@@ -65,7 +68,7 @@ on:
         description: internal (Nexus staff), rehearsal (publishes nothing), beta or stable (in the release environment).
         type: choice
         options: [internal, rehearsal, beta, stable]
-        default: internal
+        default: rehearsal
       sha:
         description: A commit on main (40 hex) whose desktop run is green. Empty takes the newest one.
         type: string
@@ -78,20 +81,17 @@ on:
         description: Move the channel's feed back to this older published version. Builds nothing; sha is not used.
         type: string
         default: ""
-  # 08:00 in São Paulo: the daily internal build.
-  schedule:
-    - cron: "0 11 * * *"
 
 permissions: {}
 
 # One publishing run per channel at a time, and a second one waits: a release is never cancelled halfway. The
 # `publish` job also queues on one group for every beta or stable run, so two never race the feed. Internal builds
-# share one group, so the daily build and a requested internal build never run at once: the second waits. GitHub keeps one
+# share one group, so two internal builds never run at once: the second waits. GitHub keeps one
 # waiting run per group, so a third one replaces the one that waits. A dry run or a rehearsal publishes nothing and
 # waits for no one.
 concurrency:
   group: >-
-    ${{ format('release-request-{0}-{1}', inputs.channel || 'internal',
+    ${{ format('release-request-{0}-{1}', inputs.channel,
     (inputs.dry_run || inputs.channel == 'rehearsal') && github.run_id || inputs.move_back_to && 'move-back' || 'publish') }}
   cancel-in-progress: false
 
@@ -101,14 +101,11 @@ env:
 jobs:
   # Refuses a request that may not run, before any runner builds.
   plan:
-    # The daily build does nothing until a person turns the internal channel on.
-    if: github.event_name != 'schedule' || vars.DESKTOP_INTERNAL_RELEASES == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # the `desktop` runs on main, for a request's commit
-      deployments: read # the commit of the last internal build
     outputs:
       version: ${{ steps.request.outputs.version }}
       channel: ${{ steps.request.outputs.channel }}
@@ -117,6 +114,8 @@ jobs:
       pubkey: ${{ steps.request.outputs.pubkey }}
       # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
       stable_pubkey: ${{ steps.request.outputs.stable_pubkey }}
+      # The beta feed's keys. A stable build whose person chooses the beta checks the beta feed's files with them.
+      beta_pubkey: ${{ steps.request.outputs.beta_pubkey }}
       # The commit to build. "Check the request" sets it only
       # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
       candidate: ${{ steps.request.outputs.candidate }}
@@ -126,7 +125,7 @@ jobs:
       # The environment of the jobs that write the bucket, `publish` and `move-back`: `release-internal` for the
       # internal channel, `release` for beta and stable, none for a request that publishes nothing.
       publisher: ${{ steps.request.outputs.publisher }}
-      # `false` stops before any build: a dry run, or a daily run with nothing new.
+      # `false` stops before any build: a dry run.
       build: ${{ steps.request.outputs.build }}
       # `true` runs the `move-back` job instead of a build.
       move_back: ${{ steps.request.outputs.move_back }}
@@ -151,12 +150,11 @@ jobs:
             exit 1
           fi
 
-      # A request or the daily build: the commit, the version and what the run may do.
+      # A request: the commit, the version and what the run may do.
       - name: Check the request
         id: request
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           CHANNEL_INPUT: ${{ inputs.channel }}
           SHA_INPUT: ${{ inputs.sha }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -167,11 +165,6 @@ jobs:
         run: |
           stop() { echo "::error::$1"; exit 1; }
           asked="Asked by $LOGIN."
-          # The daily build is an internal build of the newest green commit.
-          if [[ "$EVENT" == schedule ]]; then
-            CHANNEL_INPUT=internal SHA_INPUT='' DRY_RUN=false
-            asked="The daily build."
-          fi
           [[ "$GITHUB_REF" == refs/heads/main ]] || stop "A request runs from main, not from $GITHUB_REF_NAME."
 
           # A move back builds nothing and names no commit: only a published version of the channel. The `move-back`
@@ -263,14 +256,18 @@ jobs:
             [[ -z "$tag" ]] || note="Dry run: nothing is built. A real run creates the tag $tag in its \`publish\` job."
           fi
 
-          # The daily build: only a commit newer than the last internal build's. That build left a deployment on its
-          # commit (the `publish` job, "Record the internal build").
-          if [[ "$EVENT" == schedule ]]; then
-            last="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=release-internal&task=publish&per_page=1" --jq '.[0].sha // empty')"
-            if [[ -n "$last" ]] && git merge-base --is-ancestor "$sha" "$last" 2> /dev/null; then
-              build=false publish=false environment='' publisher=''
-              note="No green commit on main is newer than the last internal build ($last). Nothing to build today."
-            fi
+          # A beta or internal version must sort above the stable feed's version. Installed builds compare versions as
+          # semver, where `0.11.4-internal.15` sorts below `0.11.4`, so they would call the new build "up to date" and
+          # never offer it. A dry run checks too. A rehearsal builds `0.0.0-test.N` and publishes nothing. A stable
+          # version has its own check: the `publish` job refuses a version that is not newer than the stable feed.
+          # This job has no other read of the stable feed, so a feed it cannot read stops the request (no tolerance,
+          # no retry beyond curl's).
+          if [[ "$CHANNEL_INPUT" == internal || "$CHANNEL_INPUT" == beta ]]; then
+            feed="$RUNNER_TEMP/stable-latest.json"
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --max-time 20 \
+              --output "$feed" https://downloads.nexus.inc/desktop/stable/latest.json ||
+              stop "Could not read the stable feed (https://downloads.nexus.inc/desktop/stable/latest.json), so $version was not checked. Nothing was built."
+            refused="$(python3 -I apps/desktop/packaging/above_stable.py "$version" "$feed" 2>&1)" || stop "$refused Nothing was built."
           fi
 
           if [[ "$publish" == true && -z "$CLIENT_ID" ]]; then
@@ -293,6 +290,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
           done
+          # The beta feed's keys, in every build: a person who chooses the beta checks the beta feed's files with them.
+          beta="$({ git show "$sha:apps/desktop/packaging/updater-keys.txt" | grep -Ev '^[[:space:]]*(#|$)' || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $beta; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -301,6 +304,7 @@ jobs:
             echo "publish=$publish"
             echo "pubkey=$keys"
             echo "stable_pubkey=$stable"
+            echo "beta_pubkey=$beta"
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "publisher=$publisher"
@@ -326,7 +330,15 @@ jobs:
           # Ubuntu 22.04 for its glibc: a package built on a newer one does not start on older distributions.
           - platform: linux
             runner: ubuntu-22.04
+          # Both Macs build on one Apple silicon runner. The Intel build is a cross-compile to x86_64-apple-darwin, with
+          # CEF's Intel distribution (cef-dll-sys picks it from the target), and a separate disk image: a universal app
+          # would carry CEF twice in every download.
           - platform: macos
+            arch: arm64
+            runner: macos-26
+          - platform: macos
+            arch: x86_64
+            target: x86_64-apple-darwin
             runner: macos-26
           - platform: windows
             runner: windows-2022
@@ -341,6 +353,7 @@ jobs:
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_UPDATER_PUBKEY: ${{ needs.plan.outputs.pubkey }}
       NEXUS_UPDATER_STABLE_PUBKEY: ${{ needs.plan.outputs.stable_pubkey }}
+      NEXUS_UPDATER_BETA_PUBKEY: ${{ needs.plan.outputs.beta_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.
@@ -411,17 +424,49 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
           # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
           Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
-      # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both.
+      # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both. A cross build
+      # (matrix.target) writes target/<target>/dist, where package.sh reads it through CARGO_BUILD_TARGET.
       - name: Build (macOS)
         if: matrix.platform == 'macos'
         working-directory: apps/desktop
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
+          dist=dist
+          if [[ -n "$TARGET" ]]; then
+            rustup target add "$TARGET"
+            export CARGO_BUILD_TARGET="$TARGET"
+            dist="$TARGET/dist"
+          fi
           cargo build --profile dist --locked --bins
+          for binary in nexus-desktop-gpui nexus-desktop-gpui-helper; do
+            archs="$(lipo -archs "target/$dist/$binary")"
+            [[ " $archs " == *" $ARCH "* ]] || { echo "::error::$binary is built for $archs, not $ARCH."; exit 1; }
+          done
           mkdir -p "$RUNNER_TEMP/out"
-          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" dist/nexus-desktop-gpui dist/nexus-desktop-gpui-helper cef
+          tar -C target -cf "$RUNNER_TEMP/out/macos-unsigned.tar" "$dist/nexus-desktop-gpui" "$dist/nexus-desktop-gpui-helper" cef
+      # The Intel binary starts under Rosetta: it loads its libraries and exits cleanly. `resources --help` prints its
+      # usage and exits 2, before any window or CEF. GitHub's Apple silicon images may come without Rosetta.
+      - name: Start the Intel build under Rosetta
+        if: matrix.platform == 'macos' && matrix.arch == 'x86_64'
+        working-directory: apps/desktop
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          status=0
+          said="$(arch -x86_64 "target/$TARGET/dist/nexus-desktop-gpui" resources --help 2>&1)" || status=$?
+          echo "$said"
+          if [[ "$status" != 2 || "$said" != *resources* ]]; then
+            echo "::error::The x86_64 app did not start under Rosetta (exit $status)."
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.platform == 'macos' && 'unsigned-macos' || format('package-{0}', matrix.platform) }}
+          name: ${{ matrix.platform == 'macos' && format('unsigned-macos-{0}', matrix.arch) || format('package-{0}', matrix.platform) }}
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 3
@@ -577,10 +622,7 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          case "$GITHUB_EVENT_NAME" in
-            schedule) asked="The daily build" ;;
-            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
-          esac
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -612,7 +654,7 @@ jobs:
   release:
     needs: [plan, build, host]
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     # `release`, for every run that builds.
     environment: ${{ needs.plan.outputs.environment }}
     permissions:
@@ -642,9 +684,10 @@ jobs:
           pattern: package-*
           path: ${{ runner.temp }}/out
           merge-multiple: true
+      # One folder per Mac arch: `unsigned-macos-arm64/` and `unsigned-macos-x86_64/`.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned-macos
+          pattern: unsigned-macos-*
           path: ${{ runner.temp }}/macos
       # A release without a secret would publish an ad hoc signed app or stop halfway: stop before the first step. A
       # rehearsal goes on without the ones that are missing and says what it skipped.
@@ -736,8 +779,10 @@ jobs:
               exit 1
             fi
           done
-      # Without the Developer ID (a rehearsal only), package.sh signs ad hoc and does not notarize.
-      - name: Sign, notarize and package the macOS app
+      # Without the Developer ID (a rehearsal only), package.sh signs ad hoc and does not notarize. It runs once per
+      # arch: `nexus-desktop-<version>-macos-arm64.dmg` (Apple silicon) and `-macos-x86_64.dmg` (Intel). Each run
+      # empties target/package, so each disk image moves out before the next run.
+      - name: Sign, notarize and package the macOS apps
         env:
           NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
           APPLE_SIGNING_IDENTITY: ${{ steps.secrets.outputs.apple == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
@@ -750,15 +795,22 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
         run: |
           mkdir -p apps/desktop/target
-          tar -C apps/desktop/target -xf "$RUNNER_TEMP/macos/macos-unsigned.tar"
+          # The two archives hold different paths (dist/ and x86_64-apple-darwin/dist/, CEF's cef_macos_aarch64/ and
+          # cef_macos_x86_64/), so both unpack into one target folder.
+          for arch in arm64 x86_64; do
+            tar -C apps/desktop/target -xf "$RUNNER_TEMP/macos/unsigned-macos-$arch/macos-unsigned.tar"
+          done
           if [[ -n "$APPLE_API_KEY_P8" ]]; then
             export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
             (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH")
           fi
           unset APPLE_API_KEY_P8
+          # The arm64 build is the runner's own, in target/dist. The Intel one is in target/x86_64-apple-darwin/dist.
           apps/desktop/packaging/package.sh
-          rm -f "$RUNNER_TEMP/notary.p8"
           mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-arm64.dmg" "$OUT/"
+          CARGO_BUILD_TARGET=x86_64-apple-darwin apps/desktop/packaging/package.sh
+          mv "apps/desktop/target/package/nexus-desktop-$VERSION-macos-x86_64.dmg" "$OUT/"
+          rm -f "$RUNNER_TEMP/notary.p8"
       # minisign at a fixed release, checked by its SHA-256 before it runs next to the keys: not whatever a package
       # manager serves today. The hash is of minisign-0.12-macos.zip (an arm64 binary), whose own minisign signature
       # verifies with its author's key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3. To move to a new
@@ -937,7 +989,7 @@ jobs:
     environment: ${{ needs.plan.outputs.publisher }}
     # Every publishing run, beta or stable, queues on one group: two tags never read and move a feed at once. A
     # rehearsal publishes nothing, so it waits for no one. An internal build moves only its own feed, so it has its
-    # own group: GitHub keeps one waiting run per group, and a daily build must never replace a waiting release.
+    # own group: GitHub keeps one waiting run per group, and an internal build must never replace a waiting release.
     concurrency:
       group: >-
         ${{ needs.plan.outputs.publish != 'true' && format('release-rehearsal-{0}', github.run_id)
@@ -947,7 +999,6 @@ jobs:
       contents: write # the tag and the GitHub release
       id-token: write # the downloads bucket's identity, and provenance
       attestations: write
-      deployments: write # the record of an internal build, which the daily build reads
       actions: read # who approved the run, for the Slack notice
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -1194,9 +1245,9 @@ jobs:
             {
               echo "A beta of Nexus for desktop. Installed betas update to it from the beta feed."
               echo
-              echo "**Stable and internal installs do not move to the beta by themselves.** They trust another update key"
-              echo "and refuse a beta version, so to try the beta, install it by hand from this page. From then on it"
-              echo "updates from the beta feed."
+              echo "**Stable and internal installs do not move to the beta by themselves.** To try the beta, choose Beta"
+              echo "under Settings › App. A version without that choice refuses a beta version: install the beta by hand"
+              echo "from this page. From then on it updates from the beta feed."
             } > "$notes"
           else
             flags=(--latest)
@@ -1273,24 +1324,46 @@ jobs:
             "$OUT/latest.json" "$pointer"
           echo "The $CHANNEL feed is at $VERSION." >> "$GITHUB_STEP_SUMMARY"
 
-      # The record the daily build reads in `plan`: a deployment on the commit that was built, made only after the
-      # feed moved. Its task, `publish`, tells it from the deployments GitHub makes for this environment's jobs.
-      # Without the record the next daily build builds the same commit again, so a failure here only warns.
-      - name: Record the internal build
-        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel == 'internal'
+      # Homebrew and the AUR, stable only. A failure here never fails the release: the files and the feed are out.
+      - name: Package manager credentials
+        id: packages
+        if: needs.plan.outputs.publish == 'true' && env.CHANNEL == 'stable'
         env:
-          GH_TOKEN: ${{ github.token }}
+          HAS_APP: ${{ secrets.RELEASE_ENGINE_APP_ID != '' && secrets.RELEASE_ENGINE_APP_PRIVATE_KEY != '' }}
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
         run: |
-          record() {
-            local id
-            id="$(jq -n --arg ref "$COMMIT" --arg version "$VERSION" \
-              '{ref: $ref, environment: "release-internal", task: "publish", auto_merge: false, required_contexts: [],
-                description: ("Nexus " + $version), payload: {version: $version}}' |
-              gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq .id)" || return 1
-            gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=success \
-              -f description="The internal feed is at $VERSION." > /dev/null
-          }
-          record || echo "::warning title=Internal build not recorded::$VERSION is published, but its deployment record failed. The next daily build may build $COMMIT again."
+          if [[ "$HAS_APP" == true ]]; then
+            echo "tap=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Homebrew tap not updated::The release environment has no RELEASE_ENGINE_APP_ID and RELEASE_ENGINE_APP_PRIVATE_KEY."
+          fi
+          if [[ "$HAS_AUR" == true ]]; then
+            echo "aur=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=AUR not updated::The release environment has no AUR_SSH_PRIVATE_KEY."
+          fi
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: tap
+        if: steps.packages.outputs.tap == 'true'
+        continue-on-error: true
+        with:
+          app-id: ${{ secrets.RELEASE_ENGINE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_ENGINE_APP_PRIVATE_KEY }}
+          owner: nexus-xyz
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Move the Homebrew cask to ${{ env.VERSION }}
+        if: steps.tap.outputs.token != ''
+        continue-on-error: true
+        env:
+          TAP_TOKEN: ${{ steps.tap.outputs.token }}
+        run: apps/desktop/packaging/homebrew/update-tap.sh "$VERSION"
+      - name: Move the AUR package nexus-desktop-bin to ${{ env.VERSION }}
+        if: steps.packages.outputs.aur == 'true'
+        continue-on-error: true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: apps/desktop/packaging/linux/aur/update-aur.sh "$VERSION"
 
       # One notice per beta or stable run, as this job's last step. An internal build posts none: its environment holds
       # no secret. A run that fails before this job posts nothing; its page shows the failure. A Slack failure is a
@@ -1310,10 +1383,7 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          case "$GITHUB_EVENT_NAME" in
-            schedule) asked="The daily build" ;;
-            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
-          esac
+          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

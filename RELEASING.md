@@ -41,7 +41,8 @@ releases, with its own token. Each workflow's header comment says what it publis
 | Kit | `kit-release.yml`, on its own for each push to `main` that changes `packages/kit` | `kit-<commit sha>`, a prerelease |
 | Crates | none yet | none |
 
-The desktop's release steps, and what the release needs, are in `apps/desktop/packaging/RELEASE.md` and
+To release the desktop app step by step, follow `apps/desktop/packaging/RELEASE-YOURSELF.md`. The desktop's release
+design, and what the release needs, are in `apps/desktop/packaging/RELEASE.md` and
 `apps/desktop/packaging/ON-DEMAND-RELEASE.md`. The phone app's are in `apps/mobile/README.md`, "Releases".
 
 A published version never changes. To fix a release, release the next number.

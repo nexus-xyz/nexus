@@ -27,6 +27,7 @@ pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod attention;
+pub mod attribution;
 pub mod awake;
 pub mod browser_routing;
 pub mod changes_source;
@@ -156,6 +157,7 @@ mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
 pub mod update_restart;
+mod voice_call;
 pub mod wake;
 pub mod work_folds;
 
@@ -333,8 +335,9 @@ pub trait Host: Send + Sync + 'static {
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
         Box::pin(async { Vec::new() })
     }
-    /// Whether a commit the person makes from the workbench names Nexus as a co-author, as a session's own commits do
-    ///. Desktop includes every Nexus organization member, regardless of role or email. False by default.
+    /// Whether a commit the person makes from the workbench names Nexus as a co-author, as a session's own commits do.
+    /// The desktop hosts answer yes for every signed-in person who left it on
+    /// ([`nexus_client::commit_trailer::enabled`]). False by default.
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
         Box::pin(async { false })
     }
@@ -644,6 +647,8 @@ pub struct NewWorktree {
     pub review: Option<NewReview>,
     /// The prefix of a branch named from the first message; None: [`Config::branch_prefix`].
     pub branch_prefix: Option<String>,
+    /// In a project that is a folder of repositories, the one to make it from, by folder name; None: the only one.
+    pub repo: Option<String>,
 }
 
 /// The pull request a review session checks out: its number, its URL and the branch it targets (`main`).
@@ -702,6 +707,19 @@ enum StopReason {
     Move,
     /// The person restarted the agent ([`Workbench::restart`]): as `Stop`, and the log says so once it has ended.
     Restart,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartTurn {
+    Person,
+    Linked,
+    IdleResult,
+}
+
+impl StartTurn {
+    fn message(person: bool) -> Self {
+        if person { Self::Person } else { Self::Linked }
+    }
 }
 
 /// What the log says after a restart.
@@ -1033,6 +1051,7 @@ struct Live {
     identity: Option<String>,
     agent: SessionAgent,
     saved_provider: bool,
+    idle_result_seq: Option<i64>,
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
@@ -1640,6 +1659,48 @@ pub fn child_repos(dir: &Path) -> Vec<Repo> {
     let clean = |repo: &Repo| repo.uncommitted.is_none_or(|stat| stat.files == 0);
     repos.sort_by(|a, b| (clean(a), &a.name).cmp(&(clean(b), &b.name)));
     repos
+}
+
+/// The repository a new worktree in `project` is made from: the project's own, or in a folder of repositories, the
+/// one `name` picks (the only one when there is one).
+fn worktree_source(project: &Path, name: Option<&str>) -> Result<PathBuf> {
+    if git::in_repo(project) {
+        return Ok(project.to_path_buf());
+    }
+    if let Some(name) = name {
+        return child_repo(project, name);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(project)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| git::is_repo(&entry.path()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    match names.as_slice() {
+        [only] => Ok(project.join(only)),
+        [] => Err(format!("{} has no branch to start a worktree from.", project.display())),
+        _ => Err(format!(
+            "{} holds several repositories. Name the one to work in with repo: {}.",
+            project.display(),
+            names.join(", ")
+        )),
+    }
+}
+
+/// The repository a session's worktree belongs to: the project's own, or in a folder of repositories, the one it was
+/// made from ([`worktree_source`]), named by its folder in `<worktrees>/<repository>/<branch>`.
+pub(crate) fn worktree_repo(project: &Path, worktree: &Path) -> PathBuf {
+    if git::in_repo(project) {
+        return project.to_path_buf();
+    }
+    worktree
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| project.join(name))
+        .filter(|repo| git::is_repo(repo))
+        .unwrap_or_else(|| project.to_path_buf())
 }
 
 /// `name` as a repository directly inside `dir`: one folder name (the webview sends it), never a path out of `dir`.
@@ -2563,6 +2624,9 @@ impl Workbench {
                 .filter(|account| self.account_dir(choice.agent, account).is_ok());
             self.use_account_of(choice.agent, account);
             self.set_rotation_of(choice.agent, choice.rotate);
+            if let Some(mut rotation) = self.rotation_of(choice.agent) {
+                rotation.skip = choice.skip.clone();
+            }
         }
     }
 
@@ -3260,6 +3324,10 @@ impl Workbench {
             .filter(|branch| !branch.is_empty())
             .unwrap_or_else(|| branch_for(&prefix, text, id));
         let worktree = tokio::task::spawn_blocking(move || {
+            let repo = worktree_source(
+                &repo,
+                wanted.repo.as_deref().map(str::trim).filter(|name| !name.is_empty()),
+            )?;
             let base = wanted
                 .base
                 .filter(|base| !base.trim().is_empty())
@@ -3350,7 +3418,7 @@ impl Workbench {
         let path = worktree.path.clone();
         let prefix = checkpoint_prefix(thread_id);
         tokio::task::spawn_blocking(move || {
-            let repo = Path::new(&project.path);
+            let repo = &worktree_repo(Path::new(&project.path), Path::new(&path));
             git::remove_worktree(repo, Path::new(&path))?;
             // The worktree's checkpoints went with it.
             git::drop_refs(repo, &prefix)
@@ -3410,7 +3478,10 @@ impl Workbench {
         if let Some(project) = project {
             let prefix = checkpoint_prefix(thread_id);
             left = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
-                let repo = Path::new(&project.path);
+                let repo = &match &worktree {
+                    Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+                    None => PathBuf::from(&project.path),
+                };
                 let mut left = Vec::new();
                 if let Some(dir) = known_worktree {
                     // Checks again: the agent may have written more before it stopped.
@@ -3560,7 +3631,10 @@ impl Workbench {
         let id = format!("t_{}", short_id());
         let title = format!("Fork of {}", source.summary.title);
         let branch = branch_for(&self.config().branch_prefix, &title, &id);
-        let repo = PathBuf::from(&project.path);
+        let repo = match &source.summary.worktree {
+            Some(worktree) => worktree_repo(Path::new(&project.path), Path::new(&worktree.path)),
+            None => PathBuf::from(&project.path),
+        };
         let base = source.summary.worktree.as_ref().map(|worktree| worktree.base.clone());
         let review = source
             .summary
@@ -3694,7 +3768,7 @@ impl Workbench {
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
-                let repo = PathBuf::from(&project.path);
+                let repo = worktree_repo(Path::new(&project.path), Path::new(&worktree.path));
                 let _ = tokio::task::spawn_blocking(move || {
                     git::discard_worktree(&repo, Path::new(&worktree.path), &worktree.branch)
                 })
@@ -3848,6 +3922,7 @@ impl Workbench {
         title: &str,
         body: &str,
         path: &str,
+        footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
         let record = self.record(thread_id)?;
         let worktree = record
@@ -3866,7 +3941,7 @@ impl Workbench {
         if title.is_empty() {
             return Err("Give the pull request a title.".into());
         }
-        let (body, path) = (body.to_string(), path.to_string());
+        let (body, path, footer) = (body.to_string(), path.to_string(), footer.cloned());
         let marked = self.inner.host.marks_commits().await;
         let url = tokio::task::spawn_blocking(move || {
             let dir = Path::new(&worktree.path);
@@ -3878,6 +3953,12 @@ impl Workbench {
                     .split_once('/')
                     .map_or(worktree.base.clone(), |(_, name)| name.to_string())
             });
+            let body = match &footer {
+                Some(footer) if git::may_carry_footer(dir, footer.own_repos_only, &path) => {
+                    attribution::with_footer(&body, &footer.text)
+                }
+                _ => body,
+            };
             git::pull_request(dir, &base, &title, &body, &path)
         })
         .await
@@ -4445,13 +4526,15 @@ impl Workbench {
             })
             .await;
         }
-        let started = self.start(record, say, user.seq, person, admitted_execution).await;
+        let started = self
+            .start(record, say, user.seq, StartTurn::message(person), admitted_execution)
+            .await;
         if started.is_ok()
             && let Some(batch) = batch
         {
             batch.keep();
         }
-        started
+        started.map(|_| ())
     }
 
     /// Waits until the session's agent, if it is stopping or ending, has left: a message must reach a fresh agent,
@@ -4954,26 +5037,32 @@ impl Workbench {
         Ok(())
     }
 
-    /// Starts the session's agent with `first`, the message numbered `seq` (the person's when `person`), or gives it
-    /// to the agent already running.
+    /// Starts the session's agent with `first`, the message numbered `seq`, or gives it
+    /// to the agent already running. An idle result starts only a reaped run. False if no agent took the launch.
     async fn start(
         &self,
         record: ThreadRecord,
         first: Say,
         seq: i64,
-        person: bool,
+        turn: StartTurn,
         admitted_execution: Option<&AdmittedExecution>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let person = turn == StartTurn::Person;
+        let idle_result = turn == StartTurn::IdleResult;
         self.check_saved_provider_record(&record)?;
         let thread_id = record.summary.id.clone();
         // A running agent takes the message as it is, even when its project was removed meanwhile (that stops no agent).
         // A linked session's message or a result to a halted one is refused there, and its row taken back.
-        if let Some(existing) = self.live(&thread_id)
-            && self
+        if let Some(existing) = self.live(&thread_id) {
+            if idle_result {
+                return Ok(false);
+            }
+            if self
                 .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
                 .map_err(|error| self.not_taken(&thread_id, seq, error))?
-        {
-            return Ok(());
+            {
+                return Ok(true);
+            }
         }
         // A linked session runs only in its own worktree, never in the project's folder.
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
@@ -4999,6 +5088,9 @@ impl Workbench {
                 .as_ref()
                 .map_or(&project.path, |worktree| &worktree.path),
         );
+        if idle_result && self.worktree_of(&record).is_some_and(|tree| tree.removed) {
+            return Ok(false);
+        }
         let folder = cwd.to_string_lossy().into_owned();
         let events = if record.native_started {
             self.reader().events_after(&thread_id, 0)?
@@ -5160,6 +5252,7 @@ impl Workbench {
             identity: self.inner.host.session_choice_identity(),
             agent,
             saved_provider: record.summary.provider.is_some(),
+            idle_result_seq: idle_result.then_some(seq),
             started_mode: run.mode,
             antigravity_launch,
             recovery_identity: self.inner.host.update_recovery_identity().unwrap_or_default(),
@@ -5227,12 +5320,13 @@ impl Workbench {
                 refused: None,
                 account_dir: None,
                 browser: Default::default(),
-                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, person),
+                resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn),
                 transcript: None,
                 paused: false,
                 wake: None,
             }),
         });
+        let required_payer = self.store().computer_required_payer(&thread_id, &record.scope)?;
         // Registered before the launch, so a message sent while the agent starts waits in the channel. Checked and
         // registered under one lock: two quick sends must not start two agents for one session. A running agent takes
         // the message; one that is stopping or ending is waited for, then this starts the next.
@@ -5246,9 +5340,16 @@ impl Workbench {
                 if existing.is_none() {
                     // A halted linked session does not start, whoever sent the message (linked F3). Its message ends
                     // as a stopped turn.
-                    if let Some(halt) = self.halted_link(&thread_id)? {
+                    if idle_result {
+                        if !self.can_resume_results(&self.record(&thread_id)?)? {
+                            return Ok(false);
+                        }
+                    } else if let Some(halt) = self.halted_link(&thread_id)? {
                         drop(lives);
                         return Err(self.refuse_halted(&thread_id, halt));
+                    }
+                    if !idle_result {
+                        self.store().clear_idle_reaped(&thread_id)?;
                     }
                     lives.insert(thread_id.clone(), live.clone());
                 }
@@ -5257,11 +5358,14 @@ impl Workbench {
             let Some(existing) = existing else {
                 break;
             };
+            if idle_result {
+                return Ok(false);
+            }
             if self
                 .begin_turn(&thread_id, &existing, true, Some((first.clone(), seq)), person)
                 .map_err(|error| self.not_taken(&thread_id, seq, error))?
             {
-                return Ok(());
+                return Ok(true);
             }
             self.settle(&thread_id).await?;
         }
@@ -5277,7 +5381,7 @@ impl Workbench {
             cwd,
             model: record.summary.model.clone(),
             via: record.summary.via,
-            required_payer: self.store().computer_required_payer(&thread_id, &record.scope)?,
+            required_payer,
             provider: record.summary.provider.clone(),
             account_dir: None,
             args,
@@ -5287,7 +5391,7 @@ impl Workbench {
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
-        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<()> {
+        let fail = |this: &Workbench, text: String, detail: Option<String>| -> Result<bool> {
             let (turns, changes, steered) = {
                 let mut state = live.state();
                 state.done = true;
@@ -5314,10 +5418,13 @@ impl Workbench {
                 this.append(&thread_id, WbEvent::Error { text, detail })?;
                 let _status = live.status_lock();
                 let changes = live.state().newer_changes(changes);
-                this.change(&thread_id, |record| {
+                let mut mode_was = None;
+                let summary = this.change(&thread_id, |record| {
                     record.summary.status = ThreadStatus::Error;
+                    mode_was = Some(record.summary.permission_mode);
                     changes.into_iter().for_each(|change| change.apply(record));
                 })?;
+                this.mark_mode(&thread_id, mode_was, &summary)?;
                 Ok(())
             })();
             // Nothing could be saved (a full disk): the screen still learns the session failed.
@@ -5328,10 +5435,9 @@ impl Workbench {
                 record.summary.status = ThreadStatus::Error;
                 this.inner.host.emit(Emit::Thread(Box::new(record.summary)));
             }
-            this.unregister(&thread_id, &live);
-            this.run_ended(&thread_id);
+            this.run_ended(&thread_id, &live, None, false);
             let _ = exited_tx.send(true);
-            written
+            written.map(|()| false)
         };
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
@@ -5346,10 +5452,15 @@ impl Workbench {
                 self.append(&thread_id, WbEvent::Notice { text })?;
             }
             // A stop that lands from here on cancels the launch (below), so this first turn is always recorded.
-            self.begin_turn(&thread_id, &live, false, Some((first, seq)), person)
+            self.begin_turn(&thread_id, &live, idle_result, Some((first, seq)), person)
         })();
-        if let Err(error) = opened {
-            return fail(self, UNSAVED.into(), Some(error));
+        match opened {
+            Ok(true) => {}
+            Ok(false) => return self.cancel_launch(&thread_id, &live, None, &exited_tx).await,
+            Err(error) if idle_result && linked::is_halt_refusal(&error) => {
+                return self.cancel_launch(&thread_id, &live, None, &exited_tx).await;
+            }
+            Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
@@ -5467,6 +5578,19 @@ impl Workbench {
                 &launch.session_mcp,
                 allow_reads,
             );
+            // OpenCode builds its own prompt and adds each file that its config's `instructions` names.
+            let dir = self
+                .config()
+                .instructions
+                .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
+            let text = harness::opencode::instructions_text(&launch.session_mcp);
+            match driver::instructions_file_with_text(&dir, &text) {
+                Ok(file) => harness::opencode::with_instructions(&mut launch.spawn.env, &file),
+                Err(error) => eprintln!(
+                    "nexus-workbench: could not write the agent instructions in {}: {error}",
+                    dir.display()
+                ),
+            }
         }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
@@ -5489,6 +5613,9 @@ impl Workbench {
             Err(error) => {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
+                if idle_result {
+                    return fail(self, UNSAVED.into(), Some(error));
+                }
                 return Err(error);
             }
         };
@@ -5793,7 +5920,7 @@ impl Workbench {
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
-        Ok(())
+        Ok(!stopped)
     }
 
     /// An agent spawned that nothing will read: killed and waited for, and the Nexus session its launch opened ended.
@@ -5840,11 +5967,11 @@ impl Workbench {
         live: &Arc<Live>,
         nexus_session: Option<String>,
         exited: &watch::Sender<bool>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         live.state().nexus_session = nexus_session;
         self.finish(thread_id, live, (0, None), Instant::now()).await;
         let _ = exited.send(true);
-        Ok(())
+        Ok(false)
     }
 
     fn handle(&self, thread_id: &str, live: &Live, out: Out) -> Result<()> {
@@ -6503,7 +6630,6 @@ impl Workbench {
                     && summary.permission_mode == PermissionMode::Auto
                     && let Some(grant) = state.grant.as_mut()
                 {
-                    grant.toolsets.terminal = false;
                     grant.toolsets.crew = false;
                 }
             }
@@ -6513,7 +6639,7 @@ impl Workbench {
                 for seq in read {
                     steered |= live.state().steering.remove(&seq);
                     self.append_from(thread_id, live, WbEvent::Read { seq })?;
-                    self.read_logged(thread_id, seq);
+                    self.read_logged(thread_id, live, seq);
                 }
                 // A message sent into a turn that ended first (the person stopped it, or it had no step left): the
                 // agent answers it in a turn of its own. That turn answers the person, so it begins as theirs, and a
@@ -6664,7 +6790,11 @@ impl Workbench {
         let resend = resend.filter(|_| {
             resume_recovery::unresumed(true, crashed, initialized, spawned, explained) && !turns.is_empty()
         });
+        let failed_result = live
+            .idle_result_seq
+            .filter(|seq| crashed && spawned && turns.iter().any(|turn| turn.seq == Some(*seq)));
         let mut reseeded = None;
+        let mut idle_reaped = false;
         // An agent stopped before it was spawned read nothing: no turn was under way, every message is unanswered.
         let mid_turn = spawned && (!turns.is_empty() || cut_short);
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
@@ -6690,6 +6820,15 @@ impl Workbench {
         let result: Result<()> = (|| {
             if self.live(thread_id).is_none_or(|current| !Arc::ptr_eq(&current, live)) {
                 return Err("The session's original process has retired.".into());
+            }
+            if stop == Some(StopReason::Idle) {
+                let state = live.state();
+                if state.stop == Some(StopReason::Idle) {
+                    match self.store().mark_idle_reaped(thread_id) {
+                        Ok(marked) => idle_reaped = marked,
+                        Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
+                    }
+                }
             }
             for row in ended {
                 self.append_from(thread_id, live, row)?;
@@ -6771,14 +6910,17 @@ impl Workbench {
             // was saved already.
             let _status = live.status_lock();
             let changes = live.state().newer_changes(changes);
-            self.change(thread_id, |record| {
+            let mut mode_was = None;
+            let summary = self.change(thread_id, |record| {
                 if let Some(unwritten) = unwritten {
                     unwritten.apply(record);
                 }
                 record.summary.status = status;
                 record.summary.cost_usd = total;
+                mode_was = Some(record.summary.permission_mode);
                 changes.into_iter().for_each(|change| change.apply(record));
             })?;
+            self.mark_mode(thread_id, mode_was, &summary)?;
             if let Some(resend) = &resend {
                 reseeded = Some(self.restart_unresumed(thread_id, resend.seq())?);
             }
@@ -6788,8 +6930,22 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         self.keep_transcript(thread_id, live);
-        if self.unregister(thread_id, live) {
-            self.run_ended(thread_id);
+        let retry_result = reseeded
+            .as_ref()
+            .and(resend.as_ref())
+            .filter(|resend| resend.is_idle_result())
+            .map(|resend| resend.seq());
+        if self.live(thread_id).is_some_and(|current| Arc::ptr_eq(&current, live)) {
+            if retry_result.is_none()
+                && let Some(seq) = failed_result
+            {
+                if initialized {
+                    self.clear_result_resume(thread_id);
+                } else {
+                    self.cancel_result_resume(thread_id, seq);
+                }
+            }
+            self.run_ended(thread_id, live, retry_result, idle_reaped);
         }
         if let Some(session) = nexus_session {
             if let Err(error) = self.store().close_session(&session) {
@@ -6950,7 +7106,12 @@ impl Workbench {
             {
                 let _status = live.status_lock();
                 if live.state().newer(n, &Change::Mode(mode)) {
-                    self.change(thread_id, |record| record.summary.permission_mode = mode)?;
+                    let mut was = None;
+                    let summary = self.change(thread_id, |record| {
+                        was = Some(record.summary.permission_mode);
+                        record.summary.permission_mode = mode;
+                    })?;
+                    self.mark_mode(thread_id, was, &summary)?;
                 }
             }
             // A switch down takes every descendant down with it.
@@ -6991,12 +7152,34 @@ impl Workbench {
                     Change::Mode(_) => state.connection.permissions = None,
                 }
             }
-            self.change(thread_id, |record| change.apply(record))?;
+            let mut was = None;
+            let summary = self.change(thread_id, |record| {
+                was = Some(record.summary.permission_mode);
+                change.apply(record)
+            })?;
             self.publish_connection(thread_id, live)?;
             drop(status);
+            self.mark_mode(thread_id, was, &summary)?;
             if let Some(mode) = mode {
                 self.allow_pending(thread_id, live, mode)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Marks a saved mode change in the transcript, in one line (`WbEvent::ModeChanged`). Nothing when the saved mode
+    /// stayed the same. `saved` is the session as saved with the change.
+    fn mark_mode(&self, thread_id: &str, was: Option<PermissionMode>, saved: &ThreadSummary) -> Result<()> {
+        let mode = saved.permission_mode;
+        if was.is_some_and(|was| was != mode) {
+            self.append(
+                thread_id,
+                WbEvent::ModeChanged {
+                    agent: saved.agent,
+                    mode,
+                    text: connection_view::mode_notice(mode),
+                },
+            )?;
         }
         Ok(())
     }
@@ -7342,6 +7525,9 @@ impl Workbench {
                     .front()
                     .filter(|turn| turn.id == turn_id && source.applies_to(Some(turn)))?;
             }
+            if reason == StopReason::Idle && (state.reaped || !state.idle()) {
+                return None;
+            }
             // No call from this run is taken from here on, even if shutdown is already under way.
             state.grant = None;
             if state.spawned
@@ -7353,6 +7539,10 @@ impl Workbench {
                 turn.stopping = true;
             }
             if state.stop.is_some() {
+                // An explicit stop also revokes an idle shutdown already under way.
+                if reason == StopReason::Stop && state.stop == Some(StopReason::Idle) {
+                    state.stop = Some(StopReason::Stop);
+                }
                 None
             } else {
                 state.stop = Some(if reason == StopReason::Restart && !state.spawned {
@@ -7547,7 +7737,9 @@ impl Workbench {
         let snoozing =
             matches!(patch.snoozed_until, Some(Some(until)) if until > now_ms()) && !snooze::snoozed(&before, now_ms());
         let settling = patch.settled == Some(true) && before.aside.settled_at.is_none();
+        let mut mode_was = None;
         let summary = self.change_at(thread_id, !only_marks, |record| {
+            mode_was = Some(record.summary.permission_mode);
             if let Some(title) = patch.title.filter(|t| !t.trim().is_empty()) {
                 record.summary.title = title.trim().to_string();
                 record.automatic_title = false;
@@ -7603,6 +7795,8 @@ impl Workbench {
                 record.summary.name = name;
             }
         })?;
+        // A running agent's mode is marked when it accepts it (`accepted`); this one was saved at once.
+        self.mark_mode(thread_id, mode_was, &summary)?;
         if archiving {
             self.on_archived(&summary);
         }
@@ -7752,7 +7946,7 @@ impl Workbench {
     /// in the background keeps it, unless nothing at all was heard from it for [`BACKGROUND_IDLE_FACTOR`] times as long
     /// (a task whose end was never reported must not hold a process forever). So do linked sessions at work, or results
     /// it has not read. A wake-up the agent set keeps it until its grace past its time ([`wake::Timing`]): at most an
-    /// hour and that grace. It also offers every running session its children's results again ([`linked::results`]).
+    /// hour and that grace. It also offers pending child results again ([`linked::results`]).
     pub fn reap_idle(&self) {
         let idle_after = self.config().idle_after;
         self.sweep_links();
@@ -8036,8 +8230,44 @@ mod saved_provider_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{PermissionMode, Suggested, rule_under_ancestors, suggested_mode};
+    use super::{PermissionMode, Suggested, git, rule_under_ancestors, suggested_mode, worktree_repo, worktree_source};
     use serde_json::json;
+
+    /// A project that is a folder of repositories: a worktree comes from the one named, or the only one, and a
+    /// session's worktree is traced back to the repository it came from.
+    #[test]
+    fn a_folder_of_repositories_makes_worktrees_from_the_one_named() {
+        let folder = std::env::temp_dir().join(format!("nexus-folder-of-repos-{}", uuid::Uuid::new_v4().simple()));
+        let init = |name: &str| {
+            let repo = folder.join(name);
+            std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+            git::git(&repo, &["init", "--quiet", "--initial-branch=main"]).unwrap_or_else(|e| panic!("{e}"));
+            repo
+        };
+        std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+        let none = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(none.contains("has no branch to start a worktree from"), "{none}");
+
+        let api = init("api");
+        assert_eq!(worktree_source(&folder, None), Ok(api.clone()));
+        let web = init("web");
+        let several = worktree_source(&folder, None).err().unwrap_or_default();
+        assert!(several.contains("repo: api, web"), "{several}");
+        assert_eq!(worktree_source(&folder, Some("web")), Ok(web.clone()));
+        assert!(worktree_source(&folder, Some("../web")).is_err());
+        assert!(worktree_source(&folder, Some("docs")).is_err());
+        // A project that is a repository itself is its own source, whatever is named.
+        assert_eq!(worktree_source(&web, Some("api")), Ok(web.clone()));
+
+        let worktrees = folder.join("worktrees");
+        assert_eq!(worktree_repo(&folder, &worktrees.join("web").join("fix-login")), web);
+        assert_eq!(worktree_repo(&web, &worktrees.join("api").join("fix-login")), web);
+        assert_eq!(
+            worktree_repo(&folder, &worktrees.join("docs").join("fix-login")),
+            folder
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn an_unknown_suggested_mode_is_never_read_as_no_mode_switch() {

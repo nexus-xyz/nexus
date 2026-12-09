@@ -98,6 +98,12 @@ _version: 2
 "A soft sound when you send and when Nexus replies, while Nexus is in front. Quiet under Reduce motion.":
   es: "Un sonido suave cuando envías y cuando Nexus responde, mientras Nexus está al frente. En silencio con Reducir movimiento."
   pt-BR: "Um som suave quando você envia e quando o Nexus responde, enquanto o Nexus está em primeiro plano. Fica em silêncio com Reduzir movimento."
+"Agent logos":
+  es: "Logos de agentes"
+  pt-BR: "Logos dos agentes"
+"Show which agent runs each session, as Claude's or Codex's mark.":
+  es: "Muestra qué agente ejecuta cada sesión, con la marca de Claude o de Codex."
+  pt-BR: "Mostra qual agente executa cada sessão, com a marca do Claude ou do Codex."
 "Nexus":
   es: "Nexus"
   pt-BR: "Nexus"
@@ -179,6 +185,9 @@ _version: 2
 "Clear search":
   es: "Borrar búsqueda"
   pt-BR: "Limpar busca"
+"Close":
+  es: "Cerrar"
+  pt-BR: "Fechar"
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
@@ -314,6 +323,9 @@ _version: 2
 "Sign out":
   es: "Cerrar sesión"
   pt-BR: "Sair"
+"Sign-in methods":
+  es: "Métodos de inicio de sesión"
+  pt-BR: "Métodos de login"
 "Paused":
   es: "En pausa"
   pt-BR: "Pausado"
@@ -359,6 +371,45 @@ _version: 2
 "Search sessions":
   es: "Buscar sesiones"
   pt-BR: "Buscar sessões"
+"Find a session":
+  es: "Encontrar una sesión"
+  pt-BR: "Encontrar uma sessão"
+"Select":
+  es: "Seleccionar"
+  pt-BR: "Selecionar"
+"Done":
+  es: "Listo"
+  pt-BR: "Concluir"
+"Settle":
+  es: "Resolver"
+  pt-BR: "Resolver"
+"Pin":
+  es: "Fijar"
+  pt-BR: "Fixar"
+"Unpin":
+  es: "Desfijar"
+  pt-BR: "Desafixar"
+"Esc to leave":
+  es: "Esc para salir"
+  pt-BR: "Esc para sair"
+"Select every row shown":
+  es: "Seleccionar todas las filas visibles"
+  pt-BR: "Selecionar todas as linhas visíveis"
+"Clear the rows shown":
+  es: "Quitar la selección de las filas visibles"
+  pt-BR: "Desmarcar as linhas visíveis"
+"Delete 1 session?":
+  es: "¿Eliminar 1 sesión?"
+  pt-BR: "Excluir 1 sessão?"
+"The sessions and their history go away for everyone. Branches and pull requests stay on GitHub.":
+  es: "Las sesiones y su historial desaparecen para todos. Las ramas y los pull requests se quedan en GitHub."
+  pt-BR: "As sessões e o histórico somem para todos. Branches e pull requests continuam no GitHub."
+"1 is running and will be stopped.":
+  es: "1 está en ejecución y se detendrá."
+  pt-BR: "1 está em execução e será parada."
+"Archive instead":
+  es: "Archivar en su lugar"
+  pt-BR: "Arquivar em vez disso"
 "Search projects…":
   es: "Buscar proyectos…"
   pt-BR: "Buscar projetos…"
@@ -557,6 +608,15 @@ _version: 2
 "Copy path":
   es: "Copiar ruta"
   pt-BR: "Copiar caminho"
+"Open in Workbench":
+  es: "Abrir en Workbench"
+  pt-BR: "Abrir no Workbench"
+"Open in default app":
+  es: "Abrir en la app predeterminada"
+  pt-BR: "Abrir no app padrão"
+"More actions":
+  es: "Más acciones"
+  pt-BR: "Mais ações"
 "Images, CSV, JSON, text and Excel files":
   es: "Imágenes y archivos CSV, JSON, de texto y de Excel"
   pt-BR: "Imagens e arquivos CSV, JSON, de texto e do Excel"
@@ -821,3 +881,9 @@ _version: 2
 "Send usage data":
   es: "Enviar datos de uso"
   pt-BR: "Enviar dados de uso"
+"Runs on {machine}":
+  es: "Se ejecuta en {machine}"
+  pt-BR: "Roda em {machine}"
+"New session on {machine}":
+  es: "Nueva sesión en {machine}"
+  pt-BR: "Nova sessão em {machine}"

@@ -95,8 +95,6 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         // Not among the agents this test runs.
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
-        #[cfg(feature = "cursor")]
-        SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         SessionAgent::Nexus | SessionAgent::Antigravity => "You said:",
@@ -181,7 +179,7 @@ async fn result_message(name: &str, agent: SessionAgent) {
     assert!(text.contains("status=\"completed\""));
     until("the message is read", || !has_result(&s.workbench, &lead.id, &a.id)).await;
     assert!(reads(&s.workbench.events(&lead.id, 0).unwrap_or_default()).contains(&row.seq));
-    assert_eq!(launches_of(&s, &lead.id).len(), 1, "a result never starts a process");
+    assert_eq!(launches_of(&s, &lead.id).len(), 1, "the result uses the existing run");
     let children = s.workbench.list_children(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         children.limits.turns_left,
@@ -202,10 +200,8 @@ async fn happy_result_message_for_a_codex_lead() {
     result_message("happy-message-codex", SessionAgent::Codex).await;
 }
 
-/// The reaper stopped the lead. Its child's result never starts it; it
-/// goes in front of the person's next message, logged as a row of its own before it.
 #[tokio::test]
-async fn f5_result_waits_for_the_person() {
+async fn f5_an_interrupted_childs_result_resumes_the_reaped_parent() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
         let s = setup_with(&format!("f5-{agent:?}"), bounded(), true, |config| Config {
             idle_after: Duration::from_millis(1),
@@ -230,27 +226,13 @@ async fn f5_result_waits_for_the_person() {
         assert!(s.workbench.is_live(&c.id), "a child in a turn is not idle");
         s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
-        until("the lead counts the result", || {
-            thread(&s.workbench, &lead.id).pending_results == 1
-        })
-        .await;
-        assert!(!s.workbench.is_live(&lead.id));
-        assert_eq!(launches_of(&s, &lead.id).len(), 1);
-
-        s.workbench
-            .send(&lead.id, "Go on")
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
         let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+        assert_eq!(turn_ends(&events), [TurnStatus::Completed; 2]);
         let rows = users(&events);
-        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[1].0.starts_with(RESULTS_HEADER) && rows[1].0.contains("status=\"stopped\""));
         assert_eq!(rows[1].1, from(&c.id, "Builder"));
-        assert_eq!(rows[2], ("Go on".to_string(), None));
-        until("the person's message is read", || {
-            !has_result(&s.workbench, &lead.id, &c.id)
-        })
-        .await;
+        until("the result is read", || !has_result(&s.workbench, &lead.id, &c.id)).await;
         assert_eq!(launches_of(&s, &lead.id).len(), 2);
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);

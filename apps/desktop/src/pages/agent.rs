@@ -122,6 +122,8 @@ enum Kind {
     Intro,
     /// `POST /agent/intro/seen`: its answer changes nothing.
     Seen,
+    /// `POST /agent/conversations/{id}/compact`: Try again on a failed compaction.
+    Compact,
     /// A decision on this card (A9).
     Decide(String),
     /// A Save on this card's Edit (A24·b).
@@ -152,6 +154,8 @@ pub struct AgentPage {
     /// The ask and the read-back in flight: dropping one stops its call.
     asking: Option<Task<()>>,
     _reading: Option<Task<()>>,
+    /// Try again's compact call in flight.
+    _compacting: Option<Task<()>>,
     /// The first open's read, then the call that keeps it seen.
     _intro: Option<Task<()>>,
     _seen: Option<Task<()>>,
@@ -355,6 +359,7 @@ impl AgentPage {
             draft: None,
             asking: None,
             _reading: None,
+            _compacting: None,
             _intro: None,
             _seen: None,
             person,
@@ -666,7 +671,11 @@ impl AgentPage {
     /// written or a read is under way, and only for the conversation the page holds. The read ends scrolled to the last
     /// answer ([`AgentPage::read_chunk`]).
     pub fn read_again(&mut self, conversation: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pane.busy() || self.pane.loading || self.pane.conversation.as_deref() != Some(conversation) {
+        if self.pane.busy()
+            || self.pane.loading
+            || self.pane.compaction == crate::agent::Compaction::Compacting
+            || self.pane.conversation.as_deref() != Some(conversation)
+        {
             self.scroll.scroll_to_bottom();
             return;
         }
@@ -717,6 +726,7 @@ impl AgentPage {
                     Kind::Read => page.read_chunk(chunk, window, cx),
                     Kind::Intro => page.intro_chunk(chunk, window, cx),
                     Kind::Seen => {}
+                    Kind::Compact => page.compact_chunk(chunk, window, cx),
                     Kind::Decide(card) => {
                         page.decisions.chunk(card, chunk);
                         cx.notify();
@@ -787,7 +797,7 @@ impl AgentPage {
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let senses: std::rc::Rc<dyn crate::voice::pane::Senses> =
             std::rc::Rc::new(crate::voice::BackendSenses(self.ctx.gateway.clone()));
-        self.start_voice_with(senses, crate::voice::speaker::system(), window, cx);
+        self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
     /// [`AgentPage::start_voice`] with its senses and voice given, for the tests.
@@ -826,6 +836,8 @@ impl AgentPage {
                 }
             }
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
+            // The Assistant's call asks the agent API itself: it relays nothing.
+            VoiceEvent::Relay { .. } => {}
         }
         cx.notify();
     }
@@ -1100,6 +1112,23 @@ impl AgentPage {
     #[cfg(test)]
     pub fn first_open(&self) -> Option<&cards::Intro> {
         self.pane.first_open()
+    }
+
+    /// Try again on a failed compaction: the compact route, once. A 200 reads the conversation again.
+    fn compact_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(call) = self.pane.compact() {
+            self._compacting = Some(self.run(call, Kind::Compact, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn compact_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane.compact_chunk(chunk)
+            && let Some(conversation) = self.pane.conversation.clone()
+        {
+            self.read_again(&conversation, window, cx);
+        }
+        cx.notify();
     }
 
     fn read_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
@@ -1391,6 +1420,26 @@ impl Render for AgentPage {
         thread = thread.children(crate::setup::slot(
             "assistant-sign-in",
             setup,
+            &self.ctx.fixer,
+            palette,
+            cx,
+        ));
+        // A failed compaction, at the end of the thread: what failed, and Try again.
+        let compaction = (self.pane.compaction == crate::agent::Compaction::Failed).then(|| {
+            let page = cx.entity().downgrade();
+            crate::workspace::compaction::failed_line(
+                None,
+                crate::setup::Fix::act(move |window, cx| {
+                    if let Err(error) = page.update(cx, |page, cx| page.compact_again(window, cx)) {
+                        eprintln!("nexus-desktop-gpui: compact again: {error}");
+                    }
+                }),
+                None,
+            )
+        });
+        thread = thread.children(crate::setup::slot(
+            "assistant-compaction-failed",
+            compaction,
             &self.ctx.fixer,
             palette,
             cx,
@@ -2176,25 +2225,11 @@ pub(crate) fn link(
         .child(text.into())
 }
 
-/// The composer's voice button (A18): quiet until hovered, as Nexus UI's `composer-voice`; dimmed while a call is open.
+/// The composer's voice button (A18, `voice::pane::button`): a click opens voice mode in this conversation.
 fn voice_button(in_call: bool, palette: Palette, cx: &mut Context<AgentPage>) -> Stateful<Div> {
-    div()
-        .id("agent-voice")
-        .size(px(30.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(in_call, |button| button.opacity(0.4))
-        .when(!in_call, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
-        })
-        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Talk to Nexus").build(window, cx))
-        .child(Icon::new(Lucide::AudioLines).size(px(15.)).text_color(palette.muted))
+    crate::voice::pane::button("agent-voice", in_call, palette).when(!in_call, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
+    })
 }
 
 /// The composer's 28px round button.

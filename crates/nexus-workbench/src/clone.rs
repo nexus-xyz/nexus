@@ -134,10 +134,14 @@ fn clone_args(url: &str, cloud: bool) -> Vec<&str> {
 pub struct GithubAuth(String);
 
 impl GithubAuth {
-    /// None for a token that is not letters, digits and `_` (every GitHub token is).
+    /// None for a token that is not letters, digits, `_`, `-` and `.`. GitHub's newer installation tokens carry `-`
+    /// and `.` (about 390 characters).
     pub fn new(token: &str) -> Option<GithubAuth> {
-        let plain =
-            !token.is_empty() && token.len() <= 512 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let plain = !token.is_empty()
+            && token.len() <= 512
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
         plain.then(|| GithubAuth(token.to_string()))
     }
 
@@ -709,17 +713,26 @@ fn refresh(
 /// Ok when it finished well or there is none to run. A failure (a non-zero exit, a run stopped at the limit or that
 /// could not start, git config it planted) answers why, for the person: the clone stands either way. `others` are the
 /// project's other repositories beside `dest`: the setup's user gets them too, and they are checked alike.
-pub fn agents_setup(
+pub(crate) fn agents_setup(
     dest: &Path,
     others: &[PathBuf],
     home: &Path,
     path: &str,
-    progress: &dyn Fn(Progress),
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     if !blobless() {
         return Ok(());
     }
-    run_setup(dest, others, home, path, AGENTS_SETUP_LIMIT, true, progress)
+    run_setup(
+        dest,
+        others,
+        home,
+        path,
+        AGENTS_SETUP_LIMIT,
+        true,
+        &|_| {},
+        failure_report,
+    )
 }
 
 /// `.agents/setup` run as the host's own user: tests of what does not depend on the user.
@@ -731,7 +744,7 @@ pub(crate) fn run_agents_setup(
     limit: Duration,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    run_setup(dest, &[], home, path, limit, false, progress)
+    run_setup(dest, &[], home, path, limit, false, progress, &mut None)
 }
 
 /// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
@@ -743,12 +756,13 @@ pub(crate) fn run_agents_setup_as_user(
     path: &str,
     limit: Duration,
 ) -> Result<(), String> {
-    run_setup(dest, others, home, path, limit, true, &|_| {})
+    run_setup(dest, others, home, path, limit, true, &|_| {}, &mut None)
 }
 
 /// Runs `.agents/setup` from `dest`; as its own OS user when `separate` ([`crate::setup_user`]), which every cloud
 /// machine's setup is. Where that user cannot be had (not Linux, no passwordless sudo), the setup fails: it never runs
 /// as the host's user instead.
+#[allow(clippy::too_many_arguments)]
 fn run_setup(
     dest: &Path,
     others: &[PathBuf],
@@ -757,6 +771,7 @@ fn run_setup(
     limit: Duration,
     separate: bool,
     progress: &dyn Fn(Progress),
+    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
 ) -> Result<(), String> {
     let script = dest.join(AGENTS_SETUP);
     if !executable(&script) {
@@ -832,6 +847,12 @@ fn run_setup(
                 out.stdout,
                 out.stderr
             );
+            if !out.success {
+                *failure_report = Some(crate::cloud_setup::FailureReport {
+                    reason: format!("{AGENTS_SETUP} failed"),
+                    output: setup_report_output(out).map(std::sync::Arc::new),
+                });
+            }
             (said, why)
         }
         Ok(None) => (
@@ -857,6 +878,7 @@ fn run_setup(
             .filter_map(|repo| crate::setup_user::take_back(repo).err())
             .next()
     {
+        *failure_report = None;
         let why = format!("{AGENTS_SETUP} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(AGENTS_SETUP_LOG), &format!("failed\n{why}\n{said}")) {
@@ -883,6 +905,7 @@ fn run_setup(
     let said = if planted.is_empty() {
         said
     } else {
+        *failure_report = None;
         why = Some(format!(
             "{AGENTS_SETUP} changed the repository's git config or hooks ({}); those entries were removed",
             planted.join(", ")
@@ -903,6 +926,39 @@ fn run_setup(
             Err(format!("{why}. Its output is in ~/{AGENTS_SETUP_LOG}."))
         }
     }
+}
+
+/// Keep both complete streams up to the capture limit enforced by the command runner.
+fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOutput> {
+    output.complete.then_some(crate::cloud_setup::ReportOutput {
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_keeps_complete_output_and_omits_partial_capture() {
+    let stdout = "x".repeat(git::OUTPUT_CAP);
+    let stderr = "fake-setup-token\nnext line".to_string();
+    let reported = setup_report_output(git::Ran {
+        success: false,
+        stdout: stdout.clone(),
+        stderr: stderr.clone(),
+        complete: true,
+    })
+    .expect("complete capture");
+    assert_eq!(reported.stdout, stdout);
+    assert_eq!(reported.stderr, stderr);
+    assert!(
+        setup_report_output(git::Ran {
+            success: false,
+            stdout,
+            stderr,
+            complete: false,
+        })
+        .is_none()
+    );
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.

@@ -37,6 +37,7 @@ pub struct TestHost {
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub refuse_next_launch: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
@@ -96,6 +97,9 @@ impl Host for TestHost {
             launches.push(request.clone());
             launches.len()
         };
+        if self.refuse_next_launch.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err("Fixture refused the launch.".into()) });
+        }
         let memory = self.memory.to_string_lossy().into_owned();
         let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
         #[cfg(feature = "opencode")]
@@ -120,11 +124,6 @@ impl Host for TestHost {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
-            #[cfg(feature = "cursor")]
-            SessionAgent::Cursor => (
-                env!("CARGO_BIN_EXE_fake-agy"),
-                [("FAKE_CURSOR_DIR".to_string(), memory)],
-            ),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
         };
@@ -373,6 +372,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         permission_mode: None,
         key: None,
         project: None,
+        repo: None,
     }
 }
 

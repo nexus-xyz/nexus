@@ -64,6 +64,10 @@ pub struct Settings {
     /// limit. A running Codex session keeps its account. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotate_codex_accounts: Option<bool>,
+    /// The logins no session switches to near a limit, as `agent:account` ([`OWN_LOGIN`] for the agent's own login):
+    /// an account the person keeps for other work. Empty: every signed-in login takes part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_skips: Vec<String>,
     /// The agents (`claude`, `codex`) whose plan account the person chose themselves, in Settings or in "Choose your
     /// Claude account". With more than one login of an agent and no choice here, New session asks first: Nexus never
     /// picks one of several by itself.
@@ -156,6 +160,10 @@ pub struct Settings {
         deserialize_with = "lenient_keep_awake_sessions"
     )]
     pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
+    /// "Keep this computer awake while Remote control is on" (Settings › Keep awake). Off unless the person turned it
+    /// on; on a laptop it holds only while on power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake_remote_control: Option<bool>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -230,6 +238,14 @@ pub struct Settings {
         deserialize_with = "lenient_chat_width"
     )]
     pub chat_width: Option<ChatWidth>,
+    /// The "Made with Nexus" footer on pull requests Nexus opens from a session: `off` (the default),
+    /// `ownRepos` (only repositories the person owns) or `always`. A value that does not read is off.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_pr_footer"
+    )]
+    pub pr_footer: Option<PrFooterMode>,
     /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance, the GPUI app's `i18n.rs`).
     /// None: the computer's language when the app has it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +280,11 @@ impl Settings {
     pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
         self.keep_awake_options.unwrap_or_default()
     }
+
+    /// "Keep this computer awake while Remote control is on": off unless the person turned it on.
+    pub fn keeps_awake_for_remote_control(&self) -> bool {
+        self.keep_awake_remote_control.unwrap_or(false)
+    }
 }
 
 /// [`Settings::org_accounts`]' name for an agent's own login.
@@ -273,6 +294,24 @@ pub const OWN_LOGIN: &str = "own";
 pub type AgentAccountSetter = fn(&mut Settings, Option<String>);
 
 impl Settings {
+    /// The accounts of `agent` the person left out of switching ([`Settings::rotation_skips`]), None for its own login.
+    pub fn rotation_skips_of(&self, agent: &str) -> Vec<Option<String>> {
+        self.rotation_skips
+            .iter()
+            .filter_map(|key| key.strip_prefix(agent)?.strip_prefix(':'))
+            .map(|account| (account != OWN_LOGIN).then(|| account.to_string()))
+            .collect()
+    }
+
+    /// Leaves `account` of `agent` (None: its own login) out of switching, or puts it back.
+    pub fn set_rotation_skip(&mut self, agent: &str, account: Option<&str>, skip: bool) {
+        let key = format!("{agent}:{}", account.unwrap_or(OWN_LOGIN));
+        self.rotation_skips.retain(|each| *each != key);
+        if skip {
+            self.rotation_skips.push(key);
+        }
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;
@@ -643,6 +682,38 @@ fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
 ) -> Result<std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Whether new pull requests carry the Nexus footer, and where (`Settings::pr_footer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrFooterMode {
+    #[default]
+    Off,
+    OwnRepos,
+    Always,
+}
+
+fn lenient_pr_footer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<PrFooterMode>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+impl Settings {
+    /// What a new pull request carries: nothing while off, else the footer, limited to the person's own repositories
+    /// in `ownRepos`. `handle` is the person's handle when the app knows it, for the link's `via`.
+    pub fn pr_footer_for(&self, handle: Option<&str>) -> Option<nexus_workbench::attribution::PrFooter> {
+        let own_repos_only = match self.pr_footer.unwrap_or_default() {
+            PrFooterMode::Off => return None,
+            PrFooterMode::OwnRepos => true,
+            PrFooterMode::Always => false,
+        };
+        let link = nexus_workbench::attribution::footer_link(handle);
+        Some(nexus_workbench::attribution::PrFooter {
+            text: nexus_workbench::attribution::footer_text(&link),
+            own_repos_only,
+        })
+    }
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -1460,6 +1531,24 @@ mod tests {
         std::fs::write(&path, r#"{"org": "acme", "orchestration": {"maxStarts": "lots"}}"#).expect("write");
         assert_eq!(load(&path).org.as_deref(), Some("acme"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_pull_request_footer_is_off_unless_chosen_and_a_bad_value_is_off() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("settings");
+        assert_eq!(read("{}").pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"nonsense"}"#).pr_footer_for(None), None);
+        assert_eq!(read(r#"{"prFooter":"off"}"#).pr_footer_for(None), None);
+        let own = read(r#"{"prFooter":"ownRepos"}"#)
+            .pr_footer_for(Some("maya"))
+            .expect("own repos footer");
+        assert!(own.own_repos_only);
+        assert_eq!(own.text, "Made with Nexus · https://nexus.inc?via=maya");
+        let always = read(r#"{"prFooter":"always"}"#)
+            .pr_footer_for(None)
+            .expect("always footer");
+        assert!(!always.own_repos_only);
+        assert_eq!(always.text, "Made with Nexus · https://nexus.inc");
     }
 
     #[test]

@@ -1,22 +1,17 @@
 //! A file's card, the same in the composer, in a message being edited and in a sent message (Nexus page "Desktop: file
 //! attachment flow"): a tile with the file's kind ("PDF") or an image's thumbnail, the name, and a line under it (its
-//! kind, with its size in the composer, or how much has gone up). The composer adds its ✕; a sent message's card opens
-//! the file, and its menu reveals it or copies its path.
+//! kind, with its size in the composer, or how much has gone up). The composer adds its ✕; a sent message's card adds
+//! its ⋯ and opens the file (`sent_files.rs`).
 //!
 //! A sent message's files are read back from its text (`attached_files.rs`): the agent still gets their paths, and the
 //! person sees cards.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, ClipboardItem, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative};
+use gpui_kit::{AnyElement, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative};
 
-use super::attached_files::SentFile;
-use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::ui::format;
 
@@ -119,64 +114,6 @@ pub(super) fn detail(word: &str, bytes: usize) -> String {
     format!("{word} · {}", format::attachment_size(bytes))
 }
 
-/// Open a sent file in this computer's app for it, or show it in its folder. A file that is not here (a server's
-/// session, or deleted since) does nothing: the card cannot know without touching the disk while it draws.
-fn open_here(path: &Path, reveal: bool, cx: &mut gpui_kit::App) {
-    if !path.is_file() {
-        log::info!("an attached file is not on this computer: {}", path.display());
-        return;
-    }
-    if reveal {
-        cx.reveal_path(path);
-    } else {
-        cx.open_with_system(path);
-    }
-}
-
-/// A sent message's files, as cards at the column's right. A card opens its file in this computer's app for it; its
-/// menu opens it, shows it in its folder, or copies its path (the one way to a file on a server's session).
-pub(super) fn sent_files(id: &str, files: &[SentFile], palette: Palette) -> Div {
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .justify_end()
-        .gap(px(6.))
-        .children(files.iter().enumerate().map(|(index, file)| {
-            let kind = file.kind();
-            let name: SharedString = file.name.clone().into();
-            let path = PathBuf::from(&file.path);
-            let (open, reveal, copy) = (path.clone(), path.clone(), file.path.clone());
-            file_card(
-                FileCard {
-                    id: ElementId::NamedInteger(format!("{id}-file").into(), index as u64),
-                    name: name.clone(),
-                    label: kind.label.into(),
-                    detail: tr(kind.word),
-                    thumbnail: None,
-                    progress: None,
-                },
-                None,
-                palette,
-            )
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-            .on_click(move |_, _, cx| open_here(&path, false, cx))
-            .context_menu(move |menu, _, _| {
-                let (open, reveal, copy) = (open.clone(), reveal.clone(), copy.clone());
-                menu.item(PopupMenuItem::new(tr("Open")).on_click(move |_, _, cx| open_here(&open, false, cx)))
-                    .item(
-                        PopupMenuItem::new(tr("Show in folder")).on_click(move |_, _, cx| open_here(&reveal, true, cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr("Copy path"))
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
-                    )
-            })
-            .into_any_element()
-        }))
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::prelude::*;
@@ -195,6 +132,7 @@ mod tests {
                 Vec::new(),
                 None,
                 palette,
+                None,
                 None,
             ))
         }
@@ -232,9 +170,11 @@ mod tests {
     #[test]
     fn every_card_word_has_a_translation() {
         let words = [
-            "Open",
+            "Open in Workbench",
+            "Open in default app",
             "Show in folder",
             "Copy path",
+            "More actions",
             "Uploading",
             "Images, CSV, JSON, text and Excel files",
             "Up to {count} files · {size} each",

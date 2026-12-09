@@ -431,7 +431,7 @@ impl Workspace {
         let now = code::now_ms();
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        for chat in self.chat_sessions.list() {
+        for chat in self.chat_sessions.state(cx).list() {
             let at = chat.at_ms.unwrap_or(0);
             sessions.push((
                 at,
@@ -463,7 +463,7 @@ impl Workspace {
         sessions.sort_by_key(|row| std::cmp::Reverse(row.0));
         PaletteSource {
             sessions,
-            session_rows: self.session_action_rows(),
+            session_rows: self.session_action_rows(cx),
             code_rows: self.code_action_rows(cx),
             new_project_rows: self.new_project_rows(cx),
             command_rows: self.project_command_rows(cx),
@@ -563,7 +563,7 @@ impl Workspace {
         self.overlay.palette()?.entity.read(cx).hand_off_text()
     }
     /// The open session's menu actions (`session_menu.rs` for a Code session, `chat_menu.rs` for a chat).
-    fn session_action_rows(&self) -> Vec<Row> {
+    fn session_action_rows(&self, cx: &App) -> Vec<Row> {
         let row = |icon: Lucide, title: &str, action: SessionAction| Row {
             group: "This session".into(),
             icon,
@@ -654,7 +654,7 @@ impl Workspace {
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.open_chat.id().is_some() => {
+            View::Chat if self.open_chat.head(cx).id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
@@ -691,7 +691,7 @@ impl Workspace {
                 }
                 let row = |icon: Lucide, title: &str, action: SessionAction| chat_row(icon, title, action, None);
                 rows.push(row(Lucide::Pencil, "Rename chat", SessionAction::Rename));
-                rows.push(if self.open_chat.archived() {
+                rows.push(if self.open_chat.head(cx).archived() {
                     row(
                         Lucide::ArchiveRestore,
                         "Restore chat from the archive",
@@ -914,7 +914,7 @@ impl Workspace {
                 }
             }
             (View::Chat, action) => {
-                let Some(id) = self.open_chat.id().map(String::from) else {
+                let Some(id) = self.open_chat.head(cx).id().map(String::from) else {
                     return;
                 };
                 match action {
@@ -947,7 +947,7 @@ impl Workspace {
             PageFocus::Composer => self.focus_composer(window, cx),
             PageFocus::Workspace => window.focus(&self.focus, cx),
             PageFocus::Own => match self.view {
-                View::Library => self.library_search.update(cx, |state, cx| state.focus(window, cx)),
+                View::Library => self.library.search.update(cx, |state, cx| state.focus(window, cx)),
                 View::Models => self.models_page.search.update(cx, |state, cx| state.focus(window, cx)),
                 _ => {}
             },
@@ -1036,7 +1036,7 @@ impl Workspace {
                 }
             },
             Target::Chat(id) => {
-                if let Some(chat) = self.chat_sessions.find(&id).cloned() {
+                if let Some(chat) = self.chat_sessions.state(cx).find(&id).cloned() {
                     self.open(&chat, window, cx);
                 }
             }
@@ -1044,7 +1044,7 @@ impl Workspace {
             Target::Hit(hit) => {
                 let hit = *hit;
                 if hit.entity == "session"
-                    && let Some(chat) = self.chat_sessions.find(&hit.id).cloned()
+                    && let Some(chat) = self.chat_sessions.state(cx).find(&hit.id).cloned()
                 {
                     self.open(&chat, window, cx);
                 } else if hit.entity == "session" {
@@ -1058,7 +1058,7 @@ impl Workspace {
                 } else if hit.entity == "artifact" {
                     let Some(account) = self.account_gateway() else { return };
                     // In the Workbench's Artifacts tab, as a Code session opens it.
-                    self.page_opening_auto = false;
+                    self.page_open.auto = false;
                     // The engine starts while Gateway answers with the page's address.
                     crate::web::warm();
                     account.frame_artifact(hit.id.clone(), hit.url.clone());
@@ -1112,6 +1112,8 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
         "CycleModel" => Some("Next model"),
         "CycleEffort" => Some("Next effort level"),
         "CycleMode" => Some("Next permission mode (Full access only from its menu)"),
+        "AccountMenu" => Some("Pick the plan account new sessions start on"),
+        "NextAccount" => Some("Next plan account"),
         "ArchiveSession" => Some("Archive or restore the session"),
         "SnoozeSession" => Some("Snooze the session (a snoozed one wakes)"),
         "CopyBranch" => Some("Copy the branch name"),

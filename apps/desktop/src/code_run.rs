@@ -284,6 +284,11 @@ impl AgentAccess {
                 .to_string();
             return (Payer::Plan, format!("{plan} plan"));
         }
+        // An agent on its configured provider reaches Gateway through the provider Nexus injects at launch
+        // (OpenCode's `nexus`), so the organization's budget pays. Gateway's answer lists no Gateway route for it.
+        if agent.configured_provider().is_some() {
+            return (Payer::Credits, "Credits".into());
+        }
         let gateway = nexus_client::agent_setup::route_of(&entry, Route::Gateway);
         match gateway.and_then(|view| view["access"].as_str()) {
             Some("byok") => (
@@ -1681,6 +1686,11 @@ impl CodeRunner {
         self.ask(move |api| async move { api.revert_to_turn(&thread_id, turn).await })
     }
 
+    /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
+    pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
+        self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
+    }
+
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });
@@ -2111,6 +2121,7 @@ fn account_choices(settings: &nexus_desktop_core::settings::Settings) -> Vec<nex
         agent,
         account: account.clone(),
         rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+        skip: settings.rotation_skips_of(agent.as_str()),
     })
     .collect()
 }
@@ -2492,13 +2503,14 @@ impl Host for GpuiHost {
             .map(nexus_workbench::session_choice::sign_in_identity)
     }
 
+    /// Every signed-in person, unless they turned it off (Settings › This computer › App).
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
-        let client = self.client();
+        let signed_in = self.client().is_some();
         Box::pin(async move {
-            match client {
-                Some(client) => commit_trailer::desktop_eligible(&client).await,
-                None => false,
-            }
+            signed_in
+                && tokio::task::spawn_blocking(commit_trailer::enabled)
+                    .await
+                    .unwrap_or(false)
         })
     }
 
@@ -2580,12 +2592,10 @@ impl Host for GpuiHost {
                      won't start on this sign-in."
                 ));
             }
-            // Follow the other desktop hosts: verify eligibility at each start, before preparing any agent.
-            let eligible = commit_trailer::desktop_eligible(&client).await;
             // Nexus's own agent is no coding agent: it runs the nexus CLI.
             if request.agent.coding().is_none() {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
-                let mut env = commit_environment(agent_env(), eligible);
+                let mut env = commit_environment(agent_env()).await;
                 if request.memory_sharing == nexus_agent_memory::Sharing::Off
                     || nexus_agent_memory::Store::local()
                         .and_then(|store| store.enabled())
@@ -2816,11 +2826,10 @@ impl Host for GpuiHost {
                 client_agent,
                 &program,
                 &data,
-                eligible,
                 LaunchOptions {
                     core_url: &gateway,
-                    // The agent's own session key; the sign-in's only from an older Gateway.
-                    api_key: agent_token.as_deref().unwrap_or(&token),
+                    // The agent's own session key; the sign-in's only where Gateway mints none.
+                    api_key: agent_token.key(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: if request.model.is_some() && !opencode {
@@ -3458,10 +3467,15 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
 
 // What follows is nexus-host's `gateway.rs`, as it is: the same agent lookup, model choice and prices.
 
-/// The shared hook stays scoped to eligible sessions and reaches Codex before its shell policy is prepared.
-fn commit_environment(mut env: HashMap<String, String>, eligible: bool) -> HashMap<String, String> {
-    if eligible {
-        commit_trailer::mark(&mut env, Surface::Desktop);
+/// The shared hook, unless the person turned it off. It reaches Codex before its shell policy is prepared. The switch
+/// is a `git config` run: read on a blocking thread, not on the async start.
+async fn commit_environment(mut env: HashMap<String, String>) -> HashMap<String, String> {
+    let probe = env.clone();
+    if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+        .await
+        .unwrap_or(false)
+    {
+        commit_trailer::add(&mut env, Surface::Desktop);
     }
     env
 }
@@ -3553,6 +3567,29 @@ mod tests {
 
     mod sign_in;
 
+    /// Production's answer lists no OpenCode row, so the built-in entry marks its Gateway route unavailable. OpenCode
+    /// still runs on the budget through the provider Nexus injects, so the budget pays, never "no key yet".
+    #[test]
+    fn the_budget_pays_for_opencode_on_gateway_with_no_opencode_row_in_the_answer() {
+        let access = AgentAccess {
+            subscriptions: true,
+            answer: Some(serde_json::json!({ "agentSubscriptions": true, "agents": [] })),
+        };
+        assert_eq!(
+            access.payer(SessionAgent::Opencode, Via::Nexus, "Acme").0,
+            Payer::Credits
+        );
+        assert_eq!(
+            access.payer(SessionAgent::Opencode, Via::Subscription, "Acme").0,
+            Payer::Plan
+        );
+        assert_eq!(
+            access.payer(SessionAgent::Antigravity, Via::Nexus, "Acme").0,
+            Payer::None,
+            "an agent with no Gateway route still has no payer there"
+        );
+    }
+
     /// No test can reach the person's own agents: the runner's lookup (`find` on `agent_env`, then `--version`) finds
     /// the stand-ins under the test root, and no other folder on the test `PATH` holds an agent to fall back to.
     #[cfg(unix)]
@@ -3605,6 +3642,7 @@ mod tests {
         let settings = nexus_desktop_core::settings::Settings {
             claude_account: Some("a_1".into()),
             rotate_codex_accounts: Some(true),
+            rotation_skips: vec!["claude:a_2".into(), "codex:own".into()],
             ..Default::default()
         };
         assert_eq!(
@@ -3614,11 +3652,13 @@ mod tests {
                     agent: SessionAgent::Claude,
                     account: Some("a_1".into()),
                     rotate: nexus_workbench::rotate::auto_rotate_by_default(SessionAgent::Claude),
+                    skip: vec![Some("a_2".into())],
                 },
                 Choice {
                     agent: SessionAgent::Codex,
                     account: None,
                     rotate: true,
+                    skip: vec![None],
                 },
             ]
         );
@@ -3680,12 +3720,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_eligible_sessions_add_the_desktop_hook_before_codex_shell_configuration() {
+    #[tokio::test]
+    async fn the_desktop_hook_reaches_codex_before_its_shell_configuration_unless_turned_off() {
         let original = HashMap::from([("GIT_CONFIG_PARAMETERS".into(), "'user.name=Existing Person'".into())]);
-        assert_eq!(commit_environment(original.clone(), false), original);
+        // Turned off in the person's global git config: nothing is added. The folder goes when `home` drops.
+        let home = tempfile::tempdir().expect("home");
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[hook \"nexus-commit-trailer\"]\n\tenabled = false\n",
+        )
+        .expect("config");
+        let mut off = original.clone();
+        off.insert("HOME".into(), home.path().display().to_string());
+        assert_eq!(commit_environment(off.clone()).await, off);
         for route in [Route::Gateway, Route::Subscription] {
-            let env = commit_environment(original.clone(), true);
+            let env = commit_environment(original.clone()).await;
             let hook = env[commit_trailer::VARIABLE].clone();
             assert!(hook.starts_with("'user.name=Existing Person'"));
             assert!(hook.contains(Surface::Desktop.trailer()));
@@ -3789,6 +3838,11 @@ mod tests {
         }
         done()
     }
+
+    /// How long a new session's worktree may take. A deadline, not a delay: `wait_for` returns as soon as it holds. On
+    /// Windows CI, siblings that do the same git work took 33 to 56 s while the suite ran in parallel, and this test
+    /// missed its old 10 s once (the worktree is made with a fetch, a history completion and `git worktree add`).
+    const WORKTREE_WITHIN: Duration = Duration::from_secs(60);
 
     // Nothing listens on port 9: no Gateway call leaves this computer.
     const GATEWAY: &str = "http://127.0.0.1:9";
@@ -4438,13 +4492,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
-    // Quarantine owner: GitHub goerll. Expires 2026-12-11.
-    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/47354305223/job/145114626617 (Windows)
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "Flaky: on Windows CI the first worktree was not made within 10 s; passes on Linux and macOS"
-    )]
     fn new_sessions_start_from_main_unless_a_base_is_picked() {
         let scope = format!("{GATEWAY}|org-main-base");
         let (data, project) = store_with_a_repository("main-base");
@@ -4468,7 +4516,7 @@ mod tests {
         let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
         assert!(
-            wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
+            wait_for(WORKTREE_WITHIN, || branches(&runner).len() == 1),
             "no worktree yet: {:?}, {}",
             sessions_held(&runner),
             runner_said(&mut events, asked)
@@ -4486,7 +4534,7 @@ mod tests {
         let asked = std::time::Instant::now();
         runner.create("draft-0".into(), picked);
         assert!(
-            wait_for(Duration::from_secs(10), || branches(&runner).len() == 2),
+            wait_for(WORKTREE_WITHIN, || branches(&runner).len() == 2),
             "no second worktree yet: {:?}, {}",
             sessions_held(&runner),
             runner_said(&mut events, asked)

@@ -102,7 +102,7 @@ impl Workspace {
             self.groups = Default::default();
             self.readiness = Default::default();
             self.clear_navigation();
-            self.history = vec![super::Place::NewCode];
+            self.journal.start_at(super::Place::NewCode);
             self.open_code_scope(SessionScope::Local, window, cx);
             self.open_first_connection(window, cx);
             self.open_new_code_form(window, cx);
@@ -140,6 +140,8 @@ impl Workspace {
         } else {
             window.focus(&self.focus, cx);
         }
+        // Signed in now: the team presence may start (`team_presence.rs`).
+        self.team_presence_changed(cx);
         cx.notify();
     }
 

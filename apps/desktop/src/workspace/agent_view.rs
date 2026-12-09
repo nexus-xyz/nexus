@@ -209,7 +209,7 @@ impl Workspace {
             .text_size(px(12.5))
             .text_color(p.muted);
         let path = model::path_to(crew, node);
-        for (ix, crumb) in view_model::crumbs(self.open_chat.title(), &path)
+        for (ix, crumb) in view_model::crumbs(self.open_chat.head(cx).title(), &path)
             .into_iter()
             .enumerate()
         {

@@ -254,7 +254,7 @@ impl Workspace {
         }) else {
             return;
         };
-        let Some(session) = self.open_chat.id().map(String::from) else {
+        let Some(session) = self.open_chat.head(cx).id().map(String::from) else {
             return;
         };
         // An edit whose attachments loaded sends the editor's list; one whose did not, the stored ones as they are.
@@ -323,7 +323,7 @@ impl Workspace {
             }
         };
         let session = chat.id;
-        let same_chat = active && self.open_chat.is(&session);
+        let same_chat = active && self.open_chat.head(cx).is(&session);
         let after = if active {
             self.chat_edits.rewind = None;
             std::mem::take(&mut self.chat_edits.rewind_edit)
@@ -362,7 +362,7 @@ impl Workspace {
                 let mut draft = attachments::Draft::default();
                 let problem = attachments::merge(&mut draft, prepared);
                 // The person can leave while thumbnails are prepared too. Restore instead of sending elsewhere.
-                let edit = edit && this.open_chat.is(&session);
+                let edit = edit && this.open_chat.head(cx).is(&session);
                 this.give_back(edit, prompt.text, draft, problem, window, cx);
             });
         })

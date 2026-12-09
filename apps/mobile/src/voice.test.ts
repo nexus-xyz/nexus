@@ -7,6 +7,7 @@ import {
   hearing,
   HOLD_MS,
   levelOf,
+  SPEAKING_AUDIO,
   spokenReply,
   UNANSWERED,
   voiceForTone,
@@ -123,6 +124,24 @@ describe("a turn: listen, ask, speak", () => {
     expect(h.shown.level).toBe(0);
     h.speech().piece?.("late");
     expect(h.shown.said, "a piece after the answer ended changes nothing").toBe("On it.");
+  });
+
+  it("never listens while it speaks or after, until a press: the microphone cannot hear its own answer", async () => {
+    const h = harness({ reply: { say: "Your next meeting is at three.", needsYou: false } });
+    await h.mode.press();
+    h.mode.heard.result("when is my next meeting");
+    h.mode.heard.end();
+    await h.settle();
+    expect(h.states.at(-1)).toBe("speaking");
+    // The recognizer's late events from the closed turn are not a new question.
+    h.mode.heard.result("your next meeting is at three");
+    h.mode.heard.end();
+    h.speech().done();
+    await h.settle();
+    expect(h.states.at(-1)).toBe("ready");
+    expect(h.asked).toEqual(["when is my next meeting"]);
+    expect(h.calls.filter((call) => call.startsWith("start:"))).toEqual(["start:device"]);
+    expect(h.timers, "no timer starts listening on its own").toEqual([]);
   });
 
   it("a tap stops listening; a hold stops when let go", async () => {
@@ -336,6 +355,10 @@ describe("the voice", () => {
 
   it("says where the voice goes: the phone itself, or the platform's recognizer", () => {
     expect([hearing(true, "ios"), hearing(false, "ios"), hearing(false, "android")]).toEqual(["device", "apple", "android"]);
+  });
+
+  it("speaks on iOS through the silent switch, with the microphone off", () => {
+    expect(SPEAKING_AUDIO).toEqual({ playsInSilentMode: true, allowsRecording: false, interruptionMode: "doNotMix" });
   });
 
   it("reads the microphone's volume as a level", () => {

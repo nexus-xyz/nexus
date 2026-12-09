@@ -44,33 +44,11 @@ impl Workbench {
         result
     }
 
-    fn check_terminal_launch(&self, thread: &str, mode: PermissionMode) -> Result<(), String> {
-        use crate::harness::antigravity::ToolStatus;
-
-        match self.live(thread).and_then(|live| self.antigravity_tool_status(&live, mode)) {
-            Some(ToolStatus::Sandboxed) => {
-                Err("terminal_sandboxed: This run uses the agent's sandboxed shell.".into())
-            }
-            Some(ToolStatus::RestartRequired) => {
-                Err("terminal_restart_required: Send a message after this turn to restart the agent with its current settings.".into())
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
-    /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too.
-    async fn terminal_marks_commits(&self, scope: &str) -> bool {
-        let terminals = &self.inner.terminals;
-        if terminals.marks_commits() {
-            return true;
-        }
-        let identity = self.inner.host.session_choice_identity();
-        let marked = self.inner.host.marks_commits().await;
-        if marked {
-            terminals.keep_marks_commits(scope, &identity);
-        }
-        marked
+    /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too. Asked
+    /// for each command, so the person's switch applies to the next one.
+    async fn terminal_marks_commits(&self) -> bool {
+        self.inner.host.marks_commits().await
     }
 
     async fn terminal_call(
@@ -93,9 +71,6 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
-        if !human {
-            self.check_terminal_launch(thread, mode)?;
-        }
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -185,12 +160,9 @@ impl Workbench {
                 entry.persist(&state, "authorized")?;
             }
             if !matches!(op, "request_user" | "stage_shell") && (human || mode.allows_unasked()) {
-                let marked = self.terminal_marks_commits(&scope).await;
+                let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
-                }
-                if !human {
-                    self.check_terminal_launch(thread, self.record(thread)?.summary.permission_mode)?;
                 }
                 self.settle_failed_start(
                     thread,
@@ -290,7 +262,7 @@ impl Workbench {
                 entry.state().info.private = true;
             }
             entry.state().info.decision_source = Some("person".into());
-            let marked = self.terminal_marks_commits(&scope).await;
+            let marked = self.terminal_marks_commits().await;
             if !valid() {
                 return Err("terminal_not_found".into());
             }

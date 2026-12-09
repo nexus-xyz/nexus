@@ -66,7 +66,7 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
     delta(&probe, &a, "two ");
     delta(&probe, &a, "three");
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.open_chat.entries().len(), 6);
         assert_eq!(workspace.open_chat.entries()[1].meta.cost_usd, Some(9.0));
         assert_eq!(workspace.open_chat.entries()[1].streamed, "Answer 2");
@@ -81,6 +81,7 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
         assert_eq!(
             workspace
                 .chat_sessions
+                .state(cx)
                 .list()
                 .iter()
                 .filter(|session| session.id == "a")
@@ -204,15 +205,15 @@ fn switching_sessions_shows_each_run_and_its_tokens(cx: &mut TestAppContext) {
             .map(|entry| format!("{}{}", entry.text, entry.streamed))
             .collect::<Vec<_>>()
     };
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.id(), Some("b"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("b"));
         assert_eq!(texts(workspace), ["B", "b1"]);
     });
     workspace.update_in(cx, |workspace, window, cx| workspace.open(&chat("a"), window, cx));
     delta(&probe, &a, "a3");
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.open_chat.id(), Some("a"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.open_chat.head(cx).id(), Some("a"));
         assert_eq!(texts(workspace), ["A", "a1 a2 a3"]);
     });
     delta(&probe, &b, " b2");

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::artifact_media::{self, ArtifactMedia};
+use super::artifact_slots::{Landing, Switch};
 use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
@@ -280,6 +281,35 @@ pub(super) struct KeptPage {
     at: Instant,
 }
 
+/// A scope's artifact while another scope shows (`artifact_slots.rs`).
+pub(super) struct Parked {
+    artifact: ParkedArtifact,
+    /// The Code page seen (`CodeState::code_page_seen`) as the scope left it: its cards read "Opened" against it.
+    seen: Option<(String, i64)>,
+}
+
+/// How a parked artifact shows again. Only what is cheap to hold stays loaded: a page is a page in the web engine, so
+/// it goes to the kept pages ([`KEPT_PAGES`]) and opens again from there, or from Gateway once they let it go.
+enum ParkedArtifact {
+    /// A shared chat's text.
+    Live(Box<PagePanel>),
+    /// A version of a page, and the card that opened it.
+    Version {
+        id: String,
+        version: u32,
+        block: Option<(String, u32)>,
+    },
+    /// An image or a video a session's answer saved, by its path.
+    Media(String),
+    /// A page whose address arrived after the person left its scope.
+    Frame {
+        frame: PageFrame,
+        block: Option<(String, u32)>,
+    },
+    /// A shared chat whose text arrived after the person left its scope.
+    Text(ChatText),
+}
+
 /// The loading outline, under the page while it opens and over it once it shows (to fade out over it).
 fn loading_layers<T: Clone>(loading: Option<&T>, shown: bool) -> (Option<T>, Option<T>) {
     match loading {
@@ -385,6 +415,34 @@ impl Workspace {
         full.is_file().then_some(full)
     }
 
+    /// ‹ in an open artifact's header: back to the Library page in the Artifacts tab (`artifact_list.rs`), its row
+    /// marked. A page stays loaded for a while, so opening it again is quick (`keep_shown_page`).
+    pub(super) fn show_artifact_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.page.as_ref().and_then(|panel| panel.opened_row.clone()) {
+            self.library.last_read = Some(row);
+        }
+        self.keep_shown_page(cx);
+        self.page = None;
+        // The tab stays, on the page, though the session made nothing.
+        self.mark_artifacts_page(cx);
+        self.side.page_returned(false);
+        cx.notify();
+    }
+
+    /// Where `path`, one of the session's images or videos, is on this computer, for its line's ⋯ on the Artifacts
+    /// tab's Library page (`artifact_list.rs`). Looked up as the menu opens, not as the page draws.
+    pub(super) fn media_file(&self, path: &str) -> Option<std::path::PathBuf> {
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let media = view
+            .media
+            .get(path)
+            .cloned()
+            .unwrap_or(crate::code_media::Media::Loading);
+        self.answer_file(path, &media)
+    }
+
     /// The image or video the Artifacts tab shows, if it shows one.
     pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
         self.page.as_ref()?.media()
@@ -436,6 +494,141 @@ impl Workspace {
         self.artifact_media().is_some_and(ArtifactMedia::ready)
     }
 
+    /// The screen shows `scope` now (`artifact_slots.rs`'s key): the shown artifact parks under the scope it was
+    /// for, and `scope`'s own comes back, so every session keeps its own Artifacts tab.
+    pub(super) fn switch_artifacts(&mut self, scope: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, back) = match self.side.artifacts.switch(scope) {
+            Switch::Same | Switch::Keep => return,
+            Switch::Swap { from, back } => (from, back),
+        };
+        let seen = self.code_state.code_page_seen.take();
+        if let Some(from) = from
+            && let Some(artifact) = self.park_shown(cx)
+        {
+            self.side.artifacts.park(from, Parked { artifact, seen });
+        }
+        // `park_shown` took the page: a scope that had none shows none.
+        self.page = None;
+        if let Some(parked) = back {
+            self.restore_parked(parked, window, cx);
+        }
+        // What comes back is not new: the Workbench does not open on it.
+        self.side.page_returned(self.page.is_some());
+        cx.notify();
+    }
+
+    /// Take the shown artifact off screen as it parks.
+    fn park_shown(&mut self, cx: &mut Context<Self>) -> Option<ParkedArtifact> {
+        let panel = self.page.take()?;
+        if let Content::Media(media) = &panel.content {
+            return Some(ParkedArtifact::Media(media.path().to_string()));
+        }
+        if matches!(panel.content, Content::Text(..)) {
+            return Some(ParkedArtifact::Live(Box::new(panel)));
+        }
+        let (id, version) = panel.version_key.as_deref()?.rsplit_once('@')?;
+        let (id, version) = (id.to_string(), version.parse().ok()?);
+        let block = panel.block.clone();
+        // Loaded, it stays so a while: going back shows it at once.
+        self.page = Some(panel);
+        self.keep_shown_page(cx);
+        Some(ParkedArtifact::Version { id, version, block })
+    }
+
+    /// Show again what a scope showed when the person left it.
+    fn restore_parked(&mut self, parked: Parked, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_state.code_page_seen = parked.seen;
+        match parked.artifact {
+            ParkedArtifact::Live(panel) => {
+                self.page = Some(*panel);
+                self.find_page_item(cx);
+            }
+            ParkedArtifact::Version { id, version, block } => {
+                self.page_open.block = block;
+                self.page_open.auto = false;
+                if self.show_kept_page(&format!("{id}@{version}"), cx) {
+                    return;
+                }
+                let Some(account_gateway) = self.account_gateway() else {
+                    self.page_open.block = None;
+                    return;
+                };
+                let path = self.page_path(&id, cx);
+                self.side
+                    .artifacts
+                    .request(path.clone(), true, self.page_open.block.clone());
+                account_gateway.frame_page_version(id, version, path);
+            }
+            ParkedArtifact::Media(path) => self.open_answer_media(&path, window, cx),
+            ParkedArtifact::Frame { frame, block } => {
+                self.page_open.block = block;
+                self.page_open.auto = false;
+                self.open_page(frame, window, cx);
+            }
+            ParkedArtifact::Text(chat) => self.open_chat_text(chat, cx),
+        }
+    }
+
+    /// A page's address arrived: it shows, or parks for the scope that asked for it when the person left it.
+    pub(super) fn page_framed(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&frame.path) {
+            Landing::Unasked => self.open_page(frame, window, cx),
+            Landing::Here { restore, block } => {
+                self.page_open.block = block;
+                self.open_page(frame, window, cx);
+                if restore {
+                    self.side.page_returned(self.page.is_some());
+                }
+            }
+            Landing::Elsewhere { scope, block } => {
+                // The answer is for a scope the person left: what is opening here is not it.
+                self.page_open.auto = false;
+                self.library.opening = None;
+                self.park_arrival(scope, ParkedArtifact::Frame { frame, block });
+            }
+        }
+    }
+
+    /// A shared chat's text arrived: as [`Workspace::page_framed`].
+    pub(super) fn chat_text_arrived(&mut self, chat: ChatText, cx: &mut Context<Self>) {
+        match self.side.artifacts.land(&chat.path) {
+            Landing::Unasked | Landing::Here { .. } => self.open_chat_text(chat, cx),
+            Landing::Elsewhere { scope, .. } => {
+                self.library.opening = None;
+                self.park_arrival(scope, ParkedArtifact::Text(chat));
+            }
+        }
+    }
+
+    fn park_arrival(&mut self, scope: String, artifact: ParkedArtifact) {
+        self.side.artifacts.park(scope, Parked { artifact, seen: None });
+    }
+
+    /// The shown scope asks Gateway for the artifact at Nexus UI's `path`, for the card [`Workspace::page_opening`]
+    /// names: its answer is that scope's, wherever the person is then. The path is passed through, for the request.
+    pub(super) fn artifact_requested(&mut self, path: String) -> String {
+        self.side
+            .artifacts
+            .request(path.clone(), false, self.page_open.block.clone());
+        path
+    }
+
+    /// Gateway did not open the artifact asked for last.
+    pub(super) fn artifact_failed(&mut self) {
+        self.side.artifacts.cancel();
+    }
+
+    /// The shown artifact's title, for tests.
+    #[cfg(test)]
+    pub(super) fn shown_artifact_title(&self) -> Option<&str> {
+        self.page.as_ref().map(|panel| panel.title.as_ref())
+    }
+
+    /// Library's Open in session: the page on screen goes with the person to the session.
+    pub(super) fn carry_artifact(&mut self) {
+        self.side.artifacts.carry();
+    }
+
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
     pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
@@ -474,7 +667,8 @@ impl Workspace {
     /// Close every kept page: they are another sign-in's.
     pub(super) fn drop_kept_pages(&mut self) {
         self.kept_pages.clear();
-        self.page_versions.clear();
+        self.side.artifacts.clear();
+        self.page_open.versions.clear();
     }
 
     /// Note the version `key` (`page@version`) names as one the stepper can reach.
@@ -482,7 +676,7 @@ impl Workspace {
         if let Some((page, version)) = key.and_then(|key| key.rsplit_once('@'))
             && let Ok(version) = version.parse()
         {
-            self.page_versions.saw(page, version);
+            self.page_open.versions.saw(page, version);
         }
     }
 
@@ -495,11 +689,11 @@ impl Workspace {
         let KeptPage { mut panel, .. } = self.kept_pages.remove(at);
         self.saw_page_version(Some(key));
         self.keep_shown_page(cx);
-        if let Some(block) = self.page_opening.take() {
+        if let Some(block) = self.page_open.block.take() {
             panel.block = Some(block);
         }
-        self.page_opening_auto = false;
-        self.library_opening = None;
+        self.page_open.auto = false;
+        self.library.opening = None;
         // The version is as it was; its comments may not be.
         if let Some((rail, _)) = &panel.comments {
             rail.update(cx, |rail, cx| rail.reload(cx));
@@ -516,8 +710,7 @@ impl Workspace {
     /// Show `frame` in the Workbench's Artifacts tab, replacing what was there.
     pub(super) fn open_page(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
         if !self.accepts_automatic_page(&frame.path, window.is_window_active()) {
-            self.page_opening_auto = false;
-            self.page_opening = None;
+            self.page_open.stop();
             cx.notify();
             return;
         }
@@ -555,7 +748,7 @@ impl Workspace {
             } else {
                 frame.path.clone()
             },
-            auto: std::mem::take(&mut self.page_opening_auto),
+            auto: std::mem::take(&mut self.page_open.auto),
         };
         self.saw_page_version(frame.version_key.as_deref());
         let (view, loading, title) = self.page_view(&source, window, cx);
@@ -571,11 +764,11 @@ impl Workspace {
             title: frame.title.filter(|_| named).unwrap_or_else(|| "Page".into()).into(),
             link,
             content: Content::Web(view),
-            block: self.page_opening.take(),
+            block: self.page_open.block.take(),
             version_key: frame.version_key,
             page_id,
             view: kept_view,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,
@@ -896,7 +1089,7 @@ impl Workspace {
             version_key: None,
             page_id: None,
             view: None,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,
@@ -1410,7 +1603,8 @@ impl Workspace {
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.open_chat.show(Some(session.id), session.title.into());
+        self.open_chat
+            .edit_head(cx, |head| head.show(Some(session.id), session.title.into()));
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }

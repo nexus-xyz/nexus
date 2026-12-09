@@ -63,13 +63,21 @@
     }
   }, true);
   Object.defineProperty(window, '__nxPreview', { value: {
-    info() { const selection = picked; picked = null; return { url: location.href, title: document.title, logs: [...logs], picked: selection, picking }; },
+    info() { return { url: location.href, title: document.title, logs: [...logs], picked, picking }; },
     pick() { picking = true; picked = null; document.documentElement.style.cursor = 'crosshair'; },
-    cancelPick() { picking = false; document.documentElement.style.cursor = ''; },
+    cancelPick() { picking = false; picked = null; document.documentElement.style.cursor = ''; },
     read() { const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[contenteditable=true]')].filter(visible); return { url: location.href, title: document.title, text: document.body?.innerText.slice(0, 16000) || '', elements: elements.slice(0, 100).map(field) }; },
     click(selector) { const element = document.querySelector(selector); if (!(element instanceof HTMLElement)) throw Error('Element not found'); interactable(element); element.scrollIntoView({ block: 'center' }); element.focus(); element.click(); return 'Clicked'; },
+    describe(selector) {
+      const element = document.querySelector(selector);
+      if (!(element instanceof HTMLElement)) throw Error('Element not found');
+      const label = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? field(element).text : (element.getAttribute('aria-label') || '');
+      return { type: element.getAttribute('type') || '', autocomplete: element.getAttribute('autocomplete') || '', name: element.getAttribute('name') || '', id: element.id || '', label, placeholder: element.getAttribute('placeholder') || '' };
+    },
     type(selector, text) {
       const element = document.querySelector(selector);
+      /* No agent types a password: the app hands the field to the person. */
+      if (element instanceof HTMLInputElement && element.type === 'password') throw Error('Agents never type passwords. Hand the field to the person.');
       if (element instanceof HTMLElement && element.isContentEditable) {
         interactable(element); element.focus();
         const range = document.createRange(); range.selectNodeContents(element);
