@@ -2760,8 +2760,10 @@ impl Workspace {
         }
         // A session key that waited on an older page finishes its move (`code_nav.rs`).
         self.move_code(code_view::CodeView::nav_landed, cx);
-        // A request may have arrived: its card takes the keys (`code_dock.rs`).
+        // A request may have arrived: its card takes the keys (`code_dock.rs`). The sub-agent shown may be in the
+        // transcript now (`agents_tool.rs`).
         self.dock_request_changed(cx);
+        self.agent_focus_changed(cx);
         if offered || previewed {
             cx.notify();
         } else {
@@ -3732,10 +3734,6 @@ impl Render for Workspace {
         if due {
             crate::measure::renders::workspace_synced();
             self.sync_model_rows(cx);
-            // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
-            if self.sync_agent_focus() {
-                cx.notify();
-            }
         }
         let _span = crate::watchdog::span("Workspace::render");
         if self.panel {

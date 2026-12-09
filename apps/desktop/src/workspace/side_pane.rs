@@ -1670,6 +1670,7 @@ impl Workspace {
             self.side.side_chat_visible = false;
             self.side.side_chat_error = None;
             self.side.agents = None;
+            self.agent_focus_changed(cx);
             self.side.changes = None;
             self.side.read_blocks = None;
             self.side.clear_files(true, cx);

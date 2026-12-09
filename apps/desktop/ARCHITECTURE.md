@@ -121,7 +121,6 @@ These stay in render, because each reads this frame or follows something that ca
 These still run in render on a due frame, and must move to the events that change their inputs:
 
 - `sync_model_rows`: the catalog read landing, Favorites edits and the model menu opening.
-- `sync_agent_focus`: the Agents tool's selection and the open session's sub-agents changing.
 - `sync_draft` and `sync_placeholder`: the view, the open chat and the turn state changing.
   The draft owner key needs a call in about seven places.
 - `sync_workbench_navigation`: the open session's blocks arriving.
