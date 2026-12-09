@@ -542,7 +542,7 @@ impl Workspace {
         // From the projects model, not the window's account field, which moves between shapes of `Workspace`.
         let person = self.org_scope.projects_mode.read(cx).person();
         let mode = self.org_scope.projects_mode.clone();
-        let under = self.view_key();
+        let under = self.view_key(cx);
         let row = row.to_string();
         let page = cx.new(|cx| ProjectPage::new(row, target, tab, org, person, mode, under, window, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| match event {
@@ -568,17 +568,17 @@ impl Workspace {
 
     /// The open project page as the main area, unless it went stale (`ProjectUi::shown`).
     pub(super) fn render_project_page(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (under, cloud) = (self.view_key(), self.project_cloud(cx));
+        let (under, cloud) = (self.view_key(cx), self.project_cloud(cx));
         self.org_scope.project_ui.shown(under, cloud, cx)
     }
 
     /// What the main area shows, as a number: the view and, for a session, which one.
-    fn view_key(&self) -> u64 {
+    fn view_key(&self, cx: &App) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::mem::discriminant(&self.view).hash(&mut hasher);
         match &self.view {
             View::Code(view) => view.id.hash(&mut hasher),
-            View::Chat => self.open_chat.id().hash(&mut hasher),
+            View::Chat => self.open_chat.head(cx).id().hash(&mut hasher),
             View::Settings(section) => format!("{section:?}").hash(&mut hasher),
             View::Page(page) => format!("{page:?}").hash(&mut hasher),
             _ => {}

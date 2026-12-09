@@ -1061,7 +1061,8 @@ impl Workspace {
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
         self.load_diff_comments(cx);
-        self.open_chat.set_title(SharedString::default());
+        self.open_chat
+            .edit_head(cx, |head| head.set_title(SharedString::default()));
         let org = self
             .org_scope
             .account(cx)
@@ -3318,6 +3319,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
+        // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
+        self.sync_model_rows(cx);
         if !self.launch_picker_ready() {
             return v_flex()
                 .id("launch-model-status")

@@ -255,7 +255,7 @@ impl Workspace {
                     && !view.is_draft()
                     && let Some(title) = this.session_by_id(&view.id).map(|session| session.title.clone())
                 {
-                    this.open_chat.set_title(title.into());
+                    this.open_chat.edit_head(cx, |head| head.set_title(title.into()));
                 }
                 this.sync_working();
                 // A New session opened before this first read picks its row now that the projects are in.
@@ -369,8 +369,12 @@ impl Workspace {
         }
         // A session key that waited on an older page finishes its move (`code_nav.rs`).
         self.move_code(super::code_view::CodeView::nav_landed, cx);
-        // A request may have arrived: its card takes the keys (`code_dock.rs`).
+        // A request may have arrived: its card takes the keys (`code_dock.rs`). The sub-agent shown may be in the
+        // transcript now (`agents_tool.rs`).
         self.dock_request_changed(cx);
+        self.agent_focus_changed(cx);
+        // The Workbench follows what the agent did in the blocks (`navigation.rs`).
+        self.workbench_navigation_changed(cx);
         if offered || previewed {
             cx.notify();
         } else {

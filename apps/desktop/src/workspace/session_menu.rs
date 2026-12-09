@@ -1584,8 +1584,8 @@ impl Workspace {
         match (event, open.target) {
             (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
                 if !title.is_empty()
-                    && title != self.open_chat.title().as_ref()
-                    && let Some(id) = self.open_chat.id().map(String::from)
+                    && title != self.open_chat.head(cx).title().as_ref()
+                    && let Some(id) = self.open_chat.head(cx).id().map(String::from)
                 {
                     self.rename_chat(id, title, cx);
                 }

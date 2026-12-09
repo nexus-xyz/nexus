@@ -322,7 +322,7 @@ impl Workspace {
         self.close_workbench_for_settings();
         self.set_view(View::Settings(section), cx);
         self.settings.shell.last_section = Some(section);
-        self.open_chat.set_title("Settings".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Settings".into()));
         self.settings.shell.fold_motion = std::mem::take(&mut self.settings.shell.row_clicked);
         self.settings.shell.folded = false;
         let in_nav = dest.row().nav_sections(&self.settings_visibility(cx));
@@ -1748,7 +1748,7 @@ impl Workspace {
         self.reset_chat(cx);
         self.native_page = Some((id, view));
         self.set_view(View::Page(id), cx);
-        self.open_chat.set_title(id.label().into());
+        self.open_chat.edit_head(cx, |head| head.set_title(id.label().into()));
         cx.notify();
     }
 

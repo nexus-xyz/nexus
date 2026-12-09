@@ -118,7 +118,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.set_view(View::Library, cx);
-        self.open_chat.set_title("Artifacts".into());
+        self.open_chat.edit_head(cx, |head| head.set_title("Artifacts".into()));
         // Artifacts opens ready to search.
         self.focus_page(window, cx);
         // The person came to open an artifact. Prepare while they pick one, under a short intent lease.
@@ -146,13 +146,13 @@ impl Workspace {
 
     /// Whether the Artifacts tab's Library page shows only the session's artifacts: in a session that made any, until
     /// the person clears it there.
-    pub(super) fn session_filter_on(&self) -> bool {
-        self.side.lists_artifacts() && !self.library.session_cleared.contains(&self.artifact_scope_key())
+    pub(super) fn session_filter_on(&self, cx: &App) -> bool {
+        self.side.lists_artifacts() && !self.library.session_cleared.contains(&self.artifact_scope_key(cx))
     }
 
     /// This session on, or cleared with its ×, for the session on show.
     pub(super) fn set_session_filter(&mut self, on: bool, cx: &mut Context<Self>) {
-        let scope = self.artifact_scope_key();
+        let scope = self.artifact_scope_key(cx);
         if on {
             self.library.session_cleared.remove(&scope);
         } else {
@@ -415,7 +415,7 @@ impl Workspace {
         } else {
             0
         };
-        let session = workbench && self.session_filter_on();
+        let session = workbench && self.session_filter_on(cx);
         // The page's toolbar for its width: one row when everything fits, else stacked, the tabs on a row of their own.
         let shape = if workbench {
             PageToolbar::Stacked

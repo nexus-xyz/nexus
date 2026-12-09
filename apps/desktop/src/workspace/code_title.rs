@@ -157,7 +157,12 @@ impl Workspace {
                     .when_some(self.session_anchor_handle(&id, true), |title, focus| {
                         title.track_focus(focus).tab_index(0)
                     })
-                    .child(div().min_w(px(0.)).truncate().child(self.open_chat.title().clone()))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(self.open_chat.head(cx).title().clone()),
+                    )
                     .child(glyph(Lucide::ChevronDown, palette.faint))
                     .menu_trigger(
                         menu_open,
