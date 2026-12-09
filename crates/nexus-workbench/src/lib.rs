@@ -188,6 +188,7 @@ use crate::event::{
 pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::messages::{MessageStatus, SentMessage};
+pub use crate::linked::outbox::{MessageEdit, MessageProgress};
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
@@ -5024,6 +5025,12 @@ impl Workbench {
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
     pub fn queue_edit(&self, thread_id: &str, seq: i64, text: &str) -> Result<()> {
+        self.queue_edit_as(thread_id, seq, text, "")
+    }
+
+    /// [`Workbench::queue_edit`] for another session's message: the agent gets `lead` (who wrote it and how to
+    /// answer) in front of the new text, and the log keeps the text alone, as the first send did.
+    pub(crate) fn queue_edit_as(&self, thread_id: &str, seq: i64, text: &str, lead: &str) -> Result<()> {
         let text = text.trim_end();
         if commands::native_name(text).is_some() {
             return Err("Run slash commands from the composer after the current turn finishes.".into());
@@ -5036,7 +5043,7 @@ impl Workbench {
                 if text.trim().is_empty() && images.is_empty() {
                     return Err("The message is empty. Remove it from the queue instead.".into());
                 }
-                *said = text.to_string();
+                *said = format!("{lead}{text}");
             }
             // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
             state.turns[at].editing = false;
