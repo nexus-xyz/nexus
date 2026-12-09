@@ -188,7 +188,7 @@ impl Workspace {
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
-        self.chat_sessions = Default::default();
+        self.chat_sessions.edit(cx, |sessions| *sessions = Default::default());
         self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();

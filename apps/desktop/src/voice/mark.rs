@@ -251,6 +251,7 @@ impl Render for VoiceMark {
         let turn = radians(frame.angle.to_radians());
         div()
             .id("voice-mark")
+            .debug_selector(|| "voice-mark".into())
             .relative()
             .flex_none()
             .size(px(room))

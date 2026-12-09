@@ -292,17 +292,19 @@ impl Workspace {
         };
         self.refresh_code(cx);
         let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
-        fetch(cx, request, |this, answer, _| {
-            this.chat_sessions.set_archived(
-                answer
-                    .map(|page| {
-                        page.get("sessions")
-                            .and_then(Value::as_array)
-                            .map(|sessions| sessions.iter().filter_map(SessionSummary::from_json).collect())
-                            .unwrap_or_default()
-                    })
-                    .map_err(|error| format!("Couldn't load the archive: {error}")),
-            );
+        fetch(cx, request, |this, answer, cx| {
+            this.chat_sessions.edit(cx, |sessions| {
+                sessions.set_archived(
+                    answer
+                        .map(|page| {
+                            page.get("sessions")
+                                .and_then(Value::as_array)
+                                .map(|sessions| sessions.iter().filter_map(SessionSummary::from_json).collect())
+                                .unwrap_or_default()
+                        })
+                        .map_err(|error| format!("Couldn't load the archive: {error}")),
+                )
+            });
         });
     }
 
@@ -349,7 +351,7 @@ impl Workspace {
         if expansion.visible() {
             rows.extend(hidden);
             super::sidebar_marks::in_place_while(expansion.moving(), || {
-                match self.chat_sessions.archived() {
+                match self.chat_sessions.archived_rows(cx).as_ref() {
                     None => rows.push(note("Loading…", palette)),
                     Some(Err(error)) => rows.push(note(error, palette)),
                     Some(Ok(chats)) => rows.extend(
@@ -376,7 +378,7 @@ impl Workspace {
                 let asking = sb.project_delete.as_deref() == Some(project.id.as_str());
                 self.render_archived_project(project, asking, palette, cx)
             }));
-            if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
+            if matches!(self.chat_sessions.state(cx).archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.code_list.archived.is_empty()
                 && self.code_list.archived_projects.is_empty()
                 && !hidden_any

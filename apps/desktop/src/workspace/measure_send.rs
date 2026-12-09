@@ -61,7 +61,7 @@ impl Workspace {
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
             || self.org_scope.account(cx).is_none()
-            || !self.chat_sessions.loaded()
+            || !self.chat_sessions.state(cx).loaded()
         {
             return;
         }
@@ -212,7 +212,7 @@ impl Workspace {
             Stage::Cold => crate::measure::mark(metrics::SWITCH),
             Stage::Back => crate::measure::mark(metrics::SWITCH_BACK),
         }
-        let session = self.measure_summary(to.clone());
+        let session = self.measure_summary(to.clone(), cx);
         self.measure = MeasureStep::Switching { to, other, stage };
         self.open(&session, window, cx);
     }
@@ -270,12 +270,16 @@ impl Workspace {
     }
 
     /// The sidebar's row for `id`, as a click passes it; a bare one when the list does not have it.
-    fn measure_summary(&self, id: String) -> SessionSummary {
-        self.chat_sessions.find(&id).cloned().unwrap_or(SessionSummary {
-            id,
-            title: String::new(),
-            day: None,
-            at_ms: None,
-        })
+    fn measure_summary(&self, id: String, cx: &App) -> SessionSummary {
+        self.chat_sessions
+            .state(cx)
+            .find(&id)
+            .cloned()
+            .unwrap_or(SessionSummary {
+                id,
+                title: String::new(),
+                day: None,
+                at_ms: None,
+            })
     }
 }
