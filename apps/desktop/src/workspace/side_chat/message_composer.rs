@@ -332,8 +332,7 @@ impl SideChat {
         let shell = self
             .composer_keys(composer_shell(false, p), cx)
             .debug_selector(|| "side-chat-composer".into())
-            // Stacked replies at the composer's top, as the session's (`replies_view.rs`).
-            .children(self.render_reply_chips(p, cx))
+            // The stacked replies sit in the tray over the box, as the session's (`dock.rs`).
             // The attachments open and close in height, as the session composer's.
             .child(motion::reveal(
                 "side-draft-row",
