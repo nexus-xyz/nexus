@@ -1,19 +1,42 @@
 //! The system voice: the Mac's speech synthesizer (AppKit's `NSSpeechSynthesizer`). Nexus speaks with the Gateway's
 //! voice (`gateway_voice.rs`), and with this one when the Gateway has none. It takes the best English voice installed,
 //! a premium or enhanced one, unless the person's own default already is one.
-//! It runs on the main thread, where AppKit wants it. The pane polls whether it still speaks; it has no word events here,
-//! so the pane pulses the level as the web does for a voice that sends none.
+//! It runs on the main thread, where AppKit wants it. The pane polls whether it still speaks, and how far: its delegate
+//! hears each word as the synthesizer starts it (`willSpeakWord`), so the caption follows the voice. It has no meter,
+//! so the pane pulses the level per word.
 //!
 //! Voice mode is built for macOS only. Elsewhere the voice says nothing, and the composer shows no voice button.
 
-/// What the pane needs of a voice.
+use std::time::Instant;
+
+/// How far a voice got with what it says now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// The words of the utterance begun so far, the one being said included. `None`: the voice cannot tell.
+    pub words: Option<usize>,
+    /// Its loudness now, 0 to 1, when it can measure it.
+    pub loudness: Option<f32>,
+    /// When the utterance's first audio bytes came, and when its first sound played.
+    pub first_bytes: Option<Instant>,
+    pub first_sound: Option<Instant>,
+}
+
+/// What the pane needs of a voice. An utterance starts with `speak`, may grow with `more` while the answer streams,
+/// and ends once said after `close`. A voice that cannot grow one says only what `speak` gave it.
 pub trait Speaker {
-    /// Start saying `text`; false when it could not start.
+    /// Start a new utterance with `text`; false when it could not start.
     fn speak(&mut self, text: &str) -> bool;
-    /// Stop at once.
+    /// Add the next sentences to the utterance under way.
+    fn more(&mut self, _text: &str) {}
+    /// Nothing more comes for this utterance.
+    fn close(&mut self) {}
+    /// Stop at once, and drop what is queued.
     fn stop(&mut self);
-    /// Whether it still speaks.
+    /// Whether it still speaks, or waits for more of an utterance not closed.
     fn speaking(&self) -> bool;
+    fn progress(&self) -> Progress {
+        Progress::default()
+    }
 }
 
 /// Whether this build has voice mode.
@@ -31,20 +54,31 @@ pub fn system() -> Box<dyn Speaker> {
 #[allow(deprecated)]
 struct SystemVoice {
     synthesizer: Option<objc2::rc::Retained<objc2_app_kit::NSSpeechSynthesizer>>,
+    /// The synthesizer's delegate: it holds it weakly.
+    words: Option<objc2::rc::Retained<words::WordWatch>>,
+    text: String,
 }
 
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
 impl Speaker for SystemVoice {
     fn speak(&mut self, text: &str) -> bool {
-        let synthesizer = self.synthesizer.get_or_insert_with(|| {
+        if self.synthesizer.is_none() {
             let synthesizer = objc2_app_kit::NSSpeechSynthesizer::new();
             if let Some(voice) = best_installed_voice() {
                 synthesizer.setVoice(Some(&objc2_foundation::NSString::from_str(&voice)));
             }
-            synthesizer
-        });
+            self.words = words::watch(&synthesizer);
+            self.synthesizer = Some(synthesizer);
+        }
+        let Some(synthesizer) = &self.synthesizer else {
+            return false;
+        };
         synthesizer.stopSpeaking();
+        if let Some(words) = &self.words {
+            words.reset();
+        }
+        self.text = text.to_string();
         synthesizer.startSpeakingString(&objc2_foundation::NSString::from_str(text))
     }
 
@@ -58,6 +92,68 @@ impl Speaker for SystemVoice {
         self.synthesizer
             .as_ref()
             .is_some_and(|synthesizer| synthesizer.isSpeaking())
+    }
+
+    fn progress(&self) -> Progress {
+        Progress {
+            words: self.words.as_ref().map(|words| match words.at() {
+                Some(at) => super::reveal::words_through_utf16(&self.text, at),
+                None => 0,
+            }),
+            ..Progress::default()
+        }
+    }
+}
+
+/// The synthesizer's delegate, which keeps where the word being said starts.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod words {
+    use std::cell::Cell;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+    use objc2_app_kit::{NSSpeechSynthesizer, NSSpeechSynthesizerDelegate};
+    use objc2_foundation::{NSRange, NSString};
+
+    define_class!(
+        /// Hears each word the system voice starts.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "NexusVoiceWordWatch"]
+        #[ivars = Cell<Option<usize>>]
+        pub struct WordWatch;
+
+        unsafe impl NSObjectProtocol for WordWatch {}
+
+        unsafe impl NSSpeechSynthesizerDelegate for WordWatch {
+            #[unsafe(method(speechSynthesizer:willSpeakWord:ofString:))]
+            fn will_speak_word(&self, _sender: &NSSpeechSynthesizer, range: NSRange, _text: &NSString) {
+                self.ivars().set(Some(range.location));
+            }
+        }
+    );
+
+    impl WordWatch {
+        /// Where the word being said starts, in UTF-16 units; `None` before the first.
+        pub fn at(&self) -> Option<usize> {
+            self.ivars().get()
+        }
+
+        pub fn reset(&self) {
+            self.ivars().set(None);
+        }
+    }
+
+    /// Watch `synthesizer`'s words. `None` off the main thread.
+    pub fn watch(synthesizer: &NSSpeechSynthesizer) -> Option<Retained<WordWatch>> {
+        let mtm = MainThreadMarker::new()?;
+        let this = WordWatch::alloc(mtm).set_ivars(Cell::new(None));
+        // SAFETY: `NSObject`'s `init`, on a freshly allocated object.
+        let watch: Retained<WordWatch> = unsafe { msg_send![super(this), init] };
+        synthesizer.setDelegate(Some(ProtocolObject::from_ref(&*watch)));
+        Some(watch)
     }
 }
 
