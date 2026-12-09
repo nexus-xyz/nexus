@@ -1,5 +1,6 @@
 use super::*;
-use crate::cloud_history::{MAX_EVENT_BYTES, Redactor, wire};
+use crate::cloud_history::{MAX_EVENT_BYTES, wire};
+use crate::secrets::Redactor;
 use image::{ImageFormat, RgbImage};
 use nexus_workbench::store::EventText;
 use serde_json::json;

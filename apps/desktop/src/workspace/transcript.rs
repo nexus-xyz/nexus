@@ -11,6 +11,9 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod view;
+pub(super) use view::ChatTranscript;
+
 use super::code_block;
 pub(crate) use super::code_block::RunCommand;
 use super::side_pane::Tool;
@@ -156,6 +159,8 @@ pub(super) struct Entry {
     /// Gateway's id, rewind mark and attachments: a question takes Rewind and Edit once it has an id, and a rewound
     /// message shows dimmed.
     pub stored: Stored,
+    /// A voice call that ended after this message: its end-of-call card shows under it (`chat_voice.rs`).
+    pub voice: Option<Box<crate::voice::VoiceSummary>>,
 }
 
 impl Entry {
@@ -179,6 +184,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -202,6 +208,7 @@ impl Entry {
             attachments: Default::default(),
             attachment_load: Default::default(),
             stored: Stored::default(),
+            voice: None,
         }
     }
 
@@ -258,7 +265,8 @@ impl Entry {
             self.page.as_ref().map(|page| (&page.page_id, page.version)),
             self.meta.line(),
             (self.attachments.images.len(), self.attachments.files.len()),
-            &self.attachment_load,
+            // A voice call's card under it (`chat_voice.rs`).
+            (&self.attachment_load, self.voice.is_some()),
         )
             .hash(&mut hasher);
         hasher.finish()
@@ -318,7 +326,7 @@ impl Workspace {
     pub(super) fn copy_entry(&mut self, id: usize, cx: &mut Context<Self>) {
         if let Some(text) = self
             .open_chat
-            .entries()
+            .entries(cx)
             .iter()
             .find(|entry| entry.id == id)
             .map(Entry::copy_text)
@@ -327,12 +335,10 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.open_chat.entries().is_empty() && !self.chat_open.loading;
-        if self.find.open && empty {
-            self.find.open = false;
-        }
-        self.refresh_find(cx);
+    /// Bring the chat's list and its message versions up to date with the open chat's entries, the open editor, the
+    /// loading line and the notice. The transcript's own view calls it before it draws (`transcript/view.rs`), so a
+    /// change that draws only the transcript keeps the list in step, and the main area's draw does not do it.
+    pub(super) fn sync_chat_list(&mut self, cx: &App) {
         let open = self.chat_edits.rewind.as_ref().map(|open| {
             let mut hasher = DefaultHasher::new();
             let lines = open
@@ -347,14 +353,22 @@ impl Workspace {
             (lines, attachments, open.busy, &open.error).hash(&mut hasher);
             (open.entry, hasher.finish())
         });
-        self.relayout_chat_versions();
+        self.relayout_chat_versions(cx);
         self.chat_list.sync_open(
-            self.open_chat.entries(),
+            self.open_chat.entries(cx),
             open,
             self.chat_edits.versions.rows(),
             self.chat_open.loading,
             &self.notice,
         );
+    }
+
+    pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.open_chat.entries(cx).is_empty() && !self.chat_open.loading;
+        if self.find.open && empty {
+            self.find.open = false;
+        }
+        self.refresh_find(cx);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
@@ -424,26 +438,23 @@ impl Workspace {
     }
 
     /// The chat's transcript: the list of messages, the fade under the title, the minimap, the find bar and the jump
-    /// to the latest. Drawn in its own pane (`pane.rs`).
-    pub(super) fn render_chat_scroll(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// to the latest. Drawn in its own view (`transcript/view.rs`), which draws each of the list's items (`item`).
+    pub(super) fn render_chat_scroll(
+        &self,
+        entries: &[Entry],
+        item: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let away = !self.chat_list.list.is_following_tail() && !self.chat_open.loading;
         let state = self.chat_list.list.clone();
         div()
             .relative()
             .flex_1()
             .min_h(px(0.))
-            .child(
-                list(
-                    self.chat_list.list.clone(),
-                    cx.processor(|this: &mut Self, ix: usize, window, cx| {
-                        let palette = Palette::for_choice(this.theme, window.appearance());
-                        this.render_chat_item(ix, palette, cx)
-                    }),
-                )
-                .size_full(),
-            )
+            .child(list(self.chat_list.list.clone(), item).size_full())
             .child(top_fade(palette))
-            .child(self.render_chat_minimap(palette, cx))
+            .child(self.render_chat_minimap(entries, palette, cx))
             .when(self.find.open, |area| area.child(self.render_find_bar(palette, cx)))
             .when_some(motion::presence("chat-jump", away, cx), |area, phase| {
                 area.child(over_dock(self.dock_room(), render_list_jump(state, phase, palette, cx)))
@@ -452,14 +463,21 @@ impl Workspace {
     }
 
     /// One item of the chat's list, in the centered column: a message, or the tail after the last one.
-    fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_chat_item(
+        &self,
+        ix: usize,
+        entries: &[Entry],
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
-        let item = match self.open_chat.entries().get(ix) {
+        let item = match entries.get(ix) {
             // An entry of an edited question's version not shown takes no room (`message_versions.rs`).
             Some(_) if self.chat_edits.versions.row(ix).hidden => return div().w_full().into_any_element(),
             Some(entry) => {
-                let last = ix + 1 == self.open_chat.entries().len();
+                let last = ix + 1 == entries.len();
                 // While a message is edited, what Send would replace dims under the editor's line.
                 let replaced = self.replaced_by_edit(entry.id);
                 column
@@ -467,7 +485,13 @@ impl Workspace {
                     .when(replaced, |column| {
                         column.opacity(super::message_editor::REPLACED_OPACITY)
                     })
-                    .child(self.render_entry(entry, last, self.chat_edits.versions.row(ix), palette, cx))
+                    .child(self.render_entry(entry, entries, ix, last, self.chat_edits.versions.row(ix), palette, cx))
+                    // A voice call's end-of-call card, as the Assistant's thread draws it (`chat_voice.rs`).
+                    .children(entry.voice.as_ref().map(|summary| {
+                        div()
+                            .pt(px(24.))
+                            .child(crate::voice::summary_card(entry.id, summary, palette, window, cx))
+                    }))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -550,14 +574,14 @@ impl Workspace {
         };
         let id = page.page_id.clone();
         let path = self.page_path(&id, cx);
-        self.page_opening = Some((id.clone(), page.version));
+        self.page_open.block = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
             return;
         }
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.page_opening_auto = auto;
+        self.page_open.auto = auto;
         let path = self.artifact_requested(path);
         account_gateway.frame_page_version(id, page.version, path);
         cx.notify();
@@ -602,7 +626,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = (page.page_id.clone(), page.version);
         let open = self.page_card_open(&key);
-        let opening = self.page_opening.as_ref() == Some(&key);
+        let opening = self.page_open.block.as_ref() == Some(&key);
         let icon = if page.format == "md" {
             Lucide::FileText
         } else {
@@ -700,9 +724,12 @@ impl Workspace {
             })
     }
 
+    /// Entry `entry`, at `position` among `entries`: the chat's, as the transcript's draw holds them (`transcript/view.rs`).
     fn render_entry(
         &self,
         entry: &Entry,
+        entries: &[Entry],
+        position: usize,
         last: bool,
         version: super::message_versions::Row,
         palette: Palette,
@@ -761,7 +788,7 @@ impl Workspace {
                     .is_some_and(|open| open.entry == entry.id && open.editor.is_none());
                 let prompt_actions = self.render_prompt_actions(entry, palette, cx);
                 let confirm = self.render_rewind_confirm(entry, palette, cx);
-                let editor = self.render_prompt_editor(entry, palette, cx);
+                let editor = self.render_prompt_editor(entry, entries, palette, cx);
                 // An edited question's ‹ 2 / 2 › shows at all times, before its actions; an earlier one's note under it.
                 let (switcher, earlier_note) = self.render_chat_versions(entry, version, palette, cx);
                 let column = v_flex().group(group.clone()).w_full().items_end().gap(px(4.));
@@ -882,13 +909,29 @@ impl Workspace {
                                         .children(sources)
                                         .when_some(line, |row, line| {
                                             row.child(
-                                                div()
+                                                h_flex()
                                                     .id(("meta", entry.id))
                                                     .min_w(px(0.))
-                                                    .truncate()
+                                                    .gap(px(4.))
                                                     .text_size(px(12.))
                                                     .text_color(palette.faint)
-                                                    .child(line)
+                                                    .when_some(entry.meta.model.as_deref(), |meta, model| {
+                                                        let catalog_maker = self
+                                                            .models
+                                                            .iter()
+                                                            .find(|choice| choice.id == model)
+                                                            .map(|choice| choice.maker.as_str());
+                                                        let maker = super::model_menu::provider_model_maker(
+                                                            Some(model),
+                                                            catalog_maker,
+                                                        );
+                                                        meta.when_some(maker, |meta, maker| {
+                                                            meta.child(super::model_menu::maker_mark(
+                                                                &maker, 12., palette,
+                                                            ))
+                                                        })
+                                                    })
+                                                    .child(div().min_w(px(0.)).truncate().child(line))
                                                     .when_some(time, |meta, time| {
                                                         meta.tooltip(move |window, cx| {
                                                             Tooltip::new(time.clone()).build(window, cx)
@@ -932,9 +975,9 @@ impl Workspace {
             element
         };
         // A new chat's question and its answer's first line ride the start's clock (`launch_motion.rs`).
-        let launched = match self.open_chat.entries().iter().position(|other| other.id == entry.id) {
-            Some(0) => Some(super::launch_motion::Part::Message),
-            Some(1) => Some(super::launch_motion::Part::Working),
+        let launched = match position {
+            0 => Some(super::launch_motion::Part::Message),
+            1 => Some(super::launch_motion::Part::Working),
             _ => None,
         }
         .filter(|_| entry.arriving && self.launch_owns_arrival(cx));
@@ -1082,28 +1125,6 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
             180.,
             linear_color_stop(ground, 0.),
             linear_color_stop(ground.opacity(0.), 1.),
-        ))
-}
-
-/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
-/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
-/// than 24px of room under its last line, so the newest text is never dimmed at rest.
-///
-/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
-/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
-/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
-pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
-    let ground = crate::frost::cover(&palette);
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(px(24.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(ground.opacity(0.), 0.),
-            linear_color_stop(ground, 1.),
         ))
 }
 
@@ -1261,7 +1282,7 @@ mod tests {
                 answer.error = Some(error.to_string().into());
                 workspace
                     .open_chat
-                    .set_entries(vec![Entry::user(1, "Why?".into()), answer]);
+                    .set_entries(vec![Entry::user(1, "Why?".into()), answer], cx);
                 cx.notify();
             });
             cx.run_until_parked();

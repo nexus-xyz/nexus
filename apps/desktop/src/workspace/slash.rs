@@ -14,14 +14,10 @@
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
-use crate::workspace::glass::FloatingGround;
-use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
@@ -33,12 +29,14 @@ use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
 use crate::code::CodeProject;
-use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
 // Declared here, not in `workspace/mod.rs`.
+#[path = "composer_menu.rs"]
+mod composer_menu;
 #[path = "mention.rs"]
 pub(super) mod mention;
+pub(super) use composer_menu::{Glyph, MenuLook, MenuRow, RowKind, menu_row_child, render_menu};
 use mention::{MentionQuery, MentionState};
 
 /// What a Nexus command opens.
@@ -317,6 +315,7 @@ pub(super) fn menu_rows(rows: &[SlashCommand]) -> Vec<MenuRow> {
                 name: format!("/{}", row.name).into(),
                 hint: row.reason.map_or(row.hint.clone(), str::to_string).into(),
                 dim: row.reason.is_some(),
+                ..Default::default()
             }
         })
         .collect()
@@ -812,7 +811,27 @@ impl Workspace {
             (Action::Compact, Some(instructions)) => self.session_command(Action::Compact, Some(instructions), cx),
             (action, _) => self.run_slash_action(action, window, cx),
         }
+        // The next waits its own check: it runs now unless this one started a turn.
+        self.settle_due_command(cx);
         cx.notify();
+    }
+
+    /// A turn that ended with commands queued runs the first after this update. A turn ends when the Code list's read
+    /// lands (`refresh_code_overview`), which calls this; so does each command that runs.
+    pub(super) fn settle_due_command(&mut self, cx: &mut Context<Self>) {
+        if !self.command_due() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let ran = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.run_due_command(window, cx))
+            });
+            if let Err(error) = ran.and_then(|ran| ran) {
+                eprintln!("nexus-desktop-gpui: queued command: {error}");
+            }
+        });
     }
 
     /// `/clear`: the new session form on the open session's project, with its agent, model, effort and mode. The old
@@ -995,6 +1014,7 @@ impl Workspace {
             below,
             phase,
             palette,
+            MenuLook::SLASH,
             move |this: &mut Workspace, ix, window, cx| {
                 if let Some(picked) = rows.get(ix) {
                     this.slash_complete(picked, window, cx);
@@ -1013,160 +1033,9 @@ pub(super) fn name_note(name: Option<&str>) -> String {
     }
 }
 
-/// One row of a composer menu (slash or mention): its group's label, glyph, name, and the hint after it.
-#[derive(Clone)]
-pub(super) struct MenuRow {
-    pub group: &'static str,
-    pub icon: Glyph,
-    pub name: SharedString,
-    pub hint: SharedString,
-    /// Can't be picked now: drawn at 60%.
-    pub dim: bool,
-}
-
-/// A menu row's glyph: a Lucide icon in the row's text color, or a file's type icon in its own colors.
-#[derive(Clone, Copy)]
-pub(super) enum Glyph {
-    Icon(Lucide),
-    File(FileIcon),
-}
-
-impl From<Lucide> for Glyph {
-    fn from(icon: Lucide) -> Self {
-        Self::Icon(icon)
-    }
-}
-
-/// The child index of row `active` in a menu's list, its group headers counted (a header starts each run of rows of
-/// one group).
-pub(super) fn menu_row_child<G: PartialEq>(groups: impl Iterator<Item = G>, active: usize) -> usize {
-    let mut child = 0;
-    let mut last = None;
-    for (ix, group) in groups.enumerate() {
-        if last.as_ref() != Some(&group) {
-            child += 1;
-            last = Some(group);
-        }
-        if ix == active {
-            return child;
-        }
-        child += 1;
-    }
-    child
-}
-
-/// A composer menu (`.wb-slash`, v5), the slash menu's and the mention menu's: 300px, the menu fill and pop shadow, a
-/// group header over each run of one group, then 30px rows of an icon, the name and the hint in small mono on the
-/// right. Above the composer, or below a new session's. A press on a row calls `pick` with its index. It rises from
-/// the composer (or drops toward a new session's box) and leaves the same way, as `phase` says.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_menu<T: 'static>(
-    id: &'static str,
-    scroll: &ScrollHandle,
-    rows: Vec<MenuRow>,
-    active: usize,
-    below: bool,
-    phase: crate::motion::Phase,
-    palette: Palette,
-    pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let pick = Rc::new(pick);
-    let mut list = v_flex()
-        .id(id)
-        .track_scroll(scroll)
-        .occlude()
-        .w(px(300.))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .p(px(5.))
-        .rounded(px(12.))
-        .floating_scroll_ground(12., palette.menu, &palette)
-        .shadow(palette.pop_shadow(palette.border))
-        .text_size(px(13.));
-    let mut group = None;
-    for (ix, row) in rows.into_iter().enumerate() {
-        if group != Some(row.group) {
-            // No rule between the groups (no hairlines): the gap says it.
-            list = list.child(
-                div()
-                    .px(px(8.))
-                    .pt(px(if group.is_some() { 14. } else { 8. }))
-                    .pb(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(palette.faint)
-                    .child(row.group),
-            );
-            group = Some(row.group);
-        }
-        let on = ix == active;
-        let pick = pick.clone();
-        list = list.child(
-            h_flex()
-                .id((id, ix))
-                .h(px(30.))
-                .flex_none()
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .text_color(if on { palette.foreground } else { palette.muted })
-                .when(on, |row| row.bg(palette.menu_hover))
-                .when(row.dim, |row| row.opacity(0.6))
-                .cursor_pointer()
-                .hover(|style| menu_item_hover(style, palette))
-                // On press, not click: the composer keeps the focus (the Nexus app's mousedown).
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        pick(this, ix, window, cx);
-                    }),
-                )
-                .child(match row.icon {
-                    Glyph::Icon(icon) => Icon::new(icon)
-                        .size(px(14.))
-                        .text_color(if on { palette.foreground } else { palette.icon })
-                        .into_any_element(),
-                    Glyph::File(icon) => img(icon.asset(palette.dark))
-                        .flex_none()
-                        .size(px(14.))
-                        .into_any_element(),
-                })
-                // The name first: it keeps up to 70% of the row, and the hint takes what is left, on the right. A row
-                // without a hint (a session) gives the name all of it.
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(relative(if row.hint.is_empty() { 1. } else { 0.7 }))
-                        .truncate()
-                        .child(row.name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_right()
-                        .truncate()
-                        .font_family("Geist Mono")
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(row.hint),
-                ),
-        );
-    }
-    let layer = deferred(
-        anchored()
-            .anchor(if below { Anchor::TopLeft } else { Anchor::BottomLeft })
-            .offset(point(px(0.), px(if below { 8. } else { -8. })))
-            .snap_to_window_with_margin(px(12.))
-            .child(phase.menu(id, if below { -4. } else { 4. }, list)),
-    )
-    .with_priority(2);
-    let corner = div().absolute().left_0();
-    if below { corner.bottom_0() } else { corner.top_0() }
-        .child(layer)
-        .into_any_element()
-}
+#[cfg(test)]
+#[path = "slash_trigger_tests.rs"]
+mod trigger_tests;
 
 #[cfg(test)]
 mod tests {

@@ -72,16 +72,14 @@ fn enter_opens_the_fold_and_then_installs_the_agent_in_the_side_terminal(cx: &mu
             "the panel stays open"
         );
 
-        // Enter on the agent closes the panel and runs its install in the side pane's Terminal.
+        // Enter on the agent closes the panel and runs its install in the bottom panel's terminals.
         workspace.sync_model_rows(cx);
         workspace
             .composer
             .edit(cx, |composer, _| composer.picker.cursor = models + 1);
         workspace.on_keystroke(&enter, window, cx);
         assert_eq!(workspace.overlay.launch_menu(), None);
-        assert!(workspace.side.open);
-        assert_eq!(workspace.side.tool, Tool::Terminal);
-        let set = workspace.side.terminal().expect("a Terminal opened").clone();
+        let set = workspace.bottom_terminal().expect("the bottom panel opened").clone();
         let names: Vec<String> = set.read(cx).listed(cx).into_iter().map(|(name, _)| name).collect();
         assert!(names.iter().any(|name| name == "Install Codex"), "{names:?}");
     });

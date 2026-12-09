@@ -28,7 +28,7 @@ use crate::store::{EventsPage, SearchHit, Store};
 use crate::sync::Pull;
 use crate::{
     Changes, DiffSource, DiffTargets, Emit, GitState, NewReview, NewThread, NewWorktree, Result, ThreadPatch,
-    Workbench, cleanup, clone, cloud_setup, files, mentions, project_files,
+    Workbench, cleanup, clone, cloud_setup, files, mentions, project_env, project_files,
 };
 
 /// What the commands ask of the machine they run on.
@@ -252,11 +252,15 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_remove_orphan",
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
+    "wb_subsession_merge",
+    "wb_subsession_keep",
+    "wb_subsession_discard",
     "wb_thread_delete",
     "wb_thread_fork",
     "wb_send_back",
     "wb_side_chat",
     "wb_side_chat_close",
+    "wb_subsession_start",
     "wb_thread_events",
     "wb_thread_stream",
     "wb_thread_page",
@@ -283,6 +287,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_check_failed",
     "wb_link_pull_request",
     "wb_voice_call",
+    "wb_receipt",
 ];
 
 /// The remote protocol's number (a private plan doc, sections 1 and 2): a client and a host with different
@@ -576,6 +581,9 @@ struct PullRequestArgs {
     thread_id: String,
     title: String,
     body: String,
+    /// The Nexus footer, when the person turned it on; absent from an older app.
+    #[serde(default)]
+    footer: Option<crate::attribution::PrFooter>,
 }
 
 #[derive(Deserialize)]
@@ -1073,7 +1081,10 @@ impl Api {
             }
             "wb_pull_request" => {
                 let a: PullRequestArgs = args_of(name, args)?;
-                json(self.pull_request(&a.thread_id, &a.title, &a.body).await)
+                json(
+                    self.pull_request(&a.thread_id, &a.title, &a.body, a.footer.as_ref())
+                        .await,
+                )
             }
             "wb_git_state" => {
                 let a: RepoArgs = args_of(name, args)?;
@@ -1148,6 +1159,19 @@ impl Api {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.move_to_worktree(&a.thread_id).await)
             }
+            // A subsession's work back into its parent (linked/merge.rs).
+            "wb_subsession_merge" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.merge_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_keep" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.keep_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_discard" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.discard_subsession(&a.thread_id))
+            }
             "wb_thread_delete" => {
                 let a: DeleteThreadArgs = args_of(name, args)?;
                 let answer = self
@@ -1183,6 +1207,16 @@ impl Api {
             "wb_side_chat_close" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.side_chat_close(&a.thread_id).await)
+            }
+            "wb_subsession_start" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    text: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.subsession_start(&a.thread_id, &a.text).await)
             }
             "wb_thread_stream" => {
                 let a: EventsArgs = args_of(name, args)?;
@@ -1415,6 +1449,17 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.voice_call(a.thread_id, a.call).await.map(drop))
             }
+            // An approved purchase reached its confirmation: its receipt goes in the session's log (`receipt.rs`).
+            "wb_receipt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    receipt: crate::event::Receipt,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.receipt(a.thread_id, a.receipt).await.map(drop))
+            }
             "wb_worktree_cleanup" => {
                 #[derive(Deserialize)]
                 struct CleanupArgs {
@@ -1532,7 +1577,16 @@ impl Api {
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
-            if let Some(dest) = clone::warm(&source, &parent, &home, &path, None, &|_| {}, &progress) {
+            if let Some(dest) = clone::warm(
+                &source,
+                &clone::Checkout::default(),
+                &parent,
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress,
+            ) {
                 return Ok(dest);
             }
             let plan = clone::plan(&source, &path)?;
@@ -1585,6 +1639,12 @@ impl Api {
         self.setup.set_script(script);
     }
 
+    /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
+    /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
+    pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
+        self.setup.set_checkout(checkout);
+    }
+
     /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
     pub fn cloud_setup_folder(&self) -> Option<(PathBuf, bool)> {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
@@ -1598,19 +1658,56 @@ impl Api {
 
     /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
     /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
+    /// The project's secrets for the run reach the hook too, when it has one; without them (Nexus could not give
+    /// them) it runs as before, and the host logs why.
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {
             let Ok(home) = home else {
                 return;
             };
-            let _ = blocking(move || Ok(cloud_setup::resume(&setup, &home, clone::AGENTS_RESUME_LIMIT))).await;
+            let Some((path, env)) = setup.take_resume() else {
+                return;
+            };
+            let secrets = if clone::has_agents_resume(&path) {
+                setup
+                    .project_secrets(project_env::Phase::Run)
+                    .await
+                    .unwrap_or_else(|why| {
+                        eprintln!("nexus-workbench: .agents/resume runs without the project's secrets: {why}");
+                        project_env::Secrets::default()
+                    })
+            } else {
+                project_env::Secrets::default()
+            };
+            let ran = blocking({
+                let setup = setup.clone();
+                move || {
+                    cloud_setup::resume_at(&setup, &path, &home, &env, &secrets, clone::AGENTS_RESUME_LIMIT);
+                    Ok(())
+                }
+            })
+            .await;
+            if let Err(error) = ran {
+                setup.resumed(Err(error));
+            }
         });
+    }
+
+    /// Sets where the project's secrets come from (nexus-host asks Nexus with the machine's own key), for
+    /// `.agents/setup` and `.agents/resume`. Set before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_project_env(&self, source: Arc<dyn project_env::Source>) {
+        self.setup.set_project_env(source);
     }
 
     /// Where the machine's own setup stands (`wb_cloud_setup`): `idle` when it has none, and the apps clone.
     pub fn cloud_setup(&self) -> cloud_setup::View {
         self.setup.view(|id| self.wb.project(id).ok())
+    }
+
+    /// Setup failure for Gateway. The caller must redact the reason and any output before sending it.
+    pub fn cloud_setup_failure_report(&self) -> Option<cloud_setup::FailureReport> {
+        self.setup.failure_report()
     }
 
     /// Try again after a failed setup (`wb_cloud_setup_retry`): it runs again with a new token, from the clone, or
@@ -1657,12 +1754,15 @@ impl Api {
         let (setup, wb) = (self.setup.clone(), self.wb.clone());
         let home = self.machine.home();
         let path = self.machine.tool_path();
+        let runtime = tokio::runtime::Handle::current();
         let done = blocking(move || {
             let home = home?;
             let known = |theirs: &Path| {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
+            // Asked just before `.agents/setup` runs, on this blocking thread: never held longer than the run.
+            let secrets = || runtime.block_on(setup.project_secrets(project_env::Phase::Setup));
             let dest = cloud_setup::run(
                 &setup,
                 &repo,
@@ -1672,6 +1772,7 @@ impl Api {
                 &path,
                 auth.as_ref(),
                 &known,
+                &secrets,
             )?;
             wb.add_project(&dest)
         })
@@ -2123,9 +2224,15 @@ impl Api {
     }
 
     /// Commits, pushes and opens (or updates) the session's pull request with the GitHub CLI.
-    pub async fn pull_request(&self, thread_id: &str, title: &str, body: &str) -> Result<ThreadSummary> {
+    pub async fn pull_request(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        footer: Option<&crate::attribution::PrFooter>,
+    ) -> Result<ThreadSummary> {
         let path = self.machine.tool_path();
-        self.wb.open_pull_request(thread_id, title, body, &path).await
+        self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
     /// The session's folder as git sees it (its git panel).
@@ -2298,6 +2405,15 @@ impl Api {
         self.wb.close_side_chat(thread_id).await
     }
 
+    /// Starts a subsession the person asked for under a session (`Workbench::start_person_child`). A refusal answers
+    /// with its message.
+    pub async fn subsession_start(&self, thread_id: &str, text: &str) -> Result<ThreadSummary> {
+        self.wb
+            .start_person_child(thread_id, text)
+            .await
+            .map_err(|refusal| refusal.message)
+    }
+
     // The calls below run their store work off the async workers: reading a long session's log or rescanning it for an
     // approval's suggestion must not hold up a worker.
 
@@ -2431,6 +2547,12 @@ impl Api {
     pub async fn voice_call(&self, thread_id: String, call: crate::event::VoiceCall) -> Result<StoredEvent> {
         let wb = self.wb.clone();
         blocking(move || wb.record_voice_call(&thread_id, call)).await
+    }
+
+    /// Records a purchase's receipt in the session's log ([`Workbench::record_receipt`]).
+    pub async fn receipt(&self, thread_id: String, receipt: crate::event::Receipt) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_receipt(&thread_id, receipt)).await
     }
 
     /// Takes back a message queued behind the running turn (`seq`: its event's number) before the agent reads it.

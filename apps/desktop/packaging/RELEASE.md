@@ -21,11 +21,9 @@ A stable install never moves to the beta by itself. Nexus staff choose like ever
 without the choice refuses a beta version. On such a version, install a beta by hand from this repository's releases.
 The beta's GitHub release says so too.
 
-Beta installs also read the stable feed and take the newer release, so no one stays behind stable. An internal build
-follows the beta unless its person chose stable: no build reads the internal feed any more. Each
-feed's files are checked with that feed's keys. A build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY`, the
-stable keys in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an
-older version.
+Beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each feed's files
+are checked with that feed's keys. A build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY`, the stable keys
+in `NEXUS_UPDATER_STABLE_PUBKEY` and the beta keys in `NEXUS_UPDATER_BETA_PUBKEY`. No path installs an older version.
 
 ## What a release builds
 
@@ -72,9 +70,9 @@ published.
 3. As for a beta, nothing waits for an approval. The `publish` job publishes
    `desktop/stable/<version>/`, the GitHub release, and then moves `desktop/stable/latest.json`, which installed stable
    builds, the one-line installers and the AUR package read.
-4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
-   internal build sorts below the stable that just shipped. The `plan` job refuses a beta or internal request whose
-   version does not sort above `desktop/stable/latest.json` (`above_stable.py`), and says to raise `version`.
+4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, a
+   beta sorts below the stable that just shipped. The `plan` job refuses a beta request whose version does not sort
+   above `desktop/stable/latest.json` (`above_stable.py`), and says to raise `version`.
 
 If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
@@ -91,31 +89,11 @@ access to this repository. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the 
 
 | Channel | What a request does |
 | --- | --- |
-| `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. |
 | `rehearsal` | Builds `0.0.0-test.<run number>` and signs it in `release`. It publishes nothing and keeps the `rehearsal` artifact. See "Rehearse". |
 | `beta`, `stable` | Builds `<version>-beta.<next N>` or the app's version, as the tag would. The `release` job signs in `release`, with no approval. Then the `publish` job creates the tag and publishes. |
 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
 `dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
-
-One internal build runs at a time, and a second one waits. GitHub keeps one waiting run per group: if a third internal
-build starts while one waits, the waiting one is cancelled. Ask for it again; nothing of it was published.
-
-An internal build signs in `release`, with the Apple secrets, `BRAND_ASSETS_KEY` and the stable updater key, as a
-stable release does. A stable install of a Nexus employee reads the internal feed, so internal builds sign with the
-stable key. The `release` job hands the signed files to the `publish` job as a workflow artifact kept one day. The
-repository is public, so anyone signed in to GitHub can download it: an internal build's files hold no secret.
-
-The `publish` job uploads an internal build from the environment `release-internal`. It has no reviewer and takes
-the branch `main` only. It holds no secret, only these variables:
-
-| Name | Kind | What it is |
-| --- | --- | --- |
-| `DOWNLOADS_BUCKET` | variable | The bucket that `downloads.nexus.inc` serves `desktop/internal/` from. |
-| `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `main` in `release-internal`. |
-| `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
-
-An internal build posts no Slack notice, because `release-internal` holds no Slack token.
 
 ## Move a feed back
 
@@ -169,8 +147,8 @@ no approval.
 | `APPLE_API_KEY_P8` | secret | The key itself: the text of its `.p8` file. |
 | `UPDATER_PRIVATE_KEY` | secret | The active updater key's secret half: the minisign key file, in base64. |
 | `UPDATER_KEY_PASSWORD` | secret | The password of that key. Leave it out for a key without one. |
-| `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable and internal. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
-| `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable and internal. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
+| `STABLE_UPDATER_PRIVATE_KEY` | secret | Stable only. The stable key's secret half: the earlier release's `TAURI_SIGNING_PRIVATE_KEY`, as it is (already the base64 of a minisign key file). |
+| `STABLE_UPDATER_KEY_PASSWORD` | secret | Stable only. The earlier release's `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. |
 | `BRAND_ASSETS_KEY` | secret | A read-only deploy key of the private `nexus-xyz/nexus-brand`, which holds Nexus's app icons. A publishing run copies its `desktop/` into `apps/desktop/assets/icons/` before it packages, and stops without it; a rehearsal packages the neutral stand-ins in `assets/held/`. |
 | `RELEASE_ENGINE_APP_ID` | secret | Optional, stable only. The GitHub App that may push to `nexus-xyz/homebrew-tap`. With its key, a stable release moves the tap's `nexus-desktop` cask (`homebrew/update-tap.sh`). |
 | `RELEASE_ENGINE_APP_PRIVATE_KEY` | secret | Optional, stable only. That App's private key. |

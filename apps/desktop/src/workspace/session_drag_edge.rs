@@ -125,6 +125,7 @@ impl Sidebar {
                 self.archived_fold_motion.retarget(1., motion::UI_LONG);
             }
         }
+        self.save_folds();
         cx.notify();
     }
 

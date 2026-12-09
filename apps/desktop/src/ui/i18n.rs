@@ -65,13 +65,13 @@ fn resolve(chosen: Option<&str>, system: Option<&str>) -> &'static str {
 
 /// Use the saved language, before the first window opens.
 pub fn start() {
-    let chosen = crate::desktop_settings::load().language;
+    let chosen = super::saved::saved().language();
     rust_i18n::set_locale(resolve(chosen.as_deref(), sys_locale::get_locale().as_deref()));
 }
 
 /// The person's choice; None follows the computer.
 pub fn chosen() -> Option<String> {
-    crate::desktop_settings::load().language
+    super::saved::saved().language()
 }
 
 /// The language the interface uses now: the choice, else the computer's (one of [`LANGUAGES`]).
@@ -119,10 +119,7 @@ pub fn language_matches(query: &str, (code, native, english): (&str, &str, &str)
 /// Save `code` (None: follow the computer) and redraw every window in it. Text a view built once (an input's
 /// placeholder, a menu) changes when it is built again.
 pub fn set(code: Option<&'static str>, cx: &mut App) -> Result<(), String> {
-    crate::desktop_settings::update(|settings| {
-        settings.language = code.map(str::to_string);
-        Ok(())
-    })?;
+    super::saved::saved().save_language(code.map(str::to_string))?;
     rust_i18n::set_locale(resolve(code, sys_locale::get_locale().as_deref()));
     cx.refresh_windows();
     Ok(())

@@ -79,7 +79,7 @@ fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
 
 /// `NEXUS_HOST_VERSION`: this build's version plus the git short sha, as nexus-host's build.rs makes it. A server's host
 /// says this version in its hello. The version is `NEXUS_DESKTOP_BUILD_VERSION`, which the release sets for the app and
-/// its host alike (`0.11.0-internal.42` on main), else `version` in Cargo.toml.
+/// its host alike (`0.11.0-beta.3` for a beta), else `version` in Cargo.toml.
 fn host_version() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let (_, factory) = factory_version(&manifest.join("../../crates/nexus-client"));

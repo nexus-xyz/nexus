@@ -12,8 +12,6 @@
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
-#[cfg(test)]
-mod credential_tests;
 mod queries;
 #[cfg(test)]
 mod revoked_tests;
@@ -28,30 +26,10 @@ use nexus_client::{Client, ClientOptions, config, sse};
 use serde_json::{Value, json};
 
 use crate::dictation::{self, Dictation, DictationEvent, Problem, Socket};
-use crate::internal_access::Verdict;
 use crate::model::{AUTO, Message, ModelChoice, PageBlock, SessionSummary, text, title_from};
 
-/// `x-nexus-client` on every Gateway call from this build: `desktop/<version>`, the desktop app's surface and this
-/// build's own version ([`crate::channel::VERSION`], `0.11.0-internal.42` for an internal build). Gateway's desktop
-/// revocations (`desktop_revoked.rs`), logs and metrics read it.
-pub fn client() -> String {
-    format!("desktop/{}", crate::channel::VERSION)
-}
-
-/// `user-agent` on this build's own HTTP calls: `nexus-desktop/<version>`.
-pub fn user_agent() -> String {
-    format!("nexus-desktop/{}", crate::channel::VERSION)
-}
-
-/// The options every Gateway call from this build starts from: [`client`] and [`user_agent`].
-pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
-    ClientOptions {
-        api_key: token,
-        client: Some(client()),
-        user_agent: Some(user_agent()),
-        ..ClientOptions::new(gateway)
-    }
-}
+// Who this build says it is to Gateway, and the options every call starts from (`services/gateway_identity.rs`).
+pub use crate::services::gateway_identity::{client, client_options};
 
 /// A chat as `GET /v1/chat/sessions/{id}` answers it, for [`Event::Opened`].
 #[derive(Debug, Clone)]
@@ -519,8 +497,8 @@ async fn voice_socket(client: Client) -> Result<Socket, Problem> {
     }
 }
 
-/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an
-/// internal build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
+/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on a
+/// development build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
 /// production).
 pub fn app_gateway_url() -> String {
     let policy = crate::managed::policy();
@@ -1303,6 +1281,11 @@ impl Gateway {
         crate::voice::ears::hear(&self.inner.runtime, token)
     }
 
+    /// Voice mode's voice: one sentence of an answer said by the Gateway (`POST /v1/chat/voice-speech`), as MP3.
+    pub fn say(&self, ask: crate::voice::gateway_voice::SpeechAsk) -> crate::voice::gateway_voice::Fetching {
+        crate::voice::gateway_voice::fetch(&self.inner.runtime, self.client(), ask)
+    }
+
     /// Search Gateway for the palette (`GET /v1/search`): chats, artifacts, people, teams and models.
     pub fn search(&self, seq: u64, query: String) {
         let gateway = self.clone();
@@ -1702,7 +1685,6 @@ impl Gateway {
                 if !self.inner.restored.load(Ordering::SeqCst) {
                     log_sign_in(&token);
                     self.set_token(token);
-                    self.verify_saved();
                 }
             }
             Err(_) => {
@@ -1729,8 +1711,6 @@ impl Gateway {
         *pending = false;
         let signed_in = self.client().options().api_key.is_some();
         self.send_all(|| if signed_in { Event::SignedIn } else { Event::SignedOut });
-        drop(pending);
-        self.verify_saved();
     }
 
     /// Who is signed in, when the saved sign-in was already read (`preload`) and nothing waits on the keychain. None
@@ -1756,9 +1736,6 @@ impl Gateway {
             self.set_token(token);
         }
         drop(pending);
-        if read {
-            self.verify_saved();
-        }
         let client = self.client();
         self.send(if client.options().api_key.is_some() {
             Event::SignedIn
@@ -1770,48 +1747,6 @@ impl Gateway {
                 let _ = client.warm().await;
             });
         }
-    }
-
-    /// An internal build keeps a saved sign-in only for a verified employee (`internal_access.rs`). A refusal signs
-    /// out every window and forgets the token; an unknown answer keeps the session and asks again later.
-    fn verify_saved(&self) {
-        if !crate::internal_access::applies(crate::internal_access::gated(), &self.inner.url) {
-            return;
-        }
-        let (token, authority) = {
-            let client = self.inner.client.lock().expect("client lock");
-            (client.options().api_key.clone(), self.account_epoch())
-        };
-        let Some(token) = token else {
-            return;
-        };
-        let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
-            let mut attempt = 0;
-            while authority.current() {
-                match crate::internal_access::check(&gateway.inner.url, &token).await {
-                    Verdict::Allowed => return,
-                    Verdict::Refused => return gateway.refuse_saved(&authority).await,
-                    Verdict::Unknown => {
-                        tokio::time::sleep(crate::internal_access::retry_after(attempt)).await;
-                        attempt += 1;
-                    }
-                }
-            }
-        });
-    }
-
-    /// Forget a refused saved sign-in only while it still owns the session: a switch, a sign-out or another sign-in
-    /// since the check moved the account epoch.
-    async fn refuse_saved(&self, authority: &crate::backend::ExecutionAuthority) {
-        let _write = self.inner.credential_writes.lock().await;
-        if !authority.current() {
-            return;
-        }
-        crate::keychain::forget_token(&self.inner.url);
-        self.set_token(None);
-        self.send_all(|| Event::SignedOut);
-        self.send_all(|| Event::SignInFailed(crate::internal_access::REFUSED.into()));
     }
 
     /// Start a device sign-in (`nexus auth login`'s flow) and wait for its approval in the browser.
@@ -1865,20 +1800,14 @@ impl Gateway {
             }
             match waited {
                 Ok(grant) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &grant.token).await;
-                    if verdict == Verdict::Allowed
-                        && gateway.finish_device_sign_in(&cancelled, grant.token.clone()).await
-                    {
+                    if gateway.finish_device_sign_in(&cancelled, grant.token.clone()).await {
                         return;
                     }
-                    // This grant never became the session. Revoke it after a refusal or a cancellation.
+                    // This grant never became the session. Revoke it after a cancellation.
                     let _ = client
                         .with_api_key(Some(grant.token))
                         .post(nexus_client::account::LOGOUT, json!({}))
                         .await;
-                    if verdict != Verdict::Allowed && !cancelled.load(Ordering::SeqCst) {
-                        failed(verdict.message().into());
-                    }
                 }
                 Err(LoginError::Cancelled) => gateway.clear_device_attempt(&cancelled),
                 Err(LoginError::Denied) => failed("Sign-in was denied. Try again for a new code.".into()),
@@ -1971,13 +1900,9 @@ impl Gateway {
             };
             match token {
                 Ok(token) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &token).await;
                     let _write = gateway.inner.credential_writes.lock().await;
                     if !authority.current() {
                         return;
-                    }
-                    if verdict != Verdict::Allowed {
-                        return gateway.send(Event::SwitchFailed(verdict.message().into()));
                     }
                     gateway.keep_peer(leaving, entering);
                     crate::keychain::save_token(&gateway.inner.url, &token);
@@ -2036,12 +1961,7 @@ impl Gateway {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
             }
             match me {
-                // The person's own key is not revoked on a refusal: it may serve them elsewhere.
                 Ok(_) => {
-                    let verdict = crate::internal_access::check(&gateway.inner.url, &key).await;
-                    if verdict != Verdict::Allowed {
-                        return gateway.send(Event::SignInFailed(verdict.message().into()));
-                    }
                     let _write = gateway.inner.credential_writes.lock().await;
                     crate::keychain::save_token(&gateway.inner.url, &key);
                     gateway.allow_future_restore();
@@ -2847,8 +2767,8 @@ mod tests {
                 all
             })
         };
-        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then an
-        // errand's action, refused in Gateway's own shape.
+        // A fake Gateway: the ask streams one event, and the next only once the app has read the first; then a
+        // new note, refused in Gateway's own shape.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (read_first, first_read) = std::sync::mpsc::channel::<()>();
@@ -2908,9 +2828,8 @@ mod tests {
         );
         assert_eq!(streamed.last(), Some(&Chunk::End));
 
-        let act = Call::Act {
-            path: "/agent/errands/i1".into(),
-            body: r#"{"action":"done"}"#.into(),
+        let act = Call::AddNote {
+            body: r#"{"text":"Aisle seats"}"#.into(),
         };
         let refused = read(
             gateway.agent_via(true, Some("https://agents.test".into()), act),
@@ -2937,7 +2856,7 @@ mod tests {
             requests[0]
         );
         assert!(
-            requests[1].starts_with("post /v1/agent/errands/i1 http/1.1\r\n"),
+            requests[1].starts_with("post /v1/agent/memory/notes http/1.1\r\n"),
             "{}",
             requests[1]
         );

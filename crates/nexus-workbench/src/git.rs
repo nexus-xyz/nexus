@@ -232,21 +232,27 @@ pub(crate) const OUTPUT_CAP: usize = 4 * 1024 * 1024;
 pub(crate) const GIT_LISTING_CAP: usize = 64 * 1024 * 1024;
 
 /// Reads `pipe` to its end, keeping at most `cap` bytes: the rest is read and dropped so the writer never blocks.
-fn read_capped(mut pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+fn read_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+    capture_capped(pipe, cap).0
+}
+
+fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
+    let mut complete = true;
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 let room = cap.saturating_sub(kept.len());
+                complete &= n <= room;
                 kept.extend_from_slice(&chunk[..n.min(room)]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+            Err(_) => return (kept, false),
         }
     }
-    kept
+    (kept, complete)
 }
 
 /// Runs `command` to its end with nothing on its input, each output kept to [`GIT_LISTING_CAP`] (stderr on a thread of
@@ -269,6 +275,7 @@ fn output_capped(mut command: std::process::Command) -> std::io::Result<Ran> {
     let stderr = stderr.and_then(|reader| reader.join().ok()).unwrap_or_default();
     let status = child.wait()?;
     Ok(Ran {
+        complete: false,
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -1722,6 +1729,7 @@ pub fn base_tracking(dir: &Path) -> Option<Tracking> {
 
 /// What a command run by [`output_within`] did.
 pub(crate) struct Ran {
+    pub(crate) complete: bool,
     pub(crate) success: bool,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
@@ -1753,6 +1761,15 @@ pub(crate) fn output_within(command: std::process::Command, limit: Duration) -> 
 /// child it left behind (or one that waits for a secret to appear) does not outlive it.
 pub(crate) fn output_ending_all(command: std::process::Command, limit: Duration) -> std::io::Result<Option<Ran>> {
     run_within(command, None, limit, true, OUTPUT_CAP)
+}
+
+/// [`output_ending_all`], with `input` written to the command's input when there is one.
+pub(crate) fn output_ending_all_with_input(
+    command: std::process::Command,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+) -> std::io::Result<Option<Ran>> {
+    run_within(command, input, limit, true, OUTPUT_CAP)
 }
 
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
@@ -1790,7 +1807,7 @@ fn run_within(
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let bytes = pipe.map(|pipe| read_capped(pipe, cap)).unwrap_or_default();
+            let bytes = pipe.map(|pipe| capture_capped(pipe, cap)).unwrap_or_default();
             let _ = tx.send(bytes);
         });
         rx
@@ -1820,16 +1837,21 @@ fn run_within(
         std::thread::sleep(Duration::from_millis(50));
     };
     let drained = Instant::now() + OUTPUT_DRAIN;
-    let take = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
-        let bytes = rx
+    let take = |rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>| {
+        let (bytes, complete) = rx
             .recv_timeout(drained.saturating_duration_since(Instant::now()))
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        let text = String::from_utf8_lossy(&bytes);
+        let complete = complete && matches!(text, std::borrow::Cow::Borrowed(_));
+        (text.into_owned(), complete)
     };
+    let (stdout, stdout_complete) = take(stdout);
+    let (stderr, stderr_complete) = take(stderr);
     Ok(Some(Ran {
         success: status.success(),
-        stdout: take(stdout),
-        stderr: take(stderr),
+        stdout,
+        stderr,
+        complete: stdout_complete && stderr_complete,
     }))
 }
 
@@ -2036,6 +2058,39 @@ pub fn merge_base_branch(dir: &Path, branch: &str) -> Option<String> {
 pub fn pull_request(dir: &Path, base: &str, title: &str, body: &str, path: &str) -> Result<String, String> {
     let host = Host::of_repo(dir);
     pull_request_with(host, Path::new(host.program()), dir, base, title, body, path)
+}
+
+/// Whether a new pull request from `dir` may carry the Nexus footer. Anywhere when the person chose
+/// `always`; else only a GitHub repository, not a fork, whose owner is the person's own login. A repository that cannot be read, a
+/// GitLab project or an unknown login says no: the footer never goes where ownership is not shown.
+pub fn may_carry_footer(dir: &Path, own_repos_only: bool, path: &str) -> bool {
+    if !own_repos_only {
+        return true;
+    }
+    if Host::of_repo(dir) != Host::GitHub {
+        return false;
+    }
+    let host = Host::GitHub;
+    let program = Path::new(host.program());
+    let run = |args: &[&str]| cli_within(host, program, dir, path, args, GH_LIMIT, "");
+    match (
+        run(&[
+            "repo",
+            "view",
+            "--json",
+            "owner,isFork",
+            "--jq",
+            "(.isFork|tostring) + \" \" + .owner.login",
+        ]),
+        run(&["api", "user", "--jq", ".login"]),
+    ) {
+        // A fork of someone else's project: its pull request goes into their repository, so no footer there.
+        (Ok(repo), Ok(login)) => match repo.trim().split_once(' ') {
+            Some(("false", owner)) => crate::attribution::owns(owner, &login),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn pull_request_with(

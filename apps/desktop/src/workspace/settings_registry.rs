@@ -652,7 +652,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,
@@ -713,6 +713,13 @@ impl Dest {
                         "Reduce animated effects in the app.",
                         "reduce-motion",
                         &["animations", "movement", "accessibility"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Agent logos",
+                        "Show which agent runs each session, as Claude's or Codex's mark.",
+                        "agent-logos",
+                        &["icon", "claude", "codex", "provider", "harness", "badge"],
                         S::Appearance,
                     ),
                     field(

@@ -19,7 +19,7 @@ fn code(dark: bool) -> u8 {
 
 /// Before the platform starts: the appearance windows open in until the portal answers.
 pub fn start() {
-    let Some(dark) = crate::paths::last_appearance_dark() else {
+    let Some(dark) = super::saved::saved().last_appearance_dark() else {
         return;
     };
     KNOWN.store(code(dark), Ordering::Relaxed);
@@ -35,6 +35,6 @@ pub fn start() {
 pub fn seen(appearance: WindowAppearance) {
     let dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     if KNOWN.swap(code(dark), Ordering::Relaxed) != code(dark) && !cfg!(test) {
-        crate::paths::save_last_appearance_dark(dark);
+        super::saved::saved().save_last_appearance_dark(dark);
     }
 }

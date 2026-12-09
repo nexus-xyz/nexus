@@ -20,6 +20,7 @@
 
 pub mod agent_files;
 pub mod app_relay;
+mod child_gateway;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
@@ -31,13 +32,17 @@ pub mod local;
 pub mod local_sync;
 pub mod mcp;
 pub mod outputs;
+pub mod project_secrets;
 pub mod provision;
 pub mod relay;
+mod secrets;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+#[cfg(test)]
+mod test_http;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -513,11 +518,12 @@ pub async fn serve_as(
     });
 
     // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
-    let outputs = local.is_none().then(|| {
+    let outputs = host.upload_secrets().map(|secrets| {
         tokio::spawn(outputs::begin(
             paths.cloud(),
             paths.credentials(),
             paths.dir.join("outputs.json"),
+            secrets,
         ))
     });
 

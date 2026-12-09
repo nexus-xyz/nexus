@@ -693,7 +693,7 @@ impl Workspace {
             None => element,
         };
         // On a new session's background the box is frosted glass over the art (`backdrop.rs`).
-        let frosted = self.frosted();
+        let frosted = self.frosted(cx);
         let layout = self.composer.state(cx).layout;
         let measured_workspace = cx.weak_entity();
         let box_ = composer_shell(frosted, palette)
@@ -871,9 +871,14 @@ impl Workspace {
                         motion::reveal_width("composer-activity-slot", shown, pill)
                     })
                     .child(self.render_mic(palette, cx))
-                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's.
-                    .when(session && !trading && super::session_voice::available(self), |bar| {
+                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever this composer
+                    // can send: New session, a session, or the main chat.
+                    .when(!trading && super::session_voice::available(self), |bar| {
                         bar.child(super::session_voice::button(self, palette, cx))
+                    })
+                    // The panel's chat has it too (`chat_voice.rs`).
+                    .when(super::chat_voice::available(self), |bar| {
+                        bar.child(super::chat_voice::button(self, palette, cx))
                     })
                     .child(toolbar_slot(
                         "stop-slot",
@@ -966,7 +971,7 @@ impl Workspace {
                     && !action.secondary
                     && (this.chat_skill_complete(window, cx)
                         || this.slash_complete_active(true, window, cx)
-                        || this.mention_pick_active(window, cx))
+                        || this.mention_pick_active(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -975,7 +980,7 @@ impl Workspace {
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
-                    || this.mention_pick_active(window, cx)
+                    || this.mention_pick_active(true, window, cx)
                     || this.indent_list_item(false, window, cx)
                 {
                     cx.stop_propagation();
@@ -1186,7 +1191,7 @@ impl Workspace {
                 }
             } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
-            } else if self.open_chat.id().is_some() {
+            } else if self.open_chat.head(cx).id().is_some() {
                 tr("Reply")
             } else if self.panel {
                 tr("Ask Nexus")
@@ -1945,3 +1950,7 @@ mod context_paste_tests {
         assert_eq!(input.read_with(cx, |input, _| input.value()), "paste fixture");
     }
 }
+
+#[cfg(test)]
+#[path = "placeholder_tests.rs"]
+mod placeholder_tests;

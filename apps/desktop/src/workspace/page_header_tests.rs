@@ -142,7 +142,7 @@ fn a_long_title_stays_left_of_share_at_every_width(cx: &mut TestAppContext) {
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
         workspace.library.lists = Some(Ok(lists));
-        workspace.library_opening = Some("page:plan".into());
+        workspace.library.opening = Some("page:plan".into());
         workspace.open_chat_text(
             ChatText {
                 title: long.into(),

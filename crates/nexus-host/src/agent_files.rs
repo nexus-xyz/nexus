@@ -74,7 +74,7 @@ use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
-use crate::cloud_history::HistorySecrets;
+use crate::secrets::HistorySecrets;
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
 pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
@@ -186,7 +186,7 @@ impl AgentFiles {
                 let overrides = overrides.into_iter().flat_map(|pair| ["-c".to_string(), pair]);
                 args.splice(at..at, overrides);
             }
-            // OpenCode takes no MCP server from this host; adding one needs the fence too (the module's notes).
+            // OpenCode receives the fenced built-in server through ACP.
             Some(
                 nexus_client::agent_entries::Agent::Antigravity
                 | nexus_client::agent_entries::Agent::Opencode
