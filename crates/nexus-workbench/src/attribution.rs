@@ -14,6 +14,39 @@ pub struct PrFooter {
     pub own_repos_only: bool,
 }
 
+/// The footer the person chose, kept for the instructions every agent is given ([`agent_instruction`]): the desktop
+/// sets it when settings load or change. None while the footer is off.
+static AGENT_FOOTER: std::sync::Mutex<Option<PrFooter>> = std::sync::Mutex::new(None);
+
+/// Tells the agents' instructions which footer the person chose (None: off). Sessions started after this carry it.
+pub fn set_agent_footer(footer: Option<PrFooter>) {
+    *AGENT_FOOTER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = footer;
+}
+
+/// The line the agents' instructions carry about the footer, for a pull request the agent opens itself (`gh pr create`):
+/// None while the footer is off. In `ownRepos` it names the limit, which an agent can check from the repository.
+pub fn agent_instruction() -> Option<String> {
+    instruction_for(
+        AGENT_FOOTER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref(),
+    )
+}
+
+fn instruction_for(footer: Option<&PrFooter>) -> Option<String> {
+    let footer = footer?;
+    let limit = if footer.own_repos_only {
+        " Only on repositories you own that are not forks; leave it off anywhere else."
+    } else {
+        ""
+    };
+    Some(format!(
+        "When you open a pull request yourself, for example with `gh pr create`, end its body with this line on its own: `{}`.{limit}",
+        footer.text
+    ))
+}
+
 /// The address the footer links to: the person's invite page while their handle is known, else Nexus's home.
 pub fn footer_link(handle: Option<&str>) -> String {
     match handle.map(str::trim).filter(|handle| !handle.is_empty()) {
@@ -65,6 +98,24 @@ mod tests {
         assert_eq!(footer_link(Some(" ")), "https://nexus.inc");
         assert_eq!(footer_link(None), "https://nexus.inc");
         assert_eq!(footer_link(Some("a b")), "https://nexus.inc?via=a%20b");
+    }
+
+    #[test]
+    fn tells_the_agent_about_the_footer_only_while_it_is_on() {
+        assert_eq!(instruction_for(None), None);
+        let text = footer_text(&footer_link(None));
+        let own = instruction_for(Some(&PrFooter {
+            text: text.clone(),
+            own_repos_only: true,
+        }))
+        .expect("on");
+        assert!(own.contains(&text) && own.contains("not forks"));
+        let always = instruction_for(Some(&PrFooter {
+            text,
+            own_repos_only: false,
+        }))
+        .expect("on");
+        assert!(!always.contains("not forks"));
     }
 
     #[test]
