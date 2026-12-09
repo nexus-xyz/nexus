@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::super::glyph;
 use super::{ProjectPage, Tab, Target};
+use crate::models::project_repo_base::shown_base;
 use crate::palette::Palette;
 
 /// The page's side padding and the gap between its column and its side.
@@ -62,7 +63,6 @@ impl Render for ProjectPage {
 
 impl ProjectPage {
     fn render_head(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = self.mode.read(cx);
         let mut chips: Vec<AnyElement> = Vec::new();
         match &self.target {
             Target::Local { folder, .. } => {
@@ -74,11 +74,38 @@ impl ProjectPage {
                 if self.personal(cx) {
                     chips.push(head_chip(Lucide::User, "Only you".into(), palette).into_any_element());
                 }
-                for repo in self.project(cx).map(|project| project.repos).unwrap_or_default() {
-                    chips.push(head_chip(Lucide::GitBranch, repo.full_name.into(), palette).into_any_element());
+                let editable = self.admin(cx) && self.mode.read(cx).writes_on();
+                let saved = self
+                    .gateway_id()
+                    .and_then(|id| self.mode.read(cx).page(id))
+                    .map(|page| page.writes.bases.clone())
+                    .unwrap_or_default();
+                for (ix, repo) in self
+                    .project(cx)
+                    .map(|project| project.repos)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .enumerate()
+                {
+                    let text = match shown_base(&repo, &saved) {
+                        Some(base) => format!("{} · {base}", repo.full_name),
+                        None => repo.full_name.clone(),
+                    };
+                    let chip = head_chip(Lucide::GitBranch, text.into(), palette);
+                    chips.push(if editable && repo.repo_key.is_some() {
+                        chip.id(("project-repo-base", ix))
+                            .debug_selector(move || format!("project-repo-base-{ix}"))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(palette.foreground))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_base(repo.clone(), window, cx)))
+                            .into_any_element()
+                    } else {
+                        chip.into_any_element()
+                    });
                 }
             }
         }
+        let mode = self.mode.read(cx);
         let offline = mode.offline().then(|| {
             let at = mode.gateway_projects().map(|listed| listed.read_at_ms).unwrap_or(0);
             h_flex()
