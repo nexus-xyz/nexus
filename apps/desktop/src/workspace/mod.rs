@@ -273,6 +273,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod chat_voice;
 mod restart_prompt;
 mod revoked_notice;
 mod section_pick;
@@ -1840,6 +1841,8 @@ impl Workspace {
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                     self.open_chat.set_entries(entries, cx);
+                    // The panel's voice calls in this chat: their cards, which Gateway does not keep.
+                    chat_voice::restore_cards(self, &chat.id, cx);
                 }
                 self.chat_open
                     .kept
@@ -1917,6 +1920,8 @@ impl Workspace {
                 }
                 self.measure_answered(turn, true, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Complete, cx);
+                // A spoken turn hears its answer (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
             }
             Event::AnswerFailed { turn, error } if self.chat_turns.asking == Some(turn) => {
                 self.chat_turns.asking = None;
@@ -1929,6 +1934,7 @@ impl Workspace {
                 self.edit_not_sent(turn, window, cx);
                 self.measure_answered(turn, false, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Failed, cx);
+                session_voice::follow_chat(self, cx);
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
@@ -2823,6 +2829,14 @@ impl Workspace {
             _ if plain && self.question_key(key, window, cx) => {
                 cx.stop_propagation();
             }
+            // Esc in the panel during a voice call ends the call, never the panel: the next Esc closes it. With the
+            // focus in the pane, the pane's own Esc does it (in its Type box, Esc closes the box) (`chat_voice.rs`).
+            "escape" if self.panel && plain && chat_voice::pane(self, cx).is_some() => {
+                if !chat_voice::pane_focused(self, window, cx) {
+                    chat_voice::end(self, window, cx);
+                    cx.stop_propagation();
+                }
+            }
             "escape" if self.esc_stops_turn() => {
                 self.stop(window, cx);
                 cx.stop_propagation();
@@ -3351,14 +3365,22 @@ impl Workspace {
             return blocker;
         }
         match &self.view {
-            View::Chat => self.render_chat(palette, cx).into_any_element(),
+            View::Chat => {
+                let chat = self.render_chat(palette, cx).into_any_element();
+                // A voice call's pane beside the chat (`session_voice.rs`).
+                session_voice::beside(self, chat, window, palette, cx)
+            }
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
             View::Code(view) => {
                 let session = self.render_code(view, palette, cx);
                 // A voice call's pane beside the session (`session_voice.rs`).
                 session_voice::beside(self, session, window, palette, cx)
             }
-            View::NewCode => self.render_new_code(palette, cx).into_any_element(),
+            View::NewCode => {
+                let home = self.render_new_code(palette, cx).into_any_element();
+                // A voice call opened here, before its session exists (`session_voice.rs`).
+                session_voice::beside(self, home, window, palette, cx)
+            }
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),

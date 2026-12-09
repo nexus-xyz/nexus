@@ -89,30 +89,30 @@ pub fn spoken_text_in(source: &str, place: &str) -> String {
     }
 }
 
+/// What Nexus says for one message of a reply, if anything, and whether it is the answer's own text.
+fn spoken_message(message: &Message) -> Option<(String, bool)> {
+    match message {
+        Message::Answer { text, .. } => Some((spoken_text(text), true)),
+        Message::Refused { detail, .. } => Some((detail.clone(), false)),
+        Message::PendingAction { write, .. } => Some((
+            format!("{} That needs your approval in the thread.", sentence(&write.summary)),
+            false,
+        )),
+        _ => None,
+    }
+}
+
+fn join(parts: impl Iterator<Item = String>) -> String {
+    parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// The words Nexus says for a reply: its answers, a refusal's reason, and, for a write it asks for, that it waits for
 /// the person's approval in the thread. Voice never approves a write.
 pub fn spoken_reply(messages: Vec<Message>) -> VoiceReply {
-    let mut parts = Vec::new();
-    let mut needs_you = false;
-    for message in &messages {
-        match message {
-            Message::Answer { text, .. } => parts.push(spoken_text(text)),
-            Message::Refused { detail, .. } => parts.push(detail.clone()),
-            Message::PendingAction { write, .. } => {
-                needs_you = true;
-                parts.push(format!(
-                    "{} That needs your approval in the thread.",
-                    sentence(&write.summary)
-                ));
-            }
-            _ => {}
-        }
-    }
-    let say = parts
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let needs_you = messages
+        .iter()
+        .any(|message| matches!(message, Message::PendingAction { .. }));
+    let say = join(messages.iter().filter_map(spoken_message).map(|(part, _)| part));
     if say.is_empty() && !needs_you {
         return VoiceReply::unanswered();
     }
@@ -121,6 +121,38 @@ pub fn spoken_reply(messages: Vec<Message>) -> VoiceReply {
         needs_you,
         messages,
     }
+}
+
+/// What a reply says besides its answers' text: a refusal's reason, a write that waits for approval.
+pub fn spoken_extras(messages: &[Message]) -> String {
+    join(
+        messages
+            .iter()
+            .filter_map(spoken_message)
+            .filter(|(_, answer)| !answer)
+            .map(|(part, _)| part),
+    )
+}
+
+/// What is left to say of `answer` once `said` was said while it streamed: the rest of it, when `said` is its start
+/// word for word (marks and case aside). `None` when the agent's final answer says something else.
+pub fn continuation(said: &str, answer: &str) -> Option<String> {
+    let mut said = tokens(said).into_iter().peekable();
+    let mut rest = answer;
+    while said.peek().is_some() {
+        let trimmed = rest.trim_start();
+        let word_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+        if word_end == 0 {
+            return None;
+        }
+        for token in tokens(&trimmed[..word_end]) {
+            if said.next().as_deref() != Some(token.as_str()) {
+                return None;
+            }
+        }
+        rest = &trimmed[word_end..];
+    }
+    Some(rest.trim().to_string())
 }
 
 fn tokens(text: &str) -> Vec<String> {
@@ -369,6 +401,28 @@ mod tests {
         assert!(needs_you);
         assert_eq!(say, "Text Ana, Dev and Sam. That needs your approval in the thread.");
         assert_eq!(spoken_reply(vec![]), VoiceReply::unanswered());
+    }
+
+    #[test]
+    fn what_is_left_to_say_follows_what_the_stream_said() {
+        let full = "Booked. See the place. That needs your approval in the thread.";
+        assert_eq!(
+            continuation("Booked. See the place.", full).as_deref(),
+            Some("That needs your approval in the thread.")
+        );
+        assert_eq!(continuation("", "All of it.").as_deref(), Some("All of it."));
+        // Marks and case aside, the same words.
+        assert_eq!(
+            continuation("booked, see the place", full).as_deref(),
+            Some("That needs your approval in the thread.")
+        );
+        // The agent rewrote its answer: nothing follows from what was said.
+        assert_eq!(continuation("Booked for Friday.", full), None);
+        assert_eq!(continuation("Booked. See the place. More words.", full), None);
+        assert_eq!(
+            spoken_extras(&[answer("Booked."), write("Text Ana")]),
+            "Text Ana. That needs your approval in the thread."
+        );
     }
 
     #[test]

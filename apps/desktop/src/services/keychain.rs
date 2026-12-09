@@ -29,7 +29,7 @@ pub fn vault() -> Vault {
 }
 
 fn open() -> Vault {
-    if cfg!(test) || crate::measure::on() {
+    if cfg!(test) || crate::services::measure::on() {
         return Vault::Memory(Default::default());
     }
     // `Vault::native` picks the store: the file on Linux, memory when asked. Only the OS store goes on from here.

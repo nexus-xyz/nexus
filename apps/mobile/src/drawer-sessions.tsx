@@ -20,7 +20,9 @@ import { RowMenu, type RowAction } from "@/row-menu";
 import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
+import { visibleSessions } from "@/team-sessions";
 import { useToast } from "@/toast";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { useSessionPins } from "@/use-session-pins";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, mono, text, useTheme } from "@/theme";
@@ -160,10 +162,12 @@ export function DrawerSessions({
     } });
   };
   const pins = useSessionPins(core, drawerOpen, organization.pinned);
+  // A pinned session of a person you hid leaves the drawer too (`team-sessions.ts`).
+  const { hidden } = useHiddenAuthors();
   const olderPins = useMemo(() => {
     const recentKeys = new Set(sessions.map(sessionKey));
-    return pins.rows.filter((row) => !recentKeys.has(sessionKey(row)));
-  }, [pins.rows, sessions]);
+    return visibleSessions(pins.rows, hidden).filter((row) => !recentKeys.has(sessionKey(row)));
+  }, [pins.rows, sessions, hidden]);
   const pinTitles = useHistoryTitles(core, olderPins);
   const titles = { ...pinTitles, ...recentTitles };
   const pinnedKeys = new Set(pins.keys);

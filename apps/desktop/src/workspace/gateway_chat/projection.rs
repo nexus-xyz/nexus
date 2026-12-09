@@ -461,6 +461,8 @@ impl Workspace {
                 // The count covers the frame that draws the answer.
                 window.on_next_frame(|window, _| window.on_next_frame(|_, _| crate::measure::renders::reply_ended()));
                 self.measure_answered(turn, success, window, cx);
+                // A spoken turn waiting on this answer hears it (`chat_voice.rs`).
+                super::super::chat_voice::answer_ended(self, turn, cx);
             }
             if let Some(edit) = run.restore_edit {
                 binding
@@ -483,6 +485,8 @@ impl Workspace {
             self.chat_run.projected = None;
             streamed = false;
         }
+        // A spoken turn in the chat hears its answer once it ends (`session_voice.rs`).
+        super::super::session_voice::follow_chat(self, cx);
         // A streamed token changed only the entries, which tell the transcript themselves (`transcript/view.rs`).
         // GPUI draws the transcript's parents with it, the main area included. Anything else draws the whole window.
         if !streamed

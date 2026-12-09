@@ -57,6 +57,20 @@ impl ChildCheckout {
             None => self.project.path.clone(),
         }
     }
+
+    /// The branch the child's worktree is made on, decided when the child is admitted (`nexus/<slug>-<id4>`). None for a
+    /// review child: its branch is named when its worktree is made.
+    pub(crate) fn branch(&self) -> Option<&str> {
+        self.worktree.branch.as_deref()
+    }
+}
+
+/// A child [`Workbench::start_child`] saved, before its worktree is made.
+pub(crate) struct StartedChild {
+    pub(crate) summary: ThreadSummary,
+    /// The branch its worktree gets: decided before the worktree is made, so the start's reply can name it. None for
+    /// a review child, and for a keyed retry of a child still starting.
+    pub(crate) branch: Option<String>,
 }
 
 /// `ThreadSummary::spawned_by` for a session its parent's agent started (`start_session`).
@@ -79,11 +93,11 @@ pub const SPAWNED_BY_PERSON: &str = "person";
 
 /// Why a linked session with no worktree does not run: it would otherwise run in the project's own folder.
 pub(crate) const NO_WORKTREE: &str =
-    "This linked session has no worktree of its own, so it can't run. Start a new one from its parent.";
+    "This subsession has no worktree of its own, so it can't run. Start a new one from its parent.";
 
 /// Why a paused tree refuses: the tools' `paused` message.
-pub(crate) const PAUSED: &str = "This tree of subsessions reached the person's limit on automatic turns, empty waits or \
-                                 spend. It goes on after the person's next message.";
+pub(crate) const PAUSED: &str = "The person's session and its subsessions reached the person's limit on automatic \
+                                 turns, empty waits or spend. They go on after the person's next message.";
 
 /// The most a prompt, a title and a retry key may hold, in characters.
 const MAX_PROMPT: usize = 32_000;
@@ -423,7 +437,7 @@ pub(crate) fn cross_agent_refusal(caller: SessionAgent, what: &str) -> String {
     let what = what.replace("{agent}", harness(caller).label());
     format!(
         "The person turned off \"Enable cross-agent subsessions\", so this session {what}. The person can turn it on \
-         in Settings › Code › Subsessions."
+         in Settings › This computer › Subsessions."
     )
 }
 
@@ -449,7 +463,8 @@ impl Workbench {
             OrchCode::AgentNotAllowed,
             format!(
                 "The person turned {label} off for subsessions, so agents can't start {label} sessions. Use another \
-                 agent, or do the work in this session. The person can turn it on in Settings › Code › Subsessions."
+                 agent, or do the work in this session. The person can turn it on in Settings › This computer › \
+                 Subsessions."
             ),
         )
     }
@@ -579,15 +594,18 @@ impl Workbench {
     /// asked mode and effort brought under its parent's and every ancestor's.
     /// With `key`, a retry returns the child the first call started.
     pub async fn start_child(&self, parent_id: &str, child: StartChild) -> Result<ThreadSummary, OrchError> {
-        self.start_child_with_project(parent_id, child, None).await
+        self.start_child_with_project(parent_id, child, None)
+            .await
+            .map(|started| started.summary)
     }
 
+    /// [`Workbench::start_child`], with the branch the child's worktree gets ([`StartedChild::branch`]).
     pub(crate) async fn start_child_with_project(
         &self,
         parent_id: &str,
         child: StartChild,
         approved_project: Option<&str>,
-    ) -> Result<ThreadSummary, OrchError> {
+    ) -> Result<StartedChild, OrchError> {
         self.start_linked(parent_id, child, approved_project, Starter::Agent)
             .await
     }
@@ -618,7 +636,9 @@ impl Workbench {
             project: None,
             repo,
         };
-        self.start_linked(parent_id, child, None, Starter::Person).await
+        self.start_linked(parent_id, child, None, Starter::Person)
+            .await
+            .map(|started| started.summary)
     }
 
     /// The repository a person's subsession of `parent` works in, in a project that is a folder of repositories: the
@@ -655,7 +675,7 @@ impl Workbench {
         child: StartChild,
         approved_project: Option<&str>,
         starter: Starter,
-    ) -> Result<ThreadSummary, OrchError> {
+    ) -> Result<StartedChild, OrchError> {
         let limits = self.config().orchestration;
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(
@@ -691,7 +711,16 @@ impl Workbench {
             }
             self.caller_trusted(&parent)?
                 .check_target(self, child.project.as_deref())?;
-            return Ok(existing.summary);
+            // Its branch once its worktree is made: a retry's prompt may differ, so it is not worked out again.
+            let branch = existing
+                .summary
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree.branch.clone());
+            return Ok(StartedChild {
+                summary: existing.summary,
+                branch,
+            });
         }
         let prompt = child.prompt.clone();
         let admission = ChildAdmission::Start { approved_project };
@@ -718,8 +747,9 @@ impl Workbench {
             }
         };
         let summary = record.summary.clone();
+        let branch = checkout.branch().map(str::to_string);
         self.launch_child(record, checkout, prompt, from, vec![]);
-        Ok(summary)
+        Ok(StartedChild { summary, branch })
     }
 
     /// Shows a child [`Workbench::admit_in`] saved, and sets it up in the background: its worktree, then `prompt` from
@@ -876,8 +906,8 @@ impl Workbench {
             return refuse(
                 OrchCode::StartsLimit,
                 format!(
-                    "This tree started {max} subsessions since the person last wrote. It goes on after their next \
-                     message."
+                    "The person's session and its subsessions started {max} subsessions since the person last \
+                     wrote. They go on after the person's next message."
                 ),
             );
         }
@@ -937,7 +967,8 @@ impl Workbench {
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
-                "Nexus has no list prices yet, so it can't count this crew's spend. Try again once it is signed in.",
+                "Nexus has no list prices yet, so it can't count the subsessions' spend. Try again once it is \
+                 signed in.",
             );
         }
         let config = self.config();
@@ -951,7 +982,7 @@ impl Workbench {
         } else if config.worktrees.is_none() {
             return refuse(
                 OrchCode::WorktreesUnavailable,
-                "Linked sessions need worktrees, and they aren't available here.",
+                "Subsessions need worktrees, and they aren't available here.",
             );
         }
         let project = place.project;
@@ -1035,6 +1066,11 @@ impl Workbench {
             delivered_seq: 0,
             halt: None,
         };
+        // Its branch, named now as its worktree would name it, so the start's reply can give it before the worktree
+        // exists. A review child's is named with its worktree.
+        if worktree.review.is_none() {
+            worktree.branch = Some(crate::branch_for(&config.branch_prefix, prompt, &record.summary.id));
+        }
         if matches!(admission, ChildAdmission::Start { .. }) {
             self.store().insert_thread(&record)?;
             self.register_session_sync(&record.summary.id, self.inherited_sync_identity(parent).as_ref());

@@ -455,6 +455,18 @@ impl Runs {
         }
     }
 
+    /// An approved purchase reached its confirmation: its receipt goes in the session's log, here or on its server.
+    pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
+        match self {
+            Runs::Here(runner) => runner.receipt(thread_id, receipt),
+            Runs::There(relay) => relay.run(
+                "wb_receipt",
+                json!({ "threadId": thread_id, "receipt": receipt }),
+                |_| None,
+            ),
+        }
+    }
+
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
         match self {
             Runs::Here(runner) => runner.queue_cancel(thread_id, seq),
@@ -981,6 +993,8 @@ impl Workspace {
                     self.unsent(&thread_id, text, attachments, error, window, cx)
                 }
                 CodeEvent::StartFailed { draft, error } => {
+                    // A spoken first prompt hears that its session did not start (`session_voice.rs`).
+                    self.code_state.voice.unsent(&draft, cx);
                     // Another window's start, or one already answered, is not this one's.
                     let ours = self.code_form.starting.as_ref() == Some(&draft);
                     if ours && (self.cloud_ui.starting.is_some() || self.start_upload_unsettled()) {

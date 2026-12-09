@@ -170,6 +170,10 @@ objc2-foundation = "0.3.2"
 # Touch ID on the grant sheet and before a secret is shown (`src/services/touch_id.rs`): LocalAuthentication's `LAContext`.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
+# Voice mode's microphone with echo cancellation (`src/voice/voice_io.rs`): the voice-processing I/O audio unit. The
+# versions and features cpal's CoreAudio backend already uses.
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "objc2-core-audio-types", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
 # The panel window's fade and drop (`crates/nexus-desktop-ui/src/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }

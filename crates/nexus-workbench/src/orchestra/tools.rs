@@ -128,7 +128,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
-                 the task in this session: no subsession exists. Otherwise the subsession works on its own. A \
+                 the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
+                 branch the answer names. A \
                  {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
                  After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
@@ -186,7 +187,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  than 60 seconds; otherwise end your turn, and each result arrives as a message. Waits until the \
                  subsessions this session started finish (mode all) or until one result comes (mode any), or until \
                  the timeout. Answers with each finished subsession's last message, or why it failed, \
-                 framed in <nexus-session-result> tags, and which ones still run or are blocked. The answer starts \
+                 framed in <nexus-session-result> tags with its branch, base, changed files and Tests line, and which \
+                 ones still run or are blocked. The answer starts \
                  and ends with the same receipt line; keep it whole. Results you got here are not sent again. \
                  {NOT_THE_PERSON}"
             ),
@@ -206,8 +208,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": LIST,
             "title": "List subsessions",
-            "description": "Lists the subsessions this session started, with their status, cost and whether a result \
-                            waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
+            "description": "Lists the subsessions this session started, with their status, branch, base, diff stats, \
+                            cost and whether a result waits, and the limits left: subsessions at work, starts, automatic turns and spend. A \
                             limit that is null has no cap. Set all to discover peers available for messages.",
             "inputSchema": {"type":"object", "properties":{"all":{"type":"boolean","default":false}}, "additionalProperties":false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}

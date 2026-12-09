@@ -652,7 +652,7 @@ impl Dest {
                     ),
                     field(
                         "Activity scope",
-                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, subsessions and other machines.",
                         "keep-awake-scope",
                         &["wake-up", "background command", "sub-agent"],
                         page,

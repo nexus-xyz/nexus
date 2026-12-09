@@ -52,7 +52,7 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
     assert_eq!(refused.code, OrchCode::AgentNotAllowed);
     assert!(
         refused.message.contains("turned Antigravity off for subsessions")
-            && refused.message.contains("Settings › Code › Subsessions"),
+            && refused.message.contains("Settings › This computer › Subsessions"),
         "{}",
         refused.message
     );
@@ -147,7 +147,7 @@ async fn disabling_cross_agent_subsessions_refuses_another_agent_on_every_route(
                     .message
                     .contains("turned off \"Enable cross-agent subsessions\"")
                     && refused.message.contains("only Claude Code subsessions")
-                    && refused.message.contains("Settings › Code › Subsessions"),
+                    && refused.message.contains("Settings › This computer › Subsessions"),
                 "{}",
                 refused.message
             );

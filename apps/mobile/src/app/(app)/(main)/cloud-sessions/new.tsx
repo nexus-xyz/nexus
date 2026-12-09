@@ -7,6 +7,7 @@ import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
 import { cloudRelayFiles } from "@/cloud-attachments";
+import { agreeToCloudSend } from "@/cloud-consent";
 import { CLOUD_OFF, cloudOff } from "@/cloud-off";
 import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
@@ -18,6 +19,7 @@ import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cl
 import { keepCloudStartFiles } from "@/cloud-start-files";
 import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
+import { keptConsent, useConsentQuestion } from "@/consent-sheet";
 import { haptic } from "@/haptics";
 import { Field, Footnote, Loading, Page, Row, Section } from "@/list";
 import { ProviderMark } from "@/provider-mark";
@@ -85,6 +87,7 @@ function CloudForm() {
     }
   };
   const pending = useRef(false);
+  const consent = useConsentQuestion(core);
   const last = useRef<CloudStartAttempt | null>(null);
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -118,14 +121,17 @@ function CloudForm() {
     if (pending.current || !ready || !target || !model || !agent || !pay.payer || !prompt.trim() || attachments.preparing || fileProblem) return;
     const body = cloudSessionBody({ target, agent, model: model.id, prompt, title, payer: pay.payer });
     if (body.repo !== undefined && !isValidRepo(body.repo)) { haptic("error"); setError("Enter a GitHub repository as owner/name."); return; }
+    // App Review 5.1.2(i): the prompt and files go to the model's provider. A decline keeps the draft and sends nothing.
+    pending.current = true;
+    Keyboard.dismiss();
+    const allowed = await agreeToCloudSend(model.id, catalog ?? [], keptConsent, consent.ask).catch(() => false);
+    if (!allowed || !active.current) { pending.current = false; return; }
     const files = cloudRelayFiles(attachments.items);
     const attempt = cloudStartAttempt(body, last.current);
     last.current = attempt;
-    pending.current = true;
     setSubmitting(true);
     setError("");
     setGithubAction(undefined);
-    Keyboard.dismiss();
     haptic("send");
     try {
       const session = await core.createCloudSession(body, { idempotencyKey: attempt.id, githubAccount });
@@ -235,5 +241,6 @@ function CloudForm() {
         </Section>)}
       </ScrollView>
     </Sheet>
+    {consent.sheet}
   </Page>;
 }

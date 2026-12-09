@@ -515,3 +515,157 @@ fn past_the_tail_its_words_are_the_persons_again() {
     h.turn("And the Fields Medal.");
     assert_eq!(h.asked().last().map(String::as_str), Some("And the Fields Medal."));
 }
+
+/// The commands of one kind the call gave for `turn`'s voice, in order: `Speak` and `More` by their text, `Finish` as
+/// "|".
+fn voiced(h: &Harness) -> Vec<String> {
+    h.log
+        .iter()
+        .filter_map(|command| match command {
+            Command::Speak { text, .. } | Command::More { text, .. } => Some(text.clone()),
+            Command::Finish { .. } => Some("|".into()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A call whose answer to "Book the Uber." streams: its first sentence is being said.
+fn streaming() -> Harness {
+    let mut h = listening();
+    h.turn("Book the Uber.");
+    let turn = h.ask_turn();
+    h.call.streamed(turn, "Sure.");
+    h.run();
+    assert_eq!(h.state(), VoiceState::Speaking, "the first sentence speaks at once");
+    h
+}
+
+#[test]
+fn a_streamed_answer_speaks_its_first_sentence_at_once_and_the_rest_after_it() {
+    let mut h = streaming();
+    let turn = h.ask_turn();
+    h.call.streamed(turn, "The Uber is about sixty four dollars.");
+    h.run();
+    assert_eq!(voiced(&h), ["Sure.", "The Uber is about sixty four dollars."]);
+    // The agent is done: what the stream had not said yet follows, then the voice may end.
+    h.reply(spoken_reply(vec![
+        answer("Sure. The Uber is about **sixty four** dollars."),
+        write("Book the Uber"),
+    ]));
+    assert_eq!(
+        voiced(&h),
+        [
+            "Sure.",
+            "The Uber is about sixty four dollars.",
+            "Book the Uber. That needs your approval in the thread.",
+            "|"
+        ]
+    );
+    assert_eq!(h.state(), VoiceState::Speaking);
+    h.call.spoken(turn, h.clock);
+    assert_eq!(h.state(), VoiceState::NeedsYou);
+    // The reply lands once: one Nexus turn, and its write.
+    h.call.end(h.clock);
+    let record = h.call.record().expect("a record");
+    assert_eq!(record.turns.iter().filter(|turn| turn.who == Who::Nexus).count(), 1);
+    assert_eq!(record.messages.len(), 2);
+}
+
+#[test]
+fn a_final_answer_the_agent_rewrote_lands_whole_but_the_voice_keeps_what_it_said() {
+    let mut h = streaming();
+    h.reply(spoken_reply(vec![answer("Booked it for Friday instead.")]));
+    assert_eq!(voiced(&h), ["Sure.", "|"], "nothing of the new text is said");
+    h.call.end(h.clock);
+    let record = h.call.record().expect("a record");
+    assert_eq!(
+        record.turns.last().map(|turn| turn.text.as_str()),
+        Some("Booked it for Friday instead."),
+        "the thread keeps the final answer"
+    );
+}
+
+#[test]
+fn the_caption_and_the_echo_keep_only_the_words_the_voice_began() {
+    let mut h = streaming();
+    let turn = h.ask_turn();
+    h.call.streamed(turn, "The Uber is about sixty four dollars.");
+    h.run();
+    assert_eq!(
+        h.call.caption(),
+        ("Sure. The Uber is about sixty four dollars.", None),
+        "no word timing yet"
+    );
+    h.call.progress(turn, 0);
+    assert_eq!(h.call.caption(), ("", None), "nothing shows before the first word");
+    h.call.progress(turn, 3);
+    let (shown, current) = h.call.caption();
+    assert_eq!(shown, "Sure. The Uber");
+    assert_eq!(current.map(|word| &h.call.said[word]), Some("Uber"));
+    // The microphone hearing words not said yet is the person, not the echo.
+    h.call.heard_words("about sixty four dollars", h.clock);
+    h.run();
+    assert_eq!(h.state(), VoiceState::Interrupted);
+    assert!(h.log.contains(&Command::Hush));
+    assert_eq!(
+        h.call.caption(),
+        ("Sure. The Uber", None),
+        "the caption keeps the words said"
+    );
+}
+
+#[test]
+fn its_own_words_already_said_are_its_echo() {
+    let mut h = streaming();
+    let turn = h.ask_turn();
+    h.call.streamed(turn, "The Uber is about sixty four dollars.");
+    h.call.progress(turn, 7);
+    h.call.heard_words("the uber is about sixty", h.clock);
+    assert_eq!(h.state(), VoiceState::Speaking);
+}
+
+#[test]
+fn talking_over_a_streaming_answer_drops_what_is_queued_and_its_reply_still_lands() {
+    let mut h = streaming();
+    let turn = h.ask_turn();
+    h.call.interrupt();
+    h.run();
+    assert_eq!(h.state(), VoiceState::Interrupted);
+    // Sentences still streaming for the turn it stopped are not said.
+    h.call.streamed(turn, "The Uber is about sixty four dollars.");
+    h.run();
+    assert_eq!(voiced(&h), ["Sure."]);
+    // Its reply lands in the thread, unspoken.
+    h.call
+        .answered(turn, spoken_reply(vec![write("Book the Uber")]), h.clock);
+    h.run();
+    assert_eq!(voiced(&h), ["Sure."]);
+    h.fire(YIELD_MS);
+    h.call.end(h.clock);
+    let record = h.call.record().expect("a record");
+    assert_eq!(record.messages.len(), 1);
+}
+
+#[test]
+fn ending_while_an_answer_streams_waits_for_it_unspoken() {
+    let mut h = streaming();
+    let turn = h.ask_turn();
+    h.call.end(h.clock);
+    h.run();
+    assert!(h.log.contains(&Command::Hush));
+    assert_eq!(h.call.record(), None, "the answer is still coming");
+    h.call
+        .answered(turn, spoken_reply(vec![answer("Sure. Booked.")]), h.clock);
+    h.run();
+    assert!(h.call.record().is_some());
+    assert_eq!(voiced(&h), ["Sure."]);
+}
+
+#[test]
+fn a_whole_answer_is_spoken_and_finished_at_once() {
+    let h = speaking();
+    assert_eq!(
+        voiced(&h),
+        ["The Uber is about sixty four dollars, so it needs Face ID.", "|"]
+    );
+}

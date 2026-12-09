@@ -293,6 +293,22 @@ export interface Worktree {
   pullRequests?: string[];
   /** Someone else's pull request, checked out to review: never pushed, no pull request opened from it. */
   review?: { number: number; url: string } | null;
+  /** A subsession's: what its branch changed against `base` when its last turn ended. Absent until measured. */
+  changes?: BranchChanges;
+}
+
+/** What a branch changed against its base (`branch_changes.rs`). */
+export interface BranchChanges {
+  /** At most 200, by path. */
+  files: { path: string; added: number; removed: number; status: "added" | "modified" | "deleted" | "renamed" }[];
+  /** Every changed file, past the cap too. */
+  fileCount: number;
+  added: number;
+  removed: number;
+  /** Some of it was not committed. Absent: false. */
+  uncommitted?: boolean;
+  /** The turn end it was measured at. */
+  seq: number;
 }
 
 /** What the pull request page's merge button does. */
@@ -1065,6 +1081,8 @@ export type WbEvent =
   | { kind: "agentSwitched"; from: Agent; to: Agent; text: string }
   /** A voice call held in the session ended: its end-of-call card. Nexus writes it; no agent reads it. */
   | ({ kind: "voiceCall" } & VoiceCall)
+  /** An approved purchase reached its confirmation page: its receipt. Nexus writes it; no agent reads it. */
+  | ({ kind: "receipt" } & Receipt)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
   | { kind: "error"; text: string; detail: string | null };
@@ -1080,6 +1098,14 @@ export interface VoiceCall {
   acted: boolean;
   done: string[];
   turns: { who: "you" | "nexus"; text: string; at: number }[];
+}
+
+/** A purchase's receipt. `amount` as the page showed it, absent when it showed none. `at`: ms since 1970. */
+export interface Receipt {
+  merchant: string;
+  amount?: string;
+  url: string;
+  at: number;
 }
 
 /** `timedOut`: stopped after ten minutes. `stopped`: stopped by the person (`wb_setup_stop`). `failed` also covers a script that could not start. */
@@ -1382,6 +1408,8 @@ export interface Commands {
   wb_link_pull_request: { args: { threadId: string; url: string }; result: ThreadSummary | null };
   /** A voice call held in the session ended: its end-of-call card goes in the session's log as a `voiceCall` event. */
   wb_voice_call: { args: { threadId: string; call: VoiceCall }; result: null };
+  /** An approved purchase in the session's browser reached its confirmation: its receipt goes in the log. */
+  wb_receipt: { args: { threadId: string; receipt: Receipt }; result: null };
   /**
    * Moves a session that works in its project's folder into a new worktree on a branch of its own, with what the folder
    * had not committed (staged, unstaged, untracked), and leaves the folder clean. The agent stops, and the next message

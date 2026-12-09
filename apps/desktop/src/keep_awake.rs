@@ -228,7 +228,7 @@ pub(crate) fn describe(kept: &Kept, now: i64) -> String {
         (Activity::Wakeup, _) => "A wake-up".into(),
         (Activity::Subagent, "") => "A background sub-agent".into(),
         (Activity::Subagent, title) => format!("Sub-agent {title}"),
-        (Activity::Linked, _) => "Waiting on linked sessions".into(),
+        (Activity::Linked, _) => "Waiting on subsessions".into(),
     };
     let session = match hold.session.trim() {
         "" => String::new(),
