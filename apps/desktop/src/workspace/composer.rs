@@ -871,8 +871,9 @@ impl Workspace {
                         motion::reveal_width("composer-activity-slot", shown, pill)
                     })
                     .child(self.render_mic(palette, cx))
-                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's.
-                    .when(session && !trading && super::session_voice::available(self), |bar| {
+                    // Voice mode (`session_voice.rs`): before the send circle, as the Assistant's, wherever this composer
+                    // can send.
+                    .when(code && !trading && super::session_voice::available(self), |bar| {
                         bar.child(super::session_voice::button(self, palette, cx))
                     })
                     // The panel's chat has it too (`chat_voice.rs`).

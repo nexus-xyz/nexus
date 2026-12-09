@@ -3328,7 +3328,11 @@ impl Workspace {
                 // A voice call's pane beside the session (`session_voice.rs`).
                 session_voice::beside(self, session, window, palette, cx)
             }
-            View::NewCode => self.render_new_code(palette, cx).into_any_element(),
+            View::NewCode => {
+                let home = self.render_new_code(palette, cx).into_any_element();
+                // A voice call opened here, before its session exists (`session_voice.rs`).
+                session_voice::beside(self, home, window, palette, cx)
+            }
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),
