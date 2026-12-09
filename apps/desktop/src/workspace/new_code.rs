@@ -2058,9 +2058,9 @@ impl Workspace {
                 palette,
             )
         });
+        // The strip's left half (`composer_strip.rs`): it shrinks before the launch chips on its right do.
         h_flex()
-            .w_full()
-            .px(px(4.))
+            .min_w_0()
             .gap(px(2.))
             .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
@@ -4235,8 +4235,8 @@ impl Workspace {
                         .children(self.render_setup_line(palette, cx))
                         .children(link_note)
                         .children(self.render_home_read_only(palette, cx))
-                        .child(self.composer.element())
-                        .child(self.render_where_line(false, palette, cx)),
+                        // The where line is the composer's strip (`composer_strip.rs`).
+                        .child(self.composer.element()),
                 )
                 .into_any_element();
         }
@@ -4271,12 +4271,7 @@ impl Workspace {
                                     .into_any_element(),
                             }),
                     )
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .w_full()
-                            .child(self.render_where_line(self.code_form.plain, palette, cx)),
-                    )
+                    // The where line is the composer's strip, under its box (`composer_strip.rs`).
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -4604,8 +4599,8 @@ pub(super) fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
-/// bottom edge), left- or right-aligned to the control.
+/// A menu opened from a launch chip in the composer's strip, under the box (`composer_strip.rs`): 8px under the chip,
+/// left- or right-aligned to it.
 pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };
@@ -4613,7 +4608,7 @@ pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement 
         deferred(
             anchored()
                 .anchor(if right { Anchor::TopRight } else { Anchor::TopLeft })
-                .offset(point(px(0.), px(18.)))
+                .offset(point(px(0.), px(8.)))
                 .snap_to_window_with_margin(px(8.))
                 .child(menu),
         )

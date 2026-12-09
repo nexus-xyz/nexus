@@ -232,21 +232,21 @@ impl Workspace {
             let x = origin.bounds.left();
             self.launch_motion.ghost.set(true);
             let head = self.render_launch_head(palette).into_any_element();
-            let below = if flight.chat {
-                // A new chat's column (`transcript.rs`): the where line 8px under the box, the starters 20px under it.
-                v_flex()
+            // The where line is the composer's strip now (`composer_strip.rs`): it travels with the box, so the
+            // measured origin already holds it and only what came after it is redrawn here.
+            let (below, below_gap) = if flight.chat {
+                // A new chat's column (`transcript.rs`): the starters 20px under the composer.
+                let below = v_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(20.))
-                    .child(div().w_full().child(self.render_where_line(true, palette, cx)))
-                    .children(self.render_starters(palette, cx))
+                    .children(self.render_starters(palette, cx));
+                (below, 20.)
             } else {
-                // A new Code session's column (`new_code.rs`): the where line and the setup line, then the
-                // recents and the starters. Home notes (a link, the owner) are not redrawn.
+                // A new Code session's column (`new_code.rs`): the setup line, then the recents and the starters.
+                // Home notes (a link, the owner) are not redrawn.
                 let gap = px(if flight.setup_line { 32. } else { 40. });
-                v_flex()
+                let below = v_flex()
                     .w_full()
-                    .child(self.render_where_line(self.code_form.plain, palette, cx))
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -258,7 +258,8 @@ impl Workspace {
                     .children(
                         self.render_starters(palette, cx)
                             .map(|starters| div().mt(gap).child(starters)),
-                    )
+                    );
+                (below, 0.)
             };
             self.launch_motion.ghost.set(false);
             let leaving = |child: AnyElement| div().w(width).opacity(frame.home).child(child).into_any_element();
@@ -272,7 +273,7 @@ impl Workspace {
                 ))
                 .child(Pinned::new(
                     leaving(below.into_any_element()),
-                    point(x, origin.bounds.bottom() + px(8. - frame.lift)),
+                    point(x, origin.bounds.bottom() + px(below_gap - frame.lift)),
                     false,
                     width,
                     origin.viewport,

@@ -116,6 +116,7 @@ pub(crate) mod commands_detach;
 mod compare_card;
 mod composer;
 mod composer_indent;
+mod composer_strip;
 #[cfg(test)]
 mod composer_switch_tests;
 #[cfg(test)]
