@@ -131,14 +131,17 @@ impl Workspace {
         cx: &mut App,
         change: impl FnOnce(&mut Entry, &mut App) -> R,
     ) -> Option<R> {
-        if self.open_chat.entries(cx).iter().any(|entry| entry.id == id) {
-            return self.open_chat.edit_entries(cx, |entries, cx| {
-                entries
-                    .iter_mut()
-                    .find(|entry| entry.id == id)
-                    .map(|entry| change(entry, cx))
-            });
-        }
+        // The open chat first, in one pass: `change` comes back when no entry there has the id.
+        let found = self.open_chat.edit_entries(cx, |entries, cx| {
+            match entries.iter_mut().find(|entry| entry.id == id) {
+                Some(entry) => Ok(change(entry, cx)),
+                None => Err(change),
+            }
+        });
+        let change = match found {
+            Ok(changed) => return Some(changed),
+            Err(change) => change,
+        };
         self.chat_turns
             .detached
             .values_mut()

@@ -473,7 +473,7 @@ impl Workspace {
                     .when(replaced, |column| {
                         column.opacity(super::message_editor::REPLACED_OPACITY)
                     })
-                    .child(self.render_entry(entry, ix, last, self.chat_edits.versions.row(ix), palette, cx))
+                    .child(self.render_entry(entry, entries, ix, last, self.chat_edits.versions.row(ix), palette, cx))
             }
             None => {
                 let loading = self.chat_open.loading;
@@ -706,9 +706,11 @@ impl Workspace {
             })
     }
 
+    /// Entry `entry`, at `position` among `entries`: the chat's, as the transcript's draw holds them (`transcript/view.rs`).
     fn render_entry(
         &self,
         entry: &Entry,
+        entries: &[Entry],
         position: usize,
         last: bool,
         version: super::message_versions::Row,
@@ -768,7 +770,7 @@ impl Workspace {
                     .is_some_and(|open| open.entry == entry.id && open.editor.is_none());
                 let prompt_actions = self.render_prompt_actions(entry, palette, cx);
                 let confirm = self.render_rewind_confirm(entry, palette, cx);
-                let editor = self.render_prompt_editor(entry, palette, cx);
+                let editor = self.render_prompt_editor(entry, entries, palette, cx);
                 // An edited question's ‹ 2 / 2 › shows at all times, before its actions; an earlier one's note under it.
                 let (switcher, earlier_note) = self.render_chat_versions(entry, version, palette, cx);
                 let column = v_flex().group(group.clone()).w_full().items_end().gap(px(4.));
