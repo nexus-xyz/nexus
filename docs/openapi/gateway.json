@@ -4517,23 +4517,22 @@
             "invalid_ui_signature": "The request's UI signature is invalid.",
             "missing_credential": "No sign-in credential was sent.",
             "proxy_signature_required": "The request needs a proxy signature.",
-            "ui_signature_required": "The request needs a UI signature.",
-            "unauthenticated": "Gateway could not authenticate the caller."
+            "ui_signature_required": "The request needs a UI signature."
           },
           "402": {
             "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
-            "payment_past_due": "The organization's payment is overdue.",
-            "payment_required": "The organization must resolve payment before the start."
+            "payment_past_due": "The organization's payment is overdue."
           },
           "403": {
             "agent_session_token": "This coding agent credential does not admit a cloud start.",
+            "agents_secret_refused": "The agents service credential cannot start cloud sessions or machines.",
             "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
             "client_scope": "The sign-in client lacks permission to start cloud machines.",
             "cloud_not_enabled": "The organization cannot use cloud machines.",
             "forbidden": "The caller cannot start cloud machines.",
             "gateway_access_denied": "This Gateway does not serve this organization.",
             "identity_unknown": "The signed-in identity is unknown to Nexus.",
-            "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
+            "machine_token_scope": "A machine credential cannot create another cloud machine on this route.",
             "module_key": "This credential is limited to models and connectors.",
             "not_a_member": "The signed-in person is not a member of the organization.",
             "not_in_team": "The caller is not a member of the team named for this start.",
@@ -4566,8 +4565,7 @@
           },
           "422": {
             "cloud_refused": "The provider rejected the machine request.",
-            "idempotency_key_reused": "This key names a different start request.",
-            "unprocessable": "The request is well formed but cannot be applied."
+            "idempotency_key_reused": "This key names a different start request."
           },
           "426": {
             "cli_too_old": "This Nexus CLI version can no longer use the service.",
@@ -4606,7 +4604,6 @@
             "upstream_error": "An upstream service did not answer successfully."
           },
           "503": {
-            "cloud_capacity": "The provider has no free machines.",
             "cloud_stopped": "New cloud machines are paused.",
             "cloud_unavailable": "Cloud compute is unavailable.",
             "database_busy": "The database is busy.",
@@ -6130,16 +6127,15 @@
             "invalid_ui_signature": "The request's UI signature is invalid.",
             "missing_credential": "No sign-in credential was sent.",
             "proxy_signature_required": "The request needs a proxy signature.",
-            "ui_signature_required": "The request needs a UI signature.",
-            "unauthenticated": "Gateway could not authenticate the caller."
+            "ui_signature_required": "The request needs a UI signature."
           },
           "402": {
             "budget_exceeded": "The person's cloud hours, budget or available credit cannot cover a new machine.",
-            "payment_past_due": "The organization's payment is overdue.",
-            "payment_required": "The organization must resolve payment before the start."
+            "payment_past_due": "The organization's payment is overdue."
           },
           "403": {
             "agent_session_token": "This coding agent credential does not admit a cloud start.",
+            "agents_secret_refused": "The agents service credential cannot start cloud sessions or machines.",
             "assistant_proof_refused": "The supplied assistant proof does not admit a cloud start.",
             "client_scope": "The sign-in client lacks permission to start cloud machines.",
             "cloud_not_enabled": "The organization cannot use cloud machines.",
@@ -6150,13 +6146,13 @@
             "forbidden": "The caller cannot start cloud machines.",
             "gateway_access_denied": "This Gateway does not serve this organization.",
             "identity_unknown": "The signed-in identity is unknown to Nexus.",
-            "machine_token_scope": "The machine credential cannot start outside its allowed scope.",
+            "machine_token_scope": "A machine credential cannot start outside its own session or request full access.",
             "module_key": "This credential is limited to models and connectors.",
             "not_a_member": "The signed-in person is not a member of the organization.",
             "not_in_team": "The caller is not a member of the team named for this start.",
             "operator_grant_invalid": "The operator grant is invalid or expired.",
             "operator_scope": "The operator grant does not admit this start.",
-            "person_only": "The request requires a person's sign-in.",
+            "person_only": "Delegated agent links and third-party app credentials cannot start a session with full access.",
             "personal_connectors_blocked": "The organization blocks personal connections.",
             "role_required": "The caller's role does not admit cloud starts."
           },
@@ -6194,8 +6190,7 @@
           },
           "422": {
             "cloud_refused": "The provider rejected the machine request.",
-            "idempotency_key_reused": "This key names a different start request.",
-            "unprocessable": "The request is well formed but cannot be applied."
+            "idempotency_key_reused": "This key names a different start request."
           },
           "426": {
             "cli_too_old": "This Nexus CLI version can no longer use the service.",
@@ -6234,7 +6229,6 @@
             "upstream_error": "An upstream service did not answer successfully."
           },
           "503": {
-            "cloud_capacity": "The provider has no free machines.",
             "cloud_stopped": "New cloud machines are paused.",
             "cloud_unavailable": "Cloud compute is unavailable.",
             "database_busy": "The database is busy.",
