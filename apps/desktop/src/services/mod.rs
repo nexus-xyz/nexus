@@ -18,6 +18,7 @@ pub(crate) mod dictation;
 pub(crate) mod docs;
 pub(crate) mod feedback;
 pub(crate) mod frame_prefetch;
+pub(crate) mod gateway_identity;
 pub(crate) mod github_cli;
 #[cfg(test)]
 pub(crate) mod guest;
