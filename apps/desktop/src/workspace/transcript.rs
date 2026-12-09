@@ -11,6 +11,9 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod view;
+pub(super) use view::ChatTranscript;
+
 use super::code_block;
 pub(crate) use super::code_block::RunCommand;
 use super::side_pane::Tool;
@@ -424,24 +427,20 @@ impl Workspace {
     }
 
     /// The chat's transcript: the list of messages, the fade under the title, the minimap, the find bar and the jump
-    /// to the latest. Drawn in its own pane (`pane.rs`).
-    pub(super) fn render_chat_scroll(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// to the latest. Drawn in its own view (`transcript/view.rs`), which draws each of the list's items (`item`).
+    pub(super) fn render_chat_scroll(
+        &self,
+        item: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let away = !self.chat_list.list.is_following_tail() && !self.chat_open.loading;
         let state = self.chat_list.list.clone();
         div()
             .relative()
             .flex_1()
             .min_h(px(0.))
-            .child(
-                list(
-                    self.chat_list.list.clone(),
-                    cx.processor(|this: &mut Self, ix: usize, window, cx| {
-                        let palette = Palette::for_choice(this.theme, window.appearance());
-                        this.render_chat_item(ix, palette, cx)
-                    }),
-                )
-                .size_full(),
-            )
+            .child(list(self.chat_list.list.clone(), item).size_full())
             .child(top_fade(palette))
             .child(self.render_chat_minimap(palette, cx))
             .when(self.find.open, |area| area.child(self.render_find_bar(palette, cx)))
@@ -452,7 +451,7 @@ impl Workspace {
     }
 
     /// One item of the chat's list, in the centered column: a message, or the tail after the last one.
-    fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_chat_item(&self, ix: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
         let top = px(if ix == 0 { 28. } else { 24. });
         let item = match self.open_chat.entries().get(ix) {
