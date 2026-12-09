@@ -43,7 +43,7 @@ pub fn label(zoom: f32) -> String {
 
 /// Apply the saved zoom and motion, and bind the zoom keys. Before the first window opens.
 pub fn start(cx: &mut App) {
-    gpui::set_ui_zoom(clamp(crate::paths::zoom()));
+    gpui::set_ui_zoom(clamp(super::saved::saved().zoom()));
     SYSTEM.store(crate::os_motion::reduces_motion(), Ordering::Relaxed);
     apply_motion(cx);
     follow_system(cx);
@@ -59,7 +59,7 @@ pub fn set(zoom: f32, cx: &mut App) {
     if zoom == gpui::ui_zoom() {
         return;
     }
-    crate::paths::save_zoom(zoom);
+    super::saved::saved().save_zoom(zoom);
     gpui::set_ui_zoom(zoom);
     // After the current event: the window it came from is busy until then.
     cx.defer(|cx| {
@@ -72,7 +72,7 @@ pub fn set(zoom: f32, cx: &mut App) {
 /// Turn the app's reduce motion switch on or off, and keep it. Motion stays reduced while the system asks for it. A
 /// failed save changes nothing: the switch and the motion keep the saved value.
 pub fn set_reduce_motion(on: bool, cx: &mut App) -> Result<(), String> {
-    crate::paths::save_reduce_motion(on)?;
+    super::saved::saved().save_reduce_motion(on)?;
     apply_motion(cx);
     Ok(())
 }
@@ -84,7 +84,7 @@ pub fn system_reduces_motion() -> bool {
 
 /// The app's switch, or the system's setting.
 fn apply_motion(cx: &mut App) {
-    cx.set_reduce_motion(crate::paths::reduce_motion() || system_reduces_motion());
+    cx.set_reduce_motion(super::saved::saved().reduce_motion() || system_reduces_motion());
 }
 
 /// Read the system's setting again every few seconds, off the UI thread; a change applies to every window.
