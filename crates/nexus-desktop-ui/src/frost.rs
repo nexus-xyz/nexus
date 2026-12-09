@@ -258,14 +258,14 @@ pub fn available() -> bool {
 }
 
 /// macOS's Accessibility › Display › Reduce transparency.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn os_reduces_transparency() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 /// Windows' Personalization › Colors › Transparency effects: `EnableTransparency` 0 under
 /// `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`. Missing means on.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(windows, not(any(test, feature = "test-support"))))]
 fn os_reduces_transparency() -> bool {
     const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
     const RRF_RT_REG_DWORD: u32 = 0x10;
@@ -302,8 +302,9 @@ fn os_reduces_transparency() -> bool {
 }
 
 /// Linux has no such setting. Tests never read the machine's: where it is on (the macOS CI runner), opening Settings
-/// read a change and applied it to every window, and the tests' windows are not the app's (`windows.rs`).
-#[cfg(any(test, not(any(target_os = "macos", windows))))]
+/// read a change and applied it to every window, and the tests' windows are not the app's (`windows.rs`). The app's
+/// tests build this crate without `cfg(test)`, so they turn on `test-support` instead.
+#[cfg(any(test, feature = "test-support", not(any(target_os = "macos", windows))))]
 fn os_reduces_transparency() -> bool {
     false
 }
