@@ -1722,6 +1722,7 @@ impl Workspace {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 reverted,
             }) => {
                 let turn = TurnFooter {
@@ -1732,6 +1733,7 @@ impl Workspace {
                     cost_usd: *cost_usd,
                     tokens: *tokens,
                     model: model.clone(),
+                    agent: *agent,
                     reverted: *reverted,
                     answer: turn_answer(&view.blocks, ix),
                 };
@@ -2773,6 +2775,7 @@ impl Workspace {
             cost_usd,
             tokens,
             model,
+            agent,
             reverted,
             answer,
         } = turn;
@@ -2876,8 +2879,9 @@ impl Workspace {
                         ("turn-line", seq as u64),
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
-                        self.code_session()
-                            .map(|session| super::new_code::agent_maker(session.agent)),
+                        agent
+                            .or_else(|| self.code_session().map(|session| session.agent))
+                            .map(super::new_code::agent_maker),
                         status == TurnStatus::Error,
                         frame,
                         palette,
@@ -3479,6 +3483,7 @@ struct TurnFooter {
     cost_usd: Option<f64>,
     tokens: u64,
     model: Option<String>,
+    agent: Option<nexus_workbench::event::SessionAgent>,
     reverted: bool,
     answer: Option<String>,
 }

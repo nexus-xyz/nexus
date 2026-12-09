@@ -424,6 +424,7 @@ impl SideChat {
                 cost_usd,
                 tokens,
                 model,
+                agent,
                 ..
             } => self.history_turn(
                 ix,
@@ -433,6 +434,7 @@ impl SideChat {
                 *cost_usd,
                 *tokens,
                 model.as_deref(),
+                agent.unwrap_or(self.summary.agent),
                 p,
                 cx,
             ),
@@ -764,6 +766,7 @@ impl SideChat {
         cost_usd: Option<f64>,
         tokens: u64,
         model: Option<&str>,
+        agent: nexus_workbench::event::SessionAgent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -810,7 +813,7 @@ impl SideChat {
                 ("side-turn", ix),
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
-                Some(crate::workspace::new_code::agent_maker(self.summary.agent)),
+                Some(crate::workspace::new_code::agent_maker(agent)),
                 status == TurnStatus::Error,
                 frame,
                 p,
