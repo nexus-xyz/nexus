@@ -291,11 +291,9 @@ impl Workspace {
 
     /// Chats and projects narrowed by the query. A project stays when its own name or branch matches (with all its
     /// sessions that match), or when a session does; one with no sessions stays when its name matches.
-    pub(super) fn filter_kept(&self, sb: &Sidebar) -> Kept<'_> {
+    pub(super) fn filter_kept<'a>(&'a self, sb: &'a Sidebar, chats: &'a [SessionSummary]) -> Kept<'a> {
         let query = sb.filter.query.as_str();
-        let chats = self
-            .chat_sessions
-            .list()
+        let chats = chats
             .iter()
             .filter(|chat| sb.filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
             .collect();
@@ -325,9 +323,19 @@ impl Workspace {
         Kept { chats, loose, projects }
     }
 
+    /// The sessions the filter keeps, without the chats: the empty workspace's (`loose`) and each project's.
+    pub(super) fn filter_kept_sessions<'a>(
+        &'a self,
+        sb: &'a Sidebar,
+    ) -> (Vec<&'a CodeSession>, Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) {
+        let kept = self.filter_kept(sb, &[]);
+        (kept.loose, kept.projects)
+    }
+
     /// Every row in the order drawn: chats, project sessions, then message hits.
-    fn filter_targets(&self, sb: &Sidebar) -> Vec<(Open, bool)> {
-        let kept = self.filter_kept(sb);
+    fn filter_targets(&self, sb: &Sidebar, cx: &App) -> Vec<(Open, bool)> {
+        let chats = self.chat_sessions.rows(cx);
+        let kept = self.filter_kept(sb, &chats);
         let mut targets: Vec<(Open, bool)> = super::sidebar::recent_rows(kept.chats, kept.loose)
             .iter()
             .map(|row| (row.open(), false))
@@ -459,8 +467,9 @@ impl Workspace {
         let Ok(hits) = results else {
             return;
         };
+        let chats = self.chat_sessions.rows(cx);
         let titled: Vec<String> = self
-            .filter_kept(sidebar)
+            .filter_kept(sidebar, &chats)
             .chats
             .iter()
             .map(|chat| chat.id.clone())
@@ -488,7 +497,7 @@ impl Workspace {
     pub(super) fn filter_open_row(&mut self, target: &Open, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Open::Chat(id) => {
-                let chat = self.chat_sessions.find(id).cloned().or_else(|| {
+                let chat = self.chat_sessions.state(cx).find(id).cloned().or_else(|| {
                     let hit = self
                         .sidebar
                         .state(cx)
@@ -531,7 +540,7 @@ impl Workspace {
             }
             "down" | "up" => {
                 let sidebar = self.sidebar.state(cx);
-                let targets = self.filter_targets(sidebar);
+                let targets = self.filter_targets(sidebar, cx);
                 if targets.is_empty() {
                     return true;
                 }
@@ -555,7 +564,7 @@ impl Workspace {
             }
             "enter" => {
                 let sidebar = self.sidebar.state(cx);
-                let targets = self.filter_targets(sidebar);
+                let targets = self.filter_targets(sidebar, cx);
                 let target = sidebar.filter.cursor.clone().or_else(|| targets.first().cloned());
                 if let Some((open, _)) = target {
                     self.filter_open_row(&open, window, cx);
