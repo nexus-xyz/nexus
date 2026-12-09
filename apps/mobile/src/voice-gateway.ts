@@ -20,7 +20,7 @@ const statusOf = (error: unknown) => {
 /**
  * The Gateway's voice: `say` turns a piece of text into MP3 bytes (`core.createVoiceSpeech`), written to the cache and
  * played with expo-audio, in turn, the next one downloading while one plays. `session` readies the audio first, as the
- * phone's voice does (iOS's solo ambient session). A 503 means the Gateway has no voice, and a 402
+ * phone's voice does (iOS's playback session, `SPEAKING_AUDIO`). A 503 means the Gateway has no voice, and a 402
  * (`voice_minutes_used_up`) that the voice minutes are used up, so this call and every later one use `fallback`; any
  * other failure says the rest of this answer with `fallback`.
  */

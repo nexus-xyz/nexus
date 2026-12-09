@@ -18,6 +18,7 @@ import {
   createVoiceMode,
   DENIED,
   hearing,
+  SPEAKING_AUDIO,
   voiceForTone,
   voiceOn,
   VOICE_WORD,
@@ -74,9 +75,9 @@ function phoneRecognizer(native: ExpoSpeechRecognitionModuleType): Recognizer {
 }
 
 /**
- * The phone's voice at the tone's pitch and rate. On iOS it speaks in the app's own audio session, set to solo ambient
- * first: the silent switch mutes it, and the captions still carry the words. Android speaks on the media stream, so
- * its media volume sets it.
+ * The phone's voice at the tone's pitch and rate. On iOS it speaks in the app's own audio session, set to playback
+ * first (`SPEAKING_AUDIO`), so the silent switch does not mute it. Android speaks on the media stream, so its media
+ * volume sets it.
  */
 function phoneSpeaker(tone: string | null | undefined): Speaker {
   const { pitch, rate } = VOICES[voiceForTone(tone)];
@@ -84,7 +85,7 @@ function phoneSpeaker(tone: string | null | undefined): Speaker {
   return {
     speak(words, events) {
       const mine = ++speaking;
-      const session = Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : undefined;
+      const session = Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : undefined;
       void Promise.all([phoneVoice(), session?.catch(() => undefined)]).then(([voice]) => {
         if (mine !== speaking) return;
         const chunks = speechChunks(words, Speech.maxSpeechInputLength);
@@ -208,7 +209,7 @@ export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?:
             return core.createVoiceSpeech(words, signal);
           },
           phoneSpeaker(tone),
-          () => (Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : Promise.resolve()),
+          () => (Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : Promise.resolve()),
         ),
         onDevice,
         allow: () => allowHearing(onDevice),
