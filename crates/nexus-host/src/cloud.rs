@@ -20,6 +20,10 @@
 //! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
+//! A machine made for a session that started from a project also names the project and its saved setup script:
+//! `"project": { "projectId", "version", "script" }`. The script replaces the primary's own `.agents/setup`, as a
+//! setup check's does. `script` is null when the project has no saved script: the primary's own `.agents/setup` runs.
+//!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
 //! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
 //! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
@@ -65,9 +69,25 @@ pub struct CloudFile {
     /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
     #[serde(default)]
     pub check: Option<crate::setup_check::CheckFile>,
+    /// The project a session started from, and its saved setup script, when Gateway made the machine for one
+    /// ([`ProjectFile`]).
+    #[serde(default)]
+    pub project: Option<ProjectFile>,
     /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
     #[serde(default)]
     pub push: Option<PushFile>,
+}
+
+/// `cloud.json`'s `project`: the project a session started from, and the project's saved setup script and its version.
+/// Both are null when the project has no saved script: the primary's own `.agents/setup` runs.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFile {
+    pub project_id: String,
+    #[serde(default)]
+    pub version: Option<i32>,
+    #[serde(default)]
+    pub script: Option<String>,
 }
 
 /// `cloud.json`'s `push`: Gateway's sealed grant for the session's repositories. It is no credential: it opens only
@@ -172,6 +192,18 @@ impl CloudFile {
         serde_json::from_str::<CloudFile>(&text)
             .ok()
             .filter(|file| !file.machine_id.trim().is_empty())
+    }
+
+    /// The saved setup script that replaces the primary's own `.agents/setup`, if any. A setup check runs the script
+    /// it checks (none: the repository's own). Else a project session runs its project's saved script. A blank script
+    /// is none.
+    pub fn setup_script(&self) -> Option<String> {
+        let script = match (&self.check, &self.project) {
+            (Some(check), _) => check.script.clone(),
+            (None, Some(project)) => project.script.clone(),
+            (None, None) => None,
+        };
+        script.filter(|script| !script.trim().is_empty())
     }
 }
 
@@ -316,10 +348,16 @@ pub async fn begin_setup(
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
-    // A setup check runs the project's saved script, when it has one, and reports how it went.
+    // `.agents/setup` and `.agents/resume` get the project's secrets, asked of Nexus as each starts.
     server
         .api
-        .set_cloud_setup_script(file.check.as_ref().and_then(|check| check.script.clone()));
+        .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
+            cloud: sources.cloud.clone(),
+            credentials: sources.credentials.clone(),
+        }));
+    // A setup check, or a session started from a project, runs the project's saved script in place of the primary's
+    // own `.agents/setup`, when the project has one. A check also reports how it went.
+    server.api.set_cloud_setup_script(file.setup_script());
     let repo = primary.repo.clone();
     server
         .api
@@ -581,6 +619,50 @@ mod tests {
         assert_eq!(token_error(refused(502)), TokenError::Failed("no".into()));
     }
 
+    fn cloud_file(text: &str) -> CloudFile {
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_project_session_runs_its_project_saved_script() {
+        let file = cloud_file(
+            r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g"},
+                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps"}}"#,
+        );
+        assert_eq!(
+            file.project,
+            Some(ProjectFile {
+                project_id: "prj_abcdefghijkl".into(),
+                version: Some(4),
+                script: Some("make deps".into()),
+            })
+        );
+        assert_eq!(file.setup_script(), Some("make deps".into()));
+        // No saved script, or a blank one: the primary's own `.agents/setup` runs.
+        for project in [
+            r#"{"projectId":"prj_abcdefghijkl","version":null,"script":null}"#,
+            r#"{"projectId":"prj_abcdefghijkl"}"#,
+            r#"{"projectId":"prj_abcdefghijkl","version":2,"script":"  \n"}"#,
+        ] {
+            let file = cloud_file(&format!(r#"{{"machineId":"m1","project":{project}}}"#));
+            assert_eq!(file.setup_script(), None, "{project}");
+        }
+        // A machine from a repository alone, as before projects.
+        assert_eq!(cloud_file(r#"{"machineId":"m1"}"#).setup_script(), None);
+    }
+
+    #[test]
+    fn a_setup_check_runs_the_script_it_checks() {
+        let check = cloud_file(r#"{"machineId":"m1","check":{"projectId":"prj_1","version":3,"script":"make deps"}}"#);
+        assert_eq!(check.setup_script(), Some("make deps".into()));
+        // A check of the repository's own setup runs it, whatever else the file names.
+        let own = cloud_file(
+            r#"{"machineId":"m1","check":{"projectId":"prj_1","version":null,"script":null},
+                "project":{"projectId":"prj_1","version":3,"script":"make deps"}}"#,
+        );
+        assert_eq!(own.setup_script(), None);
+    }
+
     #[test]
     fn a_cloud_file_needs_a_machine() {
         let dir = std::env::temp_dir().join(format!("nh-cloudfile-{}", std::process::id()));
@@ -595,6 +677,7 @@ mod tests {
                 gateway_url: Some("https://gw".into()),
                 setup: None,
                 check: None,
+                project: None,
                 push: None,
             })
         );
