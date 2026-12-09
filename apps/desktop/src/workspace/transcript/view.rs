@@ -57,7 +57,7 @@ impl ChatTranscript {
         entries.update(cx, |entries, cx| {
             workspace.update(cx, |workspace, cx| {
                 let palette = Palette::for_choice(workspace.theme, window.appearance());
-                workspace.render_chat_item(ix, entries.list(), palette, cx)
+                workspace.render_chat_item(ix, entries.list(), palette, window, cx)
             })
         })
     }
