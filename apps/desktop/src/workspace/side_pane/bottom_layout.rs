@@ -13,7 +13,7 @@ pub(super) const LEAST: f32 = 120.;
 /// Whether the panel shows, and how.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Show {
+pub(in crate::workspace) enum Show {
     #[default]
     Hidden,
     Shown,
@@ -23,7 +23,7 @@ pub(super) enum Show {
 
 /// One project's layout. The default is what Reset Layout restores.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct Layout {
+pub(in crate::workspace) struct Layout {
     pub show: Show,
     /// The height the person dragged the top edge to; None is a third of the room.
     #[serde(default, skip_serializing_if = "Option::is_none")]

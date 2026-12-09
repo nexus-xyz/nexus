@@ -204,6 +204,11 @@ fn the_terminal_tool_and_new_terminal_open_the_panel_not_the_workbench(cx: &mut 
         assert_eq!(set.read(cx).listed(cx).len(), 3);
     });
     draw(cx);
-    assert!(cx.debug_bounds("terminal-strip").is_some(), "its tabs show from two up");
+    assert!(shown(&workspace, cx), "the panel stays after the draw");
+    assert!(cx.debug_bounds("bottom-panel").is_some(), "the panel is drawn");
+    assert!(
+        cx.debug_bounds("terminal-surface").is_some(),
+        "the chosen terminal draws in the panel"
+    );
     workspace.update_in(cx, |workspace, _, _| workspace.side.clear_private_terminals());
 }

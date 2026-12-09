@@ -194,8 +194,8 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
         workspace.browser_detach_key(THREAD, cx).expect("original Browser key")
     });
     let source_window = workspace.update_in(cx, |workspace, window, cx| {
-        // Leaving the last attached tool may open the real Shell fallback. This fixture
-        // exercises its normal view construction without an OS PTY waking the test scheduler.
+        // Leaving the last attached tool opens no Shell fallback: terminals live in the bottom panel.
+        // Fixture views still keep any shell from waking the test scheduler with an OS PTY.
         workspace.fixture_terminal_views();
         assert_eq!(workspace.fixture_private_terminal_count(), 0);
         workspace.new_chat(window, cx);
@@ -203,9 +203,10 @@ fn both_return_tickets_survive_internal_navigation_and_restore_once_in_real_rend
     });
     draw(source_window, cx);
     workspace.read_with(cx, |workspace, _| {
-        assert!(
-            workspace.fixture_private_terminal_count() > 0,
-            "the actual Chat-route fallback constructed an isolated terminal view"
+        assert_eq!(
+            workspace.fixture_private_terminal_count(),
+            0,
+            "the Chat route starts no shell in the Workbench"
         );
     });
     let pending_seen = Rc::new(Cell::new(false));

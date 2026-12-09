@@ -268,10 +268,15 @@ impl Workspace {
             return Err("The session is still opening. Try the terminal again in a moment.".into());
         }
         let remote = self.side.server.is_some();
-        let key = if remote || matches!(scope, Scope::Home | Scope::Chat(_)) {
-            self.side.terminal_key()
-        } else {
-            self.scope_folder(scope)?.path
+        let key = match scope {
+            _ if remote => self.side.terminal_key(),
+            Scope::Home | Scope::Chat(_) => self.side.terminal_key(),
+            Scope::Project(_) => self.scope_folder(scope)?.path,
+            // A session whose folder is not known yet keeps the Workbench's folder, as its Terminal did.
+            Scope::Session(_) => match self.scope_folder(scope) {
+                Ok(folder) => folder.path,
+                Err(_) => self.side.terminal_key(),
+            },
         };
         if let Some((set, _)) = self.side.terminals.get(&key) {
             let set = set.clone();

@@ -291,7 +291,11 @@ fn project_ide_handoff(cx: &mut TestAppContext, different_worktree: bool) {
     let session_files = attached(&workspace, cx).expect("stored session Files");
     if different_worktree {
         assert!(session_files.read_with(cx, |files, _| files.fixture_preview().is_none()));
-        assert!(workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().is_none()));
+        // The project's layout keeps the panel; it shows the session worktree's own shell.
+        assert_ne!(
+            workspace.read_with(cx, |workspace, _| workspace.bottom_terminal().cloned()),
+            Some(terminal.clone())
+        );
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_new_code_in(source.project.clone(), window, cx)
         });
@@ -533,17 +537,13 @@ fn ide_terminal_opens_a_project_shell_and_resizes_with_the_files_tree(cx: &mut T
         workspace.open_in_files("hello.rs".into(), None, window, cx);
     });
     click("toggle-code-ide", cx);
+    // The Workbench's Terminal opens the bottom panel; the Workbench stays closed.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.pick_tool(crate::workspace::side_pane::Tool::Terminal, window, cx);
-        workspace.toggle_maximize_side(window, cx);
     });
     draw(cx);
-    assert!(cx.debug_bounds("side-pane").is_some());
-    let chat = cx.debug_bounds("ide-chat").unwrap();
-
-    click("toggle-bottom-panel", cx);
-    draw(cx);
     assert!(cx.debug_bounds("side-pane").is_none());
+    let chat = cx.debug_bounds("ide-chat").unwrap();
     let terminal = cx.debug_bounds("bottom-panel").expect("integrated terminal");
     let surface = cx.debug_bounds("terminal-surface").expect("the shell itself");
     let editor = cx.debug_bounds("ide-editor").expect("files stay in view");

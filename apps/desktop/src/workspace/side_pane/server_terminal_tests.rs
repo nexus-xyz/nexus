@@ -172,8 +172,15 @@ fn a_project_command_on_a_server_session_runs_in_a_shell_there(cx: &mut TestAppC
     let (workspace, cx) = fixture(Some("box"), opens, cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_in_side_terminal("npm run dev", Some("Dev server"), window, cx);
-        assert!(workspace.side.open && workspace.side.tool == Tool::Terminal);
-        let set = workspace.side.terminal().cloned().expect("the server's terminals");
+        let set = workspace
+            .bottom_terminal()
+            .cloned()
+            .expect("the server's terminals, in the bottom panel");
+        assert!(set.read(cx).on_a_server());
+        assert!(
+            !workspace.side.showing(Tool::Terminal),
+            "the shell moved out of the Workbench"
+        );
         // The open Workbench already had a shell there; the command gets a terminal of its own beside it.
         assert_eq!(
             set.read(cx).listed(cx).last(),
