@@ -816,6 +816,7 @@ impl CodeRunner {
                 notifier: Some(Arc::new(crate::notify::GpuiNotifier)),
             }));
         }
+        workbench.set_reply_streaming(settings.reply_streaming());
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
@@ -1236,6 +1237,7 @@ impl CodeRunner {
             reload_linked_limits(&self.runtime, remote);
         }
         apply_accounts(workbench, settings);
+        workbench.set_reply_streaming(settings.reply_streaming());
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
             log::warn!("branch prefix: {error}");
         }
