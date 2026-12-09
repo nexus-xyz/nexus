@@ -39,7 +39,7 @@ fn notice() {
     let Some(data) = crate::paths::data_dir() else { return };
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        crate::code_run::runtime().block_on(async {
+        super::runtime::runtime().block_on(async {
             let _ = tokio::time::timeout(NOTICE, nexus_workbench::device_link::will_sleep(&data)).await;
         });
         let _ = done.send(());
