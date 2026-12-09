@@ -549,7 +549,7 @@ field when you submit a build. This text is the only copy: change it here first,
 > Nexus is the open-source multi-model coding agent. An organization's people use AI models from several providers
 > under the organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
 >
-> Sign-in: tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
+> Sign-in: tick the terms agreement checkbox, then tap "Sign in with email". Enter the demo account's email and password from the Sign-in information.
 > Tap Continue. If the sheet asks you to confirm the account, tap Continue again.
 > The sheet closes and the app opens the demo organization.
 >
