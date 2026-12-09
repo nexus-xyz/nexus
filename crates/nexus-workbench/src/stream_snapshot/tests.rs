@@ -91,6 +91,8 @@ fn producer() -> Arc<Live> {
             unwritten: None,
             usage_written: None,
             streamed: HashMap::new(),
+            replies: crate::reply_stream::ReplyFilter::default(),
+            reply_timer: false,
             stderr: String::new(),
             explained: false,
             requests: 0,
