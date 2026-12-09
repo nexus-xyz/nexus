@@ -411,8 +411,8 @@ actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
 pub(crate) use side_pane::ide_selection::AddSelectionToChat;
 pub use side_pane::{
-    MaximizeTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, SideTool7,
-    ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
+    MaximizeTerminal, NewTerminal, ResetLayout, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6,
+    SideTool7, ToggleChatBrowser, ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
 };
 pub use stash::StashPrompt;
 
@@ -3018,6 +3018,7 @@ impl Workspace {
                         })
                         .children(self.render_ide_toggle(palette, cx))
                         .children(self.render_bottom_panel_toggle(palette, cx))
+                        .children(self.render_ide_terminal_toggle(palette, cx))
                         .children(self.render_ide_chat_toggle(palette, cx))
                         .children(
                             (!self.workbench_hidden())
