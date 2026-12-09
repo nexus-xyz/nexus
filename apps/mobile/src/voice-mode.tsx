@@ -18,6 +18,7 @@ import {
   createVoiceMode,
   DENIED,
   hearing,
+  SPEAKING_AUDIO,
   voiceForTone,
   voiceOn,
   VOICE_WORD,
@@ -74,9 +75,9 @@ function phoneRecognizer(native: ExpoSpeechRecognitionModuleType): Recognizer {
 }
 
 /**
- * The phone's voice at the tone's pitch and rate. On iOS it speaks in the app's own audio session, set to solo ambient
- * first: the silent switch mutes it, and the captions still carry the words. Android speaks on the media stream, so
- * its media volume sets it.
+ * The phone's voice at the tone's pitch and rate. On iOS it speaks in the app's own audio session, set to playback
+ * first (`SPEAKING_AUDIO`), so the silent switch does not mute it. Android speaks on the media stream, so its media
+ * volume sets it.
  */
 function phoneSpeaker(tone: string | null | undefined): Speaker {
   const { pitch, rate } = VOICES[voiceForTone(tone)];
@@ -84,7 +85,7 @@ function phoneSpeaker(tone: string | null | undefined): Speaker {
   return {
     speak(words, events) {
       const mine = ++speaking;
-      const session = Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : undefined;
+      const session = Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : undefined;
       void Promise.all([phoneVoice(), session?.catch(() => undefined)]).then(([voice]) => {
         if (mine !== speaking) return;
         const chunks = speechChunks(words, Speech.maxSpeechInputLength);
@@ -208,7 +209,7 @@ export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?:
             return core.createVoiceSpeech(words, signal);
           },
           phoneSpeaker(tone),
-          () => (Platform.OS === "ios" ? setAudioModeAsync({ playsInSilentMode: false, allowsRecording: false, interruptionMode: "doNotMix" }) : Promise.resolve()),
+          () => (Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : Promise.resolve()),
         ),
         onDevice,
         allow: () => allowHearing(onDevice),
@@ -275,6 +276,7 @@ export function useVoiceMode(ask: (words: string) => Promise<VoiceReply>, tone?:
 /** A18 on the phone: the mark at 96 px, its word, the two captions, and Type · Talk · End at the foot. */
 export function VoiceModeView({ view, theme, bottom, onType }: { view: VoiceView; theme: Theme; bottom: number; onType: () => void }) {
   const spoken = useRef<ComponentRef<typeof ScrollView>>(null);
+  const yours = useRef<ComponentRef<typeof ScrollView>>(null);
   const { state } = view;
   const assistant = useAssistantName();
   const talkLabel = state === "listening" ? "Stop listening" : state === "speaking" ? `Talk over ${assistant}` : "Talk";
@@ -288,7 +290,12 @@ export function VoiceModeView({ view, theme, bottom, onType }: { view: VoiceView
         </Text>
       </View>
       <View style={styles.captions}>
-        {view.heard ? <Text style={[styles.you, { color: theme.muted }]} numberOfLines={3}>{view.heard}</Text> : null}
+        {view.heard ? (
+          // The person's live words: three lines show, scrolled to the newest words.
+          <ScrollView ref={yours} style={styles.heard} showsVerticalScrollIndicator={false} onContentSizeChange={() => yours.current?.scrollToEnd({ animated: false })}>
+            <Text style={[styles.you, { color: theme.muted }]}>{view.heard}</Text>
+          </ScrollView>
+        ) : null}
         {view.said ? (
           // Nexus's words grow piece by piece as it speaks: six lines show, scrolled to the piece it says now.
           <ScrollView ref={spoken} style={styles.spoken} showsVerticalScrollIndicator={false} onContentSizeChange={() => spoken.current?.scrollToEnd({ animated: true })}>
@@ -344,6 +351,7 @@ const styles = StyleSheet.create({
   you: { ...text.secondary, fontFamily: font.regular },
   nexus: { ...text.lg, fontFamily: font.regular },
   spoken: { flexGrow: 0, maxHeight: text.lg.lineHeight * 6 },
+  heard: { flexGrow: 0, maxHeight: text.secondary.lineHeight * 3 },
   link: { fontFamily: font.medium, textDecorationLine: "underline" },
   mute: { alignSelf: "center", minWidth: 88, minHeight: 44, alignItems: "center", justifyContent: "center" },
   foot: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

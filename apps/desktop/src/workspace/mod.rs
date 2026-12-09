@@ -662,7 +662,7 @@ pub struct Workspace {
     /// The moving background's clock and latest frame (`backdrop.rs`).
     backdrop_motion: backdrop::Motion,
     /// The chat list and the archived chats (`chat_sessions.rs`).
-    chat_sessions: chat_sessions::ChatSessions,
+    chat_sessions: chat_sessions::ChatList,
     /// The open chat's id and the title over the main area, its entries, the next entry's id and whether it is
     /// archived (`open_chat.rs`).
     open_chat: open_chat::OpenChat,
@@ -1202,7 +1202,7 @@ impl Workspace {
             menu_side: Default::default(),
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
-            chat_sessions: chat_sessions::ChatSessions::default(),
+            chat_sessions: chat_sessions::ChatList::new(cx, |_, cx| cx.notify()),
             open_chat: open_chat::OpenChat::new("New chat".into()),
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
@@ -1771,10 +1771,10 @@ impl Workspace {
             }
             Event::Sessions(answer) => {
                 let read = answer.is_ok();
-                self.chat_sessions.load_result(answer);
+                self.chat_sessions.edit(cx, |sessions| sessions.load_result(answer));
                 if read {
                     self.measure_ready(cx);
-                    self.preload_chats();
+                    self.preload_chats(cx);
                 }
             }
             Event::Models(models) => {
@@ -1832,11 +1832,13 @@ impl Workspace {
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
                 self.open_chat.set_title(title.clone().into());
-                self.chat_sessions.add_first(SessionSummary {
-                    id,
-                    title,
-                    day: Some(crate::model::today()),
-                    at_ms: Some(crate::code::now_ms()),
+                self.chat_sessions.edit(cx, |sessions| {
+                    sessions.add_first(SessionSummary {
+                        id,
+                        title,
+                        day: Some(crate::model::today()),
+                        at_ms: Some(crate::code::now_ms()),
+                    })
                 });
             }
             Event::Asked { turn, .. } if self.chat_turns.asking == Some(turn) => {
@@ -3736,7 +3738,7 @@ impl Render for Workspace {
             return div()
                 .id("panel-text-menu")
                 .size_full()
-                .child(self.usage_listener(window))
+                .child(usage::listener(self.panel, &self.view, window))
                 .child(crate::selection::release_ends_selection())
                 .child(self.render_panel(window, cx))
                 .context_menu(message_text::selection_menu)
@@ -3947,7 +3949,7 @@ impl Render for Workspace {
                     .child(self.render_backdrop_layer(palette, cx))
                     .when(!ide, |root| root.children(self.render_sidebar_card(look)))
             })
-            .child(self.usage_listener(window))
+            .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
             .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
             .children(self.render_offline_strip(palette))

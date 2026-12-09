@@ -382,7 +382,7 @@ impl Workspace {
             .open_chat
             .is(&id)
             .then(|| self.open_chat.set_title(title.clone().into()));
-        self.chat_sessions.rename(&id, &title);
+        self.chat_sessions.edit(cx, |sessions| sessions.rename(&id, &title));
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "title": title })));
         fetch(cx, request, move |this, answer, cx| {
             if let Err(error) = answer {
@@ -408,7 +408,7 @@ impl Workspace {
             self.open_chat.set_archived(archived);
         }
         if archived {
-            self.chat_sessions.remove(&id);
+            self.chat_sessions.edit(cx, |sessions| sessions.remove(&id));
         }
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "archived": archived })));
         fetch(cx, request, move |this, answer, cx| {
@@ -431,7 +431,7 @@ impl Workspace {
         self.cancel_chat(&id);
         self.overlay.close_chat_menu();
         self.overlay.close_row_menu();
-        self.chat_sessions.remove(&id);
+        self.chat_sessions.edit(cx, |sessions| sessions.remove(&id));
         let request = account_gateway.request(Verb::Delete, chat_path(&id), None);
         fetch(cx, request, |this, answer, cx| {
             if let Err(error) = answer {
