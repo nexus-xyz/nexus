@@ -544,25 +544,25 @@ impl Workspace {
                 self.find_page_item(cx);
             }
             ParkedArtifact::Version { id, version, block } => {
-                self.page_opening = block;
-                self.page_opening_auto = false;
+                self.page_open.block = block;
+                self.page_open.auto = false;
                 if self.show_kept_page(&format!("{id}@{version}"), cx) {
                     return;
                 }
                 let Some(account_gateway) = self.account_gateway() else {
-                    self.page_opening = None;
+                    self.page_open.block = None;
                     return;
                 };
                 let path = self.page_path(&id, cx);
                 self.side
                     .artifacts
-                    .request(path.clone(), true, self.page_opening.clone());
+                    .request(path.clone(), true, self.page_open.block.clone());
                 account_gateway.frame_page_version(id, version, path);
             }
             ParkedArtifact::Media(path) => self.open_answer_media(&path, window, cx),
             ParkedArtifact::Frame { frame, block } => {
-                self.page_opening = block;
-                self.page_opening_auto = false;
+                self.page_open.block = block;
+                self.page_open.auto = false;
                 self.open_page(frame, window, cx);
             }
             ParkedArtifact::Text(chat) => self.open_chat_text(chat, cx),
@@ -574,7 +574,7 @@ impl Workspace {
         match self.side.artifacts.land(&frame.path) {
             Landing::Unasked => self.open_page(frame, window, cx),
             Landing::Here { restore, block } => {
-                self.page_opening = block;
+                self.page_open.block = block;
                 self.open_page(frame, window, cx);
                 if restore {
                     self.side.page_returned(self.page.is_some());
@@ -582,8 +582,8 @@ impl Workspace {
             }
             Landing::Elsewhere { scope, block } => {
                 // The answer is for a scope the person left: what is opening here is not it.
-                self.page_opening_auto = false;
-                self.library_opening = None;
+                self.page_open.auto = false;
+                self.library.opening = None;
                 self.park_arrival(scope, ParkedArtifact::Frame { frame, block });
             }
         }
@@ -594,7 +594,7 @@ impl Workspace {
         match self.side.artifacts.land(&chat.path) {
             Landing::Unasked | Landing::Here { .. } => self.open_chat_text(chat, cx),
             Landing::Elsewhere { scope, .. } => {
-                self.library_opening = None;
+                self.library.opening = None;
                 self.park_arrival(scope, ParkedArtifact::Text(chat));
             }
         }
@@ -609,7 +609,7 @@ impl Workspace {
     pub(super) fn artifact_requested(&mut self, path: String) -> String {
         self.side
             .artifacts
-            .request(path.clone(), false, self.page_opening.clone());
+            .request(path.clone(), false, self.page_open.block.clone());
         path
     }
 
@@ -668,7 +668,7 @@ impl Workspace {
     pub(super) fn drop_kept_pages(&mut self) {
         self.kept_pages.clear();
         self.side.artifacts.clear();
-        self.page_versions.clear();
+        self.page_open.versions.clear();
     }
 
     /// Note the version `key` (`page@version`) names as one the stepper can reach.
@@ -676,7 +676,7 @@ impl Workspace {
         if let Some((page, version)) = key.and_then(|key| key.rsplit_once('@'))
             && let Ok(version) = version.parse()
         {
-            self.page_versions.saw(page, version);
+            self.page_open.versions.saw(page, version);
         }
     }
 
@@ -689,11 +689,11 @@ impl Workspace {
         let KeptPage { mut panel, .. } = self.kept_pages.remove(at);
         self.saw_page_version(Some(key));
         self.keep_shown_page(cx);
-        if let Some(block) = self.page_opening.take() {
+        if let Some(block) = self.page_open.block.take() {
             panel.block = Some(block);
         }
-        self.page_opening_auto = false;
-        self.library_opening = None;
+        self.page_open.auto = false;
+        self.library.opening = None;
         // The version is as it was; its comments may not be.
         if let Some((rail, _)) = &panel.comments {
             rail.update(cx, |rail, cx| rail.reload(cx));
@@ -710,8 +710,7 @@ impl Workspace {
     /// Show `frame` in the Workbench's Artifacts tab, replacing what was there.
     pub(super) fn open_page(&mut self, frame: PageFrame, window: &mut Window, cx: &mut Context<Self>) {
         if !self.accepts_automatic_page(&frame.path, window.is_window_active()) {
-            self.page_opening_auto = false;
-            self.page_opening = None;
+            self.page_open.stop();
             cx.notify();
             return;
         }
@@ -749,7 +748,7 @@ impl Workspace {
             } else {
                 frame.path.clone()
             },
-            auto: std::mem::take(&mut self.page_opening_auto),
+            auto: std::mem::take(&mut self.page_open.auto),
         };
         self.saw_page_version(frame.version_key.as_deref());
         let (view, loading, title) = self.page_view(&source, window, cx);
@@ -765,11 +764,11 @@ impl Workspace {
             title: frame.title.filter(|_| named).unwrap_or_else(|| "Page".into()).into(),
             link,
             content: Content::Web(view),
-            block: self.page_opening.take(),
+            block: self.page_open.block.take(),
             version_key: frame.version_key,
             page_id,
             view: kept_view,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,
@@ -1090,7 +1089,7 @@ impl Workspace {
             version_key: None,
             page_id: None,
             view: None,
-            opened_row: self.library_opening.take(),
+            opened_row: self.library.opening.take(),
             item: None,
             shared: false,
             board_pending: None,

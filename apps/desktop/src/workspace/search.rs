@@ -947,7 +947,7 @@ impl Workspace {
             PageFocus::Composer => self.focus_composer(window, cx),
             PageFocus::Workspace => window.focus(&self.focus, cx),
             PageFocus::Own => match self.view {
-                View::Library => self.library_search.update(cx, |state, cx| state.focus(window, cx)),
+                View::Library => self.library.search.update(cx, |state, cx| state.focus(window, cx)),
                 View::Models => self.models_page.search.update(cx, |state, cx| state.focus(window, cx)),
                 _ => {}
             },
@@ -1058,7 +1058,7 @@ impl Workspace {
                 } else if hit.entity == "artifact" {
                     let Some(account) = self.account_gateway() else { return };
                     // In the Workbench's Artifacts tab, as a Code session opens it.
-                    self.page_opening_auto = false;
+                    self.page_open.auto = false;
                     // The engine starts while Gateway answers with the page's address.
                     crate::web::warm();
                     account.frame_artifact(hit.id.clone(), hit.url.clone());

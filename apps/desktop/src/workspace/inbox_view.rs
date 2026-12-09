@@ -462,7 +462,7 @@ impl Workspace {
                     Some(account) => format!("/app/{}/artifacts/{id}", account.org),
                     None => format!("/app?next=/artifacts/{id}"),
                 };
-                self.page_opening_auto = false;
+                self.page_open.auto = false;
                 // The engine starts while Gateway answers with the page's address.
                 crate::web::warm();
                 account_gateway.frame_artifact(id.clone(), path);

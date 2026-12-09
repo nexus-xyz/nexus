@@ -219,6 +219,7 @@ mod page_comment_rules;
 mod page_comments;
 mod page_header;
 mod page_loading;
+mod page_opening;
 mod page_panel;
 mod palette_view;
 mod pane;
@@ -734,15 +735,8 @@ pub struct Workspace {
     /// The open page of `pages/`, as a place or a section of Settings.
     native_page: Option<(crate::pages::PageId, AnyView)>,
     models_page: models_view::ModelsState,
-    library_search: Entity<InputState>,
-    /// The library row being opened, until its page or text arrives.
-    library_opening: Option<String>,
-    /// A chat answer's page (id, version) being opened, until its frame arrives.
-    page_opening: Option<(String, u32)>,
-    /// The newest version seen of each page, for the Artifacts header's version stepper (`artifact_switcher.rs`).
-    page_versions: artifact_switcher::PageVersions,
-    /// Whether that page opens on its own, beside a running chat: it does not start in full view.
-    page_opening_auto: bool,
+    /// The page being opened and the versions seen of each page (`page_opening.rs`).
+    page_open: page_opening::PageOpening,
     inbox_state: inbox_view::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
@@ -1254,18 +1248,14 @@ impl Workspace {
             pull_card: pull_card::PullCard::new(cx),
             panes: Some(center_pane),
             transcripts,
-            library: library_view::LibraryState::new(),
+            library: library_view::LibraryState::new(library_search),
             settings: settings_view::SettingsState::new(window, cx),
             setup: Default::default(),
             native_page: None,
             assistant: Default::default(),
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
-            library_search,
-            library_opening: None,
-            page_opening: None,
-            page_versions: Default::default(),
-            page_opening_auto: false,
+            page_open: Default::default(),
             inbox_state: inbox_view::InboxState::new(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
@@ -1934,14 +1924,13 @@ impl Workspace {
                 // The panel takes the Library row it came from, for its ⋯; a page refused here clears it. A page whose
                 // scope the person left meanwhile waits there (`artifact_slots.rs`).
                 self.page_framed(frame, window, cx);
-                self.library_opening = None;
+                self.library.opening = None;
             }
             Event::Framed(Err(error)) => {
                 self.artifact_failed();
-                self.page_opening = None;
-                self.page_opening_auto = false;
+                self.page_open.stop();
                 let note: SharedString = format!("The artifact did not open: {error}").into();
-                if self.library_opening.take().is_some() {
+                if self.library.opening.take().is_some() {
                     if !self.library_open_failed(note.clone()) {
                         self.library.note = Some(note);
                     }
@@ -1956,7 +1945,7 @@ impl Workspace {
             Event::ChatText(Ok(chat)) => self.chat_text_arrived(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.artifact_failed();
-                self.library_opening = None;
+                self.library.opening = None;
                 let note: SharedString = format!("The chat did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
                     self.library.note = Some(note);

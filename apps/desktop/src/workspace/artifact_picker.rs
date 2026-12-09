@@ -426,13 +426,13 @@ impl Workspace {
         };
         crate::web::warm();
         self.reveal_manual_workbench();
-        self.page_opening_auto = false;
+        self.page_open.auto = false;
         match &reference.target {
             Target::Page(id) => {
                 let at = path(format!("/pages/{id}"));
                 match reference.version {
                     Some(version) => {
-                        self.page_opening = Some((id.clone(), version));
+                        self.page_open.block = Some((id.clone(), version));
                         let at = self.artifact_requested(at);
                         account_gateway.frame_page_version(id.clone(), version, at);
                     }
