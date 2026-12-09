@@ -21,6 +21,7 @@ pub mod local_provider;
 pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
+pub mod app_actions;
 pub mod app_socket;
 pub mod app_store;
 pub mod app_tools;
