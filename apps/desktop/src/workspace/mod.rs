@@ -1908,6 +1908,8 @@ impl Workspace {
                 }
                 self.measure_answered(turn, true, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Complete, cx);
+                // A spoken turn hears its answer (`session_voice.rs`).
+                session_voice::follow_chat(self, cx);
             }
             Event::AnswerFailed { turn, error } if self.chat_turns.asking == Some(turn) => {
                 self.chat_turns.asking = None;
@@ -1920,6 +1922,7 @@ impl Workspace {
                 self.edit_not_sent(turn, window, cx);
                 self.measure_answered(turn, false, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Failed, cx);
+                session_voice::follow_chat(self, cx);
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
@@ -3320,7 +3323,11 @@ impl Workspace {
             return blocker;
         }
         match &self.view {
-            View::Chat => self.render_chat(palette, cx).into_any_element(),
+            View::Chat => {
+                let chat = self.render_chat(palette, cx).into_any_element();
+                // A voice call's pane beside the chat (`session_voice.rs`).
+                session_voice::beside(self, chat, window, palette, cx)
+            }
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
             View::Code(view) => {
                 let session = self.render_code(view, palette, cx);

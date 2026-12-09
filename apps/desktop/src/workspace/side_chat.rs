@@ -22,6 +22,7 @@ mod replies;
 mod replies_view;
 mod retention;
 mod uploads;
+mod voice;
 mod workspace;
 use super::runs::Runs;
 use super::{View, Workspace};
@@ -136,6 +137,8 @@ pub(super) struct SideChat {
     partial_poll: Option<Task<()>>,
     partial_epoch: u64,
     partial_revision: Option<(String, u64)>,
+    /// Its voice call (`voice.rs`).
+    voice: voice::SideVoice,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -244,6 +247,7 @@ impl SideChat {
             partial_poll: None,
             partial_epoch: 0,
             partial_revision: None,
+            voice: Default::default(),
             _subscriptions: subscriptions,
         };
         chat.watch_commands(window, cx);
@@ -254,6 +258,8 @@ impl SideChat {
         if self.retired || !self.pending.valid() || !active {
             self.poll = None;
             self.suspend_partials();
+            // A voice call ends when its side chat stops showing (`voice.rs`).
+            self.end_voice(cx);
             return;
         }
         if self.poll.is_some() {
@@ -399,6 +405,8 @@ impl SideChat {
                 }
             }
             self.follow_request(window, cx);
+            // A spoken turn hears the end of the side agent's turn (`voice.rs`).
+            self.follow_voice(cx);
         }
         if self.loaded && self.shown_title() != shown {
             self.retitled = Some(std::time::Instant::now());
