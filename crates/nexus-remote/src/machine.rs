@@ -51,6 +51,8 @@ pub struct Opened {
     /// The version this app installs there; None when the link installs nothing (a socket in tests), or when another
     /// host stands in for this app's unpublished version ([`crate::install::Ready::exact`]).
     pub version: Option<String>,
+    /// Whether the installer protects the running host on a managed SSH connection.
+    pub protects_running_version: bool,
     /// The `ssh … proxy` child: the stream ends when it is dropped (killed).
     pub keep: Option<tokio::process::Child>,
     /// The app's Gateway sign-in, said in the hello: only to the app's own service ([`crate::local`]).
@@ -131,6 +133,7 @@ impl Link for SshLink {
                 // replace it with, and a silent update would only restart it and connect again.
                 version: ready.exact.then_some(ready.version),
                 keep: Some(child),
+                protects_running_version: self.installer.protects_running_version(),
                 sign_in: None,
             })
         })
@@ -160,6 +163,7 @@ impl Link for SocketLink {
                 token: self.token.clone(),
                 version: None,
                 keep: None,
+                protects_running_version: false,
                 sign_in: None,
             })
         })
@@ -599,7 +603,10 @@ impl Inner {
         let (connection, host, pushed) = match client::open(opened.stream, &opened.token, opened.sign_in.as_ref()).await
         {
             Ok(open) => open,
-            Err(error) => return Err(hello_failure(error, opened.version.is_none())),
+            Err(error) => {
+                let keeps_host = opened.protects_running_version && opened.version.is_none();
+                return Err(hello_failure(error, keeps_host));
+            }
         };
         let mut update = None;
         if let Some(wanted) = opened.version.filter(|wanted| replaces(wanted, &host.version)) {

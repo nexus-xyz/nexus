@@ -496,6 +496,13 @@ pub struct Installer {
 }
 
 impl Installer {
+    pub(crate) fn protects_running_version(&self) -> bool {
+        matches!(
+            (&self.target, &self.source),
+            (Target::Direct { .. }, Source::Release { .. })
+        )
+    }
+
     fn script(body: &str) -> String {
         format!("{COMMON}{}{body}", cloud_host::SCRIPT)
     }

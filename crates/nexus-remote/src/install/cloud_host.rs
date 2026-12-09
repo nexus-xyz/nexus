@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::{Installer, Source, Target, compare_versions, parse};
+use super::{Installer, compare_versions, parse};
 use crate::Result;
 
 // The host keeps an exclusive flock for its lifetime. The PID file remains after it exits.
@@ -89,10 +89,7 @@ pub(super) struct CloudHost {
 impl CloudHost {
     pub(super) async fn observe(installer: &Installer) -> Result<Option<Self>> {
         // Direct targets are managed cloud machines. A development binary has no release to compare.
-        if !matches!(
-            (&installer.target, &installer.source),
-            (Target::Direct { .. }, Source::Release { .. })
-        ) {
+        if !installer.protects_running_version() {
             return Ok(None);
         }
         Self::read(installer).await.map(Some)

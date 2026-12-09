@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use super::*;
-use crate::install::Ready;
+use crate::install::{Ready, Source};
+use crate::ssh::Target;
 
 struct HostFixture {
     home: PathBuf,
