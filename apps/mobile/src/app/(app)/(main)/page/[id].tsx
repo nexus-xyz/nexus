@@ -1,6 +1,6 @@
-import type { PageDetail, PagePin } from "@nexus/kit";
+import type { ArtifactDetail, PageDetail, PageLink, PagePin } from "@nexus/kit";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { useArtifacts } from "@/auth";
 import { transientError } from "@/connection-errors";
@@ -13,9 +13,10 @@ import { DocExportSheet } from "@/doc-export-sheet";
 import type { DocOutline } from "@/doc-contents";
 import { haptic } from "@/haptics";
 import { DocContentsSheet } from "@/doc-contents-sheet";
-import { hiddenBy } from "@/hidden-authors";
+import { artifactKeys, hiddenBy, pageHideTarget } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
 import { kindOf, provenance } from "@/library";
+import { pageOwner, pageReportTarget } from "@/report";
 import { useHiddenAuthors } from "@/use-hidden-authors";
 import type { Follow } from "@/live-page";
 import { DocScreen, PageScreen } from "@/page-bar";
@@ -67,6 +68,21 @@ export default function PageReader() {
   const [error, setError] = useState<string | null>(id ? null : "That link has no page in it.");
   const comments = usePageComments(id);
   const { hidden } = useHiddenAuthors();
+  // Whose the page is (`GET /v1/pages/{id}/link`), and the share a reader who doesn't own it reads it through: for
+  // Report and Hide. An older Gateway does not serve the link; then the comments say whose it is.
+  const [link, setLink] = useState<{ pageId: string; link?: PageLink; share?: ArtifactDetail }>();
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    artifacts.pageLink(id).then(
+      async (found) => {
+        const share = found.artifactId && !found.org ? await artifacts.artifact(found.artifactId).catch(() => undefined) : undefined;
+        if (live) setLink({ pageId: id, link: found, share });
+      },
+      () => { if (live) setLink({ pageId: id }); },
+    );
+    return () => { live = false; };
+  }, [artifacts, id]);
 
   // Read again on coming back: a rollback from the site's deploys writes a new version.
   useFocusEffect(
@@ -120,15 +136,17 @@ export default function PageReader() {
   const siteDraft = isSite && !error && version === "latest" && site?.draft === true && site.version === shown;
   const older = version === "latest" || !page ? "" : ` of ${page.latestVersion}`;
   // A page you don't own (a teammate's, opened from its link): Report it, or hide it (App Review 1.2 and 4.7.1).
-  // The page carries no author here, so hiding keys on the page itself.
-  const report = page && id && comments.available && !comments.owner
-    ? {
-        target: { kind: kindOf(page.format), id, pageId: id, title: page.title },
-        hide: { key: `page:${id}`, label: page.title || "This page", hiddenAt: new Date().toISOString() },
-      }
+  // Whose it is comes from the page's link, else its comments (`pageOwner`). Its author, when the share it is read
+  // through names one, is what Hide hides; else the page alone.
+  const reader = link?.pageId === id ? link : undefined;
+  const owned = pageOwner(reader?.link, comments.available ? comments.owner : undefined);
+  const viaShare = reader?.share;
+  const external = viaShare?.variant === "external" && !viaShare.mine;
+  const report = page && id && owned === false
+    ? { target: pageReportTarget(page, viaShare), hide: pageHideTarget(page, external ? undefined : viaShare?.author) }
     : undefined;
   const share = page && id ? () => setSheet({ title: page.title || "This page", shareable: { kind: "page", id }, report }) : undefined;
-  const hiddenEntry = id && report ? hiddenBy(hidden, [`page:${id}`]) : undefined;
+  const hiddenEntry = id && report ? hiddenBy(hidden, viaShare ? [...artifactKeys({ ...viaShare, pageId: id }), `page:${id}`] : [`page:${id}`]) : undefined;
   const openComments = () => {
     setCommentAnchor(undefined);
     setPinThread(undefined);

@@ -32,6 +32,7 @@ import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
 import { setDeviceTrustOwner } from "./trust-pin";
+import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
@@ -239,6 +240,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Each devices list this phone reads follows this person's trust pin on this Gateway (`device-trust.ts`). Set here,
   // before any screen reads a list with the new sign-in.
   setDeviceTrustOwner(signedGateway, saved?.user);
+  // The hidden list is this person's (`use-hidden-authors.ts`): it outlives a sign-out, and another account has its own.
+  setHiddenOwner(saved?.user);
   const core = useMemo(
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
