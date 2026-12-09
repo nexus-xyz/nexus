@@ -846,7 +846,7 @@ pub(crate) fn run_agents_setup(
     )
 }
 
-/// [`run_agents_setup`] with the project's `secrets`.
+/// [`run_agents_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
 #[cfg(test)]
 pub(crate) fn run_agents_setup_with(
     dest: &Path,
@@ -854,8 +854,10 @@ pub(crate) fn run_agents_setup_with(
     path: &str,
     limit: Duration,
     secrets: &Secrets,
-) -> Result<(), String> {
-    run_setup(dest, &[], home, path, limit, false, secrets, &|_| {}, &mut None)
+) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
+    let mut report = None;
+    let result = run_setup(dest, &[], home, path, limit, false, secrets, &|_| {}, &mut report);
+    (result, report)
 }
 
 /// `.agents/setup` run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
@@ -970,7 +972,7 @@ fn run_setup(
             if !out.success {
                 *failure_report = Some(crate::cloud_setup::FailureReport {
                     reason: format!("{name} failed"),
-                    output: setup_report_output(out).map(std::sync::Arc::new),
+                    output: setup_report_output(out, secrets).map(std::sync::Arc::new),
                 });
             }
             (said, why)
@@ -1051,11 +1053,12 @@ fn run_setup(
     }
 }
 
-/// Keep both complete streams up to the capture limit enforced by the command runner.
-fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOutput> {
-    output.complete.then_some(crate::cloud_setup::ReportOutput {
-        stdout: output.stdout,
-        stderr: output.stderr,
+/// Keep both complete streams up to the capture limit enforced by the command runner. The report goes to Gateway,
+/// where the project sees it, so neither stream holds a secret the script printed.
+fn setup_report_output(output: git::Ran, secrets: &Secrets) -> Option<crate::cloud_setup::ReportOutput> {
+    output.complete.then(|| crate::cloud_setup::ReportOutput {
+        stdout: secrets.redact(&output.stdout),
+        stderr: secrets.redact(&output.stderr),
     })
 }
 
@@ -1064,24 +1067,49 @@ fn setup_report_output(output: git::Ran) -> Option<crate::cloud_setup::ReportOut
 fn setup_report_keeps_complete_output_and_omits_partial_capture() {
     let stdout = "x".repeat(git::OUTPUT_CAP);
     let stderr = "fake-setup-token\nnext line".to_string();
-    let reported = setup_report_output(git::Ran {
-        success: false,
-        stdout: stdout.clone(),
-        stderr: stderr.clone(),
-        complete: true,
-    })
+    let none = Secrets::default();
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+            complete: true,
+        },
+        &none,
+    )
     .expect("complete capture");
     assert_eq!(reported.stdout, stdout);
     assert_eq!(reported.stderr, stderr);
     assert!(
-        setup_report_output(git::Ran {
-            success: false,
-            stdout,
-            stderr,
-            complete: false,
-        })
+        setup_report_output(
+            git::Ran {
+                success: false,
+                stdout,
+                stderr,
+                complete: false,
+            },
+            &none,
+        )
         .is_none()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn setup_report_never_holds_a_secret_the_script_printed() {
+    let secrets = Secrets::new([("NPM_TOKEN".to_string(), "npm-secret-value".to_string())]);
+    let reported = setup_report_output(
+        git::Ran {
+            success: false,
+            stdout: "token is npm-secret-value\n".into(),
+            stderr: "auth npm-secret-value failed\n".into(),
+            complete: true,
+        },
+        &secrets,
+    )
+    .expect("complete capture");
+    assert_eq!(reported.stdout, "token is [secret]\n");
+    assert_eq!(reported.stderr, "auth [secret] failed\n");
 }
 
 /// Runs `.agents/resume` as the host user from `dest` for at most `limit`.

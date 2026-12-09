@@ -1044,8 +1044,9 @@ mod tests {
         ])
     }
 
-    /// The project's secrets reach `.agents/setup`'s environment, its reserved names do not, and neither its log nor
-    /// its failure (which Nexus shows the project) holds a value it printed.
+    /// The project's secrets reach `.agents/setup`'s environment, its reserved names do not, and none of its log, its
+    /// failure (which Nexus shows the project) or the failure report's output (which Gateway gets) holds a value it
+    /// printed.
     #[cfg(unix)]
     #[test]
     fn the_projects_secrets_reach_the_setup_and_never_its_log() {
@@ -1057,15 +1058,14 @@ mod tests {
             "#!/bin/sh\nprintf '%s' \"$NPM_TOKEN\" > seen\necho \"token is $NPM_TOKEN\"\nexit 1\n",
         );
         let path = std::env::var("PATH").unwrap_or_default();
-        let why = clone::run_agents_setup_with(
+        let (result, report) = clone::run_agents_setup_with(
             &repo,
             &home,
             &path,
             std::time::Duration::from_secs(30),
             &project_secrets(),
-        )
-        .err()
-        .unwrap_or_default();
+        );
+        let why = result.err().unwrap_or_default();
         assert_eq!(
             std::fs::read_to_string(repo.join("seen")).unwrap_or_default(),
             "npm-secret-value"
@@ -1079,6 +1079,12 @@ mod tests {
             log.contains("token is [secret]") && !log.contains("npm-secret-value"),
             "{log}"
         );
+        // The failure report Gateway gets, with the script's output, holds no value either.
+        let output = report
+            .and_then(|report| report.output)
+            .unwrap_or_else(|| panic!("no report output"));
+        assert_eq!(output.stdout, "token is [secret]\n");
+        assert!(!output.stderr.contains("npm-secret-value"), "{}", output.stderr);
         let _ = std::fs::remove_dir_all(&home);
     }
 
