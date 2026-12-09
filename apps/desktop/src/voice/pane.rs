@@ -213,6 +213,15 @@ impl VoicePane {
         self.call.state()
     }
 
+    /// Whether the focus is in the pane: on it, or in its Type box.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+            || self
+                .typing
+                .as_ref()
+                .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+    }
+
     /// The call is over: the pane no longer shows, though an answer still coming may land.
     pub fn ended(&self) -> bool {
         self.call.ended()

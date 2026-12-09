@@ -101,7 +101,10 @@ fn a_long_answer_is_cut_to_its_first_sentences() {
     let long = "First point is short. ".repeat(30);
     let spoken = brief(&long);
     assert!(spoken.ends_with("The rest is in the session."), "{spoken}");
-    assert!(spoken.chars().count() <= BRIEF_CHARS + REST.len() + 1, "{spoken}");
+    assert!(
+        spoken.chars().count() <= BRIEF_CHARS + "The rest is in the session.".len() + 1,
+        "{spoken}"
+    );
     assert_eq!(brief("Done."), "Done.");
     let one = format!("{}.", "word ".repeat(100));
     assert!(brief(&one).ends_with("… The rest is in the session."));
@@ -169,4 +172,36 @@ fn a_linked_sessions_message_is_not_the_persons() {
         turn(12, TurnStatus::Completed),
     ];
     assert_eq!(relay.follow(&blocks), None);
+}
+
+#[test]
+fn a_chat_answer_is_said_short_with_the_rest_in_the_chat() {
+    let long = "One sentence here. ".repeat(30);
+    let VoiceReply::Said { say, needs_you, .. } = chat_reply(&long, None, false) else {
+        panic!("said");
+    };
+    assert!(!needs_you);
+    assert!(say.ends_with("The rest is in the chat."), "{say}");
+    assert_eq!(
+        chat_reply("Paris.", None, false),
+        VoiceReply::Said {
+            say: "Paris.".into(),
+            needs_you: false,
+            messages: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn a_stopped_failed_or_empty_chat_answer_says_how_it_ended() {
+    let said = |reply: VoiceReply| match reply {
+        VoiceReply::Said { say, .. } => say,
+        VoiceReply::Problem { text, .. } => text,
+    };
+    assert_eq!(said(chat_reply("Half an", None, true)), CHAT_STOPPED);
+    assert_eq!(said(chat_reply("", None, false)), CHAT_EMPTY);
+    assert!(matches!(
+        chat_reply("", Some("\nRate limited"), false),
+        VoiceReply::Problem { text, .. } if text.starts_with("The answer failed: Rate limited")
+    ));
 }

@@ -17,6 +17,8 @@ pub(super) struct ChatTurns {
     pub(super) asking: Option<u64>,
     /// Chats whose answer goes on after the person left them, by turn.
     pub(super) detached: HashMap<u64, DetachedChat>,
+    /// The panel's voice call, whose spoken turns are the chat's (`chat_voice.rs`).
+    pub(super) voice: super::chat_voice::ChatVoice,
 }
 
 pub(super) struct DetachedChat {

@@ -39,6 +39,7 @@ pub(super) struct Message {
     pub meta: Meta,
     pub attachments: Draft,
     pub stored: Stored,
+    pub voice: Option<Box<crate::voice::VoiceSummary>>,
 }
 impl Message {
     pub fn user(id: usize, text: String, attachments: Draft) -> Self {
@@ -58,6 +59,7 @@ impl Message {
             meta: Meta::default(),
             attachments,
             stored: Stored::default(),
+            voice: None,
         }
     }
     pub fn answer(id: usize) -> Self {
@@ -89,6 +91,7 @@ impl Message {
             meta: entry.meta.clone(),
             attachments: entry.attachments.clone(),
             stored: entry.stored.clone(),
+            voice: entry.voice.clone(),
         }
     }
     pub fn present(&self, cx: &mut App) -> Entry {
@@ -131,6 +134,7 @@ impl Message {
         entry.meta = self.meta.clone();
         entry.attachments = self.attachments.clone();
         entry.stored = self.stored.clone();
+        entry.voice = self.voice.clone();
     }
 }
 #[derive(Clone)]

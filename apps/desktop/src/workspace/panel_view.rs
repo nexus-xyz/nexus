@@ -166,6 +166,7 @@ impl Workspace {
     /// Move here continues the app window's chat in the panel.
     fn move_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.movable(cx).cloned() {
+            super::chat_voice::end(self, window, cx);
             self.open(&chat, window, cx);
             self.moving = Some(chat.id);
         }
@@ -236,10 +237,16 @@ impl Workspace {
         }
     }
 
+    /// The panel closes: a voice call in it ends, and its card lands in the chat and is kept for the next window.
+    pub(crate) fn panel_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
+    }
+
     /// The panel's New chat (⋮, Ctrl+N, the tray's New Chat): out of Settings, on a new chat.
     pub(crate) fn panel_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_panel_menu();
         self.panel_settings = None;
+        super::chat_voice::end(self, window, cx);
         // A question on its way keeps its chat.
         if self.chat_turns.asking.is_none() {
             self.new_chat(window, cx);
@@ -248,7 +255,8 @@ impl Workspace {
     }
 
     /// The panel's Settings (⋮, Ctrl+, or the tray's Settings).
-    pub(crate) fn open_panel_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_panel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        super::chat_voice::end(self, window, cx);
         self.overlay.close_panel_menu();
         self.overlay.close_org_menu();
         if self.panel_settings.is_none() {
@@ -291,6 +299,10 @@ impl Workspace {
         self.composer.edit(cx, |composer, _| composer.focused = focused);
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
+            // A voice call shows in place of the chat, the panel's full height under its head (`chat_voice.rs`).
+            Auth::SignedIn if let Some(pane) = super::chat_voice::pane(self, cx) => {
+                div().size_full().child(pane).into_any_element()
+            }
             Auth::SignedIn
                 if matches!(self.view, View::Chat)
                     && self.open_chat.entries(cx).is_empty()
