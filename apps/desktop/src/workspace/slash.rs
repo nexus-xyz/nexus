@@ -812,7 +812,27 @@ impl Workspace {
             (Action::Compact, Some(instructions)) => self.session_command(Action::Compact, Some(instructions), cx),
             (action, _) => self.run_slash_action(action, window, cx),
         }
+        // The next waits its own check: it runs now unless this one started a turn.
+        self.settle_due_command(cx);
         cx.notify();
+    }
+
+    /// A turn that ended with commands queued runs the first after this update. A turn ends when the Code list's read
+    /// lands (`refresh_code_overview`), which calls this; so does each command that runs.
+    pub(super) fn settle_due_command(&mut self, cx: &mut Context<Self>) {
+        if !self.command_due() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let window = self.window_handle;
+        cx.defer(move |cx| {
+            let ran = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.run_due_command(window, cx))
+            });
+            if let Err(error) = ran.and_then(|ran| ran) {
+                eprintln!("nexus-desktop-gpui: queued command: {error}");
+            }
+        });
     }
 
     /// `/clear`: the new session form on the open session's project, with its agent, model, effort and mode. The old
@@ -1167,6 +1187,10 @@ pub(super) fn render_menu<T: 'static>(
         .child(layer)
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "slash_trigger_tests.rs"]
+mod trigger_tests;
 
 #[cfg(test)]
 mod tests {

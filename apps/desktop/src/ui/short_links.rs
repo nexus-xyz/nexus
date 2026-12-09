@@ -1,4 +1,4 @@
-//! Long links in the Assistant's messages: the boards draw no raw long URL in a bubble. Before an answer
+//! Long links in the Assistant's messages and a Code session's answers: neither draws a raw long URL. Before an answer
 //! goes to the Markdown view, a bare URL, an `<url>` autolink and a link whose label is its own URL become a Markdown
 //! link with a short label: the host and a short path, cut with an ellipsis, as the kit's `shortUrl`. The link still
 //! opens the full URL. A Markdown link with its own label stays as it is, and code spans and fences stay as written.

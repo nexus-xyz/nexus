@@ -1,14 +1,19 @@
 import type { PageComment, PagePin } from "@nexus/kit";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { ago, spokenAgo } from "@/ago";
 import { useArtifacts } from "@/auth";
 import { TextInput } from "@/controls";
 import type { DocCommentAnchor } from "@/doc-comment-anchor";
 import { haptic } from "@/haptics";
+import { commentHideTarget, visibleComments } from "@/hidden-authors";
 import { Icon } from "@/icon";
 import { initialsOf, openThreads, threadsOf, type Thread } from "@/library";
-import { Sheet } from "@/sheet";
+import { WHAT_IS_SENT_CONTENT, commentReportTarget } from "@/report";
+import { ReportChoices, useContentReport } from "@/report-sheet";
+import { Sheet, SheetRow } from "@/sheet";
+import { useToast } from "@/toast";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 
@@ -32,7 +37,10 @@ export function usePageComments(pageId: string | undefined) {
   useEffect(() => {
     void reload();
   }, [reload]);
-  return { comments, owner, available: Boolean(pageId && loadedPageId === pageId), open: openThreads(comments), reload };
+  // Comments from people the reader hid go at once, everywhere the page shows them (`hidden-authors.ts`).
+  const { hidden } = useHiddenAuthors();
+  const shown = useMemo(() => visibleComments(comments, hidden), [comments, hidden]);
+  return { comments: shown, owner, available: Boolean(pageId && loadedPageId === pageId), open: openThreads(shown), reload };
 }
 
 /** The keyboard's height while it is up, else 0. */
@@ -102,13 +110,20 @@ export function PageCommentsSheet({
   const [problem, setProblem] = useState<string | null>(null);
   const [filter, setFilter] = useState<"Open" | "Resolved" | "All">("Open");
   const [focused, setFocused] = useState<string>();
+  // Someone else's comment, with its menu (Report, Hide) or its report step in place of the threads.
+  const [acting, setActing] = useState<{ comment: PageComment; step: "menu" | "report" } | null>(null);
+  const reporting = useContentReport();
+  const toast = useToast();
+  const resetReport = reporting.reset;
   useEffect(() => {
     if (!visible) return;
+    setActing(null);
+    resetReport();
     setReplyTo(null);
     setFocused(initialThread);
     if (initialThread) setFilter("All");
     setProblem(null);
-  }, [visible, initialThread]);
+  }, [visible, initialThread, resetReport]);
   const threads = threadsOf(comments);
   const shown = threads.filter((thread) => filter === "All" || (filter === "Resolved") === Boolean(thread.root.resolvedAt));
   const position = shown.findIndex((thread) => thread.root.id === focused);
@@ -145,6 +160,41 @@ export function PageCommentsSheet({
   return (
     // Solid: it opens over the page, whose white would show through glass.
     <Sheet visible={visible} onClose={onClose} solid>
+      {acting?.step === "report" ? (
+        <ReportChoices
+          heading="Report this comment"
+          what={WHAT_IS_SENT_CONTENT}
+          busy={reporting.busy}
+          problem={reporting.problem}
+          onPick={(reason) =>
+            reporting.report(commentReportTarget(acting.comment), reason, () => {
+              setActing(null);
+              toast({ text: "Reported. Thanks for telling us.", icon: "flag" });
+            })
+          }
+          onCancel={() => setActing(null)}
+        />
+      ) : acting ? (
+        <>
+          <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header" maxFontSizeMultiplier={CHROME_FONT_SCALE}>
+            {acting.comment.author ? `Comment by ${acting.comment.author}` : "Comment"}
+          </Text>
+          <Text style={[styles.quote, styles.acting, { color: theme.muted, borderLeftColor: theme.mark }]} numberOfLines={3}>{acting.comment.body}</Text>
+          <SheetRow label="Report" tone="danger" onPress={() => { reporting.reset(); setActing({ comment: acting.comment, step: "report" }); }} />
+          <SheetRow
+            label="Hide comments from this person"
+            tone="danger"
+            onPress={() => {
+              const entry = commentHideTarget(acting.comment);
+              setActing(null);
+              if (!entry) return;
+              reporting.block(commentReportTarget(acting.comment), entry);
+              toast({ text: "Comments hidden", icon: "check", action: { label: "Undo", onPress: () => reporting.unhide(entry.key) } });
+            }}
+          />
+          <SheetRow label="Cancel" tone="muted" onPress={() => setActing(null)} />
+        </>
+      ) : <>
       <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header" maxFontSizeMultiplier={CHROME_FONT_SCALE}>
         Comments
       </Text>
@@ -185,6 +235,7 @@ export function PageCommentsSheet({
             onReply={!writable || thread.root.resolvedAt ? undefined : () => { haptic("selection"); setReplyTo(thread); }}
             onResolve={thread.root.resolvedAt ? undefined : () => resolve(thread, true)}
             onReopen={thread.root.resolvedAt ? () => resolve(thread, false) : undefined}
+            onCommentMore={(comment) => { haptic("selection"); setActing({ comment, step: "menu" }); }}
           />
         ))}
       </ScrollView>
@@ -216,6 +267,7 @@ export function PageCommentsSheet({
           </Pressable>
         </View>
       )}
+      </>}
     </Sheet>
   );
 }
@@ -231,6 +283,7 @@ function ThreadView({
   onReopen,
   onLocate,
   onOpenVersion,
+  onCommentMore,
 }: {
   thread: Thread;
   theme: Theme;
@@ -241,6 +294,7 @@ function ThreadView({
   onReopen?: () => void;
   onOpenVersion?: () => void;
   onLocate?: () => void;
+  onCommentMore?: (comment: PageComment) => void;
 }) {
   return (
     <View style={[styles.thread, thread.root.resolvedAt ? styles.faded : null]}>
@@ -250,7 +304,8 @@ function ThreadView({
         </Text>
       ) : null}
       {[thread.root, ...thread.replies].map((c) => (
-        <View key={c.id} style={styles.comment} accessible accessibilityLabel={`${c.mine ? "You" : (c.author ?? "Someone")}, ${spokenAgo(c.createdAt)}: ${c.body}`}>
+        <View key={c.id} style={styles.commentRow}>
+        <View style={[styles.comment, styles.grow]} accessible accessibilityLabel={`${c.mine ? "You" : (c.author ?? "Someone")}, ${spokenAgo(c.createdAt)}: ${c.body}`}>
           <View style={styles.byline}>
             <View style={[styles.avatar, { backgroundColor: theme.fill }]}>
               <Text style={[styles.avatarText, { color: theme.foreground }]} allowFontScaling={false}>
@@ -263,6 +318,20 @@ function ThreadView({
             <Text style={[styles.when, { color: theme.muted }]}>{ago(c.createdAt)}</Text>
           </View>
           <Text style={[styles.body, { color: theme.foreground }]}>{c.body}</Text>
+        </View>
+        {/* Someone else's comment: Report, or hide this person's comments (App Review 1.2 and 4.7.1). */}
+        {!c.mine && onCommentMore ? (
+          <Pressable
+            onPress={() => onCommentMore(c)}
+            style={styles.more}
+            accessibilityRole="button"
+            accessibilityLabel={`More for ${c.author ?? "this"} comment`}
+            accessibilityHint="Report this comment or hide comments from this person"
+            testID="comment-more"
+          >
+            <Icon name="more" size={16} color={theme.muted} />
+          </Pressable>
+        ) : null}
         </View>
       ))}
       <View style={styles.actions}>
@@ -309,6 +378,10 @@ const styles = StyleSheet.create({
   faded: { opacity: 0.6 },
   quote: { ...text.secondary, fontFamily: font.regular, lineHeight: 22, paddingLeft: 12, borderLeftWidth: 2 },
   comment: { gap: 6 },
+  commentRow: { flexDirection: "row", alignItems: "flex-start" },
+  grow: { flex: 1 },
+  more: { width: 44, height: 44, marginTop: -11, marginRight: -12, alignItems: "center", justifyContent: "center" },
+  acting: { marginHorizontal: 20, marginBottom: 8 },
   byline: { flexDirection: "row", alignItems: "center", gap: 8 },
   avatar: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
   avatarText: { fontFamily: font.medium, fontSize: 9 },

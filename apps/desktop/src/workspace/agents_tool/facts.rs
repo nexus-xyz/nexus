@@ -98,7 +98,7 @@ impl Workspace {
             .as_ref()
             .map(|worktree| worktree.path.clone())
             .or_else(|| remote_project.as_ref().map(|project| project.path.clone()))
-            .unwrap_or_else(|| self.agents_folder_label());
+            .unwrap_or_else(|| self.agents_folder_label(cx));
         let branch = summary
             .worktree
             .as_ref()

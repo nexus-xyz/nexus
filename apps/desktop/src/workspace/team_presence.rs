@@ -265,6 +265,21 @@ impl Workspace {
         }
     }
 
+    /// `sync_team_presence` once the running update ends, for a change with no window at hand. A poll that stops
+    /// itself here is dropped after its own update, not inside it.
+    pub(super) fn team_presence_changed(&mut self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.sync_team_presence(window, cx));
+            });
+        });
+    }
+
+    /// Starts, keeps or stops the presence poll and heartbeat for the window's account, and the Team sessions view's
+    /// poll. Not drawing: the Gateway's events, the account or organization changing, the view changing, the window's
+    /// visibility, a Gateway switch, leaving Local and the polls' own answers call it.
     pub(super) fn sync_team_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self.team_scope(cx);
         if self.org_scope.team_presence.scope != scope {
@@ -308,6 +323,7 @@ impl Workspace {
                             this.org_scope.team_presence.disabled = true;
                             this.org_scope.team_presence.own = None;
                             this.org_scope.team_presence.members.clear();
+                            this.team_presence_changed(cx);
                             cx.notify();
                         }
                     });
@@ -425,6 +441,8 @@ impl Workspace {
                             this.org_scope.team_presence.show_online = Some(setting.show_online);
                         }
                     }
+                    // Turned off, or Team sessions turned on or off: the polls follow once this update ends.
+                    this.team_presence_changed(cx);
                     cx.notify();
                 });
                 if stop || updated.is_err() {
@@ -1104,3 +1122,7 @@ mod tests {
         assert_eq!(body("idle"), json!({"activity":{"kind":"idle"}}));
     }
 }
+
+#[cfg(test)]
+#[path = "team_presence_trigger_tests.rs"]
+mod trigger_tests;

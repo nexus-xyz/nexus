@@ -347,7 +347,7 @@ impl Workspace {
             .get(path)
             .filter(|media| !matches!(media, crate::code_media::Media::Loading))
             .cloned();
-        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        let siblings = artifact_media::media_paths(&self.session_artifacts(cx));
         self.keep_shown_page(cx);
         self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
         self.side.page_replaced();
@@ -424,7 +424,7 @@ impl Workspace {
         self.keep_shown_page(cx);
         self.page = None;
         // The tab stays, on the page, though the session made nothing.
-        self.mark_artifacts_page();
+        self.mark_artifacts_page(cx);
         self.side.page_returned(false);
         cx.notify();
     }
@@ -454,7 +454,7 @@ impl Workspace {
         let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
             return;
         };
-        let paths = artifact_media::media_paths(&self.session_artifacts());
+        let paths = artifact_media::media_paths(&self.session_artifacts(cx));
         if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
             self.open_answer_media(&path, window, cx);
         }
@@ -1603,7 +1603,8 @@ impl Workspace {
         self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.open_chat.show(Some(session.id), session.title.into());
+        self.open_chat
+            .edit_head(cx, |head| head.show(Some(session.id), session.title.into()));
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }

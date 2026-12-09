@@ -5,11 +5,10 @@
 //!
 //! GPUI draws again every view on the path from a changed view up to the window, so the composer's caret blink
 //! (its text box is a view) draws the main area again. And a cached view that draws again draws every cached view
-//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are panes
+//! inside it again too. So on the chat and a Code session, the main area is not cached, and their transcripts are views
 //! of their own inside it, beside the composer rather than around it: a blink keeps the transcript's layout and paint,
 //! and draws again only the composer and the thin column around it.
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -25,7 +24,7 @@ pub(super) enum Region {
     #[cfg_attr(not(test), allow(dead_code))]
     Composer,
     Center,
-    /// The chat's transcript, under its composer (`transcript.rs`).
+    /// The chat's transcript, under its composer: a view of its own (`transcript/view.rs`).
     ChatTranscript,
     /// A Code session's transcript, above its composer (`code_view.rs`).
     CodeTranscript,
@@ -34,25 +33,23 @@ pub(super) enum Region {
     TitleBar,
 }
 
-/// The chat transcript's pane, inside the main area. A Code session's transcript is a view of its own
+/// The chat's transcript, inside the main area: a view of its own (`transcript/view.rs`), as a Code session's is
 /// (`code_view/transcript_view.rs`).
 pub(super) struct Transcripts {
-    chat: Entity<Pane>,
+    chat: Entity<super::transcript::ChatTranscript>,
 }
 
 impl Transcripts {
     /// The transcripts draw again when the workspace changes, and when the main area is told to draw again on its own
     /// (`cx.notify` on `center`), as for a streamed answer.
-    pub(super) fn new(workspace: &Entity<Workspace>, center: &Entity<Pane>, cx: &mut App) -> Transcripts {
-        let mut pane = |region| {
-            cx.new(|cx| {
-                let mut pane = Pane::new(workspace, region, cx);
-                pane._center_changed = Some(cx.observe(center, |_, _, cx| cx.notify()));
-                pane
-            })
-        };
+    pub(super) fn new(
+        workspace: &Entity<Workspace>,
+        center: &Entity<Pane>,
+        entries: &Entity<super::open_chat::ChatEntries>,
+        cx: &mut App,
+    ) -> Transcripts {
         Transcripts {
-            chat: pane(Region::ChatTranscript),
+            chat: cx.new(|cx| super::transcript::ChatTranscript::new(workspace, center, entries, cx)),
         }
     }
 }
@@ -124,7 +121,6 @@ pub(super) struct Pane {
     workspace: WeakEntity<Workspace>,
     region: Region,
     _workspace_changed: Subscription,
-    _center_changed: Option<Subscription>,
 }
 
 impl Pane {
@@ -133,7 +129,6 @@ impl Pane {
             workspace: workspace.downgrade(),
             region,
             _workspace_changed: cx.observe(workspace, |_, _, cx| cx.notify()),
-            _center_changed: None,
         }
     }
 }
@@ -160,17 +155,8 @@ impl Render for Pane {
                         .child(workspace.render_center(palette, window, cx))
                         .into_any_element()
                 }
-                // A column the size of the pane, so the transcript's `flex_1` fills it.
-                Region::ChatTranscript => {
-                    crate::measure::renders::chat();
-                    v_flex()
-                        .size_full()
-                        .child(workspace.render_chat_scroll(palette, cx))
-                        .child(redraw_when_followed(&workspace.chat_list.list))
-                        .into_any_element()
-                }
-                // A view of its own (`code_view/transcript_view.rs`).
-                Region::CodeTranscript => div().into_any_element(),
+                // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
+                Region::ChatTranscript | Region::CodeTranscript => unreachable!("a transcript is not a pane"),
             }
         })
     }
