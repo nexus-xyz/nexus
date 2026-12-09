@@ -119,6 +119,9 @@ pub(crate) fn plan_agents() -> Vec<SessionAgent> {
 }
 
 #[cfg(test)]
+mod marks_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

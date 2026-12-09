@@ -1116,28 +1116,6 @@ pub(super) fn top_fade(palette: Palette) -> impl IntoElement {
         ))
 }
 
-/// A 24px fade at the transcript's foot, where a Code session's dock (its notices, such as "Workbench activity",
-/// then the composer) starts: text scrolls out softly instead of being cut at a hard line. The list's tail keeps more
-/// than 24px of room under its last line, so the newest text is never dimmed at rest.
-///
-/// It fades into `frost::cover`, the fill for what covers the page as it scrolls: the page's color on an opaque
-/// window, the veil at 94% on a see-through one. The dock lies on the same fill (`code_view.rs`), so the fade runs on
-/// into it with no edge, in every Transparency mode. The chat's floating dock does the same (`floating_dock.rs`).
-pub(super) fn bottom_fade(palette: Palette) -> impl IntoElement {
-    let ground = crate::frost::cover(&palette);
-    div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .h(px(24.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(ground.opacity(0.), 0.),
-            linear_color_stop(ground, 1.),
-        ))
-}
-
 #[cfg(test)]
 mod prose_tests {
     use gpui_kit::component::text::{TextView, TextViewState};

@@ -81,7 +81,6 @@ pub fn unlocks_of(connector: &str, fallback: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Chat,
-    Errands,
     Memory,
     Approvals,
 }

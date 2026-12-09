@@ -16,7 +16,7 @@ use nexus_desktop_core::agent_privacy as words;
 /// The page's line under its title.
 pub const LEDE: &str = "Your Nexus: what it knows and what it does without asking.";
 const PAUSE_TITLE: &str = "Pause Nexus";
-const PAUSE_DETAIL: &str = "Every errand, watch, brief and message stops at once. Nothing is deleted.";
+const PAUSE_DETAIL: &str = "Every task, watch, brief and message stops at once. Nothing is deleted.";
 
 /// Open one of the parts inside Settings.
 pub type OpenPart = Rc<dyn Fn(Part, &mut Window, &mut App)>;

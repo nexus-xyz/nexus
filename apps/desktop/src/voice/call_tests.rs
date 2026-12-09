@@ -159,13 +159,13 @@ fn it_shows_the_live_words_asks_the_turn_says_the_answer_and_listens_again() {
     assert_eq!(h.asked(), ["Find a gift for Ana."]);
     assert_eq!(h.state(), VoiceState::Thinking);
     assert_eq!(h.call.level, 0.);
-    h.reply(spoken_reply(vec![answer("On it. New errand: **Gift for Ana**.")]));
+    h.reply(spoken_reply(vec![answer("On it. New watch: **Gift for Ana**.")]));
     assert_eq!(h.state(), VoiceState::Speaking);
     assert!(h.log.contains(&Command::Speak {
         turn: h.speak_turn(),
-        text: "On it. New errand: Gift for Ana.".into()
+        text: "On it. New watch: Gift for Ana.".into()
     }));
-    assert_eq!(h.call.said, "On it. New errand: Gift for Ana.");
+    assert_eq!(h.call.said, "On it. New watch: Gift for Ana.");
     let turn = h.speak_turn();
     h.call.word(turn);
     assert_eq!(h.call.level, WORD_LEVEL);

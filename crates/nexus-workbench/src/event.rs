@@ -338,6 +338,10 @@ pub struct Worktree {
     /// The app neither pushes the worktree nor opens a pull request from it.
     #[serde(default)]
     pub review: Option<Review>,
+    /// What its branch changed against `base`, as a subsession's last turn left it ([`crate::branch_changes`]): taken
+    /// at the end of each of a subsession's turns. None: not taken yet, not a subsession, or an older session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::branch_changes::BranchChanges>,
 }
 
 impl Worktree {
@@ -489,7 +493,8 @@ pub struct ThreadSummary {
     /// session and never in the sidebar. A session that is not one writes the same bytes as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub side_chat: bool,
-    /// Who started it: `agent` (its parent's agent, `start_session`) or `crew` (a crew the person started).
+    /// Who started it: `agent` (its parent's agent, `start_session`), `person` (the person, under the parent: "Run in
+    /// a subsession", `Workbench::start_person_child`) or `crew` (a crew the person started).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
     /// The session that handed its work to this one and was archived (`handoff_session`). Absent otherwise.
@@ -1159,10 +1164,28 @@ pub enum WbEvent {
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
     VoiceCall(VoiceCall),
+    /// A purchase the person approved in the session's browser reached its confirmation page: its receipt. Nexus
+    /// writes it, not the agent.
+    Receipt(Receipt),
     Error {
         text: String,
         detail: Option<String>,
     },
+}
+
+/// A purchase's receipt: where it was paid, how much the page said, and its confirmation page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    /// The site's host (`shop.example.com`).
+    pub merchant: String,
+    /// The price as the page showed it (`$12.00`, `12,00 €`). None: the page showed none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    /// The confirmation page's address.
+    pub url: String,
+    /// When the confirmation showed, ms since 1970.
+    pub at: i64,
 }
 
 /// A session's voice call as its end-of-call card shows it: how long, what it did or asked, and what each side said.

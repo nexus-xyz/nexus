@@ -28,6 +28,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws
 rustls-platform-verifier = "=0.7.1"
 # A host downloaded on the laptop is checked against the manifest's SHA-256 before it is copied over.
 sha2 = "=0.11.1"
+semver = "=1.0.28"
 # The updater's minisign verifier: a host must carry a signature from the key the app holds.
 nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 

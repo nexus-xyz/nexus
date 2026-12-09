@@ -1,14 +1,13 @@
 //! The morning brief at the top of the Assistant's thread (brand v5 A1·A, "Writes first"; Nexus UI's `agent-brief.tsx`).
 //! It is the brief Slack's DM got that morning (`GET /agent/brief/today`): the greeting in one of Nexus's bubbles, then
-//! up to three lines in a second with the tail, the errands that need the person under a hairline beside a filled dot,
-//! and the clock under it.
+//! up to three lines in a second with the tail, and the clock under it.
 //!
 //! The read is quiet: while the agent API has the brief off, with none today, or on any failure, the thread shows what
 //! it showed before. The page reads it when it opens, and again when the person comes back after an hour away.
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -88,23 +87,10 @@ fn clock(at: &str) -> Option<String> {
 /// The brief's row (A1·A): Nexus's avatar beside the greeting's bubble and the body's, and the clock.
 pub(super) fn row(shown: &Shown, palette: Palette) -> Div {
     let brief = &shown.brief;
-    let has_body = !brief.lines.is_empty() || brief.errands.is_some();
+    let has_body = !brief.lines.is_empty();
     let head = bubble(palette, !has_body).child(brief.head.clone());
-    let body = has_body.then(|| {
-        let errands = brief.errands.clone().map(|line| {
-            h_flex()
-                .gap(px(10.))
-                .when(!brief.lines.is_empty(), |line| {
-                    line.mt(px(8.)).pt(px(6.)).border_t_1().border_color(palette.border)
-                })
-                .text_color(palette.muted)
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(palette.foreground))
-                .child(line)
-        });
-        bubble(palette, true)
-            .child(v_flex().gap(px(6.)).children(brief.lines.iter().cloned()))
-            .children(errands)
-    });
+    let body =
+        has_body.then(|| bubble(palette, true).child(v_flex().gap(px(6.)).children(brief.lines.iter().cloned())));
     let time = clock(&brief.at).map(|at| {
         div()
             .pl(px(4.))

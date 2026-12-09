@@ -121,3 +121,325 @@ fn a_session_draws_its_voice_calls_card(cx: &mut TestAppContext) {
         "the card shows in the transcript"
     );
 }
+
+/// Where the voice button shows: every Code composer that can send, and nowhere else.
+#[test]
+fn the_voice_button_shows_wherever_the_composer_can_send() {
+    let idle = Composer::Session {
+        starting: false,
+        runs: true,
+    };
+    assert!(offered(true, true, true, Composer::New), "New session");
+    assert!(offered(true, true, true, idle), "a session at rest, at work, or asleep");
+    assert!(
+        !offered(
+            true,
+            true,
+            true,
+            Composer::Session {
+                starting: true,
+                runs: true
+            }
+        ),
+        "a session still being made"
+    );
+    assert!(
+        !offered(
+            true,
+            true,
+            true,
+            Composer::Session {
+                starting: false,
+                runs: false
+            }
+        ),
+        "a session this window has no commands for"
+    );
+    for composer in [Composer::New, idle] {
+        assert!(
+            !offered(true, true, false, composer),
+            "read-only: the Nexus app runs them"
+        );
+        assert!(!offered(true, false, true, composer), "signed out");
+        assert!(!offered(false, true, true, composer), "a build without voice");
+    }
+    assert!(!offered(true, true, true, Composer::None), "no Code composer");
+}
+
+#[test]
+fn only_a_new_sessions_launching_call_moves_into_the_session() {
+    assert!(moves_on_start(&Place::New, Some(1)));
+    assert!(!moves_on_start(&Place::New, None), "no spoken turn started it");
+    assert!(!moves_on_start(&Place::Session("s".into()), Some(1)));
+}
+
+#[test]
+fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
+    let session = Place::Session("s".into());
+    assert_eq!(sent(&session, 7, false, false, None), Sent::Follow(7), "sent");
+    assert_eq!(
+        sent(&session, 7, false, true, None),
+        Sent::Follow(7),
+        "held for a limit: it goes once lifted"
+    );
+    assert_eq!(
+        sent(&session, 7, false, true, Some("The session is still starting.")),
+        Sent::Refused("The session is still starting.".into())
+    );
+    assert_eq!(sent(&Place::New, i64::MIN, true, false, None), Sent::Moved);
+    assert_eq!(
+        sent(&Place::New, i64::MIN, false, true, None),
+        Sent::Starting,
+        "a check runs first"
+    );
+    assert_eq!(
+        sent(&Place::New, i64::MIN, false, true, Some("Choose a project.")),
+        Sent::Refused("Choose a project.".into())
+    );
+}
+
+/// Fake ears and voice: the tests type the turns (`VoicePane::type_words`).
+struct Quiet;
+
+impl crate::voice::pane::Senses for Quiet {
+    fn hear(&self) -> crate::voice::Hearing {
+        let (out, events) = futures::channel::mpsc::unbounded();
+        std::mem::forget(out);
+        crate::voice::Hearing { events, _stop: None }
+    }
+
+    fn ask(&self, _: crate::agent::Call) -> crate::agent::Stream {
+        panic!("a Code session's call asks no agent API")
+    }
+}
+
+impl crate::voice::speaker::Speaker for Quiet {
+    fn speak(&mut self, _: &str) -> bool {
+        true
+    }
+    fn stop(&mut self) {}
+    fn speaking(&self) -> bool {
+        false
+    }
+}
+
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>>;
+
+fn recording(calls: &Calls) -> crate::workspace::runs::Runs {
+    let sent = calls.clone();
+    crate::workspace::runs::Runs::deferred(
+        "test-machine",
+        Arc::new(move |command, args| {
+            sent.lock().unwrap().push((command, args));
+            let (send, receive) = futures::channel::oneshot::channel();
+            let _ = send.send(Ok(serde_json::Value::Null));
+            receive
+        }),
+    )
+}
+
+fn open_call(workspace: &Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Entity<VoicePane> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        start_with(workspace, Rc::new(Quiet), Box::new(Quiet), window, cx);
+        workspace.code_state.voice.call.as_ref().expect("a call").pane.clone()
+    })
+}
+
+/// A session at rest (opened from the sidebar, not running): the composer shows the button, and a spoken turn goes
+/// to the session as Enter sends a typed message, which resumes it. The relay then waits for that turn's end.
+#[gpui_kit::test]
+fn a_spoken_turn_reaches_a_session_at_rest_as_typed(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let calls: Calls = Arc::default();
+    let runs = recording(&calls);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = Task::ready(());
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        let mut session = crate::workspace::session_keys::tests::session(SESSION);
+        session.status = crate::code::Status::Idle;
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "proj".into(),
+            name: "proj".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![session],
+            machine: None,
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        workspace.code_state.run_fixtures.insert(SESSION.into(), runs);
+        let mut view = CodeView::new(SESSION.into(), window, cx);
+        view.loaded = true;
+        view.last_seq = 4;
+        workspace.view = View::Code(view);
+        workspace
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(!workspace.code_running(), "the session rests");
+        assert_eq!(place_of(&workspace.view), Some(Place::Session(SESSION.into())));
+    });
+    let pane = open_call(&workspace, cx);
+    pane.update(cx, |pane, cx| pane.type_words("Run the tests again", cx));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let sent = loop {
+        cx.run_until_parked();
+        if let Some((_, args)) = calls.lock().unwrap().iter().find(|(name, _)| *name == "wb_send") {
+            break args.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing sent: {:?}",
+            calls.lock().unwrap()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(
+        sent,
+        serde_json::json!({ "threadId": SESSION, "text": "Run the tests again", "images": [], "files": [], "queued": true }),
+        "the same message Enter sends"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let call = workspace.code_state.voice.call.as_ref().expect("the call goes on");
+        assert_eq!(
+            call.relay,
+            Some(Relay::new(1, 4)),
+            "it waits for the turn after event 4"
+        );
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "", "sent as typed");
+    });
+}
+
+/// New session: the first spoken turn starts the session as Send would, with the composer's choices, and the call goes
+/// on in it, following its id once it is made.
+#[gpui_kit::test]
+fn a_new_sessions_call_moves_into_the_session_its_first_turn_starts(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = Task::ready(());
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        workspace.view = View::NewCode;
+        workspace
+    });
+    cx.run_until_parked();
+    let pane = open_call(&workspace, cx);
+    let draft = workspace.update_in(cx, |workspace, window, cx| {
+        assert_eq!(workspace.code_state.voice.pane(&Place::New, cx), Some(pane.clone()));
+        // The spoken turn is on its way: the composer's send starts the session through the chat view.
+        workspace.code_state.voice.call.as_mut().unwrap().launching = Some(1);
+        let aside = workspace.code_state.voice.set_aside();
+        workspace.reset_chat(cx);
+        let new = crate::code_run::NewSession {
+            project_id: "proj".into(),
+            agent: nexus_workbench::event::SessionAgent::Claude,
+            model: None,
+            permission_mode: "default".into(),
+            effort: None,
+            via: nexus_workbench::event::Via::Nexus,
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text: "Fix the flaky test".into(),
+            attachments: Default::default(),
+        };
+        let view = CodeView::pending(new, window, cx);
+        let draft = view.id.clone();
+        workspace.set_view(View::Code(view), cx);
+        workspace.code_state.voice.bring_back(aside, &draft, cx);
+        draft
+    });
+    workspace.update(cx, |workspace, cx| {
+        let call = workspace.code_state.voice.call.as_ref().expect("the call goes on");
+        assert_eq!(call.place, Place::Session(draft.clone()));
+        assert_eq!(call.relay, Some(Relay::new(1, i64::MIN)));
+        assert!(!pane.read(cx).ended());
+        // Made: the call follows the session's id.
+        assert!(workspace.pending_created(&draft, "made", cx));
+        assert_eq!(
+            workspace.code_state.voice.call.as_ref().unwrap().place,
+            Place::Session("made".into())
+        );
+        // Another view ends it.
+        workspace.set_view(View::Chat, cx);
+        assert!(workspace.code_state.voice.call.is_none());
+    });
+}
+
+/// New session, end to end: the first spoken turn goes through Send, which starts the session with the composer's
+/// project and agent and the words as its first prompt, and the call goes on in that session, waiting for its turn.
+#[gpui_kit::test]
+fn the_first_spoken_turn_in_new_session_is_the_sessions_first_prompt(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let calls: Calls = Arc::default();
+    let runs = recording(&calls);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = Task::ready(());
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        workspace.code_state.run_fixtures.insert("proj".into(), runs);
+        workspace.view = View::NewCode;
+        workspace.cloud_ui.on = false;
+        workspace.code_form.project = Some("proj".into());
+        workspace.code_form.agent = nexus_workbench::event::SessionAgent::Claude;
+        workspace
+    });
+    cx.run_until_parked();
+    assert!(
+        !workspace.update(cx, |workspace, cx| workspace.start_blocked(cx)),
+        "New session can send"
+    );
+    let pane = open_call(&workspace, cx);
+    pane.update(cx, |pane, cx| pane.type_words("Fix the flaky test", cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let View::Code(view) = &workspace.view else {
+            panic!("the session's view opens, with {:?}", workspace.composer.state(cx).note)
+        };
+        let pending = view.pending.as_ref().expect("the session is being made");
+        assert_eq!(pending.new.text, "Fix the flaky test");
+        assert_eq!(pending.new.project_id, "proj");
+        assert_eq!(pending.new.agent, nexus_workbench::event::SessionAgent::Claude);
+        let call = workspace.code_state.voice.call.as_ref().expect("the call goes on");
+        assert_eq!(call.place, Place::Session(view.id.clone()));
+        assert_eq!(call.relay, Some(Relay::new(1, i64::MIN)));
+        assert!(!pane.read(cx).ended());
+    });
+}
