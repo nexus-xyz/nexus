@@ -504,7 +504,7 @@ impl DesktopAppPage {
             let id = SharedString::from(format!("app-pr-footer-{mode:?}"));
             row::menu_item(id, label(mode), picked == mode, 0, palette).on_click(cx.listener(move |this, _, _, cx| {
                 this.footer_menu = false;
-                if picked != mode && !this.saving.is_some() {
+                if picked != mode && this.saving.is_none() {
                     this.saving = Some(Choice::PrFooter);
                     this.error = None;
                     save_settings(
