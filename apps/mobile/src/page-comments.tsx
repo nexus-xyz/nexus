@@ -1,19 +1,19 @@
-import type { PageComment, PagePin } from "@nexus/kit";
+import type { MemberSummary, PageComment, PagePin } from "@nexus/kit";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { ago, spokenAgo } from "@/ago";
-import { useArtifacts } from "@/auth";
+import { useArtifacts, useCore } from "@/auth";
 import { TextInput } from "@/controls";
 import type { DocCommentAnchor } from "@/doc-comment-anchor";
 import { haptic } from "@/haptics";
-import { commentHideTarget, visibleComments } from "@/hidden-authors";
+import { commentHideTarget, commenterEmail, visibleComments } from "@/hidden-authors";
 import { Icon } from "@/icon";
 import { initialsOf, openThreads, threadsOf, type Thread } from "@/library";
 import { WHAT_IS_SENT_CONTENT, commentReportTarget } from "@/report";
 import { ReportChoices, useContentReport } from "@/report-sheet";
 import { Sheet, SheetRow } from "@/sheet";
 import { useToast } from "@/toast";
-import { useHiddenAuthors } from "@/use-hidden-authors";
+import { hiddenAuthors, useHiddenAuthors } from "@/use-hidden-authors";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 
@@ -115,6 +115,32 @@ export function PageCommentsSheet({
   const reporting = useContentReport();
   const toast = useToast();
   const resetReport = reporting.reset;
+  // The organization's members, read once a comment's menu opens: a commenter is named, and Hide keys on their email.
+  const core = useCore();
+  const [members, setMembers] = useState<MemberSummary[]>();
+  const menuOpen = Boolean(acting);
+  useEffect(() => {
+    if (!menuOpen || members) return;
+    let live = true;
+    Promise.resolve()
+      .then(() => core.members())
+      .then((r) => { if (live) setMembers(r.members); }, () => { if (live) setMembers([]); });
+    return () => { live = false; };
+  }, [core, menuOpen, members]);
+  /** A hide whose report did not send: say so, with Try again. */
+  const tellFailed = (key: string) =>
+    toast({
+      text: "Hidden. The report to Nexus's team could not be sent.",
+      haptic: "error",
+      action: {
+        label: "Try again",
+        onPress: () => {
+          const entry = hiddenAuthors.current().find((e) => e.key === key);
+          if (!entry) return;
+          void reporting.retry(entry).then((sent) => (sent ? toast({ text: "Reported. Thanks for telling us.", icon: "flag" }) : tellFailed(key)));
+        },
+      },
+    });
   useEffect(() => {
     if (!visible) return;
     setActing(null);
@@ -185,11 +211,14 @@ export function PageCommentsSheet({
             label="Hide comments from this person"
             tone="danger"
             onPress={() => {
-              const entry = commentHideTarget(acting.comment);
+              // Keyed by email when a member has this name, so the entry also hides their shared chats and pages.
+              const entry = commentHideTarget({ ...acting.comment, email: commenterEmail(acting.comment.author, members ?? []) });
               setActing(null);
               if (!entry) return;
-              reporting.block(commentReportTarget(acting.comment), entry);
               toast({ text: "Comments hidden", icon: "check", action: { label: "Undo", onPress: () => reporting.unhide(entry.key) } });
+              void reporting.block(commentReportTarget(acting.comment), entry).then((sent) => {
+                if (!sent) tellFailed(entry.key);
+              });
             }}
           />
           <SheetRow label="Cancel" tone="muted" onPress={() => setActing(null)} />

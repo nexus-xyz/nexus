@@ -700,7 +700,7 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
         .await
         .err()
         .unwrap_or_default();
-    assert!(refused.contains("Stop its crew first"), "{refused}");
+    assert!(refused.contains("Stop them first"), "{refused}");
 
     s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
@@ -976,6 +976,7 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
             pull_request: None,
             pull_requests: Vec::new(),
             review: None,
+            changes: None,
         });
         store.insert_thread(&unsent).unwrap_or_else(|e| panic!("{e}"));
         // Its worktree saved, and nothing logged yet: setup was still running.

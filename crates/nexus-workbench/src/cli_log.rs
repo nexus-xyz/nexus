@@ -137,6 +137,12 @@ impl Workbench {
     /// and leaves the transcript's mark where it is.
     pub fn cli_events(&self, thread: &str, events: &[(i64, WbEvent)]) -> Result<()> {
         self.store().cli_events(thread, events)?;
+        // The person may be waiting for these: they go up at once, whatever the upload gap.
+        if !events.is_empty() {
+            self.inner
+                .session_sync_urgent
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.cli_logged(events);
         Ok(())
     }

@@ -1703,7 +1703,7 @@ impl Workspace {
             return;
         }
         if id.is_assistant_view() {
-            self.open_assistant_view(id, None, window, cx);
+            self.open_assistant_view(id, window, cx);
             return;
         }
         let built = match self.page_ctx(cx) {

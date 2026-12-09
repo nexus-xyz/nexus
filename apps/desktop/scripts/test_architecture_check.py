@@ -137,5 +137,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(json.loads((root / "baseline.json").read_text())["workspace_fields"], 3)
 
 
+
+    def test_split_readiness(self):
+        root = make({
+            "main.rs": "use gpui_kit::*;\npub(crate) use ui::{palette, tokens};\npub(crate) use services::paths;\n"
+            "mod ui;\nmod services;\nmod frost;\nmod code;\nmod code_run;",
+            "ui/a.rs": "fn f() { crate::paths::zoom(); crate::paths::zoom(); crate::palette::x(); crate::ui::b::y(); }",
+            "ui/b.rs": "// crate::frost in a comment\nfn g() { crate::workspace::W::h(); crate::frost::shown(); }",
+            "services/c.rs": "fn h() { crate::paths::x(); crate::tokens::y(); crate::gpui::App; crate::code_run::z(); }",
+            "models/d.rs": "impl Workspace { fn i(&self) {} }\nfn j() { crate::paths::x(); crate::ui::z(); crate::code::k(); }",
+        })
+        report = ac.split_readiness(root)
+        self.assertEqual(report["ui"]["imports"], {"frost": 1, "paths": 2})
+        self.assertEqual(report["ui"]["workspace_uses"], 1)
+        # ui's re-exported tokens is a lower layer, and `gpui` comes from a glob import, not an app module.
+        self.assertEqual(report["services"]["imports"], {"code_run": 1})
+        self.assertEqual(report["models"]["impl_workspace"], ["apps/desktop/src/models/d.rs"])
+        # A lower layer (services' paths, ui) is allowed; the app's top level (code) is not.
+        self.assertEqual(report["models"]["imports"], {"code": 1})
+
+    def test_split_prints_and_passes_without_a_baseline(self):
+        root = make({
+            "main.rs": "mod ui;\nmod services;\nmod code_run;",
+            "ui/a.rs": "fn f() {}",
+            "services/b.rs": "fn g() { crate::code_run::x(); }",
+        })
+        code, out = run(root, None, "--split")
+        self.assertEqual(code, 0)
+        self.assertIn("src/ui: ready to move", out)
+        self.assertIn("src/services: not ready", out)
+        self.assertIn("code_run (1)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

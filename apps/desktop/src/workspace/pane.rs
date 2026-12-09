@@ -105,7 +105,7 @@ pub(super) mod drawn {
 }
 
 impl Workspace {
-    /// Draw the main area again, and not the sidebar: for streamed text, which only the main area shows. A
+    /// Draw the main area again, and not the sidebar: for a delta the open chat's entries did not take. A
     /// `cx.notify` on the Workspace draws both panes again (each pane observes it), up to 20 times a second while an
     /// answer streams. The Workspace itself still draws, since GPUI draws every view above a changed one. A window
     /// with no panes (the panel) draws as before.

@@ -1,9 +1,9 @@
 //! The open chat's transcript as a view of its own, cached where the transcript sits (`transcript.rs`), as a Code
 //! session's is (`code_view/transcript_view.rs`).
 //!
-//! It draws again when the Workspace changes, when the open chat's entries change, and when the main area is told to
-//! draw again on its own (`Workspace::notify_main`), as for a streamed answer. A caret blink in the composer leaves it
-//! be.
+//! It draws again when the Workspace changes, when the open chat's entries change (a streamed token among them), and
+//! when the main area is told to draw again on its own (`Workspace::notify_main`). A caret blink in the composer leaves
+//! it be.
 //!
 //! It keeps the chat's list in step with the entries before it draws (`Workspace::sync_chat_list`). The list's items
 //! draw through this view too (`render_item`). The chat's entries are an entity of their own
@@ -57,7 +57,7 @@ impl ChatTranscript {
         entries.update(cx, |entries, cx| {
             workspace.update(cx, |workspace, cx| {
                 let palette = Palette::for_choice(workspace.theme, window.appearance());
-                workspace.render_chat_item(ix, entries.list(), palette, cx)
+                workspace.render_chat_item(ix, entries.list(), palette, window, cx)
             })
         })
     }

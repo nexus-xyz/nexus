@@ -11,7 +11,6 @@ import Reanimated, { interpolate, LayoutAnimationConfig, useAnimatedStyle, useSh
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { agreeTo, providerName, providersFor } from "@/ai-consent";
-import { answerText } from "@/answer-text";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
@@ -37,7 +36,8 @@ import { EXPAND_FROM, LINE, LONG_PASTE, MAX_LINES, insertSlash, insertedRun, lin
 import { ModelSheet } from "@/model-sheet";
 import { clearIncomingShare, incomingChatShares } from "@/incoming-chat-share";
 import { formatQuotedPrompt, readQuotedPrompt } from "@/quoted-prompt";
-import { UNANSWERED } from "@/voice";
+import { UNANSWERED, type VoiceReply } from "@/voice";
+import { spokenText } from "@/voice-spoken";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { PastedFiles, type Pasted } from "@/pasted-files";
 import { cannotSendQueued, queueFailure, restoreQueue, storeQueue, type Queued, type StoredQueue } from "@/chat-queue";
@@ -258,6 +258,8 @@ export default function Session() {
     selection.current = { start: caret, end: caret };
   });
   const answering = useRef<AbortController | null>(null);
+  // Voice mode's ear on the answer while it streams.
+  const voiceText = useRef<((delta: string) => void) | undefined>(undefined);
   const retrying = useRef(false);
   // The consent question is open, or its providers' names are loading: a second tap meanwhile sends nothing.
   const asking = useRef(false);
@@ -410,7 +412,10 @@ export default function Session() {
           const delta = chunk.choices[0]?.delta.content;
           const tool = chunk.nexus?.tool;
           if (tool || delta) setSearchingWeb(tool?.name === "web_search");
-          if (delta) replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+          if (delta) {
+            replaceAnswer((a) => ({ ...a, content: a.content + delta }));
+            voiceText.current?.(delta);
+          }
         },
         controller.signal,
         queued ? `mobile-queue:${queued.id}` : undefined,
@@ -975,11 +980,23 @@ export default function Session() {
     </LayoutAnimationConfig>
   );
 
-  const voice = useVoiceMode(async (words) => {
-    if (!await consented()) return { problem: "Allow the model provider in order to send." };
-    const reply = await send(words, [], false);
-    const spoken = reply && !failed(reply) ? answerText(reply.content).trim() : "";
-    return spoken ? { say: spoken, needsYou: false } : UNANSWERED;
+  // Voice mode: the words go as a message, and the answer is said as it streams, without its Markdown or code. A turn
+  // said over an answer still streaming waits for it; that answer stays in the chat, unspoken.
+  const latestSend = useRef(send);
+  latestSend.current = send;
+  const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const voice = useVoiceMode((words, text) => {
+    const turn = voiceTurn.current.then(async (): Promise<VoiceReply> => {
+      if (!await consented()) return { answer: "", needsYou: false, problem: "Allow the model provider in order to send." };
+      voiceText.current = text;
+      const reply = await latestSend.current(words, [], false).finally(() => {
+        if (voiceText.current === text) voiceText.current = undefined;
+      });
+      const spoken = reply && !failed(reply) ? spokenText(reply.content) : "";
+      return spoken ? { answer: spoken, needsYou: false } : UNANSWERED;
+    });
+    voiceTurn.current = turn.catch(() => undefined);
+    return turn;
   });
   const [resumeTyping, setResumeTyping] = useState(false);
   useEffect(() => {

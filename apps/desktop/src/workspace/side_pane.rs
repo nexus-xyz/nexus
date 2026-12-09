@@ -482,7 +482,11 @@ impl SidePane {
             files_blocked: false,
             project_editor: Default::default(),
             terminals: HashMap::new(),
+            #[cfg(not(test))]
             terminal_factory: TerminalSet::new,
+            // A real PTY reader can wake GPUI's test scheduler from another thread.
+            #[cfg(test)]
+            terminal_factory: TerminalSet::for_view_test,
             server_shells: server_terminal::machine_shells,
             server_set_factory: TerminalSet::on_server,
             shared: HashMap::new(),
@@ -1197,6 +1201,12 @@ impl Workspace {
                     }
                     BrowserEvent::Activity(tab) => this.native_browser_activity(&session, tab, cx),
                     BrowserEvent::Permission => cx.notify(),
+                    // An approved purchase's receipt goes in the session's log (`browser/agent/checkout.rs`).
+                    BrowserEvent::Receipt(receipt) => {
+                        if let Some(runs) = this.runs(&session) {
+                            runs.receipt(session.clone(), receipt.clone());
+                        }
+                    }
                 }
             },
         );

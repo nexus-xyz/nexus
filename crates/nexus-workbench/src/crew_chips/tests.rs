@@ -56,11 +56,11 @@ fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root(
     assert_eq!(chips_of(&paused, "lead"), ["Paused · send a message to continue"]);
     assert_eq!(
         chips_of(&paused, "a"),
-        ["Paused · write to the top session «lead title» to continue"]
+        ["Paused · write to the session you started, «lead title», to continue"]
     );
     assert_eq!(
         chips_of(&paused, "b"),
-        ["Paused · write to the top session «lead title» to continue"]
+        ["Paused · write to the session you started, «lead title», to continue"]
     );
     let spent = crew(|id, facts| {
         if id == "lead" || id == "b" {
@@ -74,7 +74,7 @@ fn tells_the_root_to_send_a_message_and_a_session_below_it_to_write_to_the_root(
     );
     assert_eq!(
         chips_of(&spent, "b"),
-        ["Spend cap reached · write to the top session «lead title» to continue"]
+        ["Spend cap reached · write to the session you started, «lead title», to continue"]
     );
 }
 

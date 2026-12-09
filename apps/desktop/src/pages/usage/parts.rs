@@ -40,6 +40,7 @@ pub(super) fn title(subtitle: impl Into<SharedString>, palette: Palette) -> Div 
         )
         .child(
             div()
+                .debug_selector(|| "usage-subtitle".into())
                 .text_size(px(13.))
                 .text_color(palette.faint)
                 .child(subtitle.into()),
