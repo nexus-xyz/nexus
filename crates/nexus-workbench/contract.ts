@@ -259,6 +259,18 @@ export interface CloudSetup {
    * all are there. An older host leaves it out.
    */
   leftOut?: CloudSetupLeftOut[];
+  /**
+   * Every repository the setup checks out, primary first, each with its folder and base branch (null: the default
+   * branch). Empty when idle. An older host leaves it out.
+   */
+  repos?: CloudSetupRepo[];
+}
+
+/** One repository a cloud machine's setup checks out: `owner/name`, its folder's name and its base branch. */
+export interface CloudSetupRepo {
+  repo: string;
+  folder: string;
+  branch: string | null;
 }
 
 /** A repository of the machine's project that its setup left out. `repo` is `owner/name`. */

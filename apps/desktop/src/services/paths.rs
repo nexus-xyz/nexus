@@ -269,7 +269,7 @@ pub fn save_transparency(level: &str, see_through: u8, blur: u8) -> Result<(), S
     })
 }
 
-/// The Gateway picked at sign-in on an internal build (`gatewayUrl`); the Nexus app's own is read after it.
+/// The Gateway picked at sign-in on a development build (`gatewayUrl`); the Nexus app's own is read after it.
 pub fn app_gateway_url() -> Option<String> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())

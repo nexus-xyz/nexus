@@ -112,6 +112,55 @@ Where step 3 stands for the chat:
   GPUI still draws a notified view's parents, so the main area's own draw must get cheap first.
   Start with the chat list's `sync_open`: move it out of `render_chat`, which draws in the main area.
 
+Where moving methods out of `workspace/mod.rs` stands:
+
+- The groups with a feature file to go to have moved (the terminal handoff, the Code store reads, the runner wiring
+  and its events).
+- What is left is the constructor (`with_machine_source`), the event handler (`handle`), `render`, the title bar and
+  the window's key router (`on_keystroke`).
+- The first three are where most open teammate PRs edit `mod.rs`, so they move once those land.
+- The key router has no feature file to join, and a new `impl Workspace` file would grow the guardrail's count.
+  It moves when the keys it routes have owners of their own (the composer, the model picker, the palette).
+
+## Plan for step 4: the crate split
+
+Today the whole app is one crate, `nexus-desktop-gpui`, about 450,000 lines with tests.
+A change anywhere rebuilds all of it.
+Rust keeps every `impl` block of a type in the crate that defines it, and 233 files under `workspace/` add
+`impl Workspace`. So a feature can leave for its own crate only once it no longer adds `impl Workspace`.
+
+The crates, from the bottom up. Each one uses only the crates listed before it.
+
+1. `nexus-desktop-ui`: `src/ui`. No app state.
+   Before it moves, it must stop importing `desktop_settings` and `paths` (both in `services`, a layer above it),
+   and `frost` and `file_icons` move into it.
+2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
+   Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
+   `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
+   implements.
+3. `nexus-desktop-models`: `src/models` and the models that leave `Workspace` (`ChatList`, `ChatHead`,
+   `ChatEntries`, `PlanProbe`, ...).
+   Before it moves, it must stop importing `backend`, `code`, `code_run`, `gateway` and `project_groups`.
+   A model's data types go with it. For example `ChatEntries` holds `transcript::Entry`, so `Entry` moves out of
+   `workspace/transcript.rs` first.
+4. One crate per feature (chat, Code session, pages, side tools), each when its folder has no `impl Workspace` and no
+   `crate::workspace` path.
+   A feature tells the shell what the person asked through a typed event, as `CodeViewEvent` does
+   (`code_view/transcript_view.rs`).
+   Today `pages` has 35 files that use `crate::workspace` and `side` has 12.
+5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
+
+How each move ships:
+
+- A moved module stays reachable at its old path with a `pub use` re-export, as in step 2, so open branches keep
+  compiling.
+- One crate per PR, move only.
+- Before the first split, extend `scripts/architecture_check.py` to print, per folder, what it imports from the
+  app's top level, its `impl Workspace` files and its `crate::workspace` uses.
+  A folder at zero on all three is ready to move.
+- The import lists above were taken on 2026-12-09 with `grep -rhoE 'crate::[a-z_]+'`, leaving out names that
+  `main.rs` re-exports from the same layer.
+
 ## What render still does
 
 This list closes the render part of the plan, and that part is done.
