@@ -922,8 +922,16 @@ impl Workspace {
         // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
         subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
-        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
-        let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
+        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`). The
+        // composer's placeholder follows the view, the open chat and the turn state, all the Workspace's own: it follows
+        // them here, after the change, whether or not the window draws.
+        let workspace = cx.entity();
+        let render_sync_observer = cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.render_sync.changed();
+            if !this.panel {
+                this.sync_placeholder(window, cx);
+            }
+        });
         let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
@@ -4374,7 +4382,6 @@ impl Render for Workspace {
         if due {
             // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
             self.sync_draft(window, cx);
-            self.sync_placeholder(window, cx);
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
         // run on every frame, the ones that follow the screen only when `due` (`follow_side`).

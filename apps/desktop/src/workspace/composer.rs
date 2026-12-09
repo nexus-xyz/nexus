@@ -1945,3 +1945,7 @@ mod context_paste_tests {
         assert_eq!(input.read_with(cx, |input, _| input.value()), "paste fixture");
     }
 }
+
+#[cfg(test)]
+#[path = "placeholder_tests.rs"]
+mod placeholder_tests;
