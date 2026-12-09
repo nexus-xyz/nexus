@@ -1304,6 +1304,14 @@ mod tests {
         });
         let access = read_access(&answer);
         assert!(!access.unsupported);
+        // A platform that cannot run OpenCode (Windows) hides its row, as `read_entry` does for any agent.
+        if !SessionAgent::parse("opencode").is_some_and(SessionAgent::supported_on_current_platform) {
+            assert!(
+                access.agents.is_empty(),
+                "the row stays hidden where OpenCode cannot run"
+            );
+            return;
+        }
         let opencode = access.agents.first().expect("the OpenCode row");
         assert_eq!(opencode.agent, "opencode");
         assert_eq!(opencode.name, "OpenCode");
