@@ -76,10 +76,53 @@ fn p4() -> (Vec<ThreadSummary>, HashMap<String, ReadResult>) {
     (sessions, results)
 }
 
+/// One task sent to every subsession, as P4's three attempts were.
+fn same_prompt(_: &str) -> Option<String> {
+    Some("Fix the flaky checkout test".into())
+}
+
 fn fan_out(child: &str) -> Option<FanOut> {
     let (sessions, results) = p4();
     let refs: Vec<&ThreadSummary> = sessions.iter().collect();
-    fan_out_of("lead", child, &refs, &results)
+    fan_out_of("lead", child, &refs, &results, same_prompt)
+}
+
+#[test]
+fn one_turn_on_different_tasks_draws_no_compare_card() {
+    // Board P2: a turn that starts a subsession per task leaves each its own subsession card.
+    let (sessions, results) = p4();
+    let refs: Vec<&ThreadSummary> = sessions.iter().collect();
+    let task = |id: &str| Some(format!("Task for {id}"));
+    for child in ["a", "b", "c"] {
+        assert_eq!(fan_out_of("lead", child, &refs, &results, task), None);
+    }
+    // An unknown prompt (its row not in this transcript) groups nothing.
+    assert_eq!(fan_out_of("lead", "a", &refs, &results, |_| None), None);
+}
+
+#[test]
+fn one_task_sent_three_times_draws_one_card_and_another_task_of_the_turn_stays_out() {
+    let (sessions, results) = p4();
+    let refs: Vec<&ThreadSummary> = sessions.iter().collect();
+    let card = fan_out_of("lead", "a", &refs, &results, same_prompt).unwrap_or_else(|| panic!("no fan-out"));
+    assert_eq!(card.attempts.len(), 3);
+    assert!(matches!(slot(Some(card), "a"), Some(CompareSlot::Card(_))));
+    // "c" got another task in the same turn: "a" and "b" make the card, "c" keeps its own card.
+    let task = |id: &str| Some(if id == "c" { "Write the changelog" } else { "Fix it" }.to_string());
+    let pair = fan_out_of("lead", "b", &refs, &results, task).unwrap_or_else(|| panic!("no fan-out"));
+    let ids: Vec<&str> = pair.attempts.iter().map(|attempt| attempt.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(fan_out_of("lead", "c", &refs, &results, task), None);
+}
+
+#[test]
+fn the_prompt_is_read_from_the_start_session_input_trimmed() {
+    assert_eq!(
+        prompt_of(&serde_json::json!({"agent": "codex", "prompt": "  Fix it\n"})),
+        Some("Fix it")
+    );
+    assert_eq!(prompt_of(&serde_json::json!({"prompt": "   "})), None);
+    assert_eq!(prompt_of(&serde_json::json!({"agent": "codex"})), None);
 }
 
 #[test]

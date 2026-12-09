@@ -194,7 +194,7 @@ fn summary(id: &str, parent: Option<&str>, group: Option<&str>, archived: bool) 
 }
 
 #[test]
-fn siblings_share_the_parent_and_the_group_and_are_not_archived() {
+fn siblings_share_the_parent_the_group_and_the_task_and_are_not_archived() {
     let kept = summary("a", Some("lead"), Some("turn-1"), false);
     let threads = [
         kept.clone(),
@@ -202,9 +202,14 @@ fn siblings_share_the_parent_and_the_group_and_are_not_archived() {
         summary("c", Some("lead"), Some("turn-1"), true),
         summary("d", Some("lead"), Some("turn-2"), false),
         summary("e", Some("other"), Some("turn-1"), false),
+        summary("g", Some("lead"), Some("turn-1"), false),
         summary("lead", None, None, false),
     ];
-    assert_eq!(siblings(&threads, &kept), vec!["b".to_string()]);
+    // "g" came from the same turn on another task: not an attempt at "a"'s.
+    let task = |id: &str| Some(String::from(if id == "g" { "Write the changelog" } else { "Fix it" }));
+    assert_eq!(siblings(&threads, &kept, task), vec!["b".to_string()]);
     let alone = summary("f", Some("lead"), None, false);
-    assert!(siblings(&threads, &alone).is_empty());
+    assert!(siblings(&threads, &alone, task).is_empty());
+    // No task known (its first message isn't logged yet): no sibling is sure, so none.
+    assert!(siblings(&threads, &kept, |_| None).is_empty());
 }

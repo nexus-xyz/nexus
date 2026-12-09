@@ -56,7 +56,8 @@ pub struct Attempt {
     pub created_at: i64,
 }
 
-/// The subsessions one parent turn started with one `group_id`, oldest first. A card needs two at least.
+/// The subsessions one parent turn started on one task (one `group_id`, one prompt), oldest first. A card needs two at
+/// least.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanOut {
     pub group: String,
@@ -88,26 +89,47 @@ pub fn state_of(session: &ThreadSummary, result: Option<&ReadResult>) -> Attempt
     }
 }
 
+/// The task a `start_session` call's `input` gave its subsession: its prompt, trimmed. None when it has none.
+pub fn prompt_of(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get("prompt")?
+        .as_str()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+}
+
 /// The fan-out subsession `child` belongs to, among `sessions` (every session the app knows): its siblings under
-/// `parent` with its `group_id`. None when it has none, or fewer than two share it. `results`: the latest result of
-/// each, by session id, read from the parent's transcript.
+/// `parent` with its `group_id` and its prompt, one task sent to several agents or models. Subsessions one turn started
+/// on different tasks share a `group_id` too, and stay single cards (board P2). None when it has no group, its prompt
+/// is unknown, or fewer than two share both. `prompt`: what each subsession's `start_session` call asked, by session
+/// id ([`prompt_of`]). `results`: the latest result of each, by session id, read from the parent's transcript.
 pub fn fan_out_of(
     parent: &str,
     child: &str,
     sessions: &[&ThreadSummary],
     results: &HashMap<String, ReadResult>,
+    prompt: impl Fn(&str) -> Option<String>,
 ) -> Option<FanOut> {
     let group = sessions
         .iter()
         .find(|session| session.id == child && session.parent_thread_id.as_deref() == Some(parent))?
         .group_id
         .clone()?;
-    let mut members: Vec<&ThreadSummary> = sessions
+    let in_group: Vec<&ThreadSummary> = sessions
         .iter()
         .copied()
         .filter(|session| {
             session.parent_thread_id.as_deref() == Some(parent) && session.group_id.as_deref() == Some(group.as_str())
         })
+        .collect();
+    // Prompts are read only for a group of two or more: most subsessions are alone in their turn.
+    if in_group.len() < 2 {
+        return None;
+    }
+    let task = prompt(child)?;
+    let mut members: Vec<&ThreadSummary> = in_group
+        .into_iter()
+        .filter(|session| session.id == child || prompt(&session.id).as_deref() == Some(task.as_str()))
         .collect();
     if members.len() < 2 {
         return None;

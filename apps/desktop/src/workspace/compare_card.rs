@@ -1,6 +1,7 @@
-//! The compare card (board P4): when one parent turn started two subsessions or more with one `group_id`, the parent's
-//! transcript shows one card in place of their `start_session` rows, where each would show its own subsession card
-//! (`subsession_card.rs`). Its header says what the attempts were for, how
+//! The compare card (board P4): when one parent turn started two subsessions or more on one task (one `group_id` and
+//! the same prompt: one task sent to several agents or models), the parent's transcript shows one card in place of
+//! their `start_session` rows, where each would show its own subsession card (`subsession_card.rs`). Subsessions one
+//! turn started on different tasks keep their own cards (board P2). Its header says what the attempts were for, how
 //! many there are and how many are done, with Stop all while any still works; a row per attempt gives its mark, agent,
 //! model and state, its summary, "+14 −3 · 1 file · Tests: …", and Keep this one and Diff once done, or Open ↗ while it
 //! works. Keep this one merges that attempt into the parent and discards the others (`subsession_merge.rs`).
@@ -19,11 +20,11 @@ use gpui_kit::*;
 use nexus_workbench::event::ThreadSummary;
 
 use super::{View, Workspace};
-use crate::code::{Mark, ToolCall};
+use crate::code::{Block, Mark, ToolCall};
 use crate::pages::ui;
 use crate::palette::Palette;
 pub(super) use rules::CompareSlot;
-use rules::{Attempt, AttemptAction, AttemptState, FanOut, fan_out_of, slot};
+use rules::{Attempt, AttemptAction, AttemptState, FanOut, fan_out_of, prompt_of, slot};
 
 /// The canon mark for an attempt's state. A discarded attempt reads as stopped; its word says which.
 fn mark_of(state: AttemptState) -> Mark {
@@ -57,11 +58,23 @@ pub(super) fn compare_slot(workspace: &Workspace, call: &ToolCall) -> Option<Com
     };
     let child = call.output.as_ref()?.subsession.as_deref()?;
     let sessions = own_subsessions(workspace, &view.id);
-    // The attempts' results, as the subsession cards read them when the blocks came in.
+    // The attempts' results, as the subsession cards read them when the blocks came in; their prompts, from the
+    // `start_session` rows that started them.
+    let prompt = |id: &str| start_prompt(&view.blocks, id);
     slot(
-        fan_out_of(&view.id, child, &sessions, view.subsessions.results()),
+        fan_out_of(&view.id, child, &sessions, view.subsessions.results(), prompt),
         child,
     )
+}
+
+/// What the `start_session` call that started subsession `id` asked, among the transcript's `blocks`.
+fn start_prompt(blocks: &[Block], id: &str) -> Option<String> {
+    blocks.iter().find_map(|block| match block.inner() {
+        Block::Tool { call, .. } if call.output.as_ref()?.subsession.as_deref() == Some(id) => {
+            prompt_of(&call.input).map(str::to_string)
+        }
+        _ => None,
+    })
 }
 
 /// The compare card for `fan_out`. Its actions go to the window (`subsession_merge.rs`).

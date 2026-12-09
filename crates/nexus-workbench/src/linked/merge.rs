@@ -120,7 +120,8 @@ impl Workbench {
     }
 
     /// "Keep this one": merges attempt `child_id` into its parent, then discards its siblings of the same fan-out
-    /// (same parent and `group_id`) that are not archived yet. After a conflict nothing is discarded.
+    /// (same parent, `group_id` and task, [`siblings`]) that are not archived yet. After a conflict nothing is
+    /// discarded.
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
         let merge = self.merge_subsession(child_id).await?;
         if matches!(merge, MergeOutcome::Conflict { .. }) {
@@ -131,13 +132,29 @@ impl Workbench {
         }
         let child = self.record(child_id)?.summary;
         let mut discarded = Vec::new();
-        for sibling in siblings(&self.threads()?, &child) {
+        for sibling in siblings(&self.threads()?, &child, |id| self.first_task(id)) {
             match self.discard_subsession(&sibling) {
                 Ok(_) => discarded.push(sibling),
                 Err(error) => eprintln!("nexus-workbench: {sibling}: {error}"),
             }
         }
         Ok(Kept { merge, discarded })
+    }
+
+    /// The task subsession `id` was started on: its first message's text, the prompt its parent's `start_session`
+    /// gave, trimmed. None while its log has none (it is still being set up), or it can't be read.
+    fn first_task(&self, id: &str) -> Option<String> {
+        // Its first message comes right after its setup's events: a short read finds it.
+        const FIRST_EVENTS: usize = 64;
+        self.reader()
+            .event_texts_after(id, 0, FIRST_EVENTS)
+            .ok()?
+            .into_iter()
+            .filter_map(|event| serde_json::from_str::<WbEvent>(&event.body).ok())
+            .find_map(|event| match event {
+                WbEvent::User { text, .. } => Some(text.trim().to_string()),
+                _ => None,
+            })
     }
 
     /// Whether session `id`'s agent is in a turn: running, starting, or waiting on an approval.
@@ -207,10 +224,18 @@ impl Workbench {
     }
 }
 
-/// `child`'s siblings in its fan-out that are not archived: the same parent and the same `group_id`. None when it has
-/// no group.
-pub fn siblings(threads: &[ThreadSummary], child: &ThreadSummary) -> Vec<String> {
+/// `child`'s siblings in its fan-out that are not archived: the same parent, the same `group_id`, and the same task
+/// (`task`: a session's first prompt, as its parent gave it). One turn may start several subsessions on different tasks;
+/// only those on one task are attempts at it. None when it has no group, or no task is known.
+pub fn siblings(
+    threads: &[ThreadSummary],
+    child: &ThreadSummary,
+    task: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let Some(group) = child.group_id.as_deref() else {
+        return vec![];
+    };
+    let Some(own) = task(&child.id) else {
         return vec![];
     };
     threads
@@ -221,6 +246,7 @@ pub fn siblings(threads: &[ThreadSummary], child: &ThreadSummary) -> Vec<String>
                 && other.parent_thread_id == child.parent_thread_id
                 && other.group_id.as_deref() == Some(group)
         })
+        .filter(|other| task(&other.id).as_deref() == Some(own.as_str()))
         .map(|other| other.id.clone())
         .collect()
 }

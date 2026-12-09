@@ -177,12 +177,19 @@ async fn keeping_one_attempt_merges_it_and_archives_the_others() {
     let s = setup("merge-keep", Limits::default());
     let repo = repo(&s);
     let (lead, children) = fan_out(&s, &["Attempt A", "Attempt B"]).await;
+    // The same turn starts another subsession on another task: not an attempt at this one, so Keep leaves it.
+    let other = start(&s, &lead.id, SessionAgent::Claude, "Changelog", "Write the changelog").await;
+    read_result(&s, &lead.id, &other.id).await;
     end_turn(&s, &lead.id).await;
     let (a, b) = (&children[0], &children[1]);
     assert!(thread(&s.workbench, &a.id).group_id.is_some());
     assert_eq!(
         thread(&s.workbench, &a.id).group_id,
         thread(&s.workbench, &b.id).group_id
+    );
+    assert_eq!(
+        thread(&s.workbench, &a.id).group_id,
+        thread(&s.workbench, &other.id).group_id
     );
     let (wa, wb) = (worktree_of(&s, &a.id), worktree_of(&s, &b.id));
     commit_in(Path::new(&wa.path), "a.rs", "a\n");
@@ -198,6 +205,7 @@ async fn keeping_one_attempt_merges_it_and_archives_the_others() {
     assert!(repo.join("a.rs").exists() && !repo.join("b.rs").exists());
     assert!(thread(&s.workbench, &b.id).archived);
     assert!(!thread(&s.workbench, &a.id).archived);
+    assert!(!thread(&s.workbench, &other.id).archived);
     assert!(nexus_workbench::git::has_branch(&repo, &wb.branch));
 
     s.workbench.discard_subsession(&a.id).unwrap_or_else(|e| panic!("{e}"));
