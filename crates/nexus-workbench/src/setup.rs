@@ -301,7 +301,7 @@ impl Workbench {
     }
 
     /// Starts the project's setup script in the session's new worktree, when it has both (`project`: the project's
-    /// folder). True when it started: the
+    /// folder; `NEXUS_PROJECT_ROOT` is the worktree's repository, [`crate::worktree_repo`]). True when it started: the
     /// session's messages then wait for it ([`Workbench::wait_for_setup`]).
     pub(crate) fn begin_setup(&self, summary: &ThreadSummary, project: &str) -> Result<bool> {
         let Some(worktree) = summary.worktree.as_ref() else {
@@ -339,7 +339,11 @@ impl Workbench {
 
         let wb = self.clone();
         let login = self.config().shell;
-        let (worktree, project) = (PathBuf::from(&worktree.path), PathBuf::from(project));
+        // The root a script copies from is the worktree's repository: in a folder of repositories, the one it came from.
+        let (worktree, project) = (
+            PathBuf::from(&worktree.path),
+            crate::worktree_repo(Path::new(project), Path::new(&worktree.path)),
+        );
         tokio::spawn(async move {
             let _update_activity = update_activity;
             let spawn = tokio::task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;

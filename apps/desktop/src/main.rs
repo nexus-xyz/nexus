@@ -19,7 +19,6 @@ mod code_media;
 mod code_run;
 mod command_tray;
 mod editor_choice;
-mod file_icons;
 mod frost;
 mod gateway;
 mod inbox;
@@ -71,12 +70,12 @@ pub(crate) use services::stdio;
 pub(crate) use services::touch_id;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
-pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
+pub(crate) use ui::{appearance, assets, chat_width, file_icons, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
 use crate::workspace::{
-    AskAboutNexus, FindChat, MaximizeTerminal, NewErrand, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
+    AskAboutNexus, FindChat, MaximizeTerminal, NewConversation, OpenAssistant, OpenSettings, ResetLayout, StashPrompt,
     SwitchAccount, ToggleChatBrowser, TogglePageCommentMode, ToggleSidebar,
 };
 #[cfg(test)]
@@ -147,8 +146,8 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!(","), OpenSettings, Some("Workspace")),
         // The Assistant, as its sidebar row's hint shows (`workspace/sidebar.rs`).
         KeyBinding::new(shortcut!("j"), OpenAssistant, Some("Workspace")),
-        // A new errand, as ⌘K's New errand row shows (`workspace/assistant_errands.rs`).
-        KeyBinding::new(shortcut!("shift-j"), NewErrand, Some("Workspace")),
+        // A new conversation with Nexus, as the `+` over its thread shows (`workspace/assistant_conversations.rs`).
+        KeyBinding::new(shortcut!("shift-j"), NewConversation, Some("Workspace")),
         // The account switcher, as its last row shows (`workspace/org_menu.rs`).
         KeyBinding::new(
             if cfg!(target_os = "macos") {

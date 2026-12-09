@@ -16,7 +16,6 @@ mod archive;
 mod artifact_picker;
 mod assistant;
 mod assistant_conversations;
-mod assistant_errands;
 mod assistant_title;
 mod backdrop;
 mod backdrop_live;
@@ -228,6 +227,7 @@ mod pane;
 mod pane_motion;
 mod panel_view;
 mod pay_bar;
+mod person_subsession;
 mod picker_navigation;
 mod place_links;
 mod plans_off;
@@ -333,6 +333,7 @@ mod start_readiness;
 mod started_from;
 mod startup;
 mod stash;
+mod subsession_view;
 mod team_following;
 mod team_presence;
 mod team_sessions;
@@ -398,8 +399,8 @@ actions!(workspace, [GoBack, GoForward]);
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.
 actions!(workspace, [OpenAssistant, AskAboutNexus]);
-// A new errand from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J): Errands with its New errand box.
-actions!(workspace, [NewErrand]);
+// A new conversation with Nexus from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J).
+actions!(workspace, [NewConversation]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
 pub use page_panel::TogglePageCommentMode;
@@ -1354,7 +1355,9 @@ impl Workspace {
         if self.handle_detached_chat(&event, cx) {
             return;
         }
-        if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
+        // The entries tell the transcript themselves, which draws it again (`transcript/view.rs`).
+        let entries_told = live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some();
+        if entries_told {
             self.open_chat
                 .edit_entries(cx, |entries, cx| live_chat::update_entries(entries, &event, cx));
         }
@@ -2000,7 +2003,10 @@ impl Workspace {
             | Event::AnswerFailed { .. } => {}
         }
         if streamed {
-            self.notify_main(cx);
+            // A token the entries took draws the transcript already. Only one they did not take draws the main area.
+            if !entries_told {
+                self.notify_main(cx);
+            }
             return;
         }
         self.update_code_blocker();
@@ -2351,8 +2357,6 @@ impl Workspace {
         self.open_agent(None, window, cx);
     }
 
-    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text. Over the
-    /// Assistant's thread, a new conversation.
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
     fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
@@ -2362,22 +2366,23 @@ impl Workspace {
         self.toggle_org_menu(cx);
     }
 
-    fn on_new_errand(&mut self, _: &NewErrand, window: &mut Window, cx: &mut Context<Self>) {
+    /// Cmd+Shift+J (Ctrl+Shift+J): a new conversation with Nexus. Away from the Assistant's thread, the thread opens
+    /// first, and the palette closes.
+    fn on_new_conversation(&mut self, _: &NewConversation, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_available() {
             cx.propagate();
             return;
         }
-        // Over the thread, the key starts a new conversation. Over the palette or anywhere else, a new errand.
-        if matches!(self.view, View::Page(crate::pages::PageId::Agent)) && self.overlay.palette().is_none() {
-            self.new_assistant_conversation(window, cx);
-            return;
-        }
-        let mut text = String::new();
         if self.overlay.palette().is_some() {
-            text = self.hand_off_text(cx).unwrap_or_default();
             self.close_palette(window, cx);
         }
-        self.new_errand(text, window, cx);
+        if !matches!(self.view, View::Page(crate::pages::PageId::Agent)) {
+            if !self.navigation_allowed() {
+                return;
+            }
+            self.open_agent(None, window, cx);
+        }
+        self.new_assistant_conversation(window, cx);
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -3009,10 +3014,8 @@ impl Workspace {
         match &self.view {
             View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
             View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
-            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
-            View::Page(id) if self.assistant_titled(*id, cx) => {
-                self.render_assistant_title(palette, cx).into_any_element()
-            }
+            // The thread's empty title with ⋯ (`assistant_title.rs`).
+            View::Page(id) if self.assistant_titled(*id) => self.render_assistant_title(palette, cx).into_any_element(),
             _ => self.render_chat_title(palette, cx).into_any_element(),
         }
     }
@@ -3213,7 +3216,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_assistant))
             .on_action(cx.listener(Self::on_ask_about_nexus))
             .on_action(cx.listener(Self::on_switch_account))
-            .on_action(cx.listener(Self::on_new_errand))
+            .on_action(cx.listener(Self::on_new_conversation))
             // The mouse's back and forward buttons (X11's buttons 8 and 9, Wayland's BTN_SIDE and BTN_EXTRA), as in a
             // browser. The session browser takes them first for its page (`side/browser`).
             .on_mouse_down(
@@ -3379,9 +3382,7 @@ impl Workspace {
             View::Pull(page) => div().size_full().child(page.clone()).into_any_element(),
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
-                Some((id, view)) if self.assistant_strip(*id, cx) => {
-                    self.render_assistant(*id, view.clone(), palette, cx)
-                }
+                Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
                 Some((_, view)) => div().size_full().child(view.clone()).into_any_element(),
                 None => div().into_any_element(),
             },

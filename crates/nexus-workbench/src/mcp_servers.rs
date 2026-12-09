@@ -851,6 +851,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unsupported_cloud_tools_have_a_notice() {
+        let session = SessionMcp {
+            cloud_without_tools: true,
+            ..SessionMcp::default()
+        };
+        assert_eq!(
+            session.unavailable_notice().as_deref(),
+            Some("This agent does not receive Nexus tools on cloud machines.")
+        );
+    }
+
+    #[test]
     fn debug_shows_names_never_secret_values() {
         let launchable = Launchable {
             command: "nexus".into(),

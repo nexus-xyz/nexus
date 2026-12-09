@@ -180,6 +180,9 @@ pub(super) struct Sidebar {
     pub(super) folded_sections: std::collections::HashSet<String>,
     /// Each section's fold, drawn as a project's (`project_fold_motion`).
     pub(super) section_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
+    /// Parent sessions whose subsessions the person folded under the parent's row, by the parent's id, kept as
+    /// `folded_projects` is (`session_tree::drawn`).
+    pub(super) folded_parents: std::collections::HashSet<String>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -232,6 +235,7 @@ impl Sidebar {
             section_hover_motion: Default::default(),
             folded_sections: Default::default(),
             section_fold_motion: Default::default(),
+            folded_parents: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),
@@ -297,6 +301,14 @@ impl Sidebar {
             .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
         cx.notify();
     }
+
+    /// The caret on a parent's row: fold its subsessions under it, or show them again.
+    pub(super) fn toggle_parent_fold(&mut self, id: &str, cx: &mut Context<Sidebar>) {
+        if !self.folded_parents.remove(id) {
+            self.folded_parents.insert(id.to_string());
+        }
+        cx.notify();
+    }
 }
 
 impl Render for Sidebar {
@@ -334,8 +346,8 @@ const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘ N" } else { "Ctrl N" 
 const SEARCH_HINT: &str = if cfg!(target_os = "macos") { "⌘ K" } else { "Ctrl K" };
 /// The Assistant's shortcut as this platform writes it (`main.rs` binds it to `OpenAssistant`).
 pub(super) const ASSISTANT_HINT: &str = if cfg!(target_os = "macos") { "⌘ J" } else { "Ctrl J" };
-/// A new errand's shortcut (`main.rs` binds it to `NewErrand`).
-pub(super) const NEW_ERRAND_HINT: &str = if cfg!(target_os = "macos") {
+/// A new conversation's shortcut (`main.rs` binds it to `NewConversation`).
+pub(super) const NEW_CONVERSATION_HINT: &str = if cfg!(target_os = "macos") {
     "⇧ ⌘ J"
 } else {
     "Ctrl Shift J"
@@ -541,20 +553,17 @@ impl Workspace {
                     // with an agent API, as the Nexus app's `sidebar-places.tsx` (`agent/gate.tsx`).
                     .when(self.assistant_available(), |places| {
                         let row = self.assistant.row;
-                        places
-                            .child(
-                                place_row_with(
-                                    "your-agent",
-                                    assistant_mark(row.thinking, palette),
-                                    tr("Nexus"),
-                                    matches!(self.view, View::Page(crate::pages::PageId::Agent)),
-                                    palette,
-                                )
-                                .child(assistant_state(row, self.assistant.paused, palette))
-                                .on_click(sb.ask(SidebarEvent::OpenAssistant)),
+                        places.child(
+                            place_row_with(
+                                "your-agent",
+                                assistant_mark(row.thinking, palette),
+                                tr("Nexus"),
+                                matches!(self.view, View::Page(crate::pages::PageId::Agent)),
+                                palette,
                             )
-                            // Its open errands, one row each (A21·a, A12).
-                            .children(self.render_errand_rows(palette, cx))
+                            .child(assistant_state(row, self.assistant.paused, palette))
+                            .on_click(sb.ask(SidebarEvent::OpenAssistant)),
+                        )
                     })
                     .child(
                         place_row(
@@ -636,14 +645,7 @@ impl Workspace {
                     // Its moving marks are drawn over the sidebar, not in this list (`sidebar_marks.rs`).
                     .children(sb.marks.clone().collect(|| {
                         let mut groups = Vec::new();
-                        // The Assistant's projects first, as on the web (A14·a): each with its errands.
-                        if self.assistant_available() && !self.filtering(sb) {
-                            groups.extend(
-                                self.render_errand_projects(palette, cx)
-                                    .map(IntoElement::into_any_element),
-                            );
-                        }
-                        // Then the sidebar's order: the sections, then one group per project. The chats in no project
+                        // The sidebar's order: the sections, then one group per project. The chats in no project
                         // and the sessions in the empty workspace are in the default section (`session_sections.rs`).
                         groups.push(self.render_projects(sb, palette, window, cx).into_any_element());
                         // The sessions put aside close the projects they come from (`sidebar_history.rs`). Servers
@@ -1377,6 +1379,10 @@ impl Workspace {
             let expanded = sb.project_show_all.contains(&project.id);
             let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
             let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
+            // A parent's caret folds its subsessions (`session_tree::drawn`); a filter shows every match.
+            let no_folds = std::collections::HashSet::new();
+            let (tree, summaries) =
+                super::session_tree::drawn(&tree, if filtering { &no_folds } else { &sb.folded_parents });
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
                 let at: Vec<(&str, usize)> = tree
@@ -1391,9 +1397,11 @@ impl Workspace {
                 let rows: Vec<(AnyElement, usize)> = tree
                     .iter()
                     .zip(&families)
+                    .zip(&summaries)
                     .filter(|_| expansion.visible())
-                    .map(|((session, depth), (top, last))| {
-                        let row = self.render_session_row_at(sb, session, *depth, None, now_ms, palette, window, cx);
+                    .map(|(((session, depth), (top, last)), family)| {
+                        let row =
+                            self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
                         let open = super::sidebar_filter::Open::Code(session.id.clone());
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {

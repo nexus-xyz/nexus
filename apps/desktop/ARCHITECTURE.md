@@ -109,8 +109,9 @@ Where step 3 stands for the chat:
   builds its views with the same `cx`.
 - `OpenChat`'s methods notify the entries when they change, and the transcript view observes them.
 - The chat's list follows the entries in the transcript view's draw (`Workspace::sync_chat_list`), not in the main area's.
-- Next: a streamed token notifies the entries, not the main area.
-  GPUI still draws a notified view's parents, so the main area's own draw must get cheap first.
+- A streamed token notifies the entries, not the main area. GPUI still draws a notified view's parents, so the main
+  area draws with the transcript.
+- Next: make the main area's own draw cheap, so a token costs the transcript's draw and little more.
 
 Where moving methods out of `workspace/mod.rs` stands:
 
@@ -133,7 +134,7 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
 
 1. `nexus-desktop-ui`: `src/ui`. No app state.
    It reads and writes its saved choices through the `Saved` trait (`ui/saved.rs`), which `main` installs.
-   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` and `file_icons` move into it.
+   So it no longer imports `desktop_settings` or `paths`. Before it moves, `frost` moves into it (`file_icons` already did).
 2. `nexus-desktop-services`: `src/services` (the config, the OS integrations, the wrappers over `nexus-client`).
    Before it moves, it must stop importing `code_run`, `gateway`, `machines`, `measure`, `notify`, `setup` and
    `touch_id` from the app's top level: each either moves into `services` or gets called through a trait the app
