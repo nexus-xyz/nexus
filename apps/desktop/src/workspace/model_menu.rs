@@ -240,8 +240,8 @@ fn maker_of(model: &str) -> Option<&'static str> {
 /// Draws a brand mark, or a neutral chip when the key has no artwork.
 pub(super) fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
     match crate::assets::mark(maker, palette.dark) {
-        Some(crate::assets::Mark::Colored(path)) => {
-            super::logo::colored_mark(path, size, maker == "xai").into_any_element()
+        Some(crate::assets::Mark::Colored { path, inset }) => {
+            super::logo::colored_mark(path, size, inset).into_any_element()
         }
         Some(crate::assets::Mark::Tinted(path)) => {
             let ink = if maker == "nexus" {

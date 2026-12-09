@@ -88,22 +88,26 @@ const MARK_STAND_IN_BYTES: &[u8] = include_bytes!("../../assets/held/stand-in.sv
 
 type MarkFile = (&'static str, &'static [u8]);
 
-// Maker, light theme, dark theme.
-const COLORED_MARKS: &[(&str, MarkFile, MarkFile)] = &[
+// Maker, light theme, dark theme, one-device-pixel inset.
+const COLORED_MARKS: &[(&str, MarkFile, MarkFile, bool)] = &[
     (
         "opencode",
         ("marks/opencode-light.svg", held!("marks/opencode-light.svg")),
         ("marks/opencode-dark.svg", held!("marks/opencode-dark.svg")),
+        false,
     ),
     (
         "grok",
         ("marks/grok-on-light.svg", held!("marks/grok-on-light.svg")),
         ("marks/grok-on-dark.svg", held!("marks/grok-on-dark.svg")),
+        false,
     ),
+    // At device size the SpaceXAI symbol touches the side pixels. Leave one device pixel around it.
     (
         "xai",
         ("marks/spacexai-on-light.svg", held!("marks/spacexai-on-light.svg")),
         ("marks/spacexai-on-dark.svg", held!("marks/spacexai-on-dark.svg")),
+        true,
     ),
 ];
 
@@ -243,16 +247,16 @@ pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mark {
     Tinted(SharedString),
-    Colored(&'static str),
+    Colored { path: &'static str, inset: bool },
 }
 
 pub fn has_mark(maker: &str) -> bool {
-    COLORED_MARKS.iter().any(|(name, _, _)| *name == maker) || MARKS.iter().any(|(name, _)| *name == maker)
+    COLORED_MARKS.iter().any(|(name, _, _, _)| *name == maker) || MARKS.iter().any(|(name, _)| *name == maker)
 }
 
 pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
-    if let Some((_, light, dark_file)) = COLORED_MARKS.iter().find(|(name, _, _)| *name == maker) {
-        return Some(colored_or_stand_in(if dark { *dark_file } else { *light }));
+    if let Some((_, light, dark_file, inset)) = COLORED_MARKS.iter().find(|(name, _, _, _)| *name == maker) {
+        return Some(colored_or_stand_in(if dark { *dark_file } else { *light }, *inset));
     }
     if maker == "nexus" {
         return Some(Mark::Tinted(APP_MARK.into()));
@@ -263,11 +267,11 @@ pub fn mark(maker: &str, dark: bool) -> Option<Mark> {
         .then(|| Mark::Tinted(format!("marks/{maker}.svg").into()))
 }
 
-fn colored_or_stand_in((path, bytes): MarkFile) -> Mark {
+fn colored_or_stand_in((path, bytes): MarkFile, inset: bool) -> Mark {
     if bytes == MARK_STAND_IN_BYTES {
         Mark::Tinted(MARK_STAND_IN.into())
     } else {
-        Mark::Colored(path)
+        Mark::Colored { path, inset }
     }
 }
 
@@ -287,7 +291,7 @@ impl AssetSource for Assets {
         }
         if let Some((_, bytes)) = COLORED_MARKS
             .iter()
-            .flat_map(|(_, light, dark)| [light, dark])
+            .flat_map(|(_, light, dark, _)| [light, dark])
             .find(|(file, _)| *file == path)
         {
             return Ok(Some(Cow::Borrowed(bytes)));
@@ -371,7 +375,7 @@ mod tests {
             (false, "marks/grok-on-light.svg", r##"fill="#0A0A0A""##),
             (true, "marks/grok-on-dark.svg", r#"fill="white""#),
         ] {
-            assert_eq!(mark(grok_maker, dark), Some(Mark::Colored(path)));
+            assert_eq!(mark(grok_maker, dark), Some(Mark::Colored { path, inset: false }));
             let loaded = Assets.load(path).unwrap().unwrap();
             let svg = std::str::from_utf8(&loaded).unwrap();
             let (_, element) = svg.split_once("<path").expect("symbol path");
@@ -386,7 +390,7 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        for &(maker, light, dark) in COLORED_MARKS {
+        for &(maker, light, dark, _) in COLORED_MARKS {
             for (path, _) in [light, dark] {
                 let loaded = Assets.load(path).unwrap().unwrap();
                 assert_eq!(&*loaded, std::fs::read(assets.join(path)).unwrap(), "{maker}: {path}");
@@ -416,7 +420,7 @@ mod tests {
             (false, "marks/opencode-light.svg", "#1F1F1F"),
             (true, "marks/opencode-dark.svg", "#EEEEEE"),
         ] {
-            assert_eq!(mark(maker, dark), Some(Mark::Colored(path)));
+            assert_eq!(mark(maker, dark), Some(Mark::Colored { path, inset: false }));
             let loaded = Assets.load(path).unwrap().unwrap();
             assert!(
                 std::str::from_utf8(&loaded).unwrap().contains(fill),
@@ -428,7 +432,7 @@ mod tests {
     #[test]
     fn a_missing_colored_mark_uses_a_tinted_ring() {
         let staged = ("marks/missing.svg", MARK_STAND_IN_BYTES);
-        let Mark::Tinted(path) = colored_or_stand_in(staged) else {
+        let Mark::Tinted(path) = colored_or_stand_in(staged, true) else {
             panic!("expected the tinted stand-in");
         };
         let loaded = Assets.load(&path).unwrap().unwrap();

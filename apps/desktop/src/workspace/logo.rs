@@ -91,7 +91,7 @@ fn rasterize_mark(
         .load(path)?
         .ok_or_else(|| ImageCacheError::Asset(path.into()))?;
     let svg = renderer.parse_svg(&bytes)?;
-    // The SpaceXAI art reaches the sides of its viewBox. Leave one device pixel around it.
+    // SpaceXAI ink reaches the side pixels at device size. The inset gives it a clear border.
     let border = i32::from(inset && side > 2);
     let inner = DevicePixels(side - 2 * border);
     let image = renderer.render_parsed(&svg, SvgSize::Contain(Size::new(inner, inner)))?;
@@ -132,7 +132,7 @@ mod tests {
             (false, "marks/spacexai-on-light.svg", false),
             (true, "marks/spacexai-on-dark.svg", true),
         ] {
-            let Some(Mark::Colored(path)) = assets::mark("xai", dark) else {
+            let Some(Mark::Colored { path, inset }) = assets::mark("xai", dark) else {
                 panic!("xAI needs a colored mark");
             };
             assert_eq!(path, expected_path);
@@ -142,7 +142,7 @@ mod tests {
                 for scale in [1., 1.25, 1.5, 2.] {
                     let context = format!("{path} at {logical}px × {scale}");
                     let side = device_side(logical, scale);
-                    let image = rasterize_mark(&renderer, path, side, true).unwrap();
+                    let image = rasterize_mark(&renderer, path, side, inset).unwrap();
                     assert_eq!(
                         image.size(0),
                         Size::new(DevicePixels(side), DevicePixels(side)),
@@ -181,7 +181,8 @@ mod tests {
                         right - left + 1 >= (side - 2) * 3 / 4,
                         "{context}: symbol is too narrow"
                     );
-                    assert!((top - (side - 1 - bottom)).abs() <= 1, "{context}");
+                    assert!((left - (side - 1 - right)).abs() <= 1, "{context}: horizontal center");
+                    assert!((top - (side - 1 - bottom)).abs() <= 1, "{context}: vertical center");
                     let height = (side - 2) as f32 * 318. / 834.;
                     let painted_height = (bottom - top + 1) as f32;
                     assert!((height - 1. ..=height + 2.).contains(&painted_height), "{context}");
