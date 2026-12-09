@@ -49,6 +49,8 @@
 # Each beta or stable publishing run and move back posts one Slack notice at its end, from a Slack app that can only
 # post: the secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID of `release`. Without either it posts
 # nothing, and a Slack failure is only a warning.
+# The notice mentions the person who asked, by Slack id, from the optional secret RELEASE_SLACK_PEOPLE of `release`
+# (a JSON object of GitHub login to Slack user id). Without it, the notice names their login.
 #
 # Cost: four desktop builds with thin LTO (Linux, Windows, and macOS for Apple silicon and for Intel) and two host
 # builds, with no cache (a release does not trust one). The `release` job signs and notarizes two Mac disk images.
@@ -559,6 +561,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          SLACK_PEOPLE: ${{ secrets.RELEASE_SLACK_PEOPLE }}
           ENVIRONMENT: ${{ needs.plan.outputs.publisher }}
           OUTCOME: ${{ job.status }}
         run: |
@@ -566,7 +569,18 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          # The requester's Slack mention, from the environment secret RELEASE_SLACK_PEOPLE: a JSON object of GitHub
+          # login to Slack user id. A secret, so the run's public log shows *** for it. The map and the id are never
+          # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
+          login="$GITHUB_TRIGGERING_ACTOR"
+          id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
+          if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
+          if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
+            echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
+          fi
+          asked="Asked by $who"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -1227,6 +1241,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          SLACK_PEOPLE: ${{ secrets.RELEASE_SLACK_PEOPLE }}
           ENVIRONMENT: ${{ needs.plan.outputs.publisher }}
           OUTCOME: ${{ job.status }}
         run: |
@@ -1234,7 +1249,18 @@ jobs:
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
             exit 0
           fi
-          asked="Asked by $GITHUB_TRIGGERING_ACTOR"
+          # The requester's Slack mention, from the environment secret RELEASE_SLACK_PEOPLE: a JSON object of GitHub
+          # login to Slack user id. A secret, so the run's public log shows *** for it. The map and the id are never
+          # printed. Without an entry, with a bad map, or for a bot, the notice names the login.
+          login="$GITHUB_TRIGGERING_ACTOR"
+          id="$(jq -r --arg login "$login" 'if type == "object" then ([to_entries[] | select((.key | ascii_downcase) == ($login | ascii_downcase)) | .value | strings] | first // empty) else empty end' <<< "$SLACK_PEOPLE" 2> /dev/null)" || id=""
+          # GitHub masks the whole secret, not a value taken out of it: mask the id before anything else can print it.
+          if [[ -n "$id" ]]; then echo "::add-mask::$id"; fi
+          if [[ "$login" != *"[bot]" && "$id" =~ ^[UW][A-Z0-9]{2,}$ ]]; then who="<@$id>"; else who="@$login"; fi
+          if [[ -n "$SLACK_PEOPLE" ]] && ! jq -e 'type == "object"' <<< "$SLACK_PEOPLE" > /dev/null 2>&1; then
+            echo "::warning title=Slack mention::RELEASE_SLACK_PEOPLE is not a JSON object, so the notice names the requester by login."
+          fi
+          asked="Asked by $who"
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

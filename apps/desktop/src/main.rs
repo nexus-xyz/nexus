@@ -337,6 +337,8 @@ fn main() {
         // The system's reduce transparency (macOS, Windows), before the first window picks its background.
         frost::read_system();
         chat_width::start(cx);
+        // "Show replies" (Settings › Appearance), read once.
+        workspace::start_show_replies(cx);
         // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,
@@ -345,6 +347,9 @@ fn main() {
         let window_at_launch = !(menu_bar_only || prefs::autostarted());
         // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`services/layout_dump.rs`, `polish/`).
         layout_dump::start(cx);
+        // A QA runner's socket, with NEXUS_DEBUG_DRIVER=<port>, in debug builds (`services/debug_driver.rs`).
+        #[cfg(debug_assertions)]
+        services::debug_driver::start(cx);
         // The tray item: with it, closing the window keeps the app running there. Without one (no
         // StatusNotifierItem host or libappindicator), closing the window quits. With a window at launch, it goes up
         // once that window has drawn (`launch.rs`).

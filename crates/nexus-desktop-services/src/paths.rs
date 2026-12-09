@@ -887,6 +887,25 @@ pub fn save_diff_comment_drafts(
     });
 }
 
+/// The side chats this computer keeps for page `page`'s comment threads, as `page_comments_nexus.rs` saved them.
+pub fn page_comment_sides(page: &str) -> Option<Value> {
+    stored_setting("pageCommentSides").and_then(|pages| pages.get(page).cloned())
+}
+
+pub fn save_page_comment_sides(page: &str, sides: Value) {
+    update_app_settings(|stored| {
+        let pages = stored
+            .entry("pageCommentSides")
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !pages.is_object() {
+            *pages = Value::Object(Default::default());
+        }
+        if let Some(pages) = pages.as_object_mut() {
+            pages.insert(page.to_string(), sides);
+        }
+    });
+}
+
 fn stored_setting(key: &str) -> Option<Value> {
     app_settings_file()
         .and_then(|file| std::fs::read_to_string(file).ok())

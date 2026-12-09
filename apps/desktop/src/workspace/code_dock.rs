@@ -3139,6 +3139,30 @@ mod focus_tests;
 /// The agent's plan above the composer: a 28 chip, "2 of 5 done" and, faint,
 /// what it does now; a click opens the whole plan in a box over the chip: done steps checked and muted, the current
 /// one dotted and medium, the rest hollow.
+/// One step of a plan: done steps dim, the step in progress stands out. The dock's plan and a subsession's block
+/// (`subsession_card/view.rs`) draw the same row.
+pub(super) fn todo_row(todo: &Todo, palette: Palette) -> Div {
+    let (icon, color, weight) = match todo.status {
+        TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
+        TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
+        TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
+    };
+    let mark = if todo.status == TodoStatus::InProgress {
+        palette.foreground
+    } else {
+        palette.faint
+    };
+    h_flex()
+        .min_h(px(30.))
+        .px(px(8.))
+        .gap(px(8.))
+        .text_size(px(13.))
+        .text_color(color)
+        .font_weight(weight)
+        .child(Icon::new(icon).size(px(14.)).text_color(mark))
+        .child(div().min_w(px(0.)).child(todo.content.clone()))
+}
+
 fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let done = todos.iter().filter(|todo| todo.status == TodoStatus::Completed).count();
     let now = todos
@@ -3173,27 +3197,7 @@ fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Contex
                 .child(format!("{done} of {} done", todos.len())),
         )
         .children(now.map(|now| div().min_w(px(0.)).truncate().text_color(palette.faint).child(now)));
-    let list = todos.iter().map(|todo| {
-        let (icon, color, weight) = match todo.status {
-            TodoStatus::Completed => (Lucide::CircleCheck, palette.muted, FontWeight::NORMAL),
-            TodoStatus::InProgress => (Lucide::CircleDot, palette.foreground, FontWeight::MEDIUM),
-            TodoStatus::Pending => (Lucide::Circle, palette.foreground, FontWeight::NORMAL),
-        };
-        let mark = if todo.status == TodoStatus::InProgress {
-            palette.foreground
-        } else {
-            palette.faint
-        };
-        h_flex()
-            .min_h(px(30.))
-            .px(px(8.))
-            .gap(px(8.))
-            .text_size(px(13.))
-            .text_color(color)
-            .font_weight(weight)
-            .child(Icon::new(icon).size(px(14.)).text_color(mark))
-            .child(div().min_w(px(0.)).child(todo.content.clone()))
-    });
+    let list = todos.iter().map(|todo| todo_row(todo, palette));
     // The plan opens over its chip in the layout: its height grows from the chip and folds back into it as it fades
     // (`motion::reveal`), so what sits above it slides instead of jumping. The 8px under it is its own, to fold with it.
     v_flex()

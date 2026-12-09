@@ -37,6 +37,9 @@ pub mod http;
 pub mod keychain;
 pub mod launch;
 pub mod layout_dump;
+// Debug builds only: a release build has no driver socket at all.
+#[cfg(debug_assertions)]
+pub mod debug_driver;
 pub mod library;
 pub mod links;
 pub mod live_fields;

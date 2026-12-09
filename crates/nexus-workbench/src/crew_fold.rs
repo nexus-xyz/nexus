@@ -291,8 +291,27 @@ pub fn shell_id(output: &str) -> Option<String> {
     None
 }
 
-/// The controls a node offers now, with a reason for each it does not, in this order: no capabilities (an older core,
-/// or no live process), the lead (its own controls are the session's), an ended node, then what the agent accepts.
+/// A subsession's controls: Stop while it works (the person's Stop on that session, which reaches the subsessions it
+/// started too, never the lead's turn), and Message (its own composer). It runs as a session of its own, so it has no
+/// Background, and its output is its conversation. The lead's capabilities don't apply: it is not one of the lead's
+/// tasks.
+fn linked_controls(node: &AgentNode, message: Control, message_to: Option<MessageTo>) -> Controls {
+    Controls {
+        stop: if node.status.is_live() {
+            ON
+        } else {
+            off("This subsession has finished.")
+        },
+        background: off("A subsession already runs on its own."),
+        output: off("Open the subsession to read its output."),
+        message,
+        message_to,
+    }
+}
+
+/// The controls a node offers now, with a reason for each it does not, in this order: a subsession (its own
+/// session's, [`linked_controls`]), no capabilities (an older core, or no live process), the lead (its own controls are
+/// the session's), an ended node, then what the agent accepts.
 pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -> Controls {
     let (message, message_to) = match node.kind {
         AgentKind::Lead | AgentKind::Linked => (ON, Some(MessageTo::Own)),
@@ -302,6 +321,9 @@ pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -
             Some(MessageTo::Lead),
         ),
     };
+    if node.kind == AgentKind::Linked {
+        return linked_controls(node, message, message_to);
+    }
     let all = |control: Control| Controls {
         stop: control.clone(),
         background: control.clone(),
@@ -312,7 +334,7 @@ pub fn controls_of(node: &AgentNode, capabilities: Option<&AgentCapabilities>) -
     let Some(capabilities) = capabilities else {
         return all(off("This Nexus can't control agents yet."));
     };
-    if matches!(node.kind, AgentKind::Lead | AgentKind::Linked) {
+    if node.kind == AgentKind::Lead {
         return all(off("Use the session's Interrupt or Stop."));
     }
     if !node.status.is_live() {
@@ -1792,4 +1814,4 @@ mod tests;
 
 #[path = "crew_fold/linked.rs"]
 mod linked;
-pub use linked::{ASLEEP, OutsideChild, linked_status};
+pub use linked::{ASLEEP, LinkedAsks, OutsideChild, answers_in_place, linked_status};
