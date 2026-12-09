@@ -283,6 +283,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_check_failed",
     "wb_link_pull_request",
     "wb_voice_call",
+    "wb_receipt",
 ];
 
 /// The remote protocol's number (a private plan doc, sections 1 and 2): a client and a host with different
@@ -1421,6 +1422,17 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.voice_call(a.thread_id, a.call).await.map(drop))
             }
+            // An approved purchase reached its confirmation: its receipt goes in the session's log (`receipt.rs`).
+            "wb_receipt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    receipt: crate::event::Receipt,
+                }
+                let a: Args = args_of(name, args)?;
+                json(self.receipt(a.thread_id, a.receipt).await.map(drop))
+            }
             "wb_worktree_cleanup" => {
                 #[derive(Deserialize)]
                 struct CleanupArgs {
@@ -1538,7 +1550,16 @@ impl Api {
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
-            if let Some(dest) = clone::warm(&source, &parent, &home, &path, None, &|_| {}, &progress) {
+            if let Some(dest) = clone::warm(
+                &source,
+                &clone::Checkout::default(),
+                &parent,
+                &home,
+                &path,
+                None,
+                &|_| {},
+                &progress,
+            ) {
                 return Ok(dest);
             }
             let plan = clone::plan(&source, &path)?;
@@ -1589,6 +1610,12 @@ impl Api {
     /// nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_setup_script(&self, script: Option<String>) {
         self.setup.set_script(script);
+    }
+
+    /// The primary's folder and base branch, as Gateway's `cloud.json` names them. nexus-host sets it before
+    /// [`Api::begin_cloud_setup`]; unset, the primary is cloned as before.
+    pub fn set_cloud_setup_checkout(&self, checkout: cloud_setup::Checkout) {
+        self.setup.set_checkout(checkout);
     }
 
     /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
@@ -2448,6 +2475,12 @@ impl Api {
     pub async fn voice_call(&self, thread_id: String, call: crate::event::VoiceCall) -> Result<StoredEvent> {
         let wb = self.wb.clone();
         blocking(move || wb.record_voice_call(&thread_id, call)).await
+    }
+
+    /// Records a purchase's receipt in the session's log ([`Workbench::record_receipt`]).
+    pub async fn receipt(&self, thread_id: String, receipt: crate::event::Receipt) -> Result<StoredEvent> {
+        let wb = self.wb.clone();
+        blocking(move || wb.record_receipt(&thread_id, receipt)).await
     }
 
     /// Takes back a message queued behind the running turn (`seq`: its event's number) before the agent reads it.

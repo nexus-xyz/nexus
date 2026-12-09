@@ -4,9 +4,9 @@
 //! keys, which the feed no longer lists.
 //!
 //! The channel: everyone, Nexus staff included, reads the channel they chose in Settings › App, stable or the beta
-//! ([`set_channel`]). A stable build follows stable until its person chooses the beta; a beta or internal build follows
+//! ([`set_channel`]). A stable build follows stable until its person chooses the beta; a beta build follows
 //! the beta until its person chooses stable (`ChannelChoice::of`). The beta also reads the stable feed and takes the
-//! newer release (`Channel::feeds`). No build reads the internal feed, and no account decides the feed. A verified
+//! newer release (`Channel::feeds`). No account decides the feed. A verified
 //! update waits until the person chooses Restart to update in Settings › App or in the tray's menu (`tray.rs`, from
 //! [`offered`]); `install.rs` installs it, including the macOS app bundle from its signed `.dmg`.
 //!
@@ -222,8 +222,8 @@ fn publish(updates: &Updates, coordinator: &mut Coordinator) {
     updates.snapshots.send_replace(coordinator.snapshot.clone());
 }
 
-/// The person signed in, out, or moved to another Gateway. The first call at launch only records the session: the
-/// launch check takes this account's credential, if there is one. A later change drops the old offer.
+/// The person signed in, out, or moved to another Gateway. The first call at launch only records the session, then starts the
+/// launch check. A later change drops the old offer.
 pub fn session(gateway: &str, token: Option<String>) {
     let Some(updates) = updates() else {
         return;
@@ -427,8 +427,6 @@ async fn check_feed(
                     target: target.clone(),
                     installed: installed.to_string(),
                     pubkey: key.to_string(),
-                    // The stable and beta feeds are public.
-                    authorization: None,
                     mode: MODE,
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
@@ -535,7 +533,6 @@ pub fn status(snapshot: &Snapshot, announced: bool) -> String {
         .channel
         .map(|channel| match channel {
             nexus_desktop_updates::Channel::Stable => "stable",
-            nexus_desktop_updates::Channel::Internal => "internal",
             nexus_desktop_updates::Channel::Beta => "beta",
         })
         .unwrap_or("configured");
@@ -561,7 +558,7 @@ pub fn status(snapshot: &Snapshot, announced: bool) -> String {
         Phase::Installing => "Installing the update and restarting…".into(),
         Phase::Error => "The update could not be prepared.".into(),
         Phase::Idle if snapshot.last_check.is_some() => match snapshot.channel {
-            Some(nexus_desktop_updates::Channel::Internal | nexus_desktop_updates::Channel::Beta) => {
+            Some(nexus_desktop_updates::Channel::Beta) => {
                 format!("No newer update is published to the {channel} or stable channel.")
             }
             _ => format!("No newer update is published to the {channel} channel."),
@@ -598,7 +595,11 @@ mod tests {
         assert_eq!(disabled(true, Some("key"), "0.1.2-beta.1"), None);
         assert_eq!(disabled(true, Some("key"), "0.1.2-rc.1"), Some(Disabled::InvalidConfig));
         assert_eq!(disabled(true, Some("key"), "0.1.2"), None);
-        assert_eq!(disabled(true, Some("key"), "0.1.3-internal.4"), None);
+        // A retired internal version is no channel: a build with one has no valid update configuration.
+        assert_eq!(
+            disabled(true, Some("key"), "0.1.3-internal.4"),
+            Some(Disabled::InvalidConfig)
+        );
     }
 
     #[test]
@@ -606,17 +607,17 @@ mod tests {
         let mut snapshot = Coordinator::of(App::Desktop, "0.1.2".into(), None, 0).snapshot;
         assert_eq!(status(&snapshot, false), "Updates are checked automatically.");
         snapshot.last_check = Some(1);
-        snapshot.channel = Some(nexus_desktop_updates::Channel::Internal);
+        snapshot.channel = Some(nexus_desktop_updates::Channel::Beta);
         assert_eq!(
             status(&snapshot, false),
-            "No newer update is published to the internal or stable channel."
+            "No newer update is published to the beta or stable channel."
         );
         snapshot.channel = Some(nexus_desktop_updates::Channel::Stable);
         assert_eq!(
             status(&snapshot, false),
             "No newer update is published to the stable channel."
         );
-        snapshot.channel = Some(nexus_desktop_updates::Channel::Internal);
+        snapshot.channel = Some(nexus_desktop_updates::Channel::Beta);
         snapshot.phase = Phase::Ready;
         snapshot.ready_version = Some("0.1.3".into());
         assert!(status(&snapshot, false).ends_with("Restart when your work is finished."));
@@ -628,12 +629,10 @@ mod tests {
 
     #[test]
     fn each_feed_keeps_its_download_in_its_own_folder() {
-        use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
+        use nexus_desktop_updates::Channel::{Beta, Stable};
         let updates = crate::paths::cache_dir().join("updates");
         assert_eq!(cache_dir(Stable, Stable), updates);
-        assert_eq!(cache_dir(Internal, Internal), updates);
         assert_eq!(cache_dir(Beta, Beta), updates);
-        assert_eq!(cache_dir(Internal, Stable), updates.join("stable"));
         assert_eq!(cache_dir(Beta, Stable), updates.join("stable"));
     }
 
@@ -732,7 +731,6 @@ mod tests {
                 target: "test".into(),
                 installed: "0.1.2".into(),
                 pubkey: pubkey.clone(),
-                authorization: None,
                 mode,
                 cache: None,
                 progress: Box::new(|_, _, _, _| {}),

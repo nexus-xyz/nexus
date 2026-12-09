@@ -100,6 +100,7 @@ fn turn_end(seq: i64) -> Block {
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     }
 }
@@ -639,6 +640,7 @@ fn a_message_reads_as_read_once_the_agent_says_so_or_answers_after_it() {
         cost_usd: None,
         tokens: 0,
         model: None,
+        agent: None,
         reverted: false,
     };
     for status in [TurnStatus::Interrupted, TurnStatus::Error] {

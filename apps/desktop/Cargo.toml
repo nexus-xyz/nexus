@@ -48,7 +48,7 @@ nexus-desktop-record = { path = "../../crates/nexus-desktop-record" }
 nexus-pull-requests = { path = "../../crates/nexus-pull-requests" }
 # The resource log and report (`src/services/resources.rs`).
 nexus-resources = { path = "../../crates/nexus-resources" }
-# Updates (`src/services/updates.rs`): the coordinator, feed format, signature check and employee check, on the app's own
+# Updates (`src/services/updates.rs`): the coordinator, feed format, signature check and host download, on the app's own
 # feed. `net` adds the HTTP side.
 nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features = ["net"] }
 # The background service's relay (`src/service.rs`, `engine`), and servers (`src/machines.rs`): install,

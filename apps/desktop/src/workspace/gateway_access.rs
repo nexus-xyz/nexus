@@ -338,8 +338,7 @@ impl AccountGateway {
         machines: &crate::machines::Machines,
         settings: &nexus_desktop_core::settings::Settings,
     ) {
-        if let Some(client) = self.live_client() {
-            machines.set_account_client(Some(client));
+        if self.live_client().is_some() {
             machines.sync(settings);
         }
     }

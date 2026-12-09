@@ -13,7 +13,10 @@ import { DocExportSheet } from "@/doc-export-sheet";
 import type { DocOutline } from "@/doc-contents";
 import { haptic } from "@/haptics";
 import { DocContentsSheet } from "@/doc-contents-sheet";
+import { hiddenBy } from "@/hidden-authors";
+import { HiddenNotice } from "@/hidden-notice";
 import { kindOf, provenance } from "@/library";
+import { useHiddenAuthors } from "@/use-hidden-authors";
 import type { Follow } from "@/live-page";
 import { DocScreen, PageScreen } from "@/page-bar";
 import { PageCommentsSheet, usePageComments } from "@/page-comments";
@@ -63,6 +66,7 @@ export default function PageReader() {
   const [sheet, setSheet] = useState<ShareActions | null>(null);
   const [error, setError] = useState<string | null>(id ? null : "That link has no page in it.");
   const comments = usePageComments(id);
+  const { hidden } = useHiddenAuthors();
 
   // Read again on coming back: a rollback from the site's deploys writes a new version.
   useFocusEffect(
@@ -115,7 +119,16 @@ export default function PageReader() {
   const entry = page?.versions.find((v) => v.version === shown);
   const siteDraft = isSite && !error && version === "latest" && site?.draft === true && site.version === shown;
   const older = version === "latest" || !page ? "" : ` of ${page.latestVersion}`;
-  const share = page && id ? () => setSheet({ title: page.title || "This page", shareable: { kind: "page", id } }) : undefined;
+  // A page you don't own (a teammate's, opened from its link): Report it, or hide it (App Review 1.2 and 4.7.1).
+  // The page carries no author here, so hiding keys on the page itself.
+  const report = page && id && comments.available && !comments.owner
+    ? {
+        target: { kind: kindOf(page.format), id, pageId: id, title: page.title },
+        hide: { key: `page:${id}`, label: page.title || "This page", hiddenAt: new Date().toISOString() },
+      }
+    : undefined;
+  const share = page && id ? () => setSheet({ title: page.title || "This page", shareable: { kind: "page", id }, report }) : undefined;
+  const hiddenEntry = id && report ? hiddenBy(hidden, [`page:${id}`]) : undefined;
   const openComments = () => {
     setCommentAnchor(undefined);
     setPinThread(undefined);
@@ -138,7 +151,7 @@ export default function PageReader() {
     onComments: page ? openComments : undefined,
     comments: comments.open,
   };
-  const body = error ? <Text style={[styles.note, { color: theme.danger }]}>{error}</Text> : id && page ? (
+  const body = error ? <Text style={[styles.note, { color: theme.danger }]}>{error}</Text> : hiddenEntry ? <HiddenNotice entry={hiddenEntry} /> : id && page ? (
     <PageView load={load} follow={isSite ? undefined : follow} onDocOutline={kind === "doc" ? setOutline : undefined} docHeading={docHeading}
       onSheetSelection={kind === "sheet" ? cells.receive : undefined} cellRange={cells.range}
       onDeckInfo={kind === "site" ? setDeck : undefined}
